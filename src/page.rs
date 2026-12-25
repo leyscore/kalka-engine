@@ -62,7 +62,7 @@ fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
             root_frag(&l, &root);
             l.sizes.borrow().clone()
         };
-        let mut n = std::collections::HashMap::new();
+        let mut n = crate::hash::HashMap::default();
         for (i, w, h) in s {
             n.insert(i, (w, h));
         }
@@ -81,21 +81,33 @@ fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {
 
 #[allow(clippy::too_many_arguments)]
 fn paint(t: &Tools, dom: &Dom, url: &str, w: f32, h: f32, depth: u32, out: &mut Layer, m: &H, clip: &Clip, frame: bool) {
+    // MOTEUR_TEMPS=1 : durée de chaque étape
+    let clock = (!frame && std::env::var("MOTEUR_TEMPS").is_ok()).then(|| std::cell::Cell::new(std::time::Instant::now()));
+    let lap = |n: &str| {
+        if let Some(c) = &clock {
+            eprintln!("{n} : {:.1} ms", c.replace(std::time::Instant::now()).elapsed().as_secs_f64() * 1e3)
+        }
+    };
     let mut c = Cascade::new(dom, &t.fonts, url, w, h);
     if build(&mut c, &t.res, depth).is_none() {
         return;
     }
+    lap("feuilles de style");
     c.run();
+    lap("styles");
     let _ = frame;
     let mut l = L::new(&c, w, h);
     l.res = Some(&t.res);
     let Some(root) = Builder::new(&c, &t.res, depth).build() else { return };
+    lap("boîtes");
     let (x, y, f) = root_frag(&l, &root);
+    lap("mise en page");
     let p = Painter::new(&l, &t.res, &t.glyphs, &root, depth);
     if std::env::var("MOTEUR_ARBRE").is_ok() && !frame {
         dump(&f, x, y, 0)
     }
-    p.page(out, &f, x, y, m, clip)
+    p.page(out, &f, x, y, m, clip);
+    lap("dessin")
 }
 fn dump(f: &Frag, x: f32, y: f32, d: usize) {
     let k = match &f.k {

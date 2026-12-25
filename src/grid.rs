@@ -321,7 +321,7 @@ impl L<'_> {
                 fill(&mut occ, a, b, p.1[mj], p.1[mn])
             }
         }
-        let mut curs: std::collections::HashMap<i32, i32> = Default::default();
+        let mut curs: crate::hash::HashMap<i32, i32> = Default::default();
         for p in pos.iter_mut() {
             if let (Some(a), None) = (p.0[mj], p.0[mn]) {
                 let mut b = if st.gdense { lo[mn] } else { curs.get(&a).copied().unwrap_or(lo[mn]) };

@@ -6,7 +6,7 @@ use crate::fonts::Fonts;
 use crate::props::{self, Cx};
 use crate::style::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 type Toks = Rc<Vec<T>>;
@@ -47,6 +47,32 @@ pub struct M {
     important: bool,
 }
 type Matched = Rc<Vec<M>>;
+/// Les déclarations retenues, par adresse, avec la nature de l'élément (SVG, pseudo-élément).
+type ShareKey = (Vec<(usize, bool)>, u8);
+/// Styles déjà calculés, réutilisés pour les éléments aux mêmes règles et aux parents équivalents.
+#[derive(Default)]
+struct Shared {
+    /// Nature d'une liste de déclarations : 0 partageable, 1 avec le même parent seulement, 2 jamais
+    kinds: HashMap<usize, (Rc<Vec<Decl>>, u8)>,
+    styles: HashMap<ShareKey, Vec<(Rc<Style>, Rc<Style>)>>,
+    maps: HashMap<Vec<(Option<Rc<str>>, usize, bool)>, Rc<MatchMap>>,
+}
+fn share_kind(d: &[Decl]) -> u8 {
+    fn own(t: &[T]) -> bool {
+        t.iter().any(|t| match t {
+            T::Func(n, a) => matches!(&**n, "attr" | "sibling-index" | "sibling-count" | "random" | "random-item") || own(a),
+            T::Block(_, a) => own(a),
+            _ => false,
+        })
+    }
+    if d.iter().any(|d| own(&d.value) || d.name.starts_with("anim") || d.name.starts_with("-webkit-anim")) {
+        2
+    } else if d.iter().any(|d| &*d.name == "all" || d.has_var || matches!(trim(&d.value), [T::Ident(k)] if WIDE.iter().any(|w| k.eq_ignore_ascii_case(w)))) {
+        1
+    } else {
+        0
+    }
+}
 type MatchMap = HashMap<Option<Rc<str>>, Matched>;
 
 pub struct Prop {
@@ -82,6 +108,9 @@ pub struct Cascade<'a> {
     nth_cache: RefCell<HashMap<(NodeId, bool, bool), i32>>,
     pub target: Option<NodeId>,
     meta_lang: Cell<Option<NodeId>>,
+    /// Attributs style déjà lus
+    inline: RefCell<HashMap<String, Rc<Vec<Decl>>>>,
+    shared: RefCell<Shared>,
 }
 
 /// Le sélecteur distingue les liens visités.
@@ -257,26 +286,28 @@ impl<'a> Cascade<'a> {
             vw,
             vh,
             url: base,
-            trees: HashMap::new(),
+            trees: HashMap::default(),
             ua: Tree::default(),
-            props: HashMap::new(),
+            props: HashMap::default(),
             init: Rc::new(Style::default()),
             styles: vec![],
-            pseudo: HashMap::new(),
+            pseudo: HashMap::default(),
             matched: vec![],
-            containers: HashMap::new(),
+            containers: HashMap::default(),
             has_container: false,
             root_fs: 16.0,
             root_lh: 18.0,
             classes,
-            slot_of: HashMap::new(),
-            assigned: HashMap::new(),
+            slot_of: HashMap::default(),
+            assigned: HashMap::default(),
             hosts: dom.shadow.iter().map(|(h, s)| (*s, *h)).collect(),
             vis: Default::default(),
             has_cache: RefCell::default(),
             nth_cache: RefCell::default(),
             target: url.split_once('#').and_then(|x| dom.by_id(x.1)),
             meta_lang: Cell::new((0..dom.nodes.len()).find(|&n| dom.is_html(n, "meta") && dom.attr(n, "http-equiv").is_some_and(|h| h.eq_ignore_ascii_case("content-language")))),
+            inline: RefCell::default(),
+            shared: RefCell::default(),
         };
         c.slots();
         c.load();
@@ -645,7 +676,7 @@ impl<'a> Cascade<'a> {
             l.reverse()
         }
         let mut c = self.nth_cache.borrow_mut();
-        let mut counts: HashMap<(&str, Ns2), i32> = HashMap::new();
+        let mut counts: HashMap<(&str, Ns2), i32> = HashMap::default();
         for (i, &x) in l.iter().enumerate() {
             let v = if of_type {
                 let e = self.dom.elem(x).unwrap();
@@ -939,7 +970,7 @@ impl<'a> Cascade<'a> {
 
     // ------------------------------------------------------------ collecte des règles
     fn collect(&self, n: NodeId) -> MatchMap {
-        let mut out: HashMap<Option<Rc<str>>, Vec<M>> = HashMap::new();
+        let mut out: HashMap<Option<Rc<str>>, Vec<M>> = HashMap::default();
         let e = self.dom.elem(n).unwrap();
         let root = self.root_of(n);
         self.gather(&self.ua, n, root, 0, 0, &mut out);
@@ -977,9 +1008,14 @@ impl<'a> Cascade<'a> {
             own.push(M { key: (1, 0, vec![], (0, 0, 0), 0, 0), decls: Rc::new(h), origin: 1, important: false })
         }
         if let Some(s) = e.attr("style") {
-            let mut t = tokenize(s);
-            absolutize(&mut t, &self.url);
-            let d = Rc::new(decls(&t));
+            let known = self.inline.borrow().get(s).cloned();
+            let d = known.unwrap_or_else(|| {
+                let mut t = tokenize(s);
+                absolutize(&mut t, &self.url);
+                let d = Rc::new(decls(&t));
+                self.inline.borrow_mut().insert(s.into(), d.clone());
+                d
+            });
             for imp in [false, true] {
                 if d.iter().any(|x| x.important == imp) {
                     own.push(M { key: (if imp { 6 } else { 3 }, 0, vec![u32::MAX, u32::MAX], (0, 0, 0), i64::MAX, u32::MAX), decls: d.clone(), origin: 2, important: imp })
@@ -1286,7 +1322,7 @@ impl<'a> Cascade<'a> {
                 None => v.remove(n),
             };
         };
-        let mut raw: VarMap = HashMap::new();
+        let mut raw: VarMap = HashMap::default();
         for (_, d) in list(m).filter(|x| x.1.name.starts_with("--")) {
             if let [T::Ident(k)] = trim(&d.value) {
                 let k = k.to_ascii_lowercase();
@@ -1352,7 +1388,7 @@ impl<'a> Cascade<'a> {
             seen.insert(n.clone(), true);
             out.push(n.clone())
         }
-        let (mut seen, mut out, mut bad) = (HashMap::new(), vec![], vec![]);
+        let (mut seen, mut out, mut bad) = (HashMap::default(), vec![], vec![]);
         for n in raw.keys() {
             order(n, &deps, &mut seen, &mut vec![], &mut out, &mut bad)
         }
@@ -1578,6 +1614,7 @@ impl<'a> Cascade<'a> {
         let n = self.dom.nodes.len();
         self.styles = vec![None; n];
         self.pseudo.clear();
+        self.shared.borrow_mut().styles.clear();
         if self.matched.len() != n || self.has_container {
             self.matched = vec![None; n];
         }
@@ -1589,12 +1626,13 @@ impl<'a> Cascade<'a> {
     }
     fn visit(&mut self, n: NodeId, parent: &Rc<Style>) {
         if self.matched[n].is_none() {
-            self.matched[n] = Some(Rc::new(self.collect(n)))
+            let m = self.intern(self.collect(n));
+            self.matched[n] = Some(m)
         }
         let ms = self.matched[n].clone().unwrap();
         let empty: Matched = Rc::default();
         let is_root = self.dom.root() == Some(n);
-        let st = Rc::new(self.finish(ms.get(&None).unwrap_or(&empty), parent, n, false, is_root));
+        let st = self.styled(ms.get(&None).unwrap_or(&empty), parent, n, false, is_root);
         if is_root {
             self.root_fs = st.font_size / st.zoom;
             self.root_lh = match st.line_height {
@@ -1608,8 +1646,22 @@ impl<'a> Cascade<'a> {
         self.styles[n] = Some(st.clone());
         for (k, m) in ms.iter() {
             if let Some(k) = k {
-                let s = self.finish(m, &st, n, true, false);
-                self.pseudo.insert((n, k.clone()), Rc::new(s));
+                // Règles du navigateur seules : inutiles là où ce pseudo-élément n'existe pas
+                if m.iter().all(|m| m.origin == 0) {
+                    let tag = &*self.dom.elem(n).unwrap().name;
+                    let idle = match &**k {
+                        "marker" => !matches!(st.display, Disp::ListItem | Disp::InlineListItem) && tag != "summary",
+                        "placeholder" => !matches!(tag, "input" | "textarea"),
+                        "details-content" => tag != "details",
+                        "backdrop" => true,
+                        _ => false,
+                    };
+                    if idle {
+                        continue;
+                    }
+                }
+                let s = self.styled(m, &st, n, true, false);
+                self.pseudo.insert((n, k.clone()), s);
             }
         }
         for c in self.flat_children(n) {
@@ -1617,6 +1669,47 @@ impl<'a> Cascade<'a> {
                 self.visit(c, &st)
             }
         }
+    }
+    /// Une seule copie des règles retenues pour les éléments qui ont les mêmes.
+    fn intern(&self, m: MatchMap) -> Rc<MatchMap> {
+        let mut ks: Vec<_> = m.iter().collect();
+        ks.sort_by(|a, b| a.0.cmp(b.0));
+        let key: Vec<_> = ks.iter().flat_map(|(k, l)| l.iter().map(|x| ((*k).clone(), Rc::as_ptr(&x.decls) as usize, x.important))).collect();
+        self.shared.borrow_mut().maps.entry(key).or_insert_with(|| Rc::new(m)).clone()
+    }
+    /// Style d'un élément, repris d'un autre quand les règles et le parent donnent forcément le même.
+    fn styled(&self, m: &[M], parent: &Rc<Style>, n: NodeId, pseudo: bool, is_root: bool) -> Rc<Style> {
+        let make = || Rc::new(self.finish(m, parent, n, pseudo, is_root));
+        let e = self.dom.elem(n).unwrap();
+        if is_root || !self.containers.is_empty() || e.name == "bdi" || ["lang", "xml:lang", "dir"].iter().any(|a| e.attr(a).is_some()) {
+            return make();
+        }
+        let key: ShareKey = (m.iter().map(|m| (Rc::as_ptr(&m.decls) as usize, m.important)).collect(), (e.ns == Ns::Svg) as u8 | (pseudo as u8) << 1);
+        let mut kind = 0;
+        {
+            let mut s = self.shared.borrow_mut();
+            for m in m {
+                let k = s.kinds.entry(Rc::as_ptr(&m.decls) as usize).or_insert_with(|| (m.decls.clone(), share_kind(&m.decls))).1;
+                kind = kind.max(k)
+            }
+            if kind == 2 {
+                drop(s);
+                return make();
+            }
+            if let Some(l) = s.styles.get(&key) {
+                if let Some(x) = l.iter().find(|x| Rc::ptr_eq(&x.0, parent) || (kind == 0 && x.0.same_for_kids(parent))) {
+                    return x.1.clone();
+                }
+            }
+        }
+        let r = make();
+        let mut s = self.shared.borrow_mut();
+        let l = s.styles.entry(key).or_default();
+        if l.len() >= 4 {
+            l.remove(0);
+        }
+        l.push((parent.clone(), r.clone()));
+        r
     }
     pub fn flat_children(&self, n: NodeId) -> Vec<NodeId> {
         if let Some(&s) = self.dom.shadow.get(&n) {

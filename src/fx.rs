@@ -7,7 +7,7 @@ use crate::res::{Image, join};
 use crate::style::*;
 use crate::svg::{Env, S, bounds, map, nums, par};
 use crate::tile::is_cur;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 type Px = [f32; 4];
@@ -196,7 +196,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, 
     let mut g = load(&work);
     cut(&mut g, &full);
     let graphic = Buf { px: Rc::new(g), lin: false, r: full, taint };
-    let mut named: HashMap<String, Buf> = HashMap::new();
+    let mut named: HashMap<String, Buf> = HashMap::default();
     let mut last: Option<Buf> = None;
     let mut any = false;
     for p in s.kids(n) {

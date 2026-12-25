@@ -5,7 +5,7 @@ use crate::dom::*;
 use crate::res::{Image, Res};
 use crate::style::*;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 pub type B = Rc<Bx>;

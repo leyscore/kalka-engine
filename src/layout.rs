@@ -5,7 +5,7 @@ use crate::fonts::Fonts;
 use crate::geom::Rect;
 use crate::style::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 /// Indices physiques (haut, droite, bas, gauche) des bords logiques.
@@ -2061,9 +2061,9 @@ impl<'a> L<'a> {
         } else {
             split(self, &b.kids, &mut segs, hdef, &mut cutb)
         }
-        let mut eaten: std::collections::HashMap<usize, f32> = Default::default();
+        let mut eaten: crate::hash::HashMap<usize, f32> = Default::default();
         /// Donne à chaque morceau ce qui reste de la hauteur de sa boîte.
-        fn share_h(kids: &mut [B], cutb: &[(Vec<usize>, f32)], eaten: &std::collections::HashMap<usize, f32>) {
+        fn share_h(kids: &mut [B], cutb: &[(Vec<usize>, f32)], eaten: &crate::hash::HashMap<usize, f32>) {
             let n = kids.len();
             for i in 0..n {
                 if i > 0 && i + 1 < n {
@@ -2085,7 +2085,7 @@ impl<'a> L<'a> {
                 kids[i] = Rc::new(x)
             }
         }
-        fn eat(f: &Frag, cutb: &[(Vec<usize>, f32)], eaten: &mut std::collections::HashMap<usize, f32>, d: usize) {
+        fn eat(f: &Frag, cutb: &[(Vec<usize>, f32)], eaten: &mut crate::hash::HashMap<usize, f32>, d: usize) {
             for k in &f.kids {
                 if let Some(b) = k.f.bx.as_ref().filter(|_| matches!(k.f.k, FK::Box)) {
                     if cutb.iter().any(|c| c.0.contains(&b.id)) {

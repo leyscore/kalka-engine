@@ -1,7 +1,7 @@
 //! Style calculé d'un élément et types de valeurs.
 use crate::color::{Color, Hue, Sp};
 use crate::css::T;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1190,6 +1190,26 @@ impl Style {
         let mut s = p.clone();
         s.reset_own(init);
         s
+    }
+    /// Même style du point de vue des enfants : propriétés héritées égales.
+    pub fn same_for_kids(&self, o: &Style) -> bool {
+        macro_rules! r { ($($f:ident),*) => { $( (Rc::ptr_eq(&self.$f, &o.$f) || self.$f == o.$f) )&&* } }
+        macro_rules! v { ($($f:ident),*) => { $( self.$f == o.$f )&&* } }
+        Rc::ptr_eq(&self.vars, &o.vars)
+            && self.display == o.display
+            && self.ji == o.ji
+            && v!(
+            color, font_size, fkw, fabs, weight, fstyle, stretch, caps, font_pos, emoji_variant, kerning, optical, synth_weight, synth_style,
+            synth_caps, size_adjust, line_height, letter, word, ws, nowrap, wrap_style, word_break, ov_wrap, line_break, hyphens, hyphen_char,
+            hyph_lim, tab_size, talign, talign_last, tjustify, indent, ttransform, dir, wm, orient, combine, vis, lst, lst_in, lst_img, quotes,
+            bcollapse, bspacing, caption_bottom, empty_hide, fill_color, text_stroke, emphasis, emph_under, under_pos, under_off, skip_ink,
+            img_render, dark, accent, orphans, widows, hanging, ruby_under, ruby_align, text_box_edge, autospace, spacing_trim, zoom, pointer_none,
+            fill, fill_op, fill_even, stroke, stroke_op, stroke_w, line_cap, line_join, miter, dash_off, clip_even, marker, paint_order, anchor,
+            dom_base, cif_linear, ci_linear
+            )
+            && r!(
+            family, features, feat_low, variations, ligatures, numeric, east_asian, alternates, alt_names, lang_ov, palette, tshadow, lang, dash
+            )
     }
     /// Remet les propriétés non héritées à leur valeur initiale.
     pub fn reset_own(&mut self, i: &Style) {

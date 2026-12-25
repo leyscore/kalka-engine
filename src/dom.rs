@@ -47,7 +47,7 @@ pub struct Dom {
     pub quirks: bool,
     pub limited_quirks: bool,
     pub xml: bool,
-    pub shadow: std::collections::HashMap<NodeId, NodeId>,
+    pub shadow: crate::hash::HashMap<NodeId, NodeId>,
 }
 
 impl Dom {

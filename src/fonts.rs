@@ -8,7 +8,7 @@ use skrifa::raw::TableProvider;
 use skrifa::string::StringId;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 /// Un fichier de police à une position de variation donnée.
@@ -31,6 +31,9 @@ pub struct Face {
     pub smcp: OnceCell<Vec<[u8; 4]>>,
     outlines: RefCell<HashMap<u32, Rc<Vec<Seg>>>>,
     advs: RefCell<HashMap<u32, f32>>,
+    gids: RefCell<HashMap<u32, Option<u32>>>,
+    /// Plans de mise en forme déjà construits (écriture, sens, langue, fonctions)
+    plans: RefCell<Vec<harfrust::ShapePlan>>,
 }
 
 /// Contour d'un glyphe, y vers le bas, en cadratins.
@@ -111,6 +114,8 @@ impl Face {
             smcp: OnceCell::new(),
             outlines: RefCell::default(),
             advs: RefCell::default(),
+            gids: RefCell::default(),
+            plans: RefCell::default(),
         };
         let h = |f: &Face, c: char| f.gid(c as u32).map(|g| f.outline(g).iter().fold(0f32, |m, s| match *s {
             Seg::M(_, y) | Seg::L(_, y) | Seg::Q(_, _, _, y) | Seg::C(_, _, _, _, _, y) => m.max(-y),
@@ -121,6 +126,14 @@ impl Face {
         Some(f)
     }
     pub fn gid(&self, c: u32) -> Option<u32> {
+        if let Some(g) = self.gids.borrow().get(&c) {
+            return *g;
+        }
+        let g = self.gid2(c);
+        self.gids.borrow_mut().insert(c, g);
+        g
+    }
+    fn gid2(&self, c: u32) -> Option<u32> {
         let m = self.fref.charmap();
         m.map(c).or_else(|| if m.is_symbol() && c < 0x100 { m.map(c + 0xf000) } else { None }).map(|g| g.to_u32()).filter(|g| *g != 0)
     }
@@ -241,6 +254,8 @@ pub struct Glyph {
 
 type FaceKey = (usize, u32, Vec<([u8; 4], u32)>);
 
+type Quick = (usize, usize, usize, [u32; 5], u8, Option<(u8, u32)>);
+
 pub struct Fonts {
     sys: RefCell<Option<HashMap<String, Vec<Entry>>>>,
     web: RefCell<HashMap<String, Vec<Entry>>>,
@@ -249,6 +264,8 @@ pub struct Fonts {
     palettes: RefCell<HashMap<(String, String), (u16, Vec<(u16, [f32; 4])>)>>,
     faces: RefCell<HashMap<FaceKey, Rc<Face>>>,
     lists: RefCell<HashMap<String, Rc<Vec<Pick>>>>,
+    /// Même table, par adresse des listes du style, gardées en vie avec la réponse
+    quick: RefCell<HashMap<Quick, (Style, Rc<Vec<Pick>>)>>,
     fall: RefCell<HashMap<(u32, u32, bool, u32), Option<Rc<SFont>>>>,
     count: RefCell<usize>,
 }
@@ -392,6 +409,7 @@ impl Fonts {
             palettes: RefCell::default(),
             faces: RefCell::default(),
             lists: RefCell::default(),
+            quick: RefCell::default(),
             fall: RefCell::default(),
             count: RefCell::new(0),
         }
@@ -402,7 +420,7 @@ impl Fonts {
             for d in system_dirs() {
                 scan(std::path::Path::new(&d), &mut files)
             }
-            let mut m: HashMap<String, Vec<Entry>> = HashMap::new();
+            let mut m: HashMap<String, Vec<Entry>> = HashMap::default();
             for p in files {
                 let Ok(fl) = std::fs::File::open(&p) else { continue };
                 let Ok(mm) = (unsafe { memmap2::Mmap::map(&fl) }) else { continue };
@@ -423,6 +441,7 @@ impl Fonts {
     pub fn clear_web(&self) {
         self.web.borrow_mut().clear();
         self.lists.borrow_mut().clear();
+        self.quick.borrow_mut().clear();
     }
     pub fn add_palette(&self, name: &str, fams: &[String], base: u16, over: Vec<(u16, [f32; 4])>) {
         for f in fams {
@@ -548,6 +567,7 @@ impl Fonts {
         e.feats = Rc::new(tags("font-feature-settings").into_iter().map(|x| (x.0, x.1 as u32)).collect());
         self.web.borrow_mut().entry(name).or_default().push(e);
         self.lists.borrow_mut().clear();
+        self.quick.borrow_mut().clear();
     }
     fn face(&self, e: &Entry, vars: &[([u8; 4], f32)], pal: Option<(u16, Vec<(u16, [f32; 4])>)>) -> Option<Rc<Face>> {
         let mut k: FaceKey = (e.data.as_ptr() as usize, e.index, vars.iter().map(|v| (v.0, v.1.to_bits())).collect());
@@ -732,6 +752,27 @@ impl Fonts {
         l
     }
     pub fn list(&self, st: &Style) -> Rc<Vec<Pick>> {
+        let (sk, sa) = match st.fstyle {
+            FontStyle::Normal => (0, 0.0),
+            FontStyle::Italic => (1, 0.0),
+            FontStyle::Oblique(a) => (2, a),
+        };
+        let k = (
+            Rc::as_ptr(&st.family) as usize,
+            Rc::as_ptr(&st.variations) as usize,
+            Rc::as_ptr(&st.palette) as *const u8 as usize,
+            [st.font_size, st.weight, st.stretch, sk as f32, sa].map(f32::to_bits),
+            st.optical as u8 | (st.synth_weight as u8) << 1 | (st.synth_style as u8) << 2,
+            st.size_adjust.map(|x| (x.0, x.1.to_bits())),
+        );
+        if let Some(l) = self.quick.borrow().get(&k) {
+            return l.1.clone();
+        }
+        let r = self.list2(st);
+        self.quick.borrow_mut().insert(k, (st.clone(), r.clone()));
+        r
+    }
+    fn list2(&self, st: &Style) -> Rc<Vec<Pick>> {
         let k = format!("{:?}{}|{}|{:?}|{}|{:?}|{:?}|{}{}{}|{}", st.family, st.font_size, st.weight, st.fstyle, st.stretch, st.variations, st.size_adjust, st.optical, st.synth_weight, st.synth_style, st.palette);
         if let Some(l) = self.lists.borrow().get(&k) {
             return l.clone();
@@ -1047,7 +1088,17 @@ impl Fonts {
                 fl.push(Feature::new(Tag::new(&x.0), x.1, ..))
             }
             let sf = ShaperFont::new(&f.face.font);
-            if harfrust::shape(&sf, &mut buf, ShapeOptions::new().features(&fl)).is_err() {
+            let (sc, dir) = (buf.script(), buf.direction());
+            let mut plans = f.face.plans.borrow_mut();
+            let key = harfrust::ShapePlanKey::new(&f.face.font, sc, dir).language(lang.as_ref()).features(&fl);
+            let i = plans.iter().position(|p| key.matches(p)).unwrap_or_else(|| {
+                if plans.len() >= 32 {
+                    plans.remove(0);
+                }
+                plans.push(harfrust::ShapePlan::new(&f.face.font, dir, sc, lang.as_ref(), &fl));
+                plans.len() - 1
+            });
+            if harfrust::shape(&sf, &mut buf, ShapeOptions::new().features(&fl).plan(Some(&plans[i]))).is_err() {
                 continue;
             }
             let k = f.size / f.face.upem;

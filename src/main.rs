@@ -19,6 +19,7 @@ mod geom;
 mod gaps;
 mod grid;
 mod hints;
+mod hash;
 mod html;
 mod inline;
 mod brk;

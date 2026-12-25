@@ -2238,7 +2238,7 @@ impl L<'_> {
                         let mut starts: Vec<usize> = g.iter().map(|g| g.cl as usize).collect();
                         starts.sort_unstable();
                         // Un groupe peut couvrir plusieurs caractères : chacun compte
-                        let ops: std::collections::HashMap<usize, f32> = (x.a..x.b).filter(|c| ops.contains(c)).fold(Default::default(), |mut o, c| {
+                        let ops: crate::hash::HashMap<usize, f32> = (x.a..x.b).filter(|c| ops.contains(c)).fold(Default::default(), |mut o, c| {
                             *o.entry(starts[starts.partition_point(|s| *s <= c).max(1) - 1]).or_insert(0.0) += each;
                             o
                         });

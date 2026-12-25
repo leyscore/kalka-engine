@@ -1,6 +1,6 @@
 //! Ressources : adresses, lecture de fichiers, images décodées.
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 /// Rend une adresse absolue à partir d'une base.

@@ -13,7 +13,7 @@ use crate::style::*;
 use crate::text::*;
 use crate::tile::{self, GradF, Src, Tile};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 /// Élément qui souligne, barre ou surligne le texte qu'il contient.
@@ -159,7 +159,7 @@ fn full(c: &Clip) -> Clip {
 
 impl<'a> Painter<'a> {
     pub fn new(l: &'a L<'a>, res: &'a Res, g: &'a Glyphs, root: &B, depth: u32) -> Painter<'a> {
-        let mut parents = HashMap::new();
+        let mut parents = HashMap::default();
         fn go(b: &B, m: &mut HashMap<usize, (usize, Rc<Style>, bool)>) {
             let item = b.st.display.is_flex() || b.st.display.is_grid();
             for k in b.kids.iter().chain(b.marker.iter()) {
@@ -174,7 +174,7 @@ impl<'a> Painter<'a> {
             }
         }
         go(root, &mut parents);
-        let mut ord = HashMap::new();
+        let mut ord = HashMap::default();
         fn rank(b: &B, m: &mut HashMap<usize, usize>) {
             for w in &b.wrap {
                 let n = m.len();

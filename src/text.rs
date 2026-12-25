@@ -6,7 +6,7 @@ use crate::raster::*;
 use crate::stroke::{Stroke, stroke};
 use crate::style::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 type GKey = (usize, u32, u8, u8, [u32; 4]);
