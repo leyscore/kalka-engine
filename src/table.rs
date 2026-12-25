@@ -808,13 +808,13 @@ impl L<'_> {
                     let e = (x..nr).take_while(|r| i.rows[*r].sec == row.sec).last().unwrap();
                     let sh = re0[e] - ry0[x];
                     if Self::crosses(fr, y, sh) {
-                        y = Self::next_col(fr, y)
+                        y = Self::push(fr, y, sh)
                     }
                 }
                 let mine: Vec<usize> = (0..i.cells.len()).filter(|k| i.cells[*k].r == x).collect();
                 let solid = row.b.st.br_inside != BreakK::Auto || mine.iter().any(|k| self.solid(&i.cells[*k].b) || i.cells[*k].b.st.wm.vertical() != v);
                 if solid && Self::crosses(fr, y, h) {
-                    y = Self::next_col(fr, y)
+                    y = Self::push(fr, y, h)
                 }
                 let lay = |y: f32| -> Vec<(usize, Rc<Frag>)> { mine.iter().filter(|k| i.cells[**k].b.st.wm.vertical() == v).map(|k| (*k, cell(*k, None, Some((fr.0, fr.1 + y))))).collect() };
                 let mut l = lay(y);

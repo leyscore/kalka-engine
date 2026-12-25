@@ -58,6 +58,21 @@ pub fn col_at(fr: (f32, f32), y: f32) -> (usize, f32, f32) {
         (i, b.0[i], b.0[i + 1] - b.0[i])
     })
 }
+/// Une colonne plus haute que celle de y vient-elle après ?
+pub fn grows(fr: (f32, f32), y: f32) -> bool {
+    fr.0 < 0.0 && {
+        let c = col_at(fr, y);
+        BANDS.with(|b| {
+            let b = b.borrow()[(-fr.0) as usize - 1].clone();
+            b.1 > c.2 + 0.02 || b.0.windows(2).any(|w| w[0] > c.1 && w[1] - w[0] > c.2 + 0.02)
+        })
+    }
+}
+/// Place prise dans le flux par un morceau insécable plus haut que sa colonne : il en déborde.
+pub fn taken(fr: (f32, f32), y: f32, h: f32) -> f32 {
+    let c = col_at(fr, y);
+    if within(fr, y) == 0.0 && h > c.2 + 0.02 { c.2 } else { h }
+}
 /// Début et hauteur de la colonne de rang i.
 pub fn col_n(h: f32, i: usize) -> (f32, f32) {
     if h > 0.0 {
@@ -241,7 +256,7 @@ impl L<'_> {
         let mut y = y;
         if self.solid(k) || k.st.wm.vertical() != wm.vertical() {
             if Self::crosses(fr, y, h) {
-                y = Self::next_col(fr, y)
+                y = Self::push(fr, y, h)
             }
             return (y, dup(old));
         }

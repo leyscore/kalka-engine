@@ -270,6 +270,24 @@ impl<'a> Painter<'a> {
         let f = &k.f;
         let (x, y) = (x + k.x, y + k.y);
         let same = f.bx.as_ref().zip(p.bx.as_ref()).is_some_and(|(a, b)| a.id == b.id) && matches!(p.k, FK::Bare);
+        let mut lone = None;
+        // Insécable : peint en entier, sans découpe, dans la colonne où il commence
+        let wm = p.st.wm;
+        let tall = env.cols.last().is_some_and(|(_, t)| matches!(f.k, FK::Line) && if wm.vertical() { f.w > t.w + 0.02 } else { f.h > t.h + 0.02 });
+        if !env.cols.is_empty() && (tall || !matches!(f.k, FK::Inline(..)) && f.bx.as_ref().is_some_and(|b| !b.oof() && self.l.mono(b, wm))) {
+            let r = Rect::new(x, y, f.w, f.h);
+            for (_, t) in env.cols.iter() {
+                let (a, ch) = if wm.vertical() { (if wm.flipped() { t.r() - r.r() } else { r.x - t.x }, t.w) } else { (r.y - t.y, t.h) };
+                if a < -0.02 || a > ch - 0.02 {
+                    return;
+                }
+            }
+            let mut e = env.clone();
+            e.cols = Rc::default();
+            e.refit(&self.cur_m());
+            lone = Some(e)
+        }
+        let env = lone.as_ref().unwrap_or(env);
         let own = matches!(f.k, FK::Box | FK::Repl | FK::Inline(..)) || (matches!(f.k, FK::Bare) && f.bx.is_some()) || matches!(&f.k, FK::Text(t) if t.sym.is_some() && false);
         if same || !own {
             return self.collect(f, x, y, env, sub, zs, true);

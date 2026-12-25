@@ -1371,8 +1371,9 @@ impl L<'_> {
                     let n = lb.1.len();
                     let must = lb.0.contains(&n) && crate::brk::within(fr, y) > 0.0;
                     let y1 = y;
-                    if lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh) || must {
-                        y = Self::next_col(fr, y)
+                    let push = lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh);
+                    if push || must {
+                        y = if push { Self::push(fr, y, lh) } else { Self::next_col(fr, y) }
                     }
                     let at = crate::brk::within(fr, y) == 0.0 && (n > 0 || y > y1);
                     lb.1.push(at)
@@ -1417,7 +1418,7 @@ impl L<'_> {
             } else if !line_f.kids.is_empty() {
                 asm.v.push((start, top + y, Rc::new(line_f)))
             }
-            y += lh;
+            y += frag.map(|fr| crate::brk::taken(fr, y, lh)).unwrap_or(lh);
             // Flottants qui ne tenaient pas sur la ligne
             for p in &br.pend {
                 let k = &f.it[*p].bx;

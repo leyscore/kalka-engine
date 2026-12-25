@@ -815,7 +815,8 @@ impl<'a> L<'a> {
         if matches!(st.display, Disp::Ruby | Disp::BlockRuby) {
             return self.mm_ruby(b);
         }
-        let mut r = self.mm_flow(b);
+        let spans = multicol(st) && !b.has_lines() && b.kids.iter().any(|k| k.st.col_span);
+        let mut r = self.mm_flow2(b, spans);
         if multicol(st) {
             let gap = self.col_gap(st, 0.0);
             match (st.col_count, st.col_width) {
@@ -829,10 +830,20 @@ impl<'a> L<'a> {
                 }
                 _ => {}
             }
+            if spans {
+                for k in b.kids.iter().filter(|k| k.st.col_span && !k.oof()) {
+                    let c = self.mm_outer(k, &b.st);
+                    r = (r.0.max(c.0), r.1.max(c.1))
+                }
+            }
         }
         r
     }
     pub fn mm_flow(&self, b: &Bx) -> (f32, f32) {
+        self.mm_flow2(b, false)
+    }
+    /// `cols` : sans les éléments qui traversent toutes les colonnes.
+    fn mm_flow2(&self, b: &Bx, cols: bool) -> (f32, f32) {
         if b.has_lines() {
             return self.mm_inline(b);
         }
@@ -840,7 +851,7 @@ impl<'a> L<'a> {
         // Largeurs des flottants à la suite, à gauche et à droite
         let (mut fl, mut fr) = (0f32, 0f32);
         for k in &b.kids {
-            if k.oof() || k.st.col_span && false {
+            if k.oof() || k.st.col_span && cols {
                 continue;
             }
             let c = self.mm_outer(k, &b.st);
@@ -1159,7 +1170,7 @@ impl<'a> L<'a> {
             (st.clips() || !matches!(sz_min(st, !st.wm.vertical()), Size::Auto)).then(|| (self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
         });
         // En mode ancien, un pourcentage de hauteur remonte au-delà des blocs à hauteur auto
-        let hpct = hdef.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block { cs.ph } else { None });
+        let hpct = hdef.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
         let root = cs.root || bfc_root(b);
         let mut asm = Asm::new(st);
         // Bord gauche de ligne du contenu dans le contexte
@@ -1403,7 +1414,15 @@ impl<'a> L<'a> {
     pub fn crosses(f: (f32, f32), y: f32, h: f32) -> bool {
         let c = crate::brk::col_at(f, y);
         let r = f.1 + y - c.1;
-        r > 0.02 && r + h > c.2 + 0.02
+        r > 0.02 && r + h > c.2 + 0.02 || h > c.2 + 0.02 && crate::brk::grows(f, y)
+    }
+    /// Première colonne suivante où ce morceau tient, ou la dernière qui grandit.
+    pub fn push(f: (f32, f32), y: f32, h: f32) -> f32 {
+        let mut y = Self::next_col(f, y);
+        while Self::crosses(f, y, h) {
+            y = Self::next_col(f, y)
+        }
+        y
     }
     /// Enfants de niveau bloc. Rend (hauteur du contenu, lignes de base, marge de fin).
     #[allow(clippy::too_many_arguments)]
@@ -1622,7 +1641,7 @@ impl<'a> L<'a> {
                 }
                 if let Some(fr) = fr {
                     if Self::crosses(fr, pos, f.bs(wm)) && self.solid2(k, wm) {
-                        pos = Self::next_col(fr, pos)
+                        pos = Self::push(fr, pos, f.bs(wm))
                     } else if self.stuck(&f, wm, fr, pos) {
                         pos = Self::next_col(fr, pos);
                         let (fw, fh) = (kis(&f), kcs.fh);
@@ -1639,9 +1658,10 @@ impl<'a> L<'a> {
                 c.frag = fr.map(|f| (f.0, f.1 + pos));
                 let mut g = self.layout(k, &c, bfc, x0 + left, y0 + pos);
                 if let Some(fr) = fr {
-                    if self.solid2(k, wm) && Self::crosses(fr, pos, g.bs(wm)) || self.stuck(&g, wm, fr, pos) {
+                    let push = self.solid2(k, wm) && Self::crosses(fr, pos, g.bs(wm));
+                    if push || self.stuck(&g, wm, fr, pos) {
                         *bfc = save;
-                        pos = Self::next_col(fr, pos);
+                        pos = if push { Self::push(fr, pos, g.bs(wm)) } else { Self::next_col(fr, pos) };
                         c.frag = Some((fr.0, fr.1 + pos));
                         g = self.layout(k, &c, bfc, x0 + left, y0 + pos)
                     }
@@ -1659,7 +1679,10 @@ impl<'a> L<'a> {
                     return (0.0, None, Strut::default());
                 }
             }
-            let h = f.bs(wm);
+            let mut h = f.bs(wm);
+            if let Some(fr) = fr.filter(|_| self.mono(k, wm)) {
+                h = crate::brk::taken(fr, pos, h)
+            }
             if let Some(bl) = f.base {
                 if !k.st.scrolls() || true {
                     let o = top + pos;
@@ -1708,6 +1731,10 @@ impl<'a> L<'a> {
         }
         (y, base, s)
     }
+    /// Boîte qui déborde de sa colonne plutôt que d'être coupée.
+    pub fn mono(&self, k: &Bx, wm: Wm) -> bool {
+        k.is_repl() || k.st.scrolls() && !(k.st.display.table_part() && k.st.display != Disp::Cell) || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.wm.vertical() != wm.vertical()
+    }
     /// Boîte qui ne se coupe pas entre deux colonnes.
     pub fn solid2(&self, k: &Bx, wm: Wm) -> bool {
         self.solid(k) || k.st.wm.vertical() != wm.vertical()
@@ -1737,8 +1764,15 @@ impl<'a> L<'a> {
         }
         let (tw, th) = ((w + ml + mr).max(0.0), (h + ma[ax.bs] + ma[ax.be]).max(0.0));
         if let Some(fr) = frag {
-            if Self::crosses(fr, y, th) && (self.solid2(k, wm) || th <= crate::brk::col_at(fr, y).2) {
-                y = Self::next_col(fr, y)
+            if Self::crosses(fr, y, th) && self.solid2(k, wm) {
+                y = Self::push(fr, y, th)
+            } else if crate::brk::within(fr, y) > 0.0 && !self.solid2(k, wm) {
+                // Sa première ligne ne tient pas : le flottant entier passe à la colonne suivante
+                let p = y + ma[ax.bs];
+                let g = self.layout_new(k, &Cs { fw: Some(w), frag: Some((fr.0, fr.1 + p)), ..c });
+                if self.stuck(&g, wm, fr, p) {
+                    y = Self::next_col(fr, y)
+                }
             }
         }
         let (x, py) = bfc.place(tw, th, left, y, x0, x0 + cw);
@@ -1939,22 +1973,36 @@ impl<'a> L<'a> {
         };
         // Le contenu est coupé en morceaux par les éléments qui traversent les colonnes
         let mut segs: Vec<(Vec<B>, Option<B>)> = vec![];
-        fn split(l: &L, kids: &[B], out: &mut Vec<(Vec<B>, Option<B>)>) {
+        // Boîtes de hauteur donnée coupées par un tel élément : morceaux, hauteur à partager
+        let mut cutb: Vec<(Vec<usize>, f32)> = vec![];
+        fn split(l: &L, kids: &[B], out: &mut Vec<(Vec<B>, Option<B>)>, ph: Option<f32>, cutb: &mut Vec<(Vec<usize>, f32)>) {
             let mut cur = vec![];
             for k in kids {
                 if k.st.col_span && !k.oof() && !k.floating() && !k.inline_level() {
                     out.push((std::mem::take(&mut cur), Some(k.clone())));
                     continue;
                 }
-                if !k.oof() && !k.floating() && matches!(k.k, K::Box) && !bfc_root(k) && has_span(k) {
+                if !k.oof() && !k.floating() && matches!(k.k, K::Box) && !bfc_root(k) && !L::fixed_cb(&k.st) && has_span(k) {
                     let mut sub = vec![];
-                    split(l, &k.kids, &mut sub);
+                    split(l, &k.kids, &mut sub, None, cutb);
                     let m = sub.len();
+                    let given = match sz(&k.st, !k.st.wm.vertical()) {
+                        Size::Len(v) if v.has_pct() => ph.map(|p| v.get(p)),
+                        Size::Len(v) => Some(v.get(0.0)),
+                        _ => None,
+                    }
+                    .map(|v| {
+                        let a = Ax::of(&k.st);
+                        let (bo, pa) = (l.border(k), l.padding(k, 0.0));
+                        if k.st.border_box { (v - sum(&bo, a.bs, a.be) - sum(&pa, a.bs, a.be)).max(0.0) } else { v }
+                    });
+                    let mut ids = vec![];
                     for (i, (s, sp)) in sub.into_iter().enumerate() {
                         let mut x = crate::boxes::clone(k);
                         let mut n = l.mmc.borrow().len() + (1 << 42) + i * 7919 + k.id * 104729;
                         std::mem::swap(&mut x.id, &mut n);
                         x.kids = s;
+                        ids.push(x.id);
                         let mut z = (*x.st).clone();
                         let a = Ax::of(&z);
                         if i > 0 {
@@ -1968,12 +2016,15 @@ impl<'a> L<'a> {
                             z.margin[a.be] = Size::Len(LP::ZERO)
                         }
                         x.st = Rc::new(z);
-                        if !(x.kids.is_empty() && i + 1 == m && m > 1) {
+                        if !(x.kids.is_empty() && i + 1 == m && m > 1 && given.is_none()) {
                             cur.push(Rc::new(x))
                         }
                         if let Some(sp) = sp {
                             out.push((std::mem::take(&mut cur), Some(sp)))
                         }
+                    }
+                    if let Some(h) = given.filter(|_| m > 1) {
+                        cutb.push((ids, h))
                     }
                     continue;
                 }
@@ -1984,7 +2035,44 @@ impl<'a> L<'a> {
         if b.has_lines() {
             segs.push((b.kids.clone(), None))
         } else {
-            split(self, &b.kids, &mut segs)
+            split(self, &b.kids, &mut segs, hdef, &mut cutb)
+        }
+        let mut eaten: std::collections::HashMap<usize, f32> = Default::default();
+        /// Donne à chaque morceau ce qui reste de la hauteur de sa boîte.
+        fn share_h(kids: &mut [B], cutb: &[(Vec<usize>, f32)], eaten: &std::collections::HashMap<usize, f32>) {
+            let n = kids.len();
+            for i in 0..n {
+                if i > 0 && i + 1 < n {
+                    continue;
+                }
+                let mut x = crate::boxes::clone(&kids[i]);
+                if let Some((p, c)) = cutb.iter().find_map(|c| c.0.iter().position(|j| *j == x.id).map(|p| (p, c))) {
+                    let left = (c.1 - c.0[..p].iter().filter_map(|j| eaten.get(j)).sum::<f32>()).max(0.0);
+                    let mut z = (*x.st).clone();
+                    let v = z.wm.vertical();
+                    let len = Size::Len(LP::Px(left));
+                    let last = p + 1 == c.0.len();
+                    z.border_box = false;
+                    let (h, m) = if v { (&mut z.width, &mut z.max_w) } else { (&mut z.height, &mut z.max_h) };
+                    if last { *h = len } else { (*h, *m) = (Size::Auto, len) }
+                    x.st = Rc::new(z)
+                }
+                share_h(&mut x.kids, cutb, eaten);
+                kids[i] = Rc::new(x)
+            }
+        }
+        fn eat(f: &Frag, cutb: &[(Vec<usize>, f32)], eaten: &mut std::collections::HashMap<usize, f32>, d: usize) {
+            for k in &f.kids {
+                if let Some(b) = k.f.bx.as_ref().filter(|_| matches!(k.f.k, FK::Box)) {
+                    if cutb.iter().any(|c| c.0.contains(&b.id)) {
+                        let a = Ax::of(&k.f.st);
+                        eaten.insert(b.id, k.f.bs(k.f.st.wm) - sum(&k.f.bor, a.bs, a.be) - sum(&k.f.pad, a.bs, a.be));
+                    }
+                }
+                if d < 40 && matches!(k.f.k, FK::Box | FK::Bare) {
+                    eat(&k.f, cutb, eaten, d + 1)
+                }
+            }
         }
         let mut asm = Asm::new(st);
         let mut y = 0f32;
@@ -2000,6 +2088,9 @@ impl<'a> L<'a> {
                 let mut inner = crate::boxes::clone(&share(b));
                 inner.id = (b.id | 1 << 41) + (si << 45);
                 inner.kids = kids;
+                if !cutb.is_empty() {
+                    share_h(&mut inner.kids, &cutb, &eaten)
+                }
                 let mut is = Style::child_of(st, &self.c.init);
                 is.display = Disp::FlowRoot;
                 is.wm = st.wm;
@@ -2011,11 +2102,11 @@ impl<'a> L<'a> {
                 let nn = n as usize;
                 let y1 = y;
                 let run = |h: Option<f32>| -> Rc<Frag> {
-                    let c = Cs { trim: ((st.box_trim.0 || cs.trim.0) && si == 0, (st.box_trim.1 || cs.trim.1) && si + 1 == ns), fw: Some(colw), frag: h.map(|h| (h, 0.0)), ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y1).max(0.0)) } else { None }) };
+                    let c = Cs { trim: ((st.box_trim.0 || cs.trim.0) && si == 0, (st.box_trim.1 || cs.trim.1) && si + 1 == ns), fw: Some(colw), frag: h.map(|h| (h, 0.0)), ph: hdef, ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y1).max(0.0)) } else { None }) };
                     self.layout_new(&inner, &c)
                 };
                 let count = |f: &Frag, h: f32, abs: bool| -> usize {
-                    let e = self.extent(f, wm, abs);
+                    let e = self.extent(f, wm, abs, Some(h));
                     let c = crate::brk::col_at((h, 0.0), (e - 0.03).max(0.0));
                     c.0 + 1
                 };
@@ -2038,6 +2129,14 @@ impl<'a> L<'a> {
                             let hb = crate::brk::band(&v);
                             let f = run(Some(hb));
                             let u = count(&f, hb, false);
+                            let low = !r.2 && k < 400 && rfr.is_none() && {
+                                let n = row_at(y, k + 1);
+                                n.1 > r.1 + 0.02 && self.tallest(&f, wm) > r.1 + 0.02
+                            };
+                            if low {
+                                k += 1;
+                                continue;
+                            }
                             if r.2 || u <= (k + 1) * nn || k > 400 {
                                 return (k, hb, f);
                             }
@@ -2072,13 +2171,30 @@ impl<'a> L<'a> {
                 if balance {
                     let done = if k > 0 { crate::brk::col_n(hb, k * nn).0 } else { 0.0 };
                     let (tot, tall) = if k > 0 {
-                        ((self.extent(&f, wm, true) - done).max(0.0), 0.0)
+                        ((self.extent(&f, wm, true, Some(hb)) - done).max(0.0), 0.0)
                     } else {
                         let whole = run(None);
-                        let t = self.extent(&whole, wm, true);
+                        let t = self.extent(&whole, wm, true, None);
                         (t, self.tallest(&whole, wm).min(t))
                     };
                     let mut lo = (tot / n as f32).max(tall).ceil().max(1.0);
+                    let mut most = (k + 1) * nn;
+                    if inner.kids.iter().any(|k| has_forced(k, 0)) {
+                        // Coupures imposées : chaque suite a sa hauteur, les coupures libres vont aux plus hautes
+                        let hb = bands(k, 1e6);
+                        let f = run(Some(hb));
+                        let mut v = self.fills(&f, wm, hb);
+                        v.drain(..(k * nn).min(v.len()));
+                        if v.len() > 1 {
+                            most = most.max(k * nn + v.len());
+                            let mut c = vec![1f32; v.len()];
+                            for _ in v.len()..nn {
+                                let i = (0..v.len()).max_by(|a, b| (v[*a] / c[*a]).total_cmp(&(v[*b] / c[*b])).then(b.cmp(a))).unwrap();
+                                c[i] += 1.0
+                            }
+                            lo = v.iter().zip(&c).map(|(v, c)| v / c).fold(tall, f32::max).ceil().max(1.0)
+                        }
+                    }
                     if let Some(m) = avail {
                         lo = lo.min(m.max(1.0))
                     }
@@ -2087,7 +2203,7 @@ impl<'a> L<'a> {
                     hb = bands(k, h);
                     f = run(Some(hb));
                     let mut tries = 0;
-                    while count(&f, hb, true) > (k + 1) * nn && avail.is_none_or(|m| h < m) && tries < 400 {
+                    while count(&f, hb, true) > most && avail.is_none_or(|m| h < m) && tries < 400 {
                         let step = self.shortage(&f, wm, hb, k * nn).unwrap_or(f32::MAX).min(self.short.replace(f32::MAX));
                         let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
                         let mut next = (h + step).ceil();
@@ -2100,6 +2216,9 @@ impl<'a> L<'a> {
                         tries += 1
                     }
                 }
+                if !cutb.is_empty() {
+                    eat(&f, &cutb, &mut eaten, 0)
+                }
                 let used = count(&f, hb, true);
                 let col = |i: usize| crate::brk::col_n(hb, i);
                 // Rangée d'une colonne : ce qui dépasse la dernière rangée s'y ajoute
@@ -2109,12 +2228,17 @@ impl<'a> L<'a> {
                 };
                 let kr = if wrap { ((used - 1) / nn).max(k) } else { k };
                 let endc = used.max(kr * nn + 1);
-                let rest = (self.extent(&f, wm, true) - col(kr * nn).0).max(0.0).min(h);
+                let rest = (self.extent(&f, wm, true, Some(hb)) - col(kr * nn).0).max(0.0).min(h);
                 let one = endc <= kr * nn + 1;
                 let last_h = if rowh.is_some() && (wrap || !balance) && si + 1 == ns { if rowh.is_some_and(|h| h < 1.0) { 0.0 } else { lastr.1 } } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
                 let seg_h = row_at(y, kr).0 - y + last_h;
                 if base.is_none() {
-                    base = f.base.map(|x| (x.0 + top + y, x.1 + top + y))
+                    // Ramenée à la colonne où elle tombe
+                    let p = |x: f32| {
+                        let c = crate::brk::col_at((hb, 0.0), x);
+                        x - c.1 + top + place(c.0).1
+                    };
+                    base = f.base.map(|x| (p(x.0), p(x.1)))
                 }
                 let oofs: Vec<Oof> = f.oof.borrow_mut().drain(..).collect();
                 for i in 0..used {
@@ -2147,7 +2271,9 @@ impl<'a> L<'a> {
                     let nr = kr + 1;
                     let nc = if nr > 1 && (wrap || !lastr.2) { nn } else { used.max(nn) };
                     let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
-                    let rows: Vec<(f32, f32)> = (0..nr).map(|r| { let a = row_at(y, r); (a.0, if r < kr { a.1 } else { last_h }) }).collect();
+                    // Le dernier filet va jusqu'au bas d'un bloc de hauteur connue
+                    let low = if si + 1 == ns && !wrap && hdef.is_some() { row_at(y, kr).1.max(last_h) } else { last_h };
+                    let rows: Vec<(f32, f32)> = (0..nr).map(|r| { let a = row_at(y, r); (a.0, if r < kr { a.1 } else { low }) }).collect();
                     let it: Vec<_> = (0..used).map(|i| (i % nc, 1, i / nc, 1)).collect();
                     let mut gs = (**st).clone();
                     let g = Rc::make_mut(&mut gs.gaps);
@@ -2174,7 +2300,7 @@ impl<'a> L<'a> {
                 let ma = self.margin(&sp.st, cw);
                 s.add(ma[a.bs]);
                 y += s.sum();
-                let c = Cs { stretch: true, ..self.child_cs(st, &sp.st, cw, None, None) };
+                let c = Cs { stretch: !matches!(sp.st.display, Disp::Table), ..self.child_cs(st, &sp.st, cw, hdef, None) };
                 let mut f = self.layout_new(&sp, &c);
                 if let Some(h) = rowh.filter(|_| wrap) {
                     // Pas la place dans la rangée : la suivante
@@ -2241,13 +2367,14 @@ impl<'a> L<'a> {
         f
     }
     /// Étendue du contenu dans le sens des blocs (déborde compris).
-    fn extent(&self, f: &Frag, wm: Wm, abs: bool) -> f32 {
-        fn go(f: &Frag, wm: Wm, o: f32, m: &mut f32, depth: u32, abs: bool) {
-            let e = o + f.bs(wm);
+    fn extent(&self, f: &Frag, wm: Wm, abs: bool, band: Option<f32>) -> f32 {
+        fn go(l: &L, f: &Frag, wm: Wm, o: f32, m: &mut f32, depth: u32, abs: bool, band: Option<f32>) {
+            let tall = depth > 0 && (matches!(f.k, FK::Line) || f.bx.as_ref().is_some_and(|b| l.mono(b, wm)));
+            let e = o + band.filter(|_| tall).map(|b| crate::brk::taken((b, 0.0), o, f.bs(wm))).unwrap_or(f.bs(wm));
             if !matches!(f.k, FK::Bare | FK::Line) || depth == 0 {
                 *m = m.max(e)
             }
-            if (f.st.clips() && depth > 0 && matches!(f.k, FK::Box)) || matches!(f.k, FK::Col(..)) || depth > 40 {
+            if tall && band.is_some() || (f.st.clips() && depth > 0 && matches!(f.k, FK::Box)) || matches!(f.k, FK::Col(..)) || depth > 40 {
                 return;
             }
             for k in &f.kids {
@@ -2261,25 +2388,59 @@ impl<'a> L<'a> {
                 if matches!(k.f.k, FK::Text(_)) {
                     continue;
                 }
-                go(&k.f, wm, o + b, m, depth + 1, abs)
+                go(l, &k.f, wm, o + b, m, depth + 1, abs, band)
             }
         }
         let mut m = 0.0;
-        go(f, wm, 0.0, &mut m, 0, abs);
+        go(self, f, wm, 0.0, &mut m, 0, abs, band);
         m
+    }
+    /// Hauteur remplie dans chaque colonne.
+    fn fills(&self, f: &Frag, wm: Wm, hb: f32) -> Vec<f32> {
+        fn go(f: &Frag, wm: Wm, o: f32, hb: f32, v: &mut Vec<f32>) {
+            for k in &f.kids {
+                if k.f.st.is_abs() || matches!(k.f.k, FK::Text(_)) {
+                    continue;
+                }
+                let b = o + if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
+                let e = b + k.f.bs(wm);
+                if !matches!(k.f.k, FK::Bare) {
+                    let c = crate::brk::col_at((hb, 0.0), (e - 0.03).max(0.0));
+                    if v.len() <= c.0 {
+                        v.resize(c.0 + 1, 0.0)
+                    }
+                    v[c.0] = v[c.0].max(e - c.1)
+                }
+                if !matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) {
+                    go(&k.f, wm, b, hb, v)
+                }
+            }
+        }
+        let mut v = vec![0.0];
+        go(f, wm, 0.0, hb, &mut v);
+        v
     }
     /// Plus haut morceau insécable.
     fn tallest(&self, f: &Frag, wm: Wm) -> f32 {
         let mut m = 0f32;
+        // Suite d'insécables que rien ne permet de séparer
+        let (mut run, mut tied) = (0f32, false);
         for k in &f.kids {
             let solid = match &k.f.k {
                 FK::Line | FK::Repl => true,
-                FK::Box => k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm) || b.floating()),
+                FK::Box => k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm)),
                 _ => false,
             };
             if solid {
-                m = m.max(k.f.bs(wm))
+                let a = Ax::new(wm, Dir::Ltr);
+                let ma = if k.f.bx.as_ref().is_some_and(|b| b.floating()) { self.margin(&k.f.st, 0.0) } else { [0.0; 4] };
+                let h = k.f.bs(wm) + ma[a.bs] + ma[a.be];
+                let flow = k.f.bx.as_ref().is_some_and(|b| !b.floating());
+                run = if flow && (tied || crate::brk::avoid(k.f.st.br_before)) { run + h } else { h };
+                tied = flow && crate::brk::avoid(k.f.st.br_after);
+                m = m.max(run)
             } else if !k.f.st.is_abs() {
+                (run, tied) = (0.0, false);
                 m = m.max(self.tallest(&k.f, wm))
             }
         }
@@ -2677,7 +2838,7 @@ impl Style {
     }
 }
 fn has_span(b: &Bx) -> bool {
-    b.kids.iter().any(|k| !k.oof() && !k.floating() && ((k.st.col_span && !k.inline_level()) || (matches!(k.k, K::Box) && !bfc_root(k) && has_span(k))))
+    b.kids.iter().any(|k| !k.oof() && !k.floating() && ((k.st.col_span && !k.inline_level()) || (matches!(k.k, K::Box) && !bfc_root(k) && !L::fixed_cb(&k.st) && has_span(k))))
 }
 /// Copie superficielle d'un fragment (les enfants sont partagés, la liste des positionnés est à soi).
 pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
@@ -2789,4 +2950,8 @@ fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
     let m = |_: &Style| [8.0, 8.0, 12.0, 16.0, 18.0];
     let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false };
     cx.len_(&st, &t, true).map(|l| l.get(pct.unwrap_or(0.0))).unwrap_or(base)
+}
+/// Une coupure de colonne est-elle imposée dans cette boîte ?
+fn has_forced(k: &Bx, d: usize) -> bool {
+    crate::brk::forced(k.st.br_before) || crate::brk::forced(k.st.br_after) || d < 40 && k.kids.iter().any(|k| has_forced(k, d + 1))
 }
