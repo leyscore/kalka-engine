@@ -770,6 +770,7 @@ impl<'a> Cascade<'a> {
                 _ => false,
             }),
             "link" | "any-link" | "-webkit-any-link" => (html && matches!(nm, "a" | "area") && e.attr("href").is_some()) || (e.ns == Ns::Svg && nm == "a" && (e.attr("href").is_some() || e.attr("xlink:href").is_some())),
+            "visited" => (e.name == "a" || e.name == "area") && e.attr("href").is_some_and(|h| h.is_empty() || crate::res::join(&self.url, h) == self.url),
             "enabled" => form && !self.disabled(n),
             "disabled" => form && self.disabled(n),
             "checked" => {

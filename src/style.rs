@@ -879,6 +879,8 @@ pub struct Style {
     pub stop_op: f32,
     pub flood: Color,
     pub flood_op: f32,
+    /// Couleur de filtre tirée de currentcolor : le résultat ne peut pas guider un déplacement
+    pub taint: bool,
     pub lighting: Color,
     pub x: Option<LP>,
     pub y: Option<LP>,
@@ -1123,6 +1125,7 @@ impl Default for Style {
             stop_op: 1.0,
             flood: Color::BLACK,
             flood_op: 1.0,
+            taint: false,
             lighting: Color::rgb8(255, 255, 255),
             x: None,
             y: None,
@@ -1161,7 +1164,7 @@ impl Style {
             outline_auto, deco, valign, content, c_reset, c_inc, c_set, tfixed, col_count, col_width, col_rule, row_rule, col_fill_auto, col_span,
             br_before, br_after, br_inside, fit, opos, contain, ctype, cname, ci_size, content_vis, ubidi, anims, shape, shape_margin, shape_thresh,
             will_sc, line_clamp, text_overflow, box_trim, resize, gutter, sb_width, appearance, field_content, initial_letter, anchor_name, pos_anchor, pos_area,
-            anchored, box_orient_v, box_flex, box_pack, box_align, box_reverse, box_deco_clone, stop_color, stop_op, flood, flood_op, lighting, x, y, cx, cy, r,
+            anchored, box_orient_v, box_flex, box_pack, box_align, box_reverse, box_deco_clone, stop_color, stop_op, flood, flood_op, taint, lighting, x, y, cx, cy, r,
             rx, ry, d, mask_lum, vec_effect, alt_base, offset_path, offset_dist, offset_rot, offset_anchor, rule_break);
     }
     /// Famille « monospace » seule : taille par défaut de 13 px

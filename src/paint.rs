@@ -91,6 +91,11 @@ pub struct Painter<'a> {
     pub vh: f32,
     svgs: RefCell<HashMap<(usize, u32, u32), Rc<Bitmap>>>,
     pub depth: std::cell::Cell<u32>,
+    /// Fond de page peint à l'intérieur des effets de la racine
+    root_bg: RefCell<Option<(H, Rc<Style>, Rect, Rc<Frag>)>>,
+    /// La page mélange des couches (mix-blend-mode), relit son fond (backdrop-filter)
+    blends: bool,
+    backs: bool,
     tmask: RefCell<Option<Rc<Mask>>>,
 }
 
@@ -179,7 +184,9 @@ impl<'a> Painter<'a> {
                 view.push(*id)
             }
         }
-        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default() }
+        let blends = l.c.styles.iter().flatten().any(|s| s.blend != Blend::Normal);
+        let backs = l.c.styles.iter().flatten().chain(l.c.pseudo.values()).any(|s| !s.backdrop.is_empty());
+        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), root_bg: RefCell::default(), blends, backs }
     }
 
     /// Peint la page dans un calque ; `m` place la page, `clip` la limite.
@@ -192,7 +199,12 @@ impl<'a> Painter<'a> {
                 let r = Rect::new(x, y, f.w, f.h);
                 let mm = m.mul(&self.tf(f, x, y).h());
                 let mm = if s.0.st.has_transform() && s.0.bx.as_ref().map(|b| b.id) == f.bx.as_ref().map(|b| b.id) { mm } else { *m };
-                self.canvas_bg(out, &mm, clip, &s.0.st, &r, f)
+                let rs = &f.kids.first().map(|k| k.f.st.clone()).unwrap_or(f.st.clone());
+                if rs.opacity < 1.0 || !rs.filter.is_empty() || *rs.clip_path != ClipPath::None || has_mask(rs) {
+                    *self.root_bg.borrow_mut() = Some((mm, s.0.st.clone(), r, f.clone()))
+                } else {
+                    self.canvas_bg(out, &mm, clip, &s.0.st, &r, f)
+                }
             }
         }
         let mut z = vec![];
@@ -323,7 +335,7 @@ impl<'a> Painter<'a> {
         let ctl = f.bx.as_ref().and_then(|b| b.ctl).filter(|_| matches!(f.k, FK::Box));
         if let Some([t, r, b, l]) = st.clip.filter(|_| st.is_abs() && own) {
             let q = |v: Option<f32>, d: f32| v.unwrap_or(d);
-            let (l, t, r, b) = (q(l, -1e6), q(t, -1e6), q(r, 1e6), q(b, 1e6));
+            let (l, t, r, b) = (q(l, 0.0), q(t, 0.0), q(r, f.w), q(b, f.h));
             // Appliqué dans le repère de la page : la matrice est posée plus tard
             env.clip = self.clip_rect(&env.clip, &Rect::new(x + l, y + t, (r - l).max(0.0), (b - t).max(0.0)));
         }
@@ -629,7 +641,7 @@ impl<'a> Painter<'a> {
             _ => 0.0,
         }) * h.scale_of().max(1.0);
         let mask = has_mask(&st);
-        let group = st.opacity < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty();
+        let group = st.opacity < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || self.blends || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
         self.depth.set(self.depth.get() + 1);
         if !group {
             self.inside(out, &f, x, y, &env, &m, clip, false);
@@ -662,6 +674,10 @@ impl<'a> Painter<'a> {
     fn inside(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, m: &M4, clip: Clip, _iso: bool) {
         let h = m.h();
         CUR.with(|c| c.borrow_mut().push(h));
+        let bg = self.root_bg.borrow_mut().take();
+        if let Some((bm, bs, br, bf)) = bg {
+            self.canvas_bg(out, &bm, &clip, &bs, &br, &bf)
+        }
         let mut env = env.clone();
         env.clip = clip;
         env.persp = None;
@@ -1890,6 +1906,7 @@ fn flattens(st: &Style) -> bool {
     st.opacity < 1.0 || !st.filter.is_empty() || st.clips() || st.blend != Blend::Normal || *st.clip_path != ClipPath::None || has_mask(st) || st.isolate == Isolation::Isolate || !st.backdrop.is_empty() || st.contain & 4 != 0
 }
 fn blur_mirror(l: &Layer, s: f32) -> Layer {
+    let s = s.min(BLUR_MAX);
     if s <= 0.0 || l.w == 0 || l.h == 0 {
         return Layer { x: l.x, y: l.y, w: l.w, h: l.h, px: l.px.clone() };
     }
@@ -1997,8 +2014,8 @@ pub fn shape_path(s: &Shape, r: &Rect, _p: &Rect) -> Path {
         Shape::Path(_, d) => crate::svg::path(d).into_iter().map(|s| shift(s, r.x, r.y)).collect(),
         Shape::Cmds(_, c) => {
             let mut o = String::new();
-            for (k, v, _) in c.iter() {
-                o.push(*k);
+            for (k, v, rel) in c.iter() {
+                o.push(if *rel { k.to_ascii_lowercase() } else { *k });
                 for (i, l) in v.iter().enumerate() {
                     // Rayons et indicateurs d'arc : longueurs et nombres bruts
                     let x = match k.to_ascii_uppercase() {

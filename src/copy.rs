@@ -658,6 +658,7 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         }
         "flood-opacity" => {
             d.flood_op = s.flood_op.clone();
+            d.taint = s.taint;
         }
         "lighting-color" => {
             d.lighting = s.lighting.clone();

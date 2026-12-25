@@ -675,7 +675,7 @@ pub fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f3
     }
 }
 /// Au-delà, un flou ne change plus rien de visible.
-const BLUR_MAX: f32 = 500.0;
+pub const BLUR_MAX: f32 = 500.0;
 pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32 + 1, (sy * 3.0).ceil() as i32 + 1);

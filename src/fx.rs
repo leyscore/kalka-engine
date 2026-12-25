@@ -15,6 +15,7 @@ type Px = [f32; 4];
 struct Buf {
     px: Rc<Vec<Px>>,
     lin: bool,
+    taint: bool,
     /// Zone de la primitive, en pixels
     r: Rect,
 }
@@ -46,7 +47,7 @@ fn conv(px: &[Px], to_lin: bool) -> Vec<Px> {
 }
 impl Buf {
     fn to(&self, lin: bool) -> Buf {
-        if self.lin == lin { self.clone() } else { Buf { px: Rc::new(conv(&self.px, lin)), lin, r: self.r } }
+        if self.lin == lin { self.clone() } else { Buf { px: Rc::new(conv(&self.px, lin)), lin, r: self.r, taint: self.taint } }
     }
 }
 fn load(l: &Layer) -> Vec<Px> {
@@ -155,7 +156,8 @@ pub fn simple(mut l: Layer, f: &Filter, h: &H) -> Layer {
 }
 
 /// Applique un élément filter à un calque.
-pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e: &Env) -> Layer {
+#[allow(clippy::too_many_arguments)]
+pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, st: &Style, e: &Env) -> Layer {
     let dom = s.c.dom;
     let empty = |l: &Layer| Layer::new(l.bounds());
     let Some(fst) = s.c.styles[n].clone() else { return src };
@@ -179,7 +181,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
     let mut work = Layer::new(wb);
     work.compose(&src, &Clip { r: wb, m: None }, 1.0, Blend::Normal);
     let (w, h) = (work.w as usize, work.h as usize);
-    let clear = || Buf { px: Rc::new(vec![[0.0; 4]; w * h]), lin: false, r: full };
+    let clear = || Buf { px: Rc::new(vec![[0.0; 4]; w * h]), lin: false, r: full, taint: false };
     let cut = |px: &mut Vec<Px>, r: &Rect| {
         for y in 0..h {
             let cy = (y as i32 + wb[1]) as f32 + 0.5;
@@ -193,7 +195,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
     };
     let mut g = load(&work);
     cut(&mut g, &full);
-    let graphic = Buf { px: Rc::new(g), lin: false, r: full };
+    let graphic = Buf { px: Rc::new(g), lin: false, r: full, taint };
     let mut named: HashMap<String, Buf> = HashMap::new();
     let mut last: Option<Buf> = None;
     let mut any = false;
@@ -213,6 +215,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
             (a, v.get(1).copied().unwrap_or(a))
         };
         let mut std_in = false;
+        let tin = std::cell::Cell::new(false);
         let mut ins: Vec<Rect> = vec![];
         let mut input = |v: Option<&str>| -> Buf {
             let r = match v.map(str::trim) {
@@ -222,7 +225,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
                 }
                 Some("SourceAlpha") => {
                     std_in = true;
-                    Buf { px: Rc::new(graphic.px.iter().map(|p| [0.0, 0.0, 0.0, p[3]]).collect()), lin, r: full }
+                    Buf { px: Rc::new(graphic.px.iter().map(|p| [0.0, 0.0, 0.0, p[3]]).collect()), lin, r: full, taint }
                 }
                 Some("BackgroundImage" | "BackgroundAlpha") => {
                     std_in = true;
@@ -237,7 +240,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
                         _ => Color { a: 0.0, ..Color::BLACK },
                     };
                     let c = pm(&c).map(|v| v as f32 / 255.0);
-                    Buf { px: Rc::new(vec![c; w * h]), lin: false, r: full }
+                    Buf { px: Rc::new(vec![c; w * h]), lin: false, r: full, taint: true }
                 }
                 Some(k) if named.contains_key(k) => named[k].clone(),
                 _ => match &last {
@@ -249,6 +252,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
                 },
             };
             ins.push(r.r);
+            tin.set(tin.get() | r.taint);
             r.to(lin)
         };
         let fnum = |v: f32| v.round() as i32;
@@ -272,6 +276,9 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
             o
         };
         let mut tile = None;
+        if ps.taint && matches!(nm.as_str(), "feFlood" | "feDropShadow" | "feDiffuseLighting" | "feSpecularLighting") {
+            tin.set(true)
+        }
         let mut out: Vec<Px> = match nm.as_str() {
             "feFlood" => vec![flood(&ps.flood, ps.flood_op); w * h],
             "feGaussianBlur" => {
@@ -483,7 +490,9 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
             }
             "feDisplacementMap" => {
                 let (a, b2) = (input(at("in")), input(at("in2")));
-                let k = num("scale", 0.0);
+                let k = if b2.taint { 0.0 } else { num("scale", 0.0) };
+                // Déplacement interdit : la source passe telle quelle
+                let still = b2.taint;
                 let ch = |n: &str| match at(n) {
                     Some("R") => 0,
                     Some("G") => 1,
@@ -496,6 +505,10 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
                     for x in 0..w {
                         let p = b2.px[y * w + x];
                         let g = |c: usize| if c == 3 { p[3] } else if p[3] > 0.0 { p[c] / p[3] } else { 0.0 };
+                        if still {
+                            o[y * w + x] = a.px[y * w + x];
+                            continue;
+                        }
                         let (dx, dy) = ((g(cx) - 0.5) * k * ux, (g(cy) - 0.5) * k * uy);
                         let (u, v) = ((x as f32 + dx + 0.5).floor(), (y as f32 + dy + 0.5).floor());
                         if u >= 0.0 && v >= 0.0 && u < w as f32 && v < h as f32 {
@@ -597,7 +610,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, m: &H, bb: &Option<Rect>, st: &Style, e
         cut(&mut out, &z);
         // Chromium garde huit bits par composante entre les étapes
         out.iter_mut().for_each(|p| *p = p.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5).floor() / 255.0));
-        let o = Buf { px: Rc::new(out), lin, r: z };
+        let o = Buf { px: Rc::new(out), lin, r: z, taint: tin.get() };
         if let Some(k) = at("result") {
             named.insert(k.trim().to_string(), o.clone());
         }
@@ -878,8 +891,8 @@ impl S<'_> {
                     return;
                 }
                 let t = par(a, [0.0, 0.0, w, h], r.w, r.h);
-                let b = crate::svg::map_rect(&Rect::new(0.0, 0.0, w, h), &H::tr(r.x, r.y).mul(&t));
-                d.paint(self.f, self.res, self.g, self.depth.get(), out, m, clip, &b)
+                let c = clip.rect(m, r);
+                d.paint(self.f, self.res, self.g, self.depth.get(), out, &m.mul(&H::tr(r.x, r.y)).mul(&t), &c, &Rect::new(0.0, 0.0, w, h))
             }
         }
     }

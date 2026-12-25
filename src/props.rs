@@ -3694,8 +3694,18 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "stop-opacity" => set!(stop_op = cx.num_pct(s, one?)?.clamp(0.0, 1.0)),
         "flood-opacity" => set!(flood_op = cx.num_pct(s, one?)?.clamp(0.0, 1.0)),
         "stop-color" => set!(stop_color = cx.color(s, one?)?),
-        "flood-color" => set!(flood = cx.color(s, one?)?),
-        "lighting-color" => set!(lighting = cx.color(s, one?)?),
+        "flood-color" => {
+            let t = has_cur(v);
+            let c = cx.color(s, one?)?;
+            st.taint = t;
+            set!(flood = c)
+        },
+        "lighting-color" => {
+            let t = has_cur(v);
+            let c = cx.color(s, one?)?;
+            st.taint = t;
+            set!(lighting = c)
+        },
         "fill-rule" => set!(fill_even = ids? == "evenodd"),
         "clip-rule" => set!(clip_even = ids? == "evenodd"),
         "stroke-width" => set!(stroke_w = match one? {
@@ -4027,5 +4037,12 @@ fn timing(cx: &Cx, s: &Style, t: &T) -> Option<Timing> {
             }
         }
         _ => return None,
+    })
+}
+
+fn has_cur(t: &[T]) -> bool {
+    t.iter().any(|x| match x {
+        T::Func(_, a) => has_cur(a),
+        x => x.is("currentcolor"),
     })
 }

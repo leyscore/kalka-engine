@@ -1888,7 +1888,7 @@ impl<'a> L<'a> {
         if matches!(k, FK::Text(_) | FK::Line | FK::Bare | FK::Col(..)) {
             return false;
         }
-        st.pos != Pos::Static || (Self::fixed_cb(st) && !(matches!(k, FK::Inline(..)) || (st.display == Disp::Inline && !repl)))
+        st.pos != Pos::Static || !st.filter.is_empty() || (Self::fixed_cb(st) && !(matches!(k, FK::Inline(..)) || (st.display == Disp::Inline && !repl)))
     }
     pub fn fixed_cb(st: &Style) -> bool {
         st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_sc && false

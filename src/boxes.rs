@@ -151,6 +151,19 @@ impl<'a> Builder<'a> {
         if st.display == Disp::None {
             return None;
         }
+        if self.c.dom.elem(r).is_some_and(|e| e.ns == Ns::Svg && e.name == "svg") {
+            // Document SVG : la racine remplit la fenêtre, sauf taille donnée
+            let mut s = (*st).clone();
+            s.display = Disp::Block;
+            for v in [&mut s.width, &mut s.height] {
+                if *v == Size::Auto {
+                    *v = Size::Len(LP::Pct(100.0))
+                }
+            }
+            let mut b = clone(self.elem2(r, self.c.dom.elem(r).unwrap(), false, "svg", Rc::new(s), &None).first()?);
+            b.root = true;
+            return Some(Rc::new(b));
+        }
         let v = self.elem(r, &None);
         let mut b = clone(v.first()?);
         b.root = true;

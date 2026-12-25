@@ -386,7 +386,7 @@ impl Doc {
     fn with<R>(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, w: f32, h: f32, go: impl FnOnce(&S) -> R) -> R {
         let mut c = Cascade::new(&self.dom, f, &self.url, w, h);
         c.run();
-        let s = S { c: &c, g, res, f, depth: Cell::new(depth + 1) };
+        let s = S { c: &c, g, res, f, depth: Cell::new(depth + 1), k: Cell::new(1.0) };
         go(&s)
     }
     pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
@@ -399,7 +399,16 @@ impl Doc {
         }
         // Le fragment de l'adresse peut choisir une vue
         let frag = self.url.split_once('#').map(|x| x.1.to_string());
+        let m0 = *m;
         self.with(f, res, g, depth, r.w, r.h, |s| {
+            let mut own = None;
+            let dst = out;
+            let mut out: &mut Layer = &mut *dst;
+            if s.c.styles.iter().flatten().any(|s| s.blend != Blend::Normal) {
+                own = Some(Layer::new(clip.cut(out.bounds()).r));
+                out = own.as_mut().unwrap()
+            }
+            let _ = m0;
             let n = self.dom.root().unwrap();
             let Some(st) = s.c.styles[n].clone() else { return };
             let m = m.mul(&H::tr(r.x, r.y));
@@ -412,7 +421,10 @@ impl Doc {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some([0.0, 0.0, w, h]),
                 _ => None,
             };
-            s.root(out, n, &st, r.w, r.h, &m, &k, view, syn)
+            s.root(out, n, &st, r.w, r.h, &m, &k, view, syn);
+            if let Some(l) = own {
+                dst.compose(&l, clip, 1.0, Blend::Normal)
+            }
         })
     }
 }
@@ -428,7 +440,7 @@ pub fn intrinsic(d: &Dom, n: NodeId, _s: &Style) -> Size3 {
     (w, h, ratio)
 }
 fn of<'a>(p: &'a Painter<'a>) -> S<'a> {
-    S { c: p.l.c, g: p.g, res: p.res, f: p.l.f, depth: Cell::new(p.depth.get()) }
+    S { c: p.l.c, g: p.g, res: p.res, f: p.l.f, depth: Cell::new(p.depth.get()), k: Cell::new(1.0) }
 }
 pub fn inline(p: &Painter, out: &mut Layer, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H, clip: &Clip) {
     if r.empty() {
@@ -451,7 +463,7 @@ pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, st: &Style) -> La
     let s = of(p);
     let e = Env::new(p.vw, p.vh);
     let mut l = Some(l);
-    let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), st, &e)) } else { None });
+    let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), false, &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), st, &e)) } else { None });
     o.flatten().or(l).unwrap()
 }
 
@@ -469,11 +481,13 @@ pub struct Env {
     pub vo: (f32, f32),
     /// Contenu d'un « use » : les styles héritent de lui
     pub inst: bool,
+    /// Repère du svg extérieur, pour les traits qui ne suivent pas l'échelle
+    pub host: H,
     pub ctx: Option<Rc<Ctx>>,
 }
 impl Env {
     pub fn new(w: f32, h: f32) -> Env {
-        Env { vp: (w, h), vo: (0.0, 0.0), inst: false, ctx: None }
+        Env { vp: (w, h), vo: (0.0, 0.0), inst: false, host: H::ID, ctx: None }
     }
     pub fn diag(&self) -> f32 {
         ((self.vp.0 * self.vp.0 + self.vp.1 * self.vp.1) / 2.0).sqrt()
@@ -485,9 +499,13 @@ pub struct S<'a> {
     pub res: &'a Res,
     pub f: &'a Fonts,
     pub depth: Cell<u32>,
+    /// Échelle du texte à l'écran
+    pub k: Cell<f32>,
 }
 enum Pt {
     None,
+    /// Serveur inutilisable : la couleur de secours prend le relais
+    Bad,
     Solid(Color),
     Sh(Box<dyn Shader>),
 }
@@ -652,6 +670,7 @@ impl S<'_> {
             _ => H::ID,
         };
         let mut e = Env::new(w, h);
+        e.host = *m;
         if let Some(b) = vb {
             e.vp = (b[2], b[3]);
             e.vo = (b[0], b[1])
@@ -906,8 +925,13 @@ impl S<'_> {
         self.depth.set(self.depth.get() - 1)
     }
     fn node2(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
-        if st.display == Disp::Contents && !matches!(self.el(n).name.as_str(), "text") {
-            return self.content(out, n, st, m, clip, e);
+        if st.display == Disp::Contents {
+            match self.el(n).name.as_str() {
+                "svg" | "g" | "a" | "switch" => self.children(out, n, st, m, clip, e),
+                "use" => self.use_(out, n, st, m, clip, e),
+                _ => {}
+            }
+            return;
         }
         let m = m.mul(&self.tf(n, st, e));
         if m.0.iter().any(|v| !v.is_finite()) || m.scale_of() == 0.0 {
@@ -938,7 +962,7 @@ impl S<'_> {
         if k.empty() {
             return;
         }
-        let group = st.opacity < 1.0 || !st.filter.is_empty() || !mk.is_empty() || st.blend != Blend::Normal || st.isolate == Isolation::Isolate;
+        let group = st.opacity < 1.0 || !st.filter.is_empty() || !mk.is_empty() || st.blend != Blend::Normal || st.isolate == Isolation::Isolate || st.will_sc;
         if !group {
             return self.content(out, n, st, &m, &k, e);
         }
@@ -952,15 +976,17 @@ impl S<'_> {
         let mut l = Layer::new(b);
         let all = Clip { r: b, m: None };
         self.content(&mut l, n, st, &m, &all, e);
+        let mut taint = false;
         for f in st.filter.iter() {
             l = match f {
                 Filter::Url(u) => {
                     let mut o = Some(l);
-                    let r = self.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), &m, &bb, st, e)) } else { None });
+                    let r = self.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), taint, &m, &bb, st, e)) } else { None });
                     r.flatten().or(o).unwrap()
                 }
                 f => crate::fx::simple(l, f, &m),
-            }
+            };
+            taint |= matches!(f, Filter::Drop(_))
         }
         for g in mk {
             if let Img::Url(u) = &g.image {
@@ -989,6 +1015,7 @@ impl S<'_> {
             "svg" => self.nested(out, n, st, m, clip, e, None),
             "use" => self.use_(out, n, st, m, clip, e),
             "text" => {
+                self.k.set(m.scale_of());
                 let runs = self.text(n, st, e);
                 let bb = runs.iter().fold(None, |a, r| uni(a, Some(r.bounds())));
                 for r in &runs {
@@ -1030,7 +1057,7 @@ impl S<'_> {
     fn fill(&self, out: &mut Layer, p: &Path, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         let pt = self.server(&st.fill, st, st.fill_op, bb, m, e);
         match &pt {
-            Pt::None => {}
+            Pt::None | Pt::Bad => {}
             Pt::Solid(c) => out.fill(m, p, st.fill_even, clip, &crate::raster::solid(c), Blend::Normal),
             Pt::Sh(s) => out.fill(m, p, st.fill_even, clip, &Paint::Sh(&**s), Blend::Normal),
         }
@@ -1039,13 +1066,14 @@ impl S<'_> {
     fn strok(&self, out: &mut Layer, p: &Path, s: &Stroke, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         let pt = self.server(&st.stroke, st, st.stroke_op, bb, m, e);
         let paint = match &pt {
-            Pt::None => return,
+            Pt::None | Pt::Bad => return,
             Pt::Solid(c) => crate::raster::solid(c),
             Pt::Sh(s) => Paint::Sh(&**s),
         };
         if st.vec_effect {
-            let q = stroke(&map(p, m), s, 0.05);
-            out.fill(&H::ID, &q, false, clip, &paint, Blend::Normal)
+            let Some(hi) = e.host.inv() else { return };
+            let q = stroke(&map(p, &hi.mul(m)), s, Self::tol(&e.host));
+            out.fill(&e.host, &q, false, clip, &paint, Blend::Normal)
         } else {
             out.fill(m, &stroke(p, s, Self::tol(m)), false, clip, &paint, Blend::Normal)
         }
@@ -1167,8 +1195,8 @@ impl S<'_> {
                     _ => None,
                 });
                 match r.flatten() {
-                    Some(p) => p,
-                    None => fb.as_ref().map(|c| solid(if tile::is_cur(c) { &st.color } else { c })).unwrap_or(Pt::None),
+                    Some(p) if !matches!(p, Pt::Bad) => p,
+                    _ => fb.as_ref().map(|c| solid(if tile::is_cur(c) { &st.color } else { c })).unwrap_or(Pt::None),
                 }
             }
         }
@@ -1231,7 +1259,7 @@ impl S<'_> {
             Some("reflect") => 2,
             _ => 0,
         };
-        let Some(inv) = t.inv() else { return Pt::Solid(alpha(&last, op)) };
+        let Some(inv) = t.inv() else { return Pt::Bad };
         let sp = if st.ci_linear { crate::color::Sp::SrgbLinear } else { crate::color::Sp::Legacy };
         // Dégradé : première couleur prolongée avant, dernière après
         let s = tile::ramp(&stops, sp, crate::color::Hue::Shorter);
@@ -1352,7 +1380,10 @@ impl S<'_> {
             cur = end
         }
         let n = v.len();
-        let sw = st.stroke_w.raw(e.diag());
+        let mut sw = st.stroke_w.raw(e.diag());
+        if st.vec_effect {
+            sw *= e.host.scale_of() / m.scale_of().max(1e-6)
+        }
         let ctx = Rc::new(Ctx { st: st.clone(), bb: *bb, m: *m, up: e.ctx.clone() });
         for (i, q) in v.iter().enumerate() {
             let an = |d: &D| d.map(|d| d.1.atan2(d.0));
@@ -1408,7 +1439,7 @@ impl S<'_> {
         if at("markerUnits") != Some("userSpaceOnUse") {
             t = t.mul(&H::sc(sw, sw))
         }
-        let mut e2 = Env { vp: (w, h), vo: (0.0, 0.0), inst: false, ctx: Some(ctx.clone()) };
+        let mut e2 = Env { vp: (w, h), vo: (0.0, 0.0), inst: false, host: e.host, ctx: Some(ctx.clone()) };
         let vb = vbox(at("viewBox"));
         let mut k = H::ID;
         if let Some(b) = vb {
@@ -1617,7 +1648,7 @@ impl S<'_> {
                 0 => {
                     let p = self.server(&st.fill, st, st.fill_op, bb, m, e);
                     let (c, q) = match &p {
-                        Pt::None => continue,
+                        Pt::None | Pt::Bad => continue,
                         Pt::Solid(c) => (*c, Paint::Solid(pm(c))),
                         Pt::Sh(s) => (st.color, Paint::Sh(&**s)),
                     };
@@ -1642,12 +1673,15 @@ impl S<'_> {
             return;
         }
         let mut decos = decos.clone();
-        if st.deco.under || st.deco.over || st.deco.through {
+        let ct = st.display == Disp::Contents;
+        if !ct && (st.deco.under || st.deco.over || st.deco.through) {
             Rc::make_mut(&mut decos).push(st.clone())
         }
         let a = t.ch.len();
         let slot = t.els.len();
-        t.els.push((n, st.clone(), a, a));
+        if !ct {
+            t.els.push((n, st.clone(), a, a))
+        }
         for c in self.c.dom.nodes[n].children.clone() {
             match &self.c.dom.nodes[c].kind {
                 Kind::Text(s) => {
@@ -1671,10 +1705,11 @@ impl S<'_> {
                         "tspan" | "a" => self.gather(c, &s, e, tp, &decos, t),
                         "textPath" if tp.is_none() => {
                             let p = match self.c.dom.attr(c, "path") {
-                                Some(p) => Some(path(p)),
-                                None => self.href(c).and_then(|u| self.at(u, |k, z| k.c.styles[z].clone().and_then(|zs| Some(map(&k.shape(z, &zs, e)?, &k.tf(z, &zs, e)))))).flatten(),
+                                Some(p) if !path(p).is_empty() => Some((path(p), None)),
+                                _ => self.href(c).and_then(|u| self.at(u, |k, z| k.c.styles[z].clone().and_then(|zs| Some((map(&k.shape(z, &zs, e)?, &k.tf(z, &zs, e)), k.c.dom.attr(z, "pathLength").and_then(|v| nums(v).first().copied())))))).flatten(),
                             };
-                            t.paths.push((p, c, s.clone()));
+                            let (p, pl) = p.map(|p| (Some(p.0), p.1)).unwrap_or((None, None));
+                            t.paths.push((p, c, s.clone(), pl));
                             let i = t.paths.len() - 1;
                             self.gather(c, &s, e, Some(i), &decos, t)
                         }
@@ -1684,7 +1719,9 @@ impl S<'_> {
                 _ => {}
             }
         }
-        t.els[slot].3 = t.ch.len()
+        if !ct {
+            t.els[slot].3 = t.ch.len()
+        }
     }
     fn pre(&self, n: NodeId) -> bool {
         let mut p = Some(n);
@@ -1786,7 +1823,9 @@ impl S<'_> {
                     }
                 }
                 let sf = self.f.primary(cs);
-                let (asc, desc) = (sf.asc, sf.desc);
+                let k = self.k.get().clamp(1e-3, 1e4);
+                let rd = |v: f32| (v * sf.size * k).round() / k;
+                let (asc, desc) = (rd(sf.face.m[0]), rd(sf.face.m[1]));
                 let mut sh = match cs.dom_base {
                     1 => sf.xh() / 2.0,
                     2 => (asc - desc) / 2.0,
@@ -1861,9 +1900,9 @@ impl S<'_> {
             };
             let on = tpc.map(|i| &t.paths[i]);
             let (plen, start) = match on {
-                Some((Some(p), k, s)) => {
+                Some((Some(p), k, s, pl)) => {
                     let l = path_len(p);
-                    let k0 = self.c.dom.attr(*k, "pathLength").and_then(|v| nums(v).first().copied()).filter(|v| *v > 0.0).map(|v| l / v).unwrap_or(1.0);
+                    let k0 = pl.filter(|v| *v >= 0.0).map(|v| if v > 0.0 { l / v } else { 1e6 }).unwrap_or(1.0);
                     let v = self.c.dom.attr(*k, "startOffset");
                     (l, v.and_then(|v| Some(self.len(v, s, l)? * if v.trim().ends_with('%') { 1.0 } else { k0 })).unwrap_or(0.0))
                 }
@@ -1880,7 +1919,7 @@ impl S<'_> {
                     (H::ID, r.g.xo, r.g.yo)
                 };
                 let rot = M4::rotate(0.0, 0.0, 1.0, r.rot).h();
-                if let Some((p, _, _)) = on {
+                if let Some((p, ..)) = on {
                     let mid = start + sh + r.u + r.off.0 + r.g.adv / 2.0;
                     match p.as_ref().filter(|_| mid >= 0.0 && mid <= plen).and_then(|p| point_at(p, mid)) {
                         Some((x, y, a)) => r.m = H::tr(x, y).mul(&M4::rotate(0.0, 0.0, 1.0, a.to_degrees()).h()).mul(&H::tr(-r.g.adv / 2.0, r.off.1 + r.sh)).mul(&rot).mul(&H::tr(gx, gy)).mul(&sx),
@@ -1925,7 +1964,7 @@ struct Ch {
 struct Txt {
     ch: Vec<Ch>,
     els: Vec<(NodeId, Rc<Style>, usize, usize)>,
-    paths: Vec<(Option<Path>, NodeId, Rc<Style>)>,
+    paths: Vec<(Option<Path>, NodeId, Rc<Style>, Option<f32>)>,
 }
 /// Un glyphe posé.
 struct Run {
