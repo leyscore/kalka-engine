@@ -541,17 +541,21 @@ impl<'a> Cascade<'a> {
         let mut order = 0;
         // La feuille du navigateur ne dépend pas de la page : lue une fois par fil d'exécution
         thread_local! {
-            static UA: RefCell<Option<(Rc<Tree>, u32, u32)>> = const { RefCell::new(None) };
+            static UA: RefCell<[Option<(Rc<Tree>, u32, u32)>; 2]> = const { RefCell::new([None, None]) };
         }
-        let kept = UA.with(|u| u.borrow().clone());
+        let old = self.dom.quirks as usize;
+        let kept = UA.with(|u| u.borrow()[old].clone());
         if let Some((t, a, o)) = kept {
             (self.ua, anon, order) = (t, a, o)
         } else {
             let mut ua = vec![];
             self.parse_sheet(include_str!("ua.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
             self.parse_sheet(include_str!("ua-svg.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
+            if self.dom.quirks {
+                self.parse_sheet(include_str!("ua-quirks.css"), "", &mut anon, vec![], vec![], 0, &mut ua)
+            }
             self.ua = Rc::new(Self::install(ua, 0, &mut order));
-            UA.with(|u| *u.borrow_mut() = Some((self.ua.clone(), anon, order)))
+            UA.with(|u| u.borrow_mut()[old] = Some((self.ua.clone(), anon, order)))
         }
         let mut roots: Vec<NodeId> = vec![0];
         roots.extend(self.dom.shadow.values().copied());

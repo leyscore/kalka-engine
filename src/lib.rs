@@ -6,6 +6,7 @@ mod vars;
 mod anchor;
 mod anim;
 mod border;
+mod avif;
 mod boxes;
 mod cascade;
 mod color;

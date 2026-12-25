@@ -36,6 +36,13 @@ fn main() {
             Some(r) => format!("{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\n", p.name(n), r[0], r[1], r[2] - r[0], r[3] - r[1]),
             None => format!("{}\t-\n", p.name(n)),
         }).collect();
-        std::fs::write(&a[3], s).unwrap()
+        std::fs::write(&a[3], s).unwrap();
+        // Styles calculés des propriétés d'un fichier
+        if let (Some(names), Some(to)) = (a.get(4), a.get(5)) {
+            let names = std::fs::read_to_string(names).unwrap();
+            let names: Vec<&str> = names.split_whitespace().collect();
+            let s: Vec<String> = p.query_all("body *").into_iter().map(|n| p.styles(n, &names).into_iter().map(|v| v.unwrap_or("?".into()).replace('\n', " ")).collect::<Vec<_>>().join("\t")).collect();
+            std::fs::write(to, s.join("\n")).unwrap()
+        }
     }).unwrap().join().unwrap()
 }

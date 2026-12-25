@@ -357,13 +357,16 @@ impl<'a> Cx<'a> {
             T::Num(v, _) if *v == 0.0 || self.svg => Some(LP::Px(*v)),
             T::Pct(v) if pct => Some(LP::Pct(*v)),
             T::Dim(v, u) => match self.unit(st, *v, u)? {
-                (x, Ty::Len) => Some(LP::Px(x)),
+                (x, Ty::Len) => Some(LP::Px(far(x))),
                 _ => None,
             },
             T::Func(..) => {
                 let (c, ty) = self.atom(st, t, &[])?;
                 match ty {
-                    Ty::Len if !c.has_pct() || pct => Some(LP::from_calc(c)),
+                    Ty::Len if !c.has_pct() || pct => Some(match LP::from_calc(c) {
+                        LP::Px(x) => LP::Px(far(x)),
+                        l => l,
+                    }),
                     Ty::Pct if pct => Some(LP::from_calc(c)),
                     _ => None,
                 }
@@ -4373,4 +4376,8 @@ fn has_cur(t: &[T]) -> bool {
         T::Func(_, a) => has_cur(a),
         x => x.is("currentcolor"),
     })
+}
+/// Longueur ramenée dans les bornes de Chromium.
+fn far(x: f32) -> f32 {
+    x.clamp(-33554400.0, 33554400.0)
 }

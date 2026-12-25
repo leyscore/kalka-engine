@@ -222,6 +222,9 @@ pub fn premul(px: &mut [u8]) {
 }
 
 pub fn decode(d: &[u8]) -> Option<Bitmap> {
+    if crate::avif::is_avif(d) {
+        return crate::avif::decode(d);
+    }
     let r = image::ImageReader::new(std::io::Cursor::new(d)).with_guessed_format().ok()?;
     let jpg = r.format() == Some(image::ImageFormat::Jpeg);
     let mut i = r.decode().ok()?;

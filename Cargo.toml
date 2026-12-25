@@ -12,6 +12,7 @@ icu_locale_core = "2"
 icu_segmenter = "2.4.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 memmap2 = "0.9.12"
+rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 read-fonts = "0.47.0"
 skrifa = "0.50.0"
 unicode-bidi = "0.3.18"
