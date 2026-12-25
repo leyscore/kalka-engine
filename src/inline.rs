@@ -103,6 +103,11 @@ fn cjk(c: char) -> bool {
 fn rtl_char(c: char) -> bool {
     matches!(c as u32, 0x590..=0x8FF | 0x200F | 0x202B | 0x202E | 0x2067 | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
+/// Lettre d'une écriture liée : l'espacement des lettres n'y touche pas.
+fn cursive(c: char) -> bool {
+    use unicode_script::{Script as S, UnicodeScript};
+    c >= '\u{600}' && matches!(c.script(), S::Arabic | S::Syriac | S::Mandaic | S::Mongolian | S::Nko | S::Phags_Pa | S::Hanifi_Rohingya | S::Adlam | S::Manichaean | S::Psalter_Pahlavi | S::Sogdian | S::Chorasmian)
+}
 /// Caractère qui ne se sépare pas du précédent.
 fn joins(c: char) -> bool {
     use unicode_properties::{GeneralCategoryGroup as G, UnicodeGeneralCategory};
@@ -627,7 +632,10 @@ impl L<'_> {
             for i in 0..n {
                 let c = tx[g[i].cl as usize];
                 let last = i + 1 == n || g[i + 1].cl != g[i].cl;
-                if last && ls != 0.0 && !invisible(c) {
+                // Ni dans un groupe de caractères, ni entre des lettres liées
+                let next = if rtl { i.checked_sub(1) } else { Some(i + 1) }.and_then(|j| g.get(j)).filter(|x| x.cl != g[i].cl);
+                let held = next.is_some_and(|x| joins(tx[x.cl as usize])) || cursive(c);
+                if last && ls != 0.0 && !invisible(c) && !held {
                     g[i].adv += ls
                 }
                 if last && ws != 0.0 && matches!(c, ' ' | '\u{a0}' | '\t') {
@@ -724,9 +732,28 @@ impl L<'_> {
                 }
             }
         }
+        // Un atome qui n'est ni du ruby ni un caractère
+        let atom = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Atom && !matches!(f.it[ci[i]].bx.st.display, Disp::Ruby | Disp::BlockRuby);
         for i in 1..n {
             let (p, c) = (f.tx[i - 1], f.tx[i]);
             let e = |i: usize| if ci[i] == NO { None } else { own(ci[i]) };
+            // Entre deux boîtes en ligne, la boîte commune décide aussi
+            let common = || {
+                let (mut a, b) = (f.it[ci[i - 1]].up, f.it[ci[i]].up);
+                loop {
+                    if a == NO {
+                        return root.nowrap;
+                    }
+                    let mut u = b;
+                    while u != NO && u != a {
+                        u = f.it[u].up
+                    }
+                    if u == a {
+                        return f.it[a].st.nowrap;
+                    }
+                    a = f.it[a].up
+                }
+            };
             let st = match e(i - 1).or_else(|| e(i)) {
                 Some(s) => s,
                 None => {
@@ -735,11 +762,12 @@ impl L<'_> {
                     continue;
                 }
             };
-            if st.nowrap {
+            if st.nowrap && (ci[i - 1] == NO || ci[i] == NO || f.it[ci[i - 1]].up == f.it[ci[i]].up || common()) {
                 continue;
             }
             let sp = |c: char| matches!(c, ' ' | '\t' | '\n');
             let k = keys.iter().position(|k| *k == key(st)).unwrap_or(0);
+            let k0 = (k, keys[k].1 == WordBreak::KeepAll);
             let ok = if p == '\n' {
                 true
             } else if sp(p) {
@@ -748,7 +776,14 @@ impl L<'_> {
                 st.ws == WsCollapse::BreakSpaces && st.line_break == LineBreak::Anywhere
             } else if st.line_break != LineBreak::Anywhere && st.word_break != WordBreak::BreakAll && ('!'..='~').contains(&p) && ('!'..='~').contains(&c) {
                 ascii_break(i.checked_sub(2).map(|j| f.tx[j]), p, c)
-            } else if p == '\u{fffc}' && c == '\u{fffc}' {
+            } else if atom(i - 1) || atom(i) {
+                // Une boîte se sépare de tout, sauf des caractères qui collent
+                let o = if atom(i) { p } else { c };
+                atom(i - 1) && atom(i) || !(matches!(o, '\u{2060}' | '\u{feff}' | '\u{200d}' | '\u{202f}' | '\u{2007}' | '\u{2011}' | '\u{34f}') || joins(o))
+            } else if st.line_break == LineBreak::Anywhere {
+                f.gb[i]
+            } else if !k0.1 && matches!(p, '\u{201d}' | '\u{2019}') && i > 1 && wide(f.tx[i - 2]) && wide(c) || !k0.1 && matches!(c, '\u{201c}' | '\u{2018}') && wide(p) && i + 1 < n && wide(f.tx[i + 1]) {
+                // Guillemets entourés d'idéogrammes
                 true
             } else {
                 maps[k][i]
@@ -759,6 +794,34 @@ impl L<'_> {
                     f.brk[i] = if st.hyphens == Hyphens::None { 0 } else { 2 }
                 }
             }
+        }
+        // Césure automatique
+        let mut i = 0;
+        while i < n {
+            if !f.tx[i].is_alphabetic() || ci[i] == NO {
+                i += 1;
+                continue;
+            }
+            let mut z = i + 1;
+            while z < n && (f.tx[z].is_alphabetic() || joins(f.tx[z])) {
+                z += 1
+            }
+            let st = &f.it[ci[i]].st;
+            if st.hyphens == Hyphens::Auto && !st.nowrap && z - i >= st.hyph_lim[0] as usize {
+                let b = st.lang.as_bytes();
+                let lang = if b.len() >= 2 && b.get(2).is_none_or(|c| *c == b'-') { hypher::Lang::from_iso([b[0].to_ascii_lowercase(), b[1].to_ascii_lowercase()]) } else { None };
+                if let Some(l) = lang {
+                    let w: String = f.tx[i..z].iter().flat_map(|c| c.to_lowercase().take(1)).collect();
+                    let mut at = i;
+                    for s in hypher::hyphenate_bounded(&w, l, st.hyph_lim[1] as usize, st.hyph_lim[2] as usize) {
+                        at += s.chars().count();
+                        if at < z && f.brk[at] == 0 {
+                            f.brk[at] = 2
+                        }
+                    }
+                }
+            }
+            i = z
         }
         f.brk[n] = 1
     }
@@ -1508,13 +1571,14 @@ impl L<'_> {
                 }
                 IK::Tab => {
                     let w = self.tab(&it.st, &b.st, line);
+                    if content && f.brk[it.a] > 0 {
+                        brk!()
+                    }
                     line += w;
                     cur += w;
                     tl = 0.0;
-                    tc = 0.0;
-                    if !it.st.nowrap {
-                        tl = 0.0
-                    }
+                    // Une tabulation pend en fin de ligne
+                    tc = if it.st.nowrap || it.st.ws == WsCollapse::BreakSpaces { 0.0 } else { tc + w };
                     content = true
                 }
                 IK::Text => {
@@ -1528,13 +1592,13 @@ impl L<'_> {
                     if a >= it.b {
                         continue;
                     }
-                    if content && f.brk[a] > 0 {
+                    let any = !st.nowrap && (st.ov_wrap == OvWrap::Anywhere || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
+                    if content && (f.brk[a] > 0 || any && f.gb[a]) {
                         if f.brk[a] == 2 {
                             cur += self.hyphen(st).2
                         }
                         brk!()
                     }
-                    let any = !st.nowrap && (st.ov_wrap == OvWrap::Anywhere || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
                     let (mut c, l0) = (a, line);
                     while c < it.b {
                         let mut e = c + 1;
@@ -1991,14 +2055,17 @@ impl L<'_> {
                     if !ops.is_empty() {
                         let mut g = (*gl).clone();
                         let m = g.len();
+                        let mut starts: Vec<usize> = g.iter().map(|g| g.cl as usize).collect();
+                        starts.sort_unstable();
+                        // Un groupe peut couvrir plusieurs caractères : chacun compte
+                        let ops: std::collections::HashMap<usize, f32> = (x.a..x.b).filter(|c| ops.contains(c)).fold(Default::default(), |mut o, c| {
+                            *o.entry(starts[starts.partition_point(|s| *s <= c).max(1) - 1]).or_insert(0.0) += each;
+                            o
+                        });
                         for i in 0..m {
                             let lastg = if it.lev % 2 == 1 { i == 0 || g[i - 1].cl != g[i].cl } else { i + 1 == m || g[i + 1].cl != g[i].cl };
                             if lastg {
-                                // Un groupe peut couvrir plusieurs caractères
-                                let c = g[i].cl as usize;
-                                if ops.contains(&c) {
-                                    g[i].adv += each
-                                }
+                                g[i].adv += ops.get(&(g[i].cl as usize)).copied().unwrap_or(0.0)
                             }
                         }
                         gl = Rc::new(g)

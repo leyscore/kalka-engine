@@ -697,6 +697,8 @@ pub struct Style {
     pub line_break: LineBreak,
     pub hyphens: Hyphens,
     pub hyphen_char: Option<Rc<str>>,
+    /// Longueur du mot, lettres avant, lettres après
+    pub hyph_lim: [u16; 3],
     pub tab_size: Result<f32, f32>,
     pub talign: TAlign,
     pub talign_last: TAlign,
@@ -966,6 +968,7 @@ impl Default for Style {
             line_break: LineBreak::Auto,
             hyphens: Hyphens::Manual,
             hyphen_char: None,
+            hyph_lim: [5, 2, 2],
             tab_size: Ok(8.0),
             talign: TAlign::Start,
             talign_last: TAlign::Auto,

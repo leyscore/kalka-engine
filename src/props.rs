@@ -2346,6 +2346,28 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "overflow-wrap" | "word-wrap" => set!(ov_wrap = kwf!(OvWrap)),
         "line-break" | "-webkit-line-break" => set!(line_break = if ids == Some("after-white-space") { LineBreak::Auto } else { kwf!(LineBreak) }),
         "hyphens" | "-webkit-hyphens" => set!(hyphens = kwf!(Hyphens)),
+        "hyphenate-limit-chars" => {
+            let mut l = [0u16; 3];
+            if nw.is_empty() || nw.len() > 3 {
+                return None;
+            }
+            for (i, t) in nw.iter().enumerate() {
+                l[i] = match t {
+                    t if t.is("auto") => 0,
+                    T::Num(v, _) if *v >= 1.0 && v.fract() == 0.0 => *v as u16,
+                    _ => return None,
+                }
+            }
+            if nw.len() == 2 {
+                l[2] = l[1]
+            }
+            for (x, d) in l.iter_mut().zip([5, 2, 2]) {
+                if *x == 0 {
+                    *x = d
+                }
+            }
+            set!(hyph_lim = l)
+        }
         "hyphenate-character" | "-webkit-hyphenate-character" => set!(hyphen_char = match one? {
             T::Str(x) => Some(x.clone()),
             t if t.is("auto") => None,
@@ -4132,7 +4154,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         | "scroll-snap-type" | "scroll-snap-align" | "scroll-margin" | "scroll-padding" | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "view-transition-name" | "timeline-scope"
         | "interpolate-size" | "animation-timeline" | "math-depth" | "math-style" | "math-shift" | "color-adjust" | "speak" | "size" | "page"
-        | "hyphenate-limit-chars" | "overlay" | "offset-position" => Some(()),
+        | "overlay" | "offset-position" => Some(()),
         _ => None,
     }
 }
