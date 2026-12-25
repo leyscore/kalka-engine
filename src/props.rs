@@ -3467,6 +3467,21 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             }
             set!(deco = d)
         }
+        "text-decoration-inset" => {
+            if ids == Some("auto") {
+                set!(deco.inset = None)
+            } else {
+                let a = cx.len_(s, nw.first()?, true)?;
+                let b = match nw.get(1) {
+                    Some(t) => cx.len_(s, t, true)?,
+                    None => a.clone(),
+                };
+                if nw.len() > 2 {
+                    return None;
+                }
+                set!(deco.inset = Some([a, b]))
+            }
+        }
         "text-decoration-style" | "-webkit-text-decoration-style" => set!(deco.style = kwf!(DecoStyle)),
         "text-decoration-color" | "-webkit-text-decoration-color" => set!(deco.color = cx.ocolor(s, one?)?),
         "text-decoration-thickness" => set!(deco.thick = match ids {

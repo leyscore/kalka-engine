@@ -587,6 +587,8 @@ pub struct Deco {
     pub color: Option<Color>,
     /// None = auto, Some(None) = from-font
     pub thick: Option<Option<LP>>,
+    /// text-decoration-inset ; None = auto
+    pub inset: Option<[LP; 2]>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anim {
@@ -1086,7 +1088,7 @@ impl Default for Style {
             outline: b0(),
             outline_off: 0.0,
             outline_auto: false,
-            deco: Deco { under: false, over: false, through: false, style: DecoStyle::Solid, color: None, thick: None },
+            deco: Deco { under: false, over: false, through: false, style: DecoStyle::Solid, color: None, thick: None, inset: Some([LP::ZERO, LP::ZERO]) },
             valign: VAlign::Baseline,
             content: Rc::new(ContentV::Normal),
             c_reset: Rc::default(),

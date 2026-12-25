@@ -1238,7 +1238,7 @@ impl L<'_> {
         if trim.1 && base.is_some() {
             y -= last_trim
         }
-        if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible) {
+        if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible || b.anon) {
             for x in asm.v.iter_mut().skip(v0) {
                 if matches!(x.2.k, FK::Line) {
                     if let Some(f) = Rc::get_mut(&mut x.2) {
@@ -2126,15 +2126,49 @@ impl L<'_> {
         if wm.vertical() {
             return;
         }
-        let ltr = !b.st.rtl();
+        let plain = b.st.ubidi == UBidi::Plaintext;
+        // Sens de la ligne : celui de son premier caractère fort quand il n'est pas imposé
+        let strong = |c: &char| match unicode_bidi::bidi_class(*c) {
+            unicode_bidi::BidiClass::L => Some(true),
+            unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => Some(false),
+            _ => None,
+        };
+        fn first(f: &Frag, s: &dyn Fn(&char) -> Option<bool>) -> Option<(u32, bool)> {
+            if let FK::Text(t) = &f.k {
+                return t.gl.iter().filter_map(|g| Some((g.cl, s(t.text.get(g.cl as usize)?)?))).min_by_key(|x| x.0);
+            }
+            f.kids.iter().filter_map(|k| first(&k.f, s)).min_by_key(|x| x.0)
+        }
+        let ltr = if plain { first(line, &strong).map(|x| x.1).unwrap_or(true) } else { !b.st.rtl() };
         let ext = line.kids.iter().fold((f32::MAX, f32::MIN), |m, k| (m.0.min(k.x), m.1.max(k.x + k.f.w)));
         if line.kids.is_empty() || (!force && ext.1 <= cw + 0.02 && ext.0 >= -0.02) {
             return;
         }
         let st = line.st.clone();
-        let tx: Vec<char> = t.chars().collect();
-        let g = self.glyphs(&tx, 0, tx.len(), &st, false);
-        let ew: f32 = g.iter().map(|g| g.adv).sum();
+        // Les sauts de ligne et les espaces qui se suivent ne valent qu'une espace
+        let mut tx: Vec<char> = vec![];
+        for c in t.chars() {
+            let sp = matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+            if !sp {
+                tx.push(c)
+            } else if tx.last() != Some(&' ') {
+                tx.push(' ')
+            }
+        }
+        let t: &str = &tx.iter().collect::<String>();
+        let base = !ltr;
+        let info = unicode_bidi::BidiInfo::new(t, Some(unicode_bidi::Level::new(base as u8).unwrap()));
+        let mut parts: Vec<(usize, usize, u8)> = vec![];
+        for (i, (o, _)) in t.char_indices().enumerate() {
+            let l = info.levels[o].number();
+            match parts.last_mut() {
+                Some(p) if p.2 == l => p.1 = i + 1,
+                _ => parts.push((i, i + 1, l)),
+            }
+        }
+        let lev: Vec<u8> = parts.iter().map(|p| p.2).collect();
+        let runs: Vec<(usize, usize, bool)> = reorder(&lev).into_iter().map(|i| (parts[i].0, parts[i].1, parts[i].2 % 2 == 1)).collect();
+        let ew: f32 = runs.iter().map(|r| self.glyphs(&tx, r.0, r.1, &st, r.2).iter().map(|g| g.adv).sum::<f32>()).sum();
         let mut end = 0f32;
         let mut started = false;
         // Garde ce qui tient dans [0, cw - ew] (ou l'inverse de droite à gauche)
@@ -2219,18 +2253,21 @@ impl L<'_> {
         let tm = self.fmet(&st);
         // Même ligne de base que la ligne
         let by = line.base.map(|b| b.0).unwrap_or(tm.0);
-        let mut pos = vec![];
-        let mut p = 0.0;
-        for x in &g {
-            pos.push(p);
-            p += x.adv
+        let mut x = if ltr { end } else { end - ew };
+        for (a, z, rl) in runs {
+            let g = self.glyphs(&tx, a, z, &st, rl);
+            let mut pos = vec![0.0];
+            for x in &g {
+                pos.push(pos.last().unwrap() + x.adv)
+            }
+            let w = *pos.last().unwrap();
+            let tb = Txt { gl: Rc::new(g), pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: Rc::new(tx.clone()), rtl: rl, sym: None };
+            let mut f = Frag::new(None, st.clone(), FK::Text(tb));
+            f.w = w;
+            f.h = tm.0 + tm.1;
+            line.kids.push(Kid { x, y: by - tm.0, f: Rc::new(f) });
+            x += w
         }
-        pos.push(p);
-        let tb = Txt { gl: Rc::new(g), pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: Rc::new(tx), rtl: false, sym: None };
-        let mut f = Frag::new(None, st, FK::Text(tb));
-        f.w = ew;
-        f.h = tm.0 + tm.1;
-        line.kids.push(Kid { x: if ltr { end } else { end - ew }, y: by - tm.0, f: Rc::new(f) })
     }
 
     // ------------------------------------------------------------ ruby

@@ -858,7 +858,15 @@ impl<'a> Builder<'a> {
         let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
             let r = std::mem::take(run);
             if !r.is_empty() && !r.iter().all(blank) {
-                o.push(self.anon(st, Disp::Block, r))
+                let mut a = self.anon(st, Disp::Block, r);
+                if st.line_clamp.is_some() && st.ovx != Overflow::Visible {
+                    let mut b = clone(&a);
+                    let mut s = (*b.st).clone();
+                    s.text_overflow = st.text_overflow.clone();
+                    b.st = Rc::new(s);
+                    a = Rc::new(b)
+                }
+                o.push(a)
             }
         };
         for k in kids {

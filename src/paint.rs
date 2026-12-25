@@ -22,9 +22,18 @@ pub struct Deco1 {
     st: Rc<Style>,
     /// Ligne de base (repère de la ligne) ; None = celle de la ligne
     base: Option<f32>,
+    run: Option<Rc<RefCell<Run>>>,
+}
+/// Étendue d'une décoration rognée ou allongée (text-decoration-inset), ligne par ligne.
+#[derive(Default)]
+struct Run {
+    lines: Vec<(usize, f32, f32)>,
+    /// Longueur des boîtes en ligne, marges intérieures comprises
+    len: f32,
 }
 #[derive(Clone)]
 struct Env {
+    line: usize,
     clip: Clip,
     decos: Rc<Vec<Deco1>>,
     /// Perspective donnée par le parent
@@ -44,7 +53,7 @@ enum Op {
     Cells(Rc<Frag>, f32, f32, Clip),
     Collapsed(Rc<Frag>, f32, f32, Clip),
     Rules(Rc<Frag>, f32, f32, Clip),
-    Text(Rc<Frag>, f32, f32, Clip, Rc<Vec<Deco1>>, f32),
+    Text(Rc<Frag>, f32, f32, Clip, Rc<Vec<Deco1>>, f32, usize),
     Repl(Rc<Frag>, f32, f32, Clip),
     Ctl(Rc<Frag>, f32, f32, Clip),
     Outline(Rc<Frag>, f32, f32, Clip),
@@ -97,6 +106,7 @@ pub struct Painter<'a> {
     blends: bool,
     backs: bool,
     tmask: RefCell<Option<Rc<Mask>>>,
+    runs: RefCell<HashMap<usize, Rc<RefCell<Run>>>>,
 }
 
 pub fn is_ctx(st: &Style, item: bool, inline: bool) -> bool {
@@ -188,7 +198,7 @@ impl<'a> Painter<'a> {
         }
         let blends = l.c.styles.iter().flatten().any(|s| s.blend != Blend::Normal);
         let backs = l.c.styles.iter().flatten().chain(l.c.pseudo.values()).any(|s| !s.backdrop.is_empty());
-        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), root_bg: RefCell::default(), blends, backs }
+        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs }
     }
 
     /// Peint la page dans un calque ; `m` place la page, `clip` la limite.
@@ -204,7 +214,7 @@ impl<'a> Painter<'a> {
     }
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, port: vp, cur: 0, lbase: 0.0 };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, port: vp, cur: 0, lbase: 0.0 };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y) {
@@ -383,12 +393,22 @@ impl<'a> Painter<'a> {
             }
             FK::Text(t) => {
                 if vis {
-                    let _ = t;
-                    sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), env.decos.clone(), env.lbase))
+                    let w = *t.pos.last().unwrap_or(&0.0);
+                    let a = along(st, f, x, y);
+                    for r in env.decos.iter().filter_map(|d| d.run.as_ref()) {
+                        let mut r = r.borrow_mut();
+                        match r.lines.iter_mut().find(|l| l.0 == env.line) {
+                            Some(l) => (l.1, l.2) = (l.1.min(a), l.2.max(a + w)),
+                            _ => r.lines.push((env.line, a, a + w)),
+                        }
+                    }
+                    sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), env.decos.clone(), env.lbase, env.line))
                 }
                 return;
             }
-            FK::Line => env.lbase = {
+            FK::Line => {
+                env.line = Rc::as_ptr(f) as usize;
+                env.lbase = {
                 let v = st.wm.vertical();
                 let b = f.base.map(|b| b.0).unwrap_or(0.0);
                 match (v, st.wm.flipped()) {
@@ -396,7 +416,8 @@ impl<'a> Painter<'a> {
                     (true, true) => x + f.w - b,
                     (true, false) => x + b,
                 }
-            },
+                }
+            }
             FK::Col(..) => {
                 let v = st.wm.vertical();
                 let r = if v { Rect::new(x, -1e6, f.w, 2e6) } else { Rect::new(-1e6, y, 2e6, f.h) };
@@ -433,7 +454,14 @@ impl<'a> Painter<'a> {
                     }
                     _ => None,
                 };
-                v.push(Deco1 { st: st.clone(), base });
+                let run = (d.inset != Some([LP::ZERO, LP::ZERO])).then(|| {
+                    let r = self.runs.borrow_mut().entry(id).or_default().clone();
+                    if let FK::Inline(..) = f.k {
+                        r.borrow_mut().len += f.is(st.wm)
+                    }
+                    r
+                });
+                v.push(Deco1 { st: st.clone(), base, run });
                 env.decos = Rc::new(v)
             }
         }
@@ -545,7 +573,7 @@ impl<'a> Painter<'a> {
                         border::bar(out, m, &snap(&r.off(*x, *y)), b.s, &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)
                     }
                 }
-                Op::Text(f, x, y, c, d, lb) => self.text(out, f, *x, *y, m, c, d, *lb),
+                Op::Text(f, x, y, c, d, lb, ln) => self.text(out, f, *x, *y, m, c, d, *lb, *ln),
                 Op::Repl(f, x, y, c) => self.repl(out, f, *x, *y, m, c),
                 Op::Ctl(f, x, y, c) => crate::controls::draw(self, out, f, *x, *y, m, c),
                 Op::Outline(f, x, y, c) => self.outline(out, f, *x, *y, m, c),
@@ -1511,7 +1539,7 @@ impl<'a> Painter<'a> {
 
     // ------------------------------------------------------------ texte
     #[allow(clippy::too_many_arguments)]
-    fn text(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip, decos: &Rc<Vec<Deco1>>, lb: f32) {
+    fn text(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip, decos: &Rc<Vec<Deco1>>, lb: f32, line: usize) {
         let FK::Text(t) = &f.k else { return };
         let st = &f.st;
         let r = Rect::new(x, y, f.w, f.h);
@@ -1541,7 +1569,7 @@ impl<'a> Painter<'a> {
             }
         };
         let wdt = *t.pos.last().unwrap_or(&0.0);
-        let lines = self.lines_of(f, t, decos, lb, x, y, wdt);
+        let lines = self.lines_of(f, t, decos, lb, x, y, wdt, line);
         // Ombres : du dernier au premier, sous tout le texte
         for s in st.tshadow.iter().rev() {
             if s.color.is_clear() {
@@ -1701,7 +1729,7 @@ impl<'a> Painter<'a> {
 
     /// Traits de décoration d'un morceau de texte, dans le repère de la ligne.
     #[allow(clippy::too_many_arguments)]
-    fn lines_of(&self, f: &Frag, t: &Txt, d: &[Deco1], lb: f32, x: f32, y: f32, w: f32) -> Vec<DLine> {
+    fn lines_of(&self, f: &Frag, t: &Txt, d: &[Deco1], lb: f32, x: f32, y: f32, tw: f32, line: usize) -> Vec<DLine> {
         let mut o = vec![];
         let st = &f.st;
         for k in d {
@@ -1724,6 +1752,41 @@ impl<'a> Painter<'a> {
                 Some(Some(l)) => l.get(ds.font_size),
             };
             let th = th.max(1.0).round().max(1.0);
+            let (mut a, mut w) = (0.0, tw);
+            if let Some(r) = &k.run {
+                let r = r.borrow();
+                if let Some(i) = r.lines.iter().position(|l| l.0 == line) {
+                    let l = r.lines[i];
+                    let clone = ds.box_deco_clone;
+                    let len = if clone { l.2 - l.1 } else { r.lines.iter().map(|l| l.2 - l.1).sum::<f32>().max(r.len) };
+                    let (mut s, mut e) = match &ds.deco.inset {
+                        None => [(th / 3.0).round().max(1.0); 2].into(),
+                        Some([s, e]) => (s.get(len), e.get(len)),
+                    };
+                    if !clone && i > 0 {
+                        s = 0.0
+                    }
+                    if !clone && i + 1 < r.lines.len() {
+                        e = 0.0
+                    }
+                    if ds.dir == Dir::Rtl {
+                        std::mem::swap(&mut s, &mut e)
+                    }
+                    // Un bout négatif prolonge le premier morceau, un bout positif en traverse plusieurs
+                    let p = along(st, f, x, y);
+                    let (mut b, mut c) = (p, p + tw);
+                    if b <= l.1 + 0.01 {
+                        b += s.min(0.0)
+                    }
+                    if c >= l.2 - 0.01 {
+                        c -= e.min(0.0)
+                    }
+                    b = b.max(l.1 + s);
+                    c = c.min(l.2 - e);
+                    a = b - p;
+                    w = (c - b).max(0.0)
+                }
+            }
             let vert_c = central(ds);
             let (a2, d2) = if vert_c { ((asc + desc) / 2.0, (asc + desc) / 2.0) } else { (asc, desc) };
             let base_a = if vert_c { bl + (asc - desc) / 2.0 } else { bl };
@@ -1748,16 +1811,16 @@ impl<'a> Painter<'a> {
                         None => base_a + (th / 2.0).ceil().max(1.0),
                     }
                 };
-                o.push(DLine { y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink })
             }
             if ds.deco.over {
                 let yy = if right { bl + d2 } else { bl - a2 };
-                o.push(DLine { y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink })
             }
             if ds.deco.through {
                 let yy = base_a - 2.0 * asc / 3.0 / 2.0 - th / 2.0;
                 let yy = if vert_c { bl - th / 2.0 } else { yy };
-                o.push(DLine { y: yy, th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false })
+                o.push(DLine { a, y: yy, th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false })
             }
         }
         o
@@ -1770,6 +1833,16 @@ impl<'a> Painter<'a> {
                 continue;
             }
             let p = solid(&c);
+            // Le trait se cale sur les pixels de l'écran
+            let mut d = d.clone();
+            let (o, u) = (h.at(0.0, d.y), h.at(0.0, d.y + 1.0));
+            let e = (u.0 - o.0, u.1 - o.1);
+            if e.0.abs() < 1e-4 && (e.1.abs() - 1.0).abs() < 1e-4 {
+                d.y += ((o.1 + 0.001).round() - o.1) * e.1
+            } else if e.1.abs() < 1e-4 && (e.0.abs() - 1.0).abs() < 1e-4 {
+                d.y += ((o.0 + 0.001).round() - o.0) * e.0
+            }
+            let d = &d;
             let (tot, y0) = match d.st {
                 DecoStyle::Double => (d.th * 3.0, if d.down { d.y } else { d.y - 2.0 * d.th }),
                 _ => (d.th, d.y),
@@ -1808,7 +1881,7 @@ impl<'a> Painter<'a> {
                     cl = cl.path(h, &q, true)
                 }
             }
-            let bar = |out: &mut Layer, y: f32| out.frect(h, &Rect::new(0.0, y, d.w, d.th), &cl, &p, Blend::Normal);
+            let bar = |out: &mut Layer, y: f32| out.frect(h, &Rect::new(d.a, y, d.w, d.th), &cl, &p, Blend::Normal);
             match d.st {
                 DecoStyle::Solid => bar(out, d.y),
                 DecoStyle::Double => {
@@ -1826,7 +1899,7 @@ impl<'a> Painter<'a> {
                         s.dash = v;
                         s.cap = cap
                     }
-                    out.fill(h, &stroke(&vec![Seg::M(i, y), Seg::L(d.w - i, y)], &s, 0.05), false, &cl, &p, Blend::Normal)
+                    out.fill(h, &stroke(&vec![Seg::M(d.a + i, y), Seg::L(d.a + d.w - i, y)], &s, 0.05), false, &cl, &p, Blend::Normal)
                 }
                 DecoStyle::Wavy => {
                     let (cp, step) = (0.5 + (3.0 * d.th + 0.5).round(), 0.5 + (2.0 * d.th + 0.5).round());
@@ -1835,20 +1908,33 @@ impl<'a> Painter<'a> {
                         1 => -d.th,
                         _ => 0.0,
                     };
-                    let mut q = vec![Seg::M(-2.0 * step, y)];
-                    let mut x = -2.0 * step;
-                    while x < d.w + 2.0 * step {
+                    let mut q = vec![Seg::M(d.a - 2.0 * step, y)];
+                    let mut x = d.a - 2.0 * step;
+                    while x < d.a + d.w + 2.0 * step {
                         q.push(Seg::C(x + step, y + cp, x + step, y - cp, x + 2.0 * step, y));
                         x += 2.0 * step
                     }
-                    let k = cl.rect(h, &Rect::new(0.0, y - cp - d.th * 2.0, d.w, 2.0 * cp + 4.0 * d.th));
+                    let k = cl.rect(h, &Rect::new(d.a, y - cp - d.th * 2.0, d.w, 2.0 * cp + 4.0 * d.th));
                     out.fill(h, &stroke(&q, &Stroke { join: 0, ..Stroke::new(d.th) }, 0.02), false, &k, &p, Blend::Normal)
                 }
             }
         }
     }
 }
+/// Position d'un morceau de texte le long de sa ligne, dans le sens du dessin.
+fn along(st: &Style, f: &Frag, x: f32, y: f32) -> f32 {
+    if !st.wm.vertical() {
+        x
+    } else if st.wm == Wm::Slr {
+        -(y + f.h)
+    } else {
+        y
+    }
+}
+#[derive(Clone)]
 struct DLine {
+    /// Début, compté depuis le bord du morceau
+    a: f32,
     y: f32,
     th: f32,
     st: DecoStyle,

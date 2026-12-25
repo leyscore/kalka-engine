@@ -610,6 +610,7 @@ fn resolve(v: &mut [It], inner: f32, gap: f32) {
     for t in v.iter_mut() {
         t.main = t.base;
         t.frozen = false;
+        (t.grow, t.shrink) = (t.grow.min(1e15), t.shrink.min(1e15));
         let k = if growing { t.grow } else { t.shrink };
         if k == 0.0 || (growing && t.base > t.hypo) || (!growing && t.base < t.hypo) {
             t.main = t.hypo;
@@ -642,7 +643,7 @@ fn resolve(v: &mut [It], inner: f32, gap: f32) {
             };
             let c = x.min(t.max).max(t.min);
             viol += c - x;
-            set.push((i, (c - x).partial_cmp(&0.0).unwrap()));
+            set.push((i, (c - x).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)));
             t.main = c
         }
         for (i, o) in set {

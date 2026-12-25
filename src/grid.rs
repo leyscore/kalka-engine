@@ -518,18 +518,22 @@ impl L<'_> {
             vec![]
         };
         let _ = real;
-        let pos = |sizes: &[f32], gaps: &[f32], al: Align, space: f32| -> Vec<(f32, f32)> {
+        let pos = |sizes: &[f32], gaps: &[f32], al: Align, space: f32, ax: usize| -> Vec<(f32, f32)> {
             let t = sizes.iter().sum::<f32>() + total_gap(gaps, sizes.len());
-            let live = sizes.len();
+            let gone = collapse(&pl, ax, &mut gaps.to_vec());
+            let live = sizes.len() - gone.len();
+            let mut seen = 0;
             let (mut x, g) = spread(al, space - t, live, false, true);
             let mut v = vec![];
             for (i, s) in sizes.iter().enumerate() {
                 v.push((x, *s));
-                x += s + if i + 1 < sizes.len() { gaps[i] + g } else { 0.0 }
+                let ok = !gone.contains(&i);
+                seen += ok as usize;
+                x += s + if i + 1 < sizes.len() { gaps[i] } else { 0.0 } + if ok && seen < live { g } else { 0.0 }
             }
             v
         };
-        let cp = pos(&cols, &gc, if sub.ax[1].is_some() { al(Al::Start) } else { jc }, cw);
+        let cp = pos(&cols, &gc, if sub.ax[1].is_some() { al(Al::Start) } else { jc }, cw, 1);
         let area = |p: &[(f32, f32)], s: usize, n: usize| -> (f32, f32) {
             if p.is_empty() {
                 return (0.0, 0.0);
@@ -725,7 +729,7 @@ impl L<'_> {
             None => self.bsize(b, cs, w, ih + top + bot),
         };
         let ih = (h - top - bot).max(0.0);
-        let rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih);
+        let rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih, 0);
         let mut asm = Asm::new(st);
         let mut fb: Vec<(i32, i32, f32, bool)> = vec![];
         for (i, g) in pl.items.iter().enumerate() {
