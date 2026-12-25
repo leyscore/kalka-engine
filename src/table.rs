@@ -745,6 +745,106 @@ impl L<'_> {
             let l = *ry.last().unwrap();
             ry.push(q(l + h + sbl))
         }
+        let mut re: Vec<f32> = (0..nr).map(|r| ry[r + 1] - sbl).collect();
+        let cell_def = tab_h.is_some();
+        // Mise en page d'une cellule à une hauteur et une place données
+        let cell = |k: usize, ch: Option<f32>, at: Option<(f32, f32)>| -> Rc<Frag> {
+            let c = &i.cells[k];
+            let cb = &c.b;
+            let cwid = span_w(c.c, c.cs);
+            self.cell_asc.set(if nat[k].2 { Some(ra[c.r]) } else { None });
+            let mut kc = self.child_cs(st, &cb.st, cwid, None, None);
+            kc.mp = w;
+            if cb.st.wm.vertical() == v {
+                kc.fw = Some(cwid);
+                kc.fh = ch;
+                kc.fdef = cell_def || !sz(&cb.st, !v).is_auto() || !sz(&i.rows[c.r].b.st, !v).is_auto()
+            } else {
+                kc.fw = ch;
+                kc.fh = Some(cwid)
+            }
+            kc.frag = at;
+            let f = self.layout_new(cb, &kc);
+            self.cell_asc.set(None);
+            f
+        };
+        // Dans des colonnes : rangées poussées ou agrandies
+        let frag = cs.frag.filter(|_| nr > 0 && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + cap_h[0]));
+        if let Some(fr) = frag {
+            let (ry0, re0) = (ry.clone(), re.clone());
+            let mut seq: Vec<(f32, bool, bool)> = vec![];
+            let mut early: Vec<usize> = vec![];
+            let (mut dl, mut x, mut prev) = (0f32, 0, (false, false));
+            let mut need = vec![0f32; nr];
+            while x < nr {
+                let row = &i.rows[x];
+                let sec = &i.secs[row.sec];
+                let (first, last) = (x == 0 || i.rows[x - 1].sec != row.sec, x + 1 == nr || i.rows[x + 1].sec != row.sec);
+                let mut eb = crate::brk::edge(&row.b, true);
+                let mut ea = crate::brk::edge(&row.b, false);
+                let own = |b: BreakK| (crate::brk::forced(b), crate::brk::avoid(b));
+                if first {
+                    let s = own(sec.st.br_before);
+                    eb = (eb.0 || s.0, eb.1 || s.1)
+                }
+                if last {
+                    let s = own(sec.st.br_after);
+                    ea = (ea.0 || s.0, ea.1 || s.1)
+                }
+                for c in i.cells.iter().filter(|c| c.r == x) {
+                    let (p, z) = (crate::brk::edge(&c.b, true), crate::brk::edge(&c.b, false));
+                    eb = (eb.0 || p.0, eb.1 || p.1);
+                    ea = (ea.0 || z.0, ea.1 || z.1)
+                }
+                let must = eb.0 || prev.0 || early.contains(&x);
+                let stay = eb.1 || prev.1 || (!first && sec.st.br_inside != BreakK::Auto);
+                prev = ea;
+                let mut y = ry0[x] + dl;
+                if must && crate::brk::within(fr, y) > 0.0 && (x > 0 || fr.1 > 0.01) {
+                    y = Self::next_col(fr, y)
+                }
+                let h = re0[x] - ry0[x];
+                if first && sec.st.br_inside != BreakK::Auto {
+                    let e = (x..nr).take_while(|r| i.rows[*r].sec == row.sec).last().unwrap();
+                    let sh = re0[e] - ry0[x];
+                    if Self::crosses(fr, y, sh) && sh <= fr.0 + 0.02 {
+                        y = Self::next_col(fr, y)
+                    }
+                }
+                let mine: Vec<usize> = (0..i.cells.len()).filter(|k| i.cells[*k].r == x).collect();
+                let solid = row.b.st.br_inside != BreakK::Auto || mine.iter().any(|k| self.solid(&i.cells[*k].b) || i.cells[*k].b.st.wm.vertical() != v);
+                if solid && Self::crosses(fr, y, h) && h <= fr.0 + 0.02 {
+                    y = Self::next_col(fr, y)
+                }
+                let lay = |y: f32| -> Vec<(usize, Rc<Frag>)> { mine.iter().filter(|k| i.cells[**k].b.st.wm.vertical() == v).map(|k| (*k, cell(*k, None, Some((fr.0, fr.1 + y))))).collect() };
+                let mut l = lay(y);
+                if l.iter().any(|f| self.stuck(&f.1, wm, fr, y)) {
+                    y = Self::next_col(fr, y);
+                    l = lay(y)
+                }
+                for (k, f) in l {
+                    let e = i.cells[k].r + i.cells[k].rs - 1;
+                    let more = f.bs(wm) - nat[k].0;
+                    if more > 0.01 {
+                        let base = if nat[k].2 { ra[x] - nat[k].1 } else { 0.0 };
+                        need[e] = need[e].max(y + f.bs(wm) + base)
+                    }
+                }
+                ry[x] = y;
+                re[x] = q((y + h).max(need[x]));
+                dl = re[x] - re0[x];
+                seq.push((y, stay, must));
+                if let Some(j) = crate::brk::back(&seq, fr).filter(|j| !early.contains(j)) {
+                    early.push(j);
+                    seq.clear();
+                    need.fill(0.0);
+                    (dl, x, prev) = (0.0, 0, (false, false));
+                    continue;
+                }
+                x += 1
+            }
+            ry[nr] = re[nr - 1] + sbl
+        }
         let grid_h = if nr > 0 { ry[nr] - sbl + sbl + bot } else { top + bot };
         let grid_h = grid_h.max(want.max(top + bot));
         // Fragments : sections, rangées, cellules
@@ -752,7 +852,6 @@ impl L<'_> {
         let mut asm = Asm::new(st);
         let mut base = None;
         let mut r = 0;
-        let cell_def = tab_h.is_some();
         let physr = |i: f32, b: f32, wi: f32, wb: f32, is: f32, bs: f32| {
             let (x, y) = Asm::phys(wm, st.dir, i, b, wi, wb, is, bs);
             if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }
@@ -771,8 +870,8 @@ impl L<'_> {
                     let s = (0..n).find(|k| same(*k)).unwrap();
                     let e = (0..n).rev().find(|k| same(*k)).unwrap() + 1;
                     let (s, e) = if which == 0 { (x, x + 1) } else { (s, e) };
-                    let pos = physr(cx[s], ry[0], cx[e] - six - cx[s], ry[nr] - sbl - ry[0], w, grid_h);
-                    let cell = physr(cx[c.c], ry[c.r], span_w(c.c, c.cs), ry[c.r + c.rs] - sbl - ry[c.r], w, grid_h);
+                    let pos = physr(cx[s], ry[0], cx[e] - six - cx[s], re[nr - 1] - ry[0], w, grid_h);
+                    let cell = physr(cx[c.c], ry[c.r], span_w(c.c, c.cs), re[c.r + c.rs - 1] - ry[c.r], w, grid_h);
                     colbg.push((pos, cell, cb.st.clone()))
                 }
             }
@@ -784,32 +883,20 @@ impl L<'_> {
             }
             let r1 = r;
             let sy = ry[r0];
-            let sh = if r1 > r0 { ry[r1] - sbl - sy } else { 0.0 };
+            let sh = if r1 > r0 { re[r1 - 1] - sy } else { 0.0 };
             let mut sa = Asm::new(st);
             let mut sbg = vec![];
             for x in r0..r1 {
                 let row = &i.rows[x].b;
-                let h = ry[x + 1] - sbl - ry[x];
+                let h = re[x] - ry[x];
                 let mut rasm = Asm::new(st);
                 let mut rbg = vec![];
                 let mut rbase: Option<f32> = None;
                 for (k, c) in i.cells.iter().enumerate().filter(|c| c.1.r == x) {
                     let cb = &c.b;
                     let cwid = span_w(c.c, c.cs);
-                    let ch = ry[c.r + c.rs] - sbl - ry[c.r];
-                    self.cell_asc.set(if nat[k].2 { Some(ra[c.r]) } else { None });
-                    let mut kc = self.child_cs(st, &cb.st, cwid, None, None);
-                    kc.mp = w;
-                    if cb.st.wm.vertical() == v {
-                        kc.fw = Some(cwid);
-                        kc.fh = Some(ch);
-                        kc.fdef = cell_def || !sz(&cb.st, !v).is_auto() || !sz(&row.st, !v).is_auto()
-                    } else {
-                        kc.fw = Some(ch);
-                        kc.fh = Some(cwid)
-                    }
-                    let f = self.layout_new(cb, &kc);
-                    self.cell_asc.set(None);
+                    let ch = re[c.r + c.rs - 1] - ry[c.r];
+                    let f = cell(k, Some(ch), frag.map(|f| (f.0, f.1 + ry[c.r])));
                     let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
                     if cb.st.empty_hide && st.bcollapse == BorderCollapse::Separate && cb.kids.iter().all(|k| blank(k)) {
                         f.hide = true
@@ -836,7 +923,7 @@ impl L<'_> {
                 if base.is_none() && x == 0 {
                     base = if rbase.is_some() || st.display == Disp::InlineTable { Some(ry[x] + rbase.unwrap_or(h)) } else { None }
                 }
-                let mut rf = self.make(row, FK::Box, rows_w, h, rasm, cs, rbase.map(|b| (b, b)));
+                let mut rf = self.make(row, FK::Box, rows_w, h, rasm, &Cs { frag: frag.map(|f| (f.0, f.1 + ry[x])), ..*cs }, rbase.map(|b| (b, b)));
                 rf.cellbg = rbg;
                 if row.st.vis == Vis::Collapse {
                     rf.hide = true
@@ -846,14 +933,14 @@ impl L<'_> {
             for o in s.kids.iter().filter(|k| k.oof()) {
                 sa.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
             }
-            let mut sf = self.make(s, FK::Box, rows_w, sh, sa, cs, None);
+            let mut sf = self.make(s, FK::Box, rows_w, sh, sa, &Cs { frag: frag.map(|f| (f.0, f.1 + sy)), ..*cs }, None);
             sf.cellbg = sbg;
             asm.v.push((cx[0], sy, Rc::new(sf)))
         }
         for o in b.kids.iter().filter(|k| k.oof()) {
             asm.oof.push((start, top, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
         }
-        let mut g = self.make(b, FK::Box, w, grid_h, asm, cs, base.map(|x| (x, x)));
+        let mut g = self.make(b, FK::Box, w, grid_h, asm, &Cs { frag, ..*cs }, base.map(|x| (x, x)));
         g.cellbg = colbg;
         if i.edge.is_some() && nr > 0 {
             self.edges(&i, &cx, &ry, w, grid_h, st, &mut g)
