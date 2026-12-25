@@ -427,9 +427,10 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
             let (l, d) = match n.as_str() {
                 "canvas" => (0xffffff, 0x121212),
                 "canvastext" | "windowtext" | "menutext" | "infotext" | "captiontext" => (0, 0xffffff),
-                "linktext" => (0x0000ee, 0x9e9eff),
+                "linktext" | "-webkit-link" => (0x0000ee, 0x9e9eff),
                 "visitedtext" => (0x551a8b, 0xd0adf0),
-                "activetext" => (0xff0000, 0xff9e9e),
+                "-webkit-focus-ring-color" => (0, 0xffffff),
+                "activetext" | "-webkit-activelink" => (0xff0000, 0xff9e9e),
                 "buttonface" | "threedface" | "threedhighlight" | "threedlightshadow" | "buttonhighlight" | "buttonshadow" | "scrollbar"
                 | "activeborder" | "inactiveborder" | "activecaption" | "inactivecaption" | "threedshadow" | "threeddarkshadow" | "windowframe" => {
                     if matches!(n.as_str(), "buttonface" | "threedface" | "buttonshadow" | "buttonhighlight") { (0xefefef, 0x6b6b6b) } else { (0x767676, 0x858585) }

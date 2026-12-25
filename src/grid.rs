@@ -1296,15 +1296,15 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
     }
     // Pistes flexibles
     if fr.iter().any(|f| *f > 0.0) {
-        let find = |s: usize, e: usize, space: f32, base: &[f32]| -> f32 {
+        let find = |s: usize, e: usize, space: f32, base: &[f32]| -> f64 {
             let mut inflex: Vec<bool> = (s..e).map(|i| fr[i] == 0.0).collect();
             loop {
                 let left = space - (s..e).filter(|i| inflex[i - s]).map(|i| base[i]).sum::<f32>();
                 let f: f32 = (s..e).filter(|i| !inflex[i - s]).map(|i| fr[i]).sum::<f32>().max(1.0);
-                let h = left / f;
+                let h = left as f64 / f as f64;
                 let mut again = false;
                 for i in s..e {
-                    if !inflex[i - s] && h * fr[i] < base[i] - 1e-3 {
+                    if !inflex[i - s] && h as f32 * fr[i] < base[i] - 1e-3 {
                         inflex[i - s] = true;
                         again = true
                     }
@@ -1318,10 +1318,10 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
             Mode::Def(w) => find(0, n, w - gt, &base),
             Mode::Min => 0.0,
             Mode::Max => {
-                let mut f = 0f32;
+                let mut f = 0f64;
                 for i in 0..n {
                     if fr[i] > 0.0 {
-                        f = f.max(base[i] / fr[i].max(1.0))
+                        f = f.max(base[i] as f64 / fr[i].max(1.0) as f64)
                     }
                 }
                 for c in items {
@@ -1331,7 +1331,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                     }
                 }
                 if min_total > 0.0 {
-                    let t: f32 = (0..n).map(|i| base[i].max(f * fr[i])).sum::<f32>() + gt;
+                    let t: f32 = (0..n).map(|i| base[i].max(f as f32 * fr[i])).sum::<f32>() + gt;
                     if t < min_total {
                         f = find(0, n, min_total - gt, &base)
                     }
@@ -1339,10 +1339,30 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                 f
             }
         };
-        for i in 0..n {
-            if fr[i] > 0.0 {
-                base[i] = base[i].max(f * fr[i])
+        // Les pistes que rien ne sépare s'arrondissent ensemble ; ce qui reste passe à la suite
+        let mut cut = vec![false; n + 1];
+        for c in items {
+            cut[c.s.min(n)] = true;
+            cut[(c.s + c.n).min(n)] = true
+        }
+        let mut left = 0f64;
+        let mut i = 0;
+        while i < n {
+            let mut e = i + 1;
+            while e < n && !cut[e] && fr[e] == fr[i] && base[e] == base[i] {
+                e += 1
             }
+            if fr[i] > 0.0 {
+                let part = f * 64.0 * fr[i] as f64 * (e - i) as f64 + left;
+                let whole = (part + f64::EPSILON).floor();
+                if whole / 64.0 > (base[i] * (e - i) as f32) as f64 {
+                    let each = (whole / (e - i) as f64).floor();
+                    base[i..e].fill((each / 64.0) as f32);
+                    base[e - 1] = ((whole - each * (e - i - 1) as f64) / 64.0) as f32;
+                    left = part.fract()
+                }
+            }
+            i = e
         }
     }
     // Étirer les pistes auto

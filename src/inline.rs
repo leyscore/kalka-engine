@@ -1346,6 +1346,8 @@ impl L<'_> {
         let v0 = asm.v.len();
         // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
         let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap { self.balance(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0) } else { None };
+        let pretty = if matches!(st.wrap_style, WrapStyle::Pretty) && !st.nowrap { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first) } else { vec![] };
+        let mut turn = 0;
         let mut last_trim = 0.0;
         let mut stop = None;
         let mut lines = 0;
@@ -1375,6 +1377,8 @@ impl L<'_> {
                 let on = if *each { after_forced } else { first };
                 if on != *hanging { l.get(cw) } else { 0.0 }
             };
+            let limit = pretty.iter().find(|p| p.0 == turn).map(|p| p.1).or(limit);
+            turn += 1;
             let mut ly = y0 + y;
             let mut h = 0f32;
             let mut tries = 0;
@@ -1694,6 +1698,131 @@ impl L<'_> {
             if count(m) > n { lo = m } else { hi = m }
         }
         Some(hi.ceil().min(cw))
+    }
+    /// `text-wrap: pretty` : pas de mot seul sur une courte dernière ligne. Les quatre dernières lignes du paragraphe
+    /// se coupent là où le blanc, au carré, est le plus petit ; un mot seul coûte 50 000. Rend (ligne, largeur à ne pas dépasser).
+    #[allow(clippy::too_many_arguments)]
+    fn pretty(&self, b: &Bx, f0: &Rc<Ifc>, f1: Option<&Rc<Ifc>>, cw: f32, hdef: Option<f32>, bfc: &Bfc, x0: f32, y0: f32, fresh: bool) -> Vec<(usize, f32)> {
+        const ALONE: f32 = 50000.0;
+        let mut out = vec![];
+        if f0.it.iter().any(|i| i.k == IK::Float) || !bfc.fl.is_empty() && bfc.bounds(y0, 1e6, x0, x0 + cw) != (x0, x0 + cw) {
+            return out;
+        }
+        let (l, hanging, each) = &b.st.indent;
+        // Ligne : départ, début de paragraphe
+        let ind = |i: usize, start: bool| if (if *each { start } else { i == 0 && fresh }) != *hanging { l.get(cw) } else { 0.0 };
+        let of = |i: usize| if i == 0 && fresh { f1.unwrap_or(f0) } else { f0 };
+        let line = |p: Pt, i: usize, start: bool, w: Option<f32>| self.brkline(b, of(i), p, ind(i, start), cw, hdef, &mut bfc.clone(), x0, y0, 0.0, w, &[]);
+        // Largeur sans les espaces de fin, et s'il n'y a qu'un mot
+        let size = |r: &Broken, i: usize, start: bool| -> (f32, bool) {
+            let f = of(i);
+            let mut w = ind(i, start) + r.li.iter().map(|x| x.w).sum::<f32>();
+            if let Some(x) = r.li.iter().rev().find(|x| !matches!(x.k, LK::Close | LK::Oof | LK::Br)) {
+                if matches!(x.k, LK::Text(_)) {
+                    if x.b < f.it[x.it].b && f.brk[x.b] == 0 {
+                        // Coupé au milieu d'un mot : rien de plus court à essayer
+                        return (0.0, false);
+                    }
+                    let mut e = x.b;
+                    while e > x.a && soft(&f.it[x.it].st, f.tx[e - 1]) {
+                        e -= 1
+                    }
+                    w -= f.px[x.b] - f.px[e]
+                }
+            }
+            let mut some = false;
+            let mut one = true;
+            for x in &r.li {
+                match x.k {
+                    LK::Text(_) => {
+                        for p in x.a..x.b {
+                            if some && f.brk[p] == 1 {
+                                one = false
+                            }
+                            some = true
+                        }
+                    }
+                    LK::Atom(..) | LK::Tab => {
+                        one &= !(some && f.brk[x.a] > 0);
+                        some = true
+                    }
+                    _ => {}
+                }
+            }
+            (w, one)
+        };
+        // Lignes telles qu'elles viennent
+        let mut all: Vec<(Pt, bool, f32)> = vec![];
+        let mut p = Pt { it: 0, off: 0 };
+        let mut start = true;
+        let mut para = 0;
+        loop {
+            let i = all.len();
+            let r = line(p, i, start, None);
+            let (w, one) = size(&r, i, start);
+            all.push((p, start, w));
+            start = r.forced;
+            let end = r.forced || r.next.is_none();
+            if end && i > para && one && w < cw / 3.0 {
+                let n = (i + 1 - para).min(4);
+                let s = i + 1 - n;
+                let worst = all[s..i].iter().map(|x| (cw - x.2).powi(2)).sum::<f32>() + ALONE;
+                // Meilleure coupe en m lignes à partir d'un point : coût, limites
+                struct Seek<'a> {
+                    line: &'a dyn Fn(Pt, usize, bool, Option<f32>) -> Broken,
+                    size: &'a dyn Fn(&Broken, usize, bool) -> (f32, bool),
+                    cw: f32,
+                    memo: Vec<((usize, usize, usize), Option<(f32, Vec<f32>)>)>,
+                }
+                impl Seek<'_> {
+                    fn go(&mut self, p: Pt, i: usize, start: bool, m: usize, max: f32) -> Option<(f32, Vec<f32>)> {
+                        if m == 1 {
+                            let r = (self.line)(p, i, start, None);
+                            let (w, one) = (self.size)(&r, i, start);
+                            return ((r.forced || r.next.is_none()) && w <= self.cw + 0.02).then(|| (if one { ALONE } else { 0.0 }, vec![]));
+                        }
+                        let key = (p.it, p.off, m);
+                        if let Some(x) = self.memo.iter().find(|x| x.0 == key) {
+                            return x.1.clone();
+                        }
+                        let mut best: Option<(f32, Vec<f32>)> = None;
+                        let mut lim = None;
+                        loop {
+                            let r = (self.line)(p, i, start, lim);
+                            let (w, _) = (self.size)(&r, i, start);
+                            let d = (self.cw - w).max(0.0).powi(2);
+                            if lim.is_some_and(|l| w > l + 0.02) || d >= max || w <= 0.0 {
+                                break;
+                            }
+                            if let (Some(n), false) = (r.next, r.forced) {
+                                if let Some((c, mut v)) = self.go(n, i + 1, false, m - 1, max) {
+                                    if best.as_ref().is_none_or(|b| c + d < b.0 - 0.01) {
+                                        v.insert(0, w + 0.03);
+                                        best = Some((c + d, v))
+                                    }
+                                }
+                            }
+                            lim = Some(w - 0.05)
+                        }
+                        self.memo.push((key, best.clone()));
+                        best
+                    }
+                }
+                let mut k = Seek { line: &line, size: &size, cw, memo: vec![] };
+                if let Some((c, v)) = k.go(all[s].0, s, all[s].1, n, worst + 1.0) {
+                    if c < worst - 0.01 {
+                        out.extend(v.into_iter().enumerate().map(|(j, w)| (s + j, w)))
+                    }
+                }
+            }
+            if end {
+                para = i + 1
+            }
+            match r.next {
+                Some(x) if x != p && all.len() < 2000 => p = x,
+                _ => return out,
+            }
+        }
     }
     pub fn mm_inline(&self, b: &Bx) -> (f32, f32) {
         let f = self.ifc(b);
