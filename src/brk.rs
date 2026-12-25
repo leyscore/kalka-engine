@@ -189,12 +189,10 @@ pub fn lonely(log: &[bool], orphans: usize, widows: usize, head: bool) -> Option
     }
     if n - last < widows {
         let prev = if b.len() > 1 { b[b.len() - 2] } else { 0 };
-        let want = n.saturating_sub(widows);
-        if want > prev && (prev > 0 || want >= orphans || start && orphans > n) {
+        // Les orphelines passent avant les veuves
+        let want = if prev > 0 { n.saturating_sub(widows) } else { n.saturating_sub(widows).max(orphans.max(1)) };
+        if want > prev && want < last {
             return Some(want);
-        }
-        if prev == 0 && !start {
-            return Some(0);
         }
     }
     None
