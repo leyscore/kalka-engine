@@ -157,6 +157,8 @@ impl<'a> Painter<'a> {
             }
         }
         rank(root, &mut ord);
+        // La fenêtre est le parent de la racine
+        parents.insert(root.id, (usize::MAX >> 1, root.st.clone(), false));
         let dom = l.c.dom;
         // Fond et débordement passent de la racine (ou de body) à la page
         let mut canvas = None;
@@ -191,15 +193,26 @@ impl<'a> Painter<'a> {
 
     /// Peint la page dans un calque ; `m` place la page, `clip` la limite.
     pub fn page(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
+        if self.blends {
+            // Le groupe de la racine est isolé du blanc de la fenêtre
+            let mut l = Layer::new(clip.cut(out.bounds()).r);
+            let c = Clip { r: l.bounds(), m: None };
+            self.page2(&mut l, f, x, y, m, &c);
+            return out.compose(&l, clip, 1.0, Blend::Normal);
+        }
+        self.page2(out, f, x, y, m, clip)
+    }
+    fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
         let env = Env { clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, port: vp, cur: 0, lbase: 0.0 };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y) {
+                let (x, y, f) = f.kids.first().map(|k| (x + k.x, y + k.y, &k.f)).unwrap_or((x, y, f));
                 let r = Rect::new(x, y, f.w, f.h);
                 let mm = m.mul(&self.tf(f, x, y).h());
                 let mm = if s.0.st.has_transform() && s.0.bx.as_ref().map(|b| b.id) == f.bx.as_ref().map(|b| b.id) { mm } else { *m };
-                let rs = &f.kids.first().map(|k| k.f.st.clone()).unwrap_or(f.st.clone());
+                let rs = &f.st.clone();
                 if rs.opacity < 1.0 || !rs.filter.is_empty() || *rs.clip_path != ClipPath::None || has_mask(rs) {
                     *self.root_bg.borrow_mut() = Some((mm, s.0.st.clone(), r, f.clone()))
                 } else {
@@ -641,7 +654,7 @@ impl<'a> Painter<'a> {
             _ => 0.0,
         }) * h.scale_of().max(1.0);
         let mask = has_mask(&st);
-        let group = st.opacity < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || self.blends || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
+        let group = st.opacity < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1)) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
         self.depth.set(self.depth.get() + 1);
         if !group {
             self.inside(out, &f, x, y, &env, &m, clip, false);
@@ -674,7 +687,7 @@ impl<'a> Painter<'a> {
     fn inside(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, m: &M4, clip: Clip, _iso: bool) {
         let h = m.h();
         CUR.with(|c| c.borrow_mut().push(h));
-        let bg = self.root_bg.borrow_mut().take();
+        let bg = if f.bx.as_ref().is_some_and(|b| b.root) { self.root_bg.borrow_mut().take() } else { None };
         if let Some((bm, bs, br, bf)) = bg {
             self.canvas_bg(out, &bm, &clip, &bs, &br, &bf)
         }

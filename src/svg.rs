@@ -1165,7 +1165,8 @@ impl S<'_> {
         let k = if st.ovx != Overflow::Visible { clip.rect(&m, &Rect::new(0.0, 0.0, r.w, r.h)) } else { clip.clone() };
         let b = crate::boxes::Builder::new(self.c, self.res, self.depth.get());
         let Some(root) = b.foreign(n, st, r.w, r.h) else { return };
-        let l = crate::layout::L::new(self.c, r.w, r.h);
+        let mut l = crate::layout::L::new(self.c, r.w, r.h);
+        l.res = Some(self.res);
         let (x, y, f) = l.root(&root, r.w, r.h);
         let p = Painter::new(&l, self.res, self.g, &root, self.depth.get());
         p.page(out, &f, x, y, &m, &k)

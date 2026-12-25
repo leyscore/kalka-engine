@@ -56,7 +56,8 @@ fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
     for _ in 0..4 {
         c.run();
         let s = {
-            let l = L::new(c, c.vw, c.vh);
+            let mut l = L::new(c, c.vw, c.vh);
+            l.res = Some(res);
             let root = Builder::new(c, res, depth).build()?;
             root_frag(&l, &root);
             l.sizes.borrow().clone()
@@ -86,7 +87,8 @@ fn paint(t: &Tools, dom: &Dom, url: &str, w: f32, h: f32, depth: u32, out: &mut 
     }
     c.run();
     let _ = frame;
-    let l = L::new(&c, w, h);
+    let mut l = L::new(&c, w, h);
+    l.res = Some(&t.res);
     let Some(root) = Builder::new(&c, &t.res, depth).build() else { return };
     let (x, y, f) = root_frag(&l, &root);
     let p = Painter::new(&l, &t.res, &t.glyphs, &root, depth);

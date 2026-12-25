@@ -448,7 +448,7 @@ struct Node {
     text: bool,
 }
 
-fn cq(x: f32) -> f32 {
+pub fn cq(x: f32) -> f32 {
     ((x as f64 * 64.0 - 1e-3).ceil() / 64.0) as f32
 }
 

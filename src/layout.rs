@@ -176,8 +176,8 @@ pub struct Fl {
     pub y0: f32,
     pub y1: f32,
     pub left: bool,
-    /// Contour (shape-outside) : pour chaque pixel de hauteur, bornes x
-    pub shape: Option<Rc<(f32, Vec<Option<(f32, f32)>>)>>,
+    /// Contour (shape-outside)
+    pub shape: Option<Rc<crate::shapes::Contour>>,
 }
 #[derive(Clone, Default)]
 pub struct Bfc {
@@ -200,13 +200,13 @@ impl Bfc {
                         }
                     }
                     Some(s) => {
-                        let a = ((y - s.0).floor().max(0.0)) as usize;
-                        let b = ((y + h - s.0).ceil().max(0.0)) as usize;
-                        for v in s.1.iter().take(b).skip(a).flatten() {
+                        // La ligne est coupée au bas du flottant
+                        let v = s.span((y - f.y0).max(0.0), (y + h).min(f.y1) - f.y0);
+                        if let Some(v) = v {
                             if f.left {
-                                l = l.max(v.1.min(f.x1))
+                                l = l.max(q((f.x0 + v.1).min(f.x1)))
                             } else {
-                                r = r.min(v.0.max(f.x0))
+                                r = r.min(crate::inline::cq((f.x0 + v.0).max(f.x0)))
                             }
                         }
                     }
@@ -320,6 +320,8 @@ type BKey = (usize, [u32; 12]);
 pub struct L<'a> {
     pub c: &'a Cascade<'a>,
     pub f: &'a Fonts,
+    /// Images, pour les contours tirés d'une image
+    pub res: Option<&'a crate::res::Res>,
     pub vw: f32,
     pub vh: f32,
     pub quirks: bool,
@@ -367,6 +369,7 @@ impl<'a> L<'a> {
         L {
             c,
             f: c.fonts,
+            res: None,
             vw,
             vh,
             quirks: c.dom.quirks,
@@ -1524,9 +1527,7 @@ impl<'a> L<'a> {
         let (x, py) = bfc.place(tw, th, left, y, x0, x0 + cw);
         if !matches!(&*k.st.shape, ShapeOut::None) {
             let s = crate::shapes::outside(self, k, &f, &ma, wm, cw);
-            if let Some(v) = s {
-                bfc.fl.last_mut().unwrap().shape = Some(Rc::new((py, v.into_iter().map(|r| r.map(|(a, b)| (a + x, b + x))).collect())))
-            }
+            bfc.fl.last_mut().unwrap().shape = s.map(Rc::new);
         }
         (x + ml, py + ma[ax.bs], f)
     }
