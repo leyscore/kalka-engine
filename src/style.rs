@@ -269,7 +269,7 @@ kw!(WordBreak { Normal="normal", BreakAll="break-all", KeepAll="keep-all", Break
 kw!(OvWrap { Normal="normal", BreakWord="break-word", Anywhere="anywhere" });
 kw!(LineBreak { Auto="auto", Loose="loose", Normal="normal", Strict="strict", Anywhere="anywhere" });
 kw!(Hyphens { None="none", Manual="manual", Auto="auto" });
-kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="center", Justify="justify", MatchParent="match-parent", WLeft="-webkit-left", WRight="-webkit-right", WCenter="-webkit-center", ICenter="-internal-center", Auto="auto", JustifyAll="justify-all" });
+kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="center", Justify="justify", MatchParent="match-parent"|"-webkit-match-parent", WLeft="-webkit-left", WRight="-webkit-right", WCenter="-webkit-center", ICenter="-internal-center", Auto="auto", JustifyAll="justify-all" });
 kw!(TJustify { Auto="auto", None="none", InterWord="inter-word", InterChar="inter-character"|"distribute" });
 kw!(BorderCollapse { Separate="separate", Collapse="collapse" });
 kw!(FlexDir { Row="row", RowRev="row-reverse", Col="column", ColRev="column-reverse" });
@@ -770,6 +770,8 @@ pub struct Style {
     pub ov_clip_margin: f32,
     pub inset: [Size; 4],
     pub margin: [Size; 4],
+    /// Marges par défaut du navigateur, ignorées en mode ancien au bord de body et des cellules
+    pub quirky: [bool; 4],
     pub padding: [LP; 4],
     pub border: [Border; 4],
     pub radius: [(LP, LP); 4],
@@ -1037,6 +1039,7 @@ impl Default for Style {
             ovy: Overflow::Visible,
             ov_clip_margin: 0.0,
             inset: [Size::Auto, Size::Auto, Size::Auto, Size::Auto],
+            quirky: [false; 4],
             margin: [Size::Len(LP::ZERO), Size::Len(LP::ZERO), Size::Len(LP::ZERO), Size::Len(LP::ZERO)],
             padding: [LP::ZERO, LP::ZERO, LP::ZERO, LP::ZERO],
             border: [b0(), b0(), b0(), b0()],

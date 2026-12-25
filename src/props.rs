@@ -96,7 +96,7 @@ impl<'a> Cx<'a> {
         let fm = |i: usize, s: &Style| (self.metrics)(s)[i];
         match u {
             "px" => abs(v),
-            "em" => Some((v * st.font_size, Ty::Len)),
+            "em" | "__qem" => Some((v * st.font_size, Ty::Len)),
             "rem" => Some((v * self.root_fs * z, Ty::Len)),
             "ex" => Some((v * fm(0, st), Ty::Len)),
             "ch" => Some((v * fm(1, st), Ty::Len)),
@@ -1938,8 +1938,27 @@ pub fn shape_box(b: BoxRef) -> bool {
     !matches!(b, BoxRef::Text | BoxRef::BorderArea | BoxRef::NoClip)
 }
 
+/// Ce que Chromium 159 ne reconnaît pas encore. Notre code existe : MOTEUR_ESSAIS=1 l'allume.
+fn absent(name: &str, v: &[T]) -> bool {
+    let has = |k: &str| v.iter().any(|t| t.is(k));
+    match name {
+        "hanging-punctuation" | "line-clamp" | "font-width" | "inset-area" => true,
+        "display" => has("grid-lanes") || has("inline-grid-lanes"),
+        "text-align" => has("match-parent"),
+        "text-spacing-trim" => has("trim-both"),
+        _ => name.starts_with("mask-border"),
+    }
+}
+fn essais() -> bool {
+    static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *E.get_or_init(|| std::env::var_os("MOTEUR_ESSAIS").is_some())
+}
+
 /// Applique une déclaration. Rend faux, sans rien changer, si la valeur n'est pas valable.
 pub fn apply(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> bool {
+    if !essais() && absent(name, v) {
+        return false;
+    }
     let phys = physical(name, st);
     let name = phys.as_deref().unwrap_or(name);
     apply2(st, name, trim(v), cx).is_some()
@@ -2759,11 +2778,14 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if !matches!(z, Size::Auto | Size::Len(_)) {
                 return None;
             }
-            set!(margin[side(&name[7..])] = z)
+            let i = side(&name[7..]);
+            let q = matches!(one, Some(T::Dim(_, u, ..)) if &**u == "__qem");
+            st.quirky[i] = q;
+            set!(margin[i] = z)
         }
         "inset" | "margin" => {
             let r = Cx::vals4(v, |t| cx.size(s, t, true).filter(|z| matches!(z, Size::Auto | Size::Len(_))))?;
-            if name == "inset" { set!(inset = r) } else { set!(margin = r) }
+            if name == "inset" { set!(inset = r) } else { st.quirky = [false; 4]; set!(margin = r) }
         }
         "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
             let z = cx.size(s, one?, false)?;

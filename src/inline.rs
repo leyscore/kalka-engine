@@ -837,7 +837,7 @@ impl L<'_> {
                     _ => W::Normal,
                 });
                 op.content_locale = Some(&loc);
-                let sg = icu_segmenter::LineSegmenter::new_auto(op);
+                let sg = icu_segmenter::LineSegmenter::new_dictionary(op);
                 for p in sg.segment_str(&s) {
                     if let Ok(i) = at.binary_search(&p) {
                         v[i] = true

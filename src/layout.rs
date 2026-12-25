@@ -78,17 +78,23 @@ impl Cs {
 pub struct Strut {
     pub p: f32,
     pub n: f32,
+    /// Marges « quirky »
+    pub q: f32,
 }
 impl Strut {
+    fn put(&mut self, m: f32, quirky: bool) {
+        if quirky && m >= 0.0 { self.q = self.q.max(m) } else { self.add(m) }
+    }
     pub fn add(&mut self, m: f32) {
         if m >= 0.0 { self.p = self.p.max(m) } else { self.n = self.n.min(m) }
     }
     pub fn join(&mut self, o: Strut) {
         self.p = self.p.max(o.p);
-        self.n = self.n.min(o.n)
+        self.n = self.n.min(o.n);
+        self.q = self.q.max(o.q)
     }
     pub fn sum(&self) -> f32 {
-        self.p + self.n
+        self.p.max(self.q) + self.n
     }
 }
 
@@ -974,12 +980,16 @@ impl<'a> L<'a> {
     fn no_edge(&self, b: &Bx, mp: f32, i: usize) -> bool {
         b.st.border[i].width() == 0.0 && b.st.padding[i].get(mp) <= 0.0
     }
+    /// En mode ancien, body et les cellules ignorent les marges par défaut de leurs premiers et derniers enfants.
+    fn quirky(&self, b: &Bx) -> bool {
+        self.quirks && (b.st.display == Disp::Cell || b.node.is_some_and(|n| self.c.dom.is_html(n, "body")))
+    }
     /// Marge haute fusionnée d'un bloc avec ses premiers enfants ; vrai si tout le bloc est traversé.
     pub fn top_strut(&self, b: &Bx, cbw: f32, wm: Wm) -> (Strut, bool) {
         let a = Ax::new(wm, Dir::Ltr);
         let mut s = Strut::default();
         let m = |i: usize| if let Size::Len(l) = &b.st.margin[i] { l.get(cbw) } else { 0.0 };
-        s.add(m(a.bs));
+        s.put(m(a.bs), b.st.quirky[a.bs]);
         if bfc_root(b) || b.st.wm != wm {
             return (s, false);
         }
@@ -1007,7 +1017,10 @@ impl<'a> L<'a> {
                 if k.oof() || k.floating() {
                     continue;
                 }
-                let (t, th) = self.top_strut(k, w, wm);
+                let (mut t, th) = self.top_strut(k, w, wm);
+                if self.quirky(b) {
+                    t.q = 0.0
+                }
                 s.join(t);
                 if !th {
                     through = false;
@@ -1031,7 +1044,7 @@ impl<'a> L<'a> {
             through = self.no_edge(b, cbw, a.be) && z(sz(&b.st, !v)) && zm(sz_min(&b.st, !v)) && b.st.aspect.is_none()
         }
         if through {
-            s.add(mb)
+            s.put(mb, b.st.quirky[a.be])
         }
         (s, through)
     }
@@ -1219,6 +1232,9 @@ impl<'a> L<'a> {
         let auto_h = cs.fh.is_none() && hdef.is_none() && !cs.hstretch;
         let out = !root && auto_h && bot == 0.0;
         if !out {
+            if self.quirky(b) {
+                end.q = 0.0
+            }
             content += end.sum();
             if content < 0.0 {
                 content = 0.0
@@ -1412,6 +1428,7 @@ impl<'a> L<'a> {
         let flow = |k: &&B| !k.oof() && !k.floating();
         let (tf, tl) = if trim.0 || trim.1 { (b.kids.iter().find(flow).map(|k| k.id), b.kids.iter().rev().find(flow).map(|k| k.id)) } else { (None, None) };
         let mut at_first = true;
+        let mut quirky = self.quirky(b);
         for k in &b.kids {
             at_first &= k.oof() || k.floating();
             if k.oof() {
@@ -1456,16 +1473,23 @@ impl<'a> L<'a> {
             if through && hdef.is_some_and(|h| [sz(ks, !wm.vertical()), sz_min(ks, !wm.vertical())].iter().any(|s| matches!(s, Size::Len(l) if l.has_pct() && l.get(h) > 0.0))) {
                 through = false;
                 mt = Strut::default();
-                mt.add(ma[kax.bs])
+                mt.put(ma[kax.bs], ks.quirky[kax.bs])
             }
             // Position d'un bloc traversé : comme s'il avait un bord bas
-            let own = if through && !bfc_root(k) {
+            if quirky {
+                mt.q = 0.0
+            }
+            let mut own = if through && !bfc_root(k) {
                 let mut t = Strut::default();
-                t.add(ma[kax.bs]);
+                t.put(ma[kax.bs], ks.quirky[kax.bs]);
                 self.top_strut2(k, cw, wm, t, 0.0).0
             } else {
                 mt
             };
+            if quirky {
+                own.q = 0.0
+            }
+            quirky = quirky && through;
             let new = bfc_root(k) || ks.wm != wm;
             let mut pos = if at_top {
                 y
@@ -1649,7 +1673,7 @@ impl<'a> L<'a> {
                     // Un bloc vide dégagé : sa marge basse repart de sa position
                     y = pos;
                     s = Strut::default();
-                    s.add(ma[kax.be]);
+                    s.put(ma[kax.be], ks.quirky[kax.be]);
                     s.n = 0.0f32.min(ma[kax.be]);
                     let own = ma[kax.bs];
                     if own > 0.0 {
@@ -1664,7 +1688,7 @@ impl<'a> L<'a> {
                 after_clr = false;
                 y = pos + h;
                 s = fend;
-                s.add(ma[kax.be])
+                s.put(ma[kax.be], ks.quirky[kax.be])
             }
             if self.clamp.get() == Some(0) {
                 if clamp0 != Some(0) {

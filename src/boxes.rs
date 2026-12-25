@@ -180,6 +180,16 @@ impl<'a> Builder<'a> {
         let v = self.elem(r, &None);
         let mut b = clone(v.first()?);
         b.root = true;
+        // Le sens d'écriture de body devient celui de la page
+        let dom = self.c.dom;
+        let body = dom.nodes[r].children.iter().copied().find(|c| dom.is_html(*c, "body"));
+        if let (true, Some(s)) = (dom.is_html(r, "html"), body.and_then(|n| self.c.styles[n].clone())) {
+            if (s.wm, s.dir) != (b.st.wm, b.st.dir) && s.contain == 0 && b.st.contain == 0 && s.display != Disp::None {
+                let t = Rc::make_mut(&mut b.st);
+                t.wm = s.wm;
+                t.dir = s.dir
+            }
+        }
         Some(Rc::new(b))
     }
 
