@@ -772,7 +772,7 @@ impl L<'_> {
         let frag = cs.frag.filter(|_| nr > 0 && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + cap_h[0]));
         if let Some(fr) = frag {
             let (ry0, re0) = (ry.clone(), re.clone());
-            let mut seq: Vec<(f32, bool, bool)> = vec![];
+            let mut seq: Vec<crate::brk::Seq> = vec![];
             let mut early: Vec<usize> = vec![];
             let (mut dl, mut x, mut prev) = (0f32, 0, (false, false));
             let mut need = vec![0f32; nr];
@@ -807,13 +807,13 @@ impl L<'_> {
                 if first && sec.st.br_inside != BreakK::Auto {
                     let e = (x..nr).take_while(|r| i.rows[*r].sec == row.sec).last().unwrap();
                     let sh = re0[e] - ry0[x];
-                    if Self::crosses(fr, y, sh) && sh <= fr.0 + 0.02 {
+                    if Self::crosses(fr, y, sh) {
                         y = Self::next_col(fr, y)
                     }
                 }
                 let mine: Vec<usize> = (0..i.cells.len()).filter(|k| i.cells[*k].r == x).collect();
                 let solid = row.b.st.br_inside != BreakK::Auto || mine.iter().any(|k| self.solid(&i.cells[*k].b) || i.cells[*k].b.st.wm.vertical() != v);
-                if solid && Self::crosses(fr, y, h) && h <= fr.0 + 0.02 {
+                if solid && Self::crosses(fr, y, h) {
                     y = Self::next_col(fr, y)
                 }
                 let lay = |y: f32| -> Vec<(usize, Rc<Frag>)> { mine.iter().filter(|k| i.cells[**k].b.st.wm.vertical() == v).map(|k| (*k, cell(*k, None, Some((fr.0, fr.1 + y))))).collect() };
@@ -833,8 +833,8 @@ impl L<'_> {
                 ry[x] = y;
                 re[x] = q((y + h).max(need[x]));
                 dl = re[x] - re0[x];
-                seq.push((y, stay, must));
-                if let Some(j) = crate::brk::back(&seq, fr).filter(|j| !early.contains(j)) {
+                seq.push((y, stay, must, false));
+                if let Some((j, _)) = crate::brk::back(&seq, fr).filter(|j| !early.contains(&j.0)) {
                     early.push(j);
                     seq.clear();
                     need.fill(0.0);

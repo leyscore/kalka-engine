@@ -74,6 +74,7 @@ impl L<'_> {
         let mut c = self.child_cs(p, &k.st, w, h, None);
         c.fdef = fdef;
         c.frag = self.item_frag.take();
+        c.tail = self.item_tail.take();
         if p.wm.vertical() == k.st.wm.vertical() {
             c.fw = fi;
             c.fh = fb;
@@ -549,8 +550,8 @@ impl L<'_> {
                 let mut dl = 0f32;
                 let mut after = false;
                 let mut nob = false;
-                let mut seq: Vec<(f32, bool, bool)> = vec![];
-                let mut early: Vec<usize> = vec![];
+                let mut seq: Vec<Seq> = vec![];
+                let mut early: Vec<usize> = if cs.tail && lo.len() > 1 { vec![lo.len() - 1] } else { vec![] };
                 let marks0 = marks.clone();
                 let mut n = 0;
                 while n < lo.len() {
@@ -560,12 +561,15 @@ impl L<'_> {
                     let must = after || early.contains(&n) || items[l.clone()].iter().any(|t| edge(&t.b, true).0);
                     let stay = nob || items[l.clone()].iter().any(|t| edge(&t.b, true).1);
                     nob = items[l.clone()].iter().any(|t| edge(&t.b, false).1);
-                    if must && within(fr, s0 + dl) > 0.0 {
-                        dl = Self::next_col(fr, s0 + dl) - s0
-                    }
+                    let g0 = if n > 0 { (s0 - marks0[lo[n - 1]].1).max(0.0).min(gc) } else { 0.0 };
+                    skip_gap(fr, s0, g0, must, false, &mut dl);
                     after = items[l.clone()].iter().any(|t| edge(&t.b, false).0);
-                    let mut ex = e0 + dl;
-                    let mut first = f32::MAX;
+                    let mut ex;
+                    let mut first;
+                    loop {
+                    ex = e0 + dl;
+                    first = f32::MAX;
+                    let mut pushed = false;
                     for (z, p) in put.iter().enumerate().filter(|p| p.1.0 == li) {
                         let t = &items[p.1];
                         let y0 = p.2 + dl;
@@ -574,17 +578,36 @@ impl L<'_> {
                         let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.cross, auto(t), str_, &old, &|b, at| relay(t, b, at));
                         ex = ex.max(y + f.bs(wm) + t.m[3]);
                         first = first.min(y);
+                        pushed |= y > y0 + 0.01 && y0 < s0 + dl + t.m[2] + 0.01;
                         asm.v[z].1 = top + y;
                         asm.v[z].2 = f
+                    }
+                    if !pushed || within(fr, s0 + dl) == 0.0 {
+                        break;
+                    }
+                    // Un enfant ne tient pas : toute la ligne passe à la colonne suivante
+                    dl = Self::next_col(fr, s0 + dl) - s0
+                    }
+                    // Les enfants étirés suivent la ligne agrandie
+                    if ex > e0 + dl + 0.01 {
+                        for (z, p) in put.iter().enumerate().filter(|p| p.1.0 == li) {
+                            let t = &items[p.1];
+                            let y = asm.v[z].1 - top;
+                            let x = ex - y - t.m[3];
+                            if t.al.k == Al::Stretch && sz(&t.b.st, !v).is_auto() && !t.auto[2] && !t.auto[3] && !self.solid(&t.b) && matches!(sz_max(&t.b.st, !v), Size::None) && x > asm.v[z].2.bs(wm) + 0.01 {
+                                asm.v[z].2 = relay(t, Some(x), Some((fr.0, fr.1 + y)))
+                            }
+                        }
                     }
                     marks[li].0 = s0 + dl;
                     dl = ex - e0;
                     marks[li].1 = ex;
                     end = end.max(ex);
-                    seq.push((first.max(marks[li].0), stay, must));
-                    if let Some(j) = back(&seq, fr).filter(|j| !early.contains(j)) {
+                    seq.push((first.max(marks[li].0), stay, must, false));
+                    if let Some((j, _)) = back(&seq, fr).filter(|j| !early.contains(&j.0)) {
                         early.push(j);
                         seq.clear();
+                        self.short.set(self.short.get().min(ex - marks[li].0));
                         (n, dl, after, nob, end) = (0, 0.0, false, false, 0.0);
                         continue;
                     }
@@ -598,25 +621,33 @@ impl L<'_> {
                     let mut dl = 0f32;
                     let mut after = false;
                     let mut nob = false;
-                    let mut seq: Vec<(f32, bool, bool)> = vec![];
-                    let mut early: Vec<usize> = vec![];
+                    let mut seq: Vec<Seq> = vec![];
+                    let mut early: Vec<(usize, bool)> = vec![];
+                    if cs.tail && !zs.is_empty() {
+                        let l = zs.len() - 1;
+                        early.push((l, self.can_tail(&items[put[zs[l]].1].b)))
+                    }
                     let m0 = marks[li].2.clone();
                     let mut n = 0;
                     while n < zs.len() {
                         let z = zs[n];
                         let (_, i, bb) = put[z];
                         let t = &items[i];
-                        let mut y0 = bb + dl;
                         let (eb, ea) = (edge(&t.b, true), edge(&t.b, false));
-                        let must = after || eb.0 || early.contains(&n);
+                        let must = after || eb.0 || early.contains(&(n, false));
                         let stay = nob || eb.1;
                         nob = ea.1;
-                        if must && within(fr, y0) > 0.0 {
-                            y0 = Self::next_col(fr, y0)
-                        }
+                        // La marge du début vient après la coupure, l'espace entre deux enfants s'y perd
+                        let mut dl2 = dl;
+                        skip_gap(fr, bb - t.m[0], if n > 0 { gm } else { 0.0 }, must, n == 0 && li > 0, &mut dl2);
+                        let y0 = bb + dl2;
+                        let tl = early.contains(&(n, true));
                         after = ea.0;
                         let old = orig[z].clone();
-                        let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.main, auto(t), true, &old, &|b, at| relay(t, b, at));
+                        let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.main, auto(t), true, &old, &|b, at| {
+                            self.item_tail.set(tl);
+                            relay(t, b, at)
+                        });
                         let i0 = i - lines[li].start;
                         if let Some(m) = marks[li].2.get_mut(i0) {
                             m.0 = m0[i0].0 + y - bb;
@@ -625,10 +656,11 @@ impl L<'_> {
                         dl = y + f.bs(wm) - bb - t.main;
                         asm.v[z].1 = top + y;
                         asm.v[z].2 = f;
-                        seq.push((y, stay, must));
+                        seq.push((y, stay, must, self.can_tail(&t.b)));
                         if let Some(j) = back(&seq, fr).filter(|j| !early.contains(j)) {
                             early.push(j);
                             seq.clear();
+                            self.short.set(self.short.get().min(t.main));
                             (n, dl, after, nob) = (0, 0.0, false, false);
                             continue;
                         }
@@ -637,8 +669,8 @@ impl L<'_> {
                     end = end.max(content_h + dl)
                 }
             }
-            if end > content_h && hdef.is_none() && cs.fh.is_none() {
-                h = h.max(self.bsize(b, cs, w, end + top + bot))
+            if (end - content_h).abs() > 0.01 && hdef.is_none() && cs.fh.is_none() {
+                h = self.bsize(b, cs, w, end + top + bot)
             }
         }
         // Positionnés : place statique selon les alignements

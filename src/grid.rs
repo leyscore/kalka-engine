@@ -796,17 +796,18 @@ impl L<'_> {
             let n = rp.len();
             let mut grown = vec![0f32; n + 1];
             let orig: Vec<(f32, Rc<Frag>)> = asm.v.iter().map(|k| (k.1, k.2.clone())).collect();
-            let mut seq: Vec<(f32, bool, bool)> = vec![];
-            let mut early: Vec<usize> = vec![];
+            let mut seq: Vec<crate::brk::Seq> = vec![];
+            let mut early: Vec<usize> = if cs.tail && n > 1 { vec![n - 1] } else { vec![] };
             let mut r = 0;
             while r < n {
                 let at = |i: i32| pl.items.iter().filter(|g| (if i == 0 { g.s[0] } else { g.s[0] + g.n[0] }) as usize == r).map(|g| crate::brk::edge(&g.b, i == 0)).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1));
                 let (eb, ea) = (at(0), at(1));
                 let must = eb.0 || ea.0 || early.contains(&r);
                 let s0 = rp0[r].0;
-                if must && crate::brk::within(fr, s0 + dl) > 0.0 {
-                    dl = Self::next_col(fr, s0 + dl) - s0
-                }
+                let g0 = if r > 0 { (s0 - rp0[r - 1].0 - rp0[r - 1].1).max(0.0).min(gap[0]) } else { 0.0 };
+                let mut dl_ = dl;
+                crate::brk::skip_gap(fr, s0, g0, must, false, &mut dl_);
+                dl = dl_;
                 let mine: Vec<usize> = (0..pl.items.len()).filter(|z| pl.items[*z].s[0] as usize == r).collect();
                 let lay_all = |dl: f32| -> Vec<(usize, f32, f32, Rc<Frag>)> {
                     mine.iter().map(|z| {
@@ -848,10 +849,11 @@ impl L<'_> {
                 }
                 rp[r].1 = rp0[r].1 + grown[r].max(0.0);
                 dl += grown[r].max(0.0);
-                seq.push((rp[r].0, eb.1 || ea.1, must));
-                if let Some(j) = crate::brk::back(&seq, fr).filter(|j| !early.contains(j)) {
+                seq.push((rp[r].0, eb.1 || ea.1, must, false));
+                if let Some((j, _)) = crate::brk::back(&seq, fr).filter(|j| !early.contains(&j.0)) {
                     early.push(j);
                     seq.clear();
+                    self.short.set(self.short.get().min(rp[r].1));
                     grown.fill(0.0);
                     dl = 0.0;
                     r = 0;
@@ -872,8 +874,8 @@ impl L<'_> {
                     asm.v[z].2 = self.lay_item(st, k, aw, Some(ah), Some(f.is(wm)), Some(fh), true, false)
                 }
             }
-            if dl > 0.0 && hdef.is_none() && cs.fh.is_none() {
-                h = h.max(self.bsize(b, cs, w, ih + dl + top + bot))
+            if dl.abs() > 0.01 && hdef.is_none() && cs.fh.is_none() {
+                h = self.bsize(b, cs, w, ih + dl + top + bot)
             }
         }
         let ih = (h - top - bot).max(0.0);

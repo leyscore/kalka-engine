@@ -13,6 +13,33 @@ pub fn within(fr: (f32, f32), y: f32) -> f32 {
     let r = p - (p / fr.0 + 1e-4).floor() * fr.0;
     if r < 0.02 { 0.0 } else { r }
 }
+/// Enfants au bord d'un flex à plusieurs lignes, d'après les tailles écrites.
+fn rim(k: &Bx, before: bool) -> Vec<B> {
+    let row = matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev);
+    let mv = row == k.st.wm.vertical();
+    let px = |s: &Style| match if mv { &s.height } else { &s.width } {
+        Size::Len(l) if !l.has_pct() => Some(l.get(0.0)),
+        _ => None,
+    };
+    let max = if k.st.fwrap == FlexWrap::No { f32::MAX } else { match px(&k.st) { Some(m) => m, None => return vec![] } };
+    let mut v: Vec<B> = k.kids.iter().filter(|k| !k.oof()).cloned().collect();
+    v.sort_by_key(|k| k.st.order);
+    let mut lines: Vec<Vec<B>> = vec![];
+    let mut x = 0.0;
+    for t in v {
+        let w = px(&t.st).unwrap_or(0.0);
+        if lines.is_empty() || x + w > max + 0.01 {
+            lines.push(vec![]);
+            x = 0.0
+        }
+        x += w;
+        lines.last_mut().unwrap().push(t)
+    }
+    if row {
+        return (if before { lines.into_iter().next() } else { lines.pop() }).unwrap_or_default();
+    }
+    lines.iter().filter_map(|l| if before { l.first() } else { l.last() }).cloned().collect()
+}
 pub fn avoid(b: BreakK) -> bool {
     matches!(b, BreakK::Avoid | BreakK::AvoidCol)
 }
@@ -29,6 +56,13 @@ pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
         }
         let flow = |k: &&B| !k.oof() && !k.floating();
         let multi = k.st.display.is_flex() || k.st.display.is_grid();
+        if k.st.display.is_flex() {
+            let row = matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev);
+            for t in rim(k, before) {
+                let b = if before { t.st.br_before } else { t.st.br_after };
+                r = (r.0 || row && forced(b), r.1 || avoid(b))
+            }
+        }
         let n = if multi {
             let v = k.kids.iter().filter(flow);
             if before { v.min_by_key(|k| k.st.order) } else { v.max_by_key(|k| k.st.order) }
@@ -42,9 +76,11 @@ pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
     }
     r
 }
+/// Enfant posé : place, coupure à éviter avant, imposée avant, peut se couper avant sa fin.
+pub type Seq = (f32, bool, bool, bool);
 /// Coupure tombée entre deux boîtes qui doivent rester ensemble : la boîte d'avant
-/// laquelle couper à la place. `l` : (place, coupure à éviter avant, imposée avant).
-pub fn back(l: &[(f32, bool, bool)], fr: (f32, f32)) -> Option<usize> {
+/// laquelle couper à la place, ou (true) dans laquelle couper avant sa fin.
+pub fn back(l: &[Seq], fr: (f32, f32)) -> Option<(usize, bool)> {
     let n = l.len() - 1;
     if !l[n].1 || l[n].2 || n == 0 || within(fr, l[n].0) > 0.0 || fr.1 + l[n].0 < 0.02 {
         return None;
@@ -53,17 +89,70 @@ pub fn back(l: &[(f32, bool, bool)], fr: (f32, f32)) -> Option<usize> {
     if (fr.1 + l[n - 1].0) >= fr.1 + l[n].0 - 0.02 {
         return None;
     }
-    for j in (1..n).rev() {
-        if within(fr, l[j].0) == 0.0 || l[j].2 {
+    for j in (0..n).rev() {
+        if l[j].3 {
+            return Some((j, true));
+        }
+        if j == 0 || within(fr, l[j].0) == 0.0 || l[j].2 {
             return None;
         }
         if !l[j].1 {
-            return Some(j);
+            return Some((j, false));
+        }
+    }
+    None
+}
+/// Début d'un enfant en `s0 + dl`, précédé d'un espace `gap` : l'espace qui touche une
+/// coupure disparaît. `first` : une coupure imposée vaut même en haut de colonne.
+pub fn skip_gap(fr: (f32, f32), s0: f32, gap: f32, must: bool, first: bool, dl: &mut f32) {
+    let p = s0 + *dl - gap;
+    let w = within(fr, p);
+    if must {
+        if w > 0.0 || first {
+            *dl = L::next_col(fr, p) - s0
+        } else if fr.1 + p > 0.01 {
+            *dl -= gap
+        }
+    } else if gap > 0.0 {
+        if w == 0.0 && fr.1 + p > 0.01 {
+            *dl -= gap
+        } else if L::next_col(fr, p) <= s0 + *dl + 0.01 {
+            *dl = L::next_col(fr, p) - s0
+        }
+    }
+}
+/// Veuves et orphelines : ligne avant laquelle couper pour en laisser assez de
+/// chaque côté. `log` : la ligne commence-t-elle une colonne ? `head` : le bloc aussi.
+pub fn lonely(log: &[bool], orphans: usize, widows: usize, head: bool) -> Option<usize> {
+    let n = log.len();
+    let b: Vec<usize> = (1..n).filter(|i| log[*i]).collect();
+    let (first, last) = (*b.first()?, *b.last()?);
+    let start = head || log[0];
+    if first < orphans && !start {
+        return Some(0);
+    }
+    if n - last < widows {
+        let prev = if b.len() > 1 { b[b.len() - 2] } else { 0 };
+        let want = n.saturating_sub(widows);
+        if want > prev && (prev > 0 || want >= orphans || start && orphans > n) {
+            return Some(want);
+        }
+        if prev == 0 && !start {
+            return Some(0);
         }
     }
     None
 }
 impl L<'_> {
+    /// Cette boîte peut-elle se couper juste avant son dernier enfant ?
+    pub fn can_tail(&self, k: &Bx) -> bool {
+        if self.solid(k) || k.has_lines() || matches!(k.st.display, Disp::Table | Disp::InlineTable) || k.st.wm.vertical() && !matches!(k.k, K::Box) {
+            return false;
+        }
+        let v: Vec<&B> = k.kids.iter().filter(|k| !k.oof() && !k.floating()).collect();
+        let Some(l) = v.last() else { return false };
+        self.can_tail(l) || v.len() > 1 && !edge(l, true).1 && !edge(v[v.len() - 2], false).1
+    }
     /// Le tout premier contenu est-il parti seul dans la colonne suivante ?
     /// Une boîte ne se coupe pas avant son premier enfant : elle part avec lui.
     pub fn stuck(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32) -> bool {
@@ -96,7 +185,7 @@ impl L<'_> {
     pub fn lay_brk(&self, k: &B, wm: Wm, fr: (f32, f32), y: f32, h: f32, auto: bool, fix: bool, old: &Rc<Frag>, lay: &dyn Fn(Option<f32>, Option<(f32, f32)>) -> Rc<Frag>) -> (f32, Rc<Frag>) {
         let mut y = y;
         if self.solid(k) || k.st.wm.vertical() != wm.vertical() {
-            if Self::crosses(fr, y, h) && h <= fr.0 + 0.02 {
+            if Self::crosses(fr, y, h) {
                 y = Self::next_col(fr, y)
             }
             return (y, dup(old));
@@ -108,7 +197,7 @@ impl L<'_> {
             nat = lay(if auto { None } else { Some(h) }, at(y))
         }
         if auto && fix {
-            let g = if lay(None, None).bs(wm) <= h + 0.01 { nat.bs(wm).max(h) } else { h };
+            let g = nat.bs(wm).max(h);
             nat = lay(Some(g), at(y))
         }
         (y, nat)

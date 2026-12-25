@@ -1151,8 +1151,16 @@ impl L<'_> {
                 y = ly - y0 + if first && br.content { lift } else { 0.0 }
             }
             if let Some(fr) = frag {
-                if lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh) && lh <= fr.0 + 0.02 {
-                    y = Self::next_col(fr, y)
+                let mut lb = self.line_brk.borrow_mut();
+                if br.content || lh > 0.0 {
+                    let n = lb.1.len();
+                    let must = lb.0.contains(&n) && crate::brk::within(fr, y) > 0.0;
+                    let y1 = y;
+                    if lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh) || must {
+                        y = Self::next_col(fr, y)
+                    }
+                    let at = crate::brk::within(fr, y) == 0.0 && (n > 0 || y > y1);
+                    lb.1.push(at)
                 }
             }
             for (x, fy, fr) in &br.placed {

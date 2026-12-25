@@ -63,12 +63,14 @@ pub struct Cs {
     pub hstretch: bool,
     /// Rognage demandé par un parent : première et dernière lignes
     pub trim: (bool, bool),
+    /// Coupure voulue avant le dernier enfant
+    pub tail: bool,
     /// Nouveau contexte de blocs
     pub root: bool,
 }
 impl Cs {
     pub fn new(aw: f32, ah: Option<f32>) -> Cs {
-        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), root: false }
+        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), tail: false, root: false }
     }
 }
 
@@ -346,7 +348,12 @@ pub struct L<'a> {
     /// Place dans les colonnes du prochain enfant posé par `lay_item`
     pub item_frag: std::cell::Cell<Option<(f32, f32)>>,
     /// Enfant avant lequel couper plus tôt, trouvé par `kids`
-    redo: std::cell::Cell<Option<usize>>,
+    redo: std::cell::Cell<Option<(usize, bool)>>,
+    pub item_tail: std::cell::Cell<bool>,
+    /// Lignes avant lesquelles couper, et pour chaque ligne posée : commence-t-elle une colonne ?
+    pub line_brk: RefCell<(Vec<usize>, Vec<bool>)>,
+    /// Plus petite hauteur qui a manqué à un enfant à garder avec le précédent
+    pub short: std::cell::Cell<f32>,
     /// Bande de colonnes de la boîte qui pose ses positionnés
     oof_frag: std::cell::Cell<Option<(f32, f32)>>,
 }
@@ -397,6 +404,9 @@ impl<'a> L<'a> {
             cell_asc: Default::default(),
             item_frag: Default::default(),
             redo: Default::default(),
+            item_tail: Default::default(),
+            line_brk: Default::default(),
+            short: std::cell::Cell::new(f32::MAX),
             oof_frag: Default::default(),
         }
     }
@@ -1014,7 +1024,7 @@ impl<'a> L<'a> {
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
-        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6;
+        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7;
         let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_some() { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() } else { 0 }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }]);
         if let Some(f) = self.cache.borrow().get(&key) {
             return dup(f);
@@ -1111,10 +1121,33 @@ impl<'a> L<'a> {
         let mut content;
         let mut lay = |bfc: &mut Bfc, asm: &mut Asm, frag: Option<(f32, f32)>| -> (f32, Option<(f32, f32)>, Strut) {
             if b.has_lines() {
-                let r = self.lines(b, cw, hpct, bfc, x0, y0, frag.map(|f| (f.0, f.1 + top)), start, top, (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1), asm);
+                let fr = frag.map(|f| (f.0, f.1 + top));
+                let save = frag.map(|_| bfc.clone());
+                let mut early: Vec<usize> = vec![];
+                let r = loop {
+                    let old = self.line_brk.replace((early.clone(), vec![]));
+                    let r = self.lines(b, cw, hpct, bfc, x0, y0, fr, start, top, (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1), asm);
+                    let log = self.line_brk.replace(old).1;
+                    let Some(fr) = fr else { break r };
+                    match crate::brk::lonely(&log, st.orphans as usize, st.widows as usize, crate::brk::within(fr, 0.0) == 0.0) {
+                        Some(i) if !early.contains(&i) && early.len() < 6 => {
+                            early.push(i);
+                            *bfc = save.clone().unwrap();
+                            asm.v.clear();
+                            asm.oof.clear()
+                        }
+                        _ => break r,
+                    }
+                };
                 (r.0, r.1, Strut::default())
             } else {
                 let mut early = vec![];
+                if cs.tail {
+                    let n = b.kids.iter().filter(|k| !k.oof() && !k.floating()).count();
+                    if let Some(l) = b.kids.iter().rev().find(|k| !k.oof() && !k.floating()) {
+                        early.push((n - 1, self.can_tail(l)))
+                    }
+                }
                 loop {
                     let save = frag.map(|_| bfc.clone());
                     let r = self.kids(b, cw, hpct, cs, bfc, x0, y0, start, top, frag, root, &early, asm);
@@ -1316,7 +1349,7 @@ impl<'a> L<'a> {
     }
     /// Enfants de niveau bloc. Rend (hauteur du contenu, lignes de base, marge de fin).
     #[allow(clippy::too_many_arguments)]
-    fn kids(&self, b: &Bx, cw: f32, hdef: Option<f32>, cs: &Cs, bfc: &mut Bfc, x0: f32, y0: f32, start: f32, top: f32, frag: Option<(f32, f32)>, root: bool, early: &[usize], asm: &mut Asm) -> (f32, Option<(f32, f32)>, Strut) {
+    fn kids(&self, b: &Bx, cw: f32, hdef: Option<f32>, cs: &Cs, bfc: &mut Bfc, x0: f32, y0: f32, start: f32, top: f32, frag: Option<(f32, f32)>, root: bool, early: &[(usize, bool)], asm: &mut Asm) -> (f32, Option<(f32, f32)>, Strut) {
         let st = &b.st;
         let wm = st.wm;
         let a = Ax::of(st);
@@ -1327,7 +1360,7 @@ impl<'a> L<'a> {
         let mut base: Option<(f32, f32)> = None;
         let mut brk_after = false;
         let (mut nob, mut nob_after, mut imposed) = (false, false, false);
-        let mut seq: Vec<(f32, bool, bool)> = vec![];
+        let mut seq: Vec<crate::brk::Seq> = vec![];
         let fr = frag.map(|f| (f.0, f.1 + top));
         let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
         let mut after_clr = false;
@@ -1384,7 +1417,8 @@ impl<'a> L<'a> {
             // Coupure imposée
             if let Some(f) = fr {
                 let (eb, ea) = (crate::brk::edge(k, true), crate::brk::edge(k, false));
-                let must = eb.0 || brk_after || early.contains(&seq.len());
+                let must = eb.0 || brk_after || early.contains(&(seq.len(), false));
+                kcs.tail = early.contains(&(seq.len(), true));
                 nob = eb.1 || nob_after;
                 nob_after = ea.1;
                 imposed = must;
@@ -1503,7 +1537,7 @@ impl<'a> L<'a> {
                     break;
                 }
                 if let Some(fr) = fr {
-                    if Self::crosses(fr, pos, f.bs(wm)) && self.solid(k) && f.bs(wm) <= fr.0 + 0.02 {
+                    if Self::crosses(fr, pos, f.bs(wm)) && self.solid(k) {
                         pos = Self::next_col(fr, pos)
                     } else if self.stuck(&f, wm, fr, pos) {
                         pos = Self::next_col(fr, pos);
@@ -1521,7 +1555,7 @@ impl<'a> L<'a> {
                 c.frag = fr.map(|f| (f.0, f.1 + pos));
                 let mut g = self.layout(k, &c, bfc, x0 + left, y0 + pos);
                 if let Some(fr) = fr {
-                    if self.solid(k) && Self::crosses(fr, pos, g.bs(wm)) && g.bs(wm) <= fr.0 + 0.02 || self.stuck(&g, wm, fr, pos) {
+                    if self.solid(k) && Self::crosses(fr, pos, g.bs(wm)) || self.stuck(&g, wm, fr, pos) {
                         *bfc = save;
                         pos = Self::next_col(fr, pos);
                         c.frag = Some((fr.0, fr.1 + pos));
@@ -1534,9 +1568,10 @@ impl<'a> L<'a> {
                 f = self.shift_wrap(k, f)
             }
             if let Some(fr) = fr {
-                seq.push((pos, nob, imposed));
+                seq.push((pos, nob, imposed, self.can_tail(k)));
                 if let Some(j) = crate::brk::back(&seq, fr) {
                     self.redo.set(Some(j));
+                    self.short.set(self.short.get().min(f.bs(wm)));
                     return (0.0, None, Strut::default());
                 }
             }
@@ -1581,7 +1616,7 @@ impl<'a> L<'a> {
     }
     /// Boîte qui ne se coupe pas entre deux colonnes.
     pub fn solid(&self, k: &Bx) -> bool {
-        k.is_repl() || k.st.br_inside != BreakK::Auto || k.st.scrolls() || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.inline_block() || (!k.st.wm.vertical() && k.st.display.is_flex() && k.kids.is_empty())
+        k.is_repl() || k.st.br_inside != BreakK::Auto || k.st.scrolls() || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.inline_block()
     }
     /// Décale un bloc sorti d'une boîte en ligne positionnée.
     fn shift_wrap(&self, _k: &B, f: Rc<Frag>) -> Rc<Frag> {
@@ -1605,7 +1640,7 @@ impl<'a> L<'a> {
         }
         let (tw, th) = ((w + ml + mr).max(0.0), (h + ma[ax.bs] + ma[ax.be]).max(0.0));
         if let Some(fr) = frag {
-            if Self::crosses(fr, y, th) && th <= fr.0 {
+            if Self::crosses(fr, y, th) && (self.solid(k) || th <= fr.0) {
                 y = Self::next_col(fr, y)
             }
         }
@@ -1843,14 +1878,17 @@ impl<'a> L<'a> {
                         lo = lo.min(m.max(1.0))
                     }
                     h = lo;
+                    self.short.set(f32::MAX);
                     f = run(Some(h));
                     let mut tries = 0;
                     while count(&f, h, false) > n && avail.is_none_or(|m| h < m) && tries < 400 {
-                        let step = self.shortage(&f, wm, h).unwrap_or(1.0).max(1.0);
-                        h += step;
+                        let step = self.shortage(&f, wm, h).unwrap_or(f32::MAX).min(self.short.replace(f32::MAX));
+                        let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
+                        let mut next = (h + step).ceil();
                         if let Some(m) = avail {
-                            h = h.min(m.max(1.0))
+                            next = next.min(m.max(1.0))
                         }
+                        h = next;
                         f = run(Some(h));
                         tries += 1
                     }
