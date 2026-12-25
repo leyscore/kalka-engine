@@ -41,6 +41,9 @@ pub enum Ctl {
     Progress,
     Meter,
     File,
+    /// Icônes des champs de date et d'heure
+    Cal,
+    Clock,
 }
 #[derive(Clone)]
 pub enum K {
@@ -1189,7 +1192,7 @@ impl<'a> Builder<'a> {
         };
         let line = |s: &Rc<Style>, t: &str| {
             let ist = self.anon_style(s, Disp::Inline);
-            let k = if t.is_empty() { vec![] } else { vec![self.text(&ist, t)] };
+            let k = vec![self.text(&ist, if t.is_empty() { "\u{200b}" } else { t })];
             Rc::new(self.bx(None, s.clone(), K::Box, k))
         };
         match nm {
@@ -1235,13 +1238,24 @@ impl<'a> Builder<'a> {
                 if e.attr("multiple").is_some() || size > 1 {
                     let rows = if size > 0 { size } else { 4 } as f32;
                     let kids: Vec<B> = self.children(n, st, &None).into_iter().filter(|k| !matches!(k.k, K::Text(_))).collect();
-                    let rh = (lh + 1.0).max(st.font_size * 1.2);
+                    let rh = lh.max(st.font_size * 1.2) + 1.0;
                     return make(Ctl::List, 0.0, Some((rows * rh).round()), kids);
                 }
                 let sel = opts.iter().rev().copied().find(|&o| dom.attr(o, "selected").is_some()).or(opts.first().copied());
                 let w = opts.iter().map(|&o| self.width(st, &label(o))).fold(0.0, f32::max);
-                let s = block(st, true, false);
-                make(Ctl::Select, w.ceil(), None, vec![line(&s, &sel.map(label).unwrap_or_default())])
+                let mut s = (*block(st, true, false)).clone();
+                let mut extra = 0.0;
+                if st.appearance {
+                    s.padding = [LP::Px(z), LP::Px(16.0 * z), LP::Px(z), LP::Px(4.0 * z)];
+                    if st.rtl() {
+                        s.padding.swap(1, 3)
+                    }
+                    extra = 20.0 * z
+                }
+                if let Lh::Normal = st.line_height {
+                    s.line_height = Lh::Px(f.asc + f.desc)
+                }
+                make(Ctl::Select, w.ceil() + extra, None, vec![line(&Rc::new(s), &sel.map(label).unwrap_or_default())])
             }
             "progress" => make(Ctl::Progress, 0.0, None, vec![]),
             "meter" => make(Ctl::Meter, 0.0, None, vec![]),
@@ -1286,31 +1300,60 @@ impl<'a> Builder<'a> {
                         let inner = self.bx(None, s, K::Box, vec![Rc::new(b), self.text(&ist, "No file chosen")]);
                         make(Ctl::File, 253.0 * z, None, vec![Rc::new(inner)])
                     }
+                    "date" | "time" | "month" | "week" | "datetime-local" => {
+                        let (shown, long, n) = dates(&t, v);
+                        let w = long.iter().map(|x| self.width(st, x)).fold(0.0, f32::max) + 2.0 * n * z;
+                        let mut row = (*block(st, true, false)).clone();
+                        row.display = Disp::Flex;
+                        row.ai = Align { k: Al::Center, ..row.ai };
+                        let row = Rc::new(row);
+                        let mut s = (*block(&row, true, false)).clone();
+                        s.width = Size::Len(LP::Px(w.ceil()));
+                        s.shrink = 0.0;
+                        s.padding = [LP::Px(z), LP::ZERO, LP::Px(z), LP::ZERO];
+                        let s = Rc::new(s);
+                        let mut k = vec![];
+                        for (x, field) in shown {
+                            let mut i = (*self.anon_style(&s, Disp::Inline)).clone();
+                            if field {
+                                i.padding[1] = LP::Px(z);
+                                i.padding[3] = LP::Px(z)
+                            }
+                            let i = Rc::new(i);
+                            let t = self.text(&self.anon_style(&i, Disp::Inline), &x);
+                            k.push(Rc::new(self.bx(None, i, K::Inline, vec![t])))
+                        }
+                        let edit = Rc::new(self.bx(None, s, K::Box, k));
+                        let mut i = (*block(&row, true, false)).clone();
+                        let d = if t == "time" { st.font_size * 1.05 + 6.0 * z } else { st.font_size + 4.0 * z };
+                        i.width = Size::Len(LP::Px(d));
+                        i.height = Size::Len(LP::Px(d));
+                        i.shrink = 0.0;
+                        let gap = if t == "time" { 8.0 * z } else { 0.0 };
+                        i.margin[if st.rtl() { 1 } else { 3 }] = Size::Len(LP::Px(gap));
+                        i.appearance = true;
+                        let mut i = self.bx(None, Rc::new(i), K::Box, vec![]);
+                        i.ctl = Some((if t == "time" { Ctl::Clock } else { Ctl::Cal }, 0.0, None));
+                        make(Ctl::Text, w.ceil() + d + gap, None, vec![Rc::new(self.bx(None, row, K::Box, vec![edit, Rc::new(i)]))])
+                    }
                     _ => {
                         let size = e.attr("size").and_then(crate::hints::int).filter(|v| *v > 0).unwrap_or(20) as f32;
-                        let (s, txt) = if v.is_empty() && e.attr("placeholder").is_some() && !matches!(t.as_str(), "date" | "time" | "month" | "week" | "datetime-local") {
+                        let (s, txt) = if v.is_empty() && e.attr("placeholder").is_some() {
                             let mut s = ph().map(|s| (*s).clone()).unwrap_or(Style::child_of(st, &self.c.init));
                             s.display = Disp::Block;
                             s.nowrap = true;
                             (Rc::new(s), e.attr("placeholder").unwrap().replace(['\n', '\r'], ""))
                         } else {
                             let d = match t.as_str() {
-                                "date" if v.is_empty() => "mm/dd/yyyy".to_string(),
-                                "time" if v.is_empty() => "--:-- --".to_string(),
-                                "month" if v.is_empty() => "--------- ----".to_string(),
-                                "week" if v.is_empty() => "Week --, ----".to_string(),
-                                "datetime-local" if v.is_empty() => "mm/dd/yyyy --:-- --".to_string(),
                                 "password" => "•".repeat(v.chars().count()),
                                 _ => v.replace(['\n', '\r'], ""),
                             };
                             (block(st, true, false), d)
                         };
-                        // Les polices aux chiffres plus larges que la moyenne élargissent le champ
-                        let mut w = (size * avg).ceil();
-                        let mx = f.face.xmax.map(|a| (a * f.size).round()).unwrap_or(0.0);
-                        if mx > 0.0 && f.face.avg.is_some() {
-                            w += mx - avg
-                        }
+                        // Le champ réserve la place du caractère le plus large de la police
+                        let avg = avg.max(avg.round());
+                        let mx = f.face.xmax.filter(|_| f.face.avg.is_some()).map(|a| (a * f.size).round()).unwrap_or(0.0);
+                        let w = (size * avg + if mx > 0.0 { mx - avg } else { 0.0 }).ceil();
                         make(Ctl::Text, w, Some(lh), vec![line(&s, &txt)])
                     }
                 }
@@ -1357,5 +1400,62 @@ pub fn blank(k: &B) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+/// Texte d'un champ de date : morceaux affichés (vrai : partie modifiable), textes les plus longs, nombre de parties.
+fn dates(t: &str, v: &str) -> (Vec<(String, bool)>, Vec<String>, f32) {
+    const M: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let num = |s: &str, n: usize| (s.len() >= n && s.bytes().all(|c| c.is_ascii_digit())).then(|| s.parse::<u32>().ok()).flatten();
+    let ymd = |s: &str| {
+        let p: Vec<&str> = s.split('-').collect();
+        let [y, m, d] = p[..] else { return None };
+        Some((num(y, 4)?, num(m, 2).filter(|m| (1..=12).contains(m))?, num(d, 2).filter(|d| (1..=31).contains(d))?))
+    };
+    let hm = |s: &str| {
+        let mut p = s.split(':');
+        Some((num(p.next()?, 2).filter(|h| *h < 24)?, num(p.next()?, 2).filter(|m| *m < 60)?))
+    };
+    let mut out: Vec<(String, bool)> = vec![];
+    let day = |out: &mut Vec<(String, bool)>, d: Option<(u32, u32, u32)>| {
+        let (a, b, c) = d.map(|(y, m, d)| (format!("{m:02}"), format!("{d:02}"), format!("{y:04}"))).unwrap_or(("mm".into(), "dd".into(), "yyyy".into()));
+        out.extend([(a, true), ("/".into(), false), (b, true), ("/".into(), false), (c, true)])
+    };
+    let hour = |out: &mut Vec<(String, bool)>, h: Option<(u32, u32)>| {
+        let (a, b, c) = h.map(|(h, m)| (format!("{:02}", if h % 12 == 0 { 12 } else { h % 12 }), format!("{m:02}"), if h < 12 { "AM" } else { "PM" })).unwrap_or(("--".into(), "--".into(), "--"));
+        out.extend([(a, true), (":".into(), false), (b, true), ("\u{202f}".into(), false), (c.into(), true)])
+    };
+    let s = |x: &[&str]| x.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    match t {
+        "date" => {
+            day(&mut out, ymd(v));
+            (out, s(&["mm/00/000000"]), 3.0)
+        }
+        "time" => {
+            hour(&mut out, hm(v));
+            (out, s(&["00:00\u{202f}AM", "00:00\u{202f}PM"]), 3.0)
+        }
+        "month" => {
+            let d = ymd(&format!("{v}-01"));
+            out.push((d.map(|d| M[d.1 as usize - 1].to_string()).unwrap_or("---------".into()), true));
+            out.push((" ".into(), false));
+            out.push((d.map(|d| format!("{:04}", d.0)).unwrap_or("----".into()), true));
+            (out, M.iter().map(|m| format!("{m} 000000")).collect(), 2.0)
+        }
+        "week" => {
+            let d = v.split_once("-W").and_then(|(y, w)| Some((num(y, 4)?, num(w, 2)?)));
+            out.push(("Week ".into(), false));
+            out.push((d.map(|d| format!("{:02}", d.1)).unwrap_or("--".into()), true));
+            out.push((", ".into(), false));
+            out.push((d.map(|d| format!("{:04}", d.0)).unwrap_or("----".into()), true));
+            (out, s(&["Week 00, 000000"]), 2.0)
+        }
+        _ => {
+            let d = v.split_once(['T', ' ']).and_then(|(a, b)| Some((ymd(a)?, hm(b)?)));
+            day(&mut out, d.map(|d| d.0));
+            out.push((", ".into(), false));
+            hour(&mut out, d.map(|d| d.1));
+            (out, s(&["mm/00/000000, 00:00\u{202f}AM", "mm/00/000000, 00:00\u{202f}PM"]), 6.0)
+        }
     }
 }

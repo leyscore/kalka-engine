@@ -865,6 +865,8 @@ pub struct Style {
     pub gutter: u8,
     pub sb_width: u8,
     pub appearance: bool,
+    /// Fond ou bordure choisis par la page : le champ perd son dessin d'origine
+    pub themed: bool,
     pub field_content: bool,
     pub initial_letter: Option<(f32, f32)>,
     pub anchor_name: Rc<Vec<Rc<str>>>,
@@ -1121,6 +1123,7 @@ impl Default for Style {
             gutter: 0,
             sb_width: 0,
             appearance: false,
+            themed: false,
             field_content: false,
             initial_letter: None,
             anchor_name: Rc::default(),
@@ -1178,7 +1181,7 @@ impl Style {
             preserve3d, backface_hidden, filter, backdrop, blend, isolate, bg, bgc, mask, mask_border, clip_path, clip, bshadow, outline, outline_off,
             outline_auto, deco, valign, content, c_reset, c_inc, c_set, tfixed, col_count, col_width, col_height, col_wrap, col_rule, row_rule, gaps, col_fill_auto, col_span,
             br_before, br_after, br_inside, fit, opos, contain, ctype, cname, ci_size, content_vis, ubidi, anims, shape, shape_margin, shape_thresh,
-            will_sc, line_clamp, text_overflow, box_trim, resize, gutter, sb_width, appearance, field_content, initial_letter, anchor_name, pos_anchor, pos_area, anchor_scope, pos_try, pos_vis,
+            will_sc, line_clamp, text_overflow, box_trim, resize, gutter, sb_width, appearance, themed, field_content, initial_letter, anchor_name, pos_anchor, pos_area, anchor_scope, pos_try, pos_vis,
             anchored, box_orient_v, box_flex, box_pack, box_align, box_reverse, box_deco_clone, stop_color, stop_op, flood, flood_op, taint, lighting, x, y, cx, cy, r,
             rx, ry, d, mask_lum, vec_effect, alt_base, offset_path, offset_dist, offset_rot, offset_anchor, rule_break);
     }

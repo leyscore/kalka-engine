@@ -912,6 +912,9 @@ impl<'a> Painter<'a> {
             }
         }
         let vis_b = |i: usize| bor[i] > 0.0 && !matches!(st.border[i].s, BStyle::None | BStyle::Hidden);
+        if crate::controls::frame(self, out, f, &s, m, clip) {
+            return self.inset_shadows(out, m, clip, st, &rr, bor);
+        }
         if !is_canvas && has_bg(st) {
             if st.bg.iter().any(|l| l.clip == BoxRef::Text) {
                 let c = clip.cut(out.bounds());

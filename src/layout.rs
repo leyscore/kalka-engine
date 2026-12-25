@@ -753,7 +753,7 @@ impl<'a> L<'a> {
                     let min = if matches!(sz(st, st.wm.vertical()), Size::Len(l) if l.has_pct()) { 0.0 } else { w };
                     return (min, w);
                 }
-                Ctl::Select => return (w + 24.0 * st.zoom, w + 24.0 * st.zoom),
+                Ctl::Select => return (w, w),
                 _ => {}
             }
         }
@@ -1117,6 +1117,9 @@ impl<'a> L<'a> {
                 content = h.max(if matches!(b.ctl, Some((Ctl::Area | Ctl::List | Ctl::Text, ..))) { 0.0 } else { content })
             }
         }
+        if let Some((Ctl::Area, ..)) = b.ctl {
+            base = None
+        }
         // La marge du dernier enfant ne sort que si rien ne la retient
         let v = st.wm.vertical();
         let auto_h = cs.fh.is_none() && hdef.is_none() && !cs.hstretch;
@@ -1194,6 +1197,14 @@ impl<'a> L<'a> {
         }
         if let Some(m) = &b.marker {
             self.put_marker(b, m, &mut asm, start, top, &mut base, &mut h, cs)
+        }
+        match b.ctl {
+            Some((Ctl::Check | Ctl::Radio | Ctl::Range | Ctl::Progress | Ctl::Meter, ..)) => base = Some((h, h)),
+            Some((Ctl::Color, ..)) => {
+                let z = h - bot - 4.0 * st.zoom;
+                base = Some((z, z))
+            }
+            _ => {}
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
         f.end = end;

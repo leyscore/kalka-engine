@@ -93,7 +93,7 @@ impl Face {
         }
         let bitmap = !fref.bitmap_strikes().is_empty() && (fref.cbdt().is_ok() || fref.sbix().is_ok());
         let color = fref.colr().is_ok();
-        let xm = fref.head().ok().map(|h| h.x_max() as f32 / upem);
+        let xm = fref.head().ok().map(|h| (h.x_max() as f32 - h.x_min() as f32) / upem);
         let mut f = Face {
             id,
             fref,

@@ -25,7 +25,7 @@ fn light(c: &Color) -> Color {
     rgb(s[0] * k, s[1] * k, s[2] * k, s[3])
 }
 fn rgb(r: f32, g: f32, b: f32, a: f32) -> Color {
-    let f = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let f = |v: f32| (v.clamp(0.0, 1.0) * 256.0 + 0.001).min(255.0) as u8;
     Color::rgb8(f(r), f(g), f(b)).with_alpha(a)
 }
 fn contrast(a: &Color, b: &Color) -> f32 {
@@ -40,15 +40,13 @@ fn contrast(a: &Color, b: &Color) -> f32 {
 /// Couleur d'un côté en relief.
 pub fn relief(s: BStyle, side: usize, c: &Color) -> Color {
     let tl = side == 0 || side == 3;
-    let d = dark(c);
-    if tl == (s == BStyle::Inset) {
-        return d;
+    // Une couleur presque noire n'a pas d'ombre : ses deux tons sont éclaircis
+    let deep = contrast(c, &Color::BLACK) < 1.3;
+    match (tl == (s == BStyle::Inset), deep) {
+        (true, false) => dark(c),
+        (false, true) => light(&light(c)),
+        _ => light(c),
     }
-    let v = c.srgb();
-    if v[0] * 255.0 >= 150.0 || v[1] * 255.0 >= 92.0 {
-        return *c;
-    }
-    if contrast(c, &d) < 1.75 { light(c) } else { *c }
 }
 
 /// Écart entre tirets pour qu'ils tombent juste.
