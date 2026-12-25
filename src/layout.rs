@@ -1071,7 +1071,7 @@ impl<'a> L<'a> {
         }
         let vp = if p.wm.vertical() { self.vw } else { self.vh };
         let aw = avail_h.or(h).unwrap_or(vp);
-        Cs { aw, ah: Some(w), pw: h.unwrap_or(vp), ph: Some(w), mp: w, shrink: h.is_none(), ..Cs::new(aw, Some(w)) }
+        Cs { aw, ah: Some(w), pw: h.unwrap_or(vp), ph: Some(w), mp: w, shrink: true, ..Cs::new(aw, Some(w)) }
     }
     /// Met en page une boîte qui ouvre son propre contexte.
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
@@ -1615,7 +1615,7 @@ impl<'a> L<'a> {
                         // La marge se superpose au flottant
                         let ms = ma[kax.is].max(ins);
                         let me = ma[kax.ie].max(ine);
-                        let auto = matches!(sz(ks, wm.vertical()), Size::Auto | Size::Stretch) && !matches!(ks.display, Disp::Table);
+                        let auto = matches!(sz(ks, wm.vertical()), Size::Auto | Size::Stretch) && !matches!(ks.display, Disp::Table) && ks.wm.vertical() == wm.vertical();
                         if auto && !k.is_repl() {
                             c.aw = cw - ms - me + ma[kax.is] + ma[kax.ie]
                         } else if matches!(ks.display, Disp::Table) {
