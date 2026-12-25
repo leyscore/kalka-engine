@@ -1480,6 +1480,132 @@ impl<'a> Cx<'a> {
         }
         (hw || hs || hc).then_some(b)
     }
+    /// Propriétés des filets entre pistes : column-rule-*, row-rule-*, rule-*.
+    fn gap_rule(&self, st: &mut Style, name: &str, v: &[T]) -> Option<()> {
+        use crate::gaps::Rep;
+        fn list<X>(v: &[T], f: &dyn Fn(&[T]) -> Option<X>) -> Option<Rep<X>> {
+            let mut r = Rep::default();
+            let mut auto = false;
+            for p in split_comma(v) {
+                let p = trim(p);
+                if let [T::Func(n, a)] = p {
+                    if &**n == "repeat" {
+                        let l = split_comma(a);
+                        let k = trim(l.first()?);
+                        let x = |_: usize| l[1..].iter().map(|x| f(trim(x))).collect::<Option<Vec<X>>>();
+                        if l.len() < 2 {
+                            return None;
+                        }
+                        if k.len() == 1 && k[0].is("auto") {
+                            if auto {
+                                return None;
+                            }
+                            auto = true;
+                            r.auto = x(0)?
+                        } else {
+                            let T::Num(n, true) = k.first()? else { return None };
+                            if *n < 1.0 {
+                                return None;
+                            }
+                            for i in 0..(*n as usize).min(1000) {
+                                let o = x(i)?;
+                                if auto { r.post.extend(o) } else { r.pre.extend(o) }
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let o = f(p)?;
+                if auto { r.post.push(o) } else { r.pre.push(o) }
+            }
+            Some(r)
+        }
+        let (ax, rest) = if let Some(r) = name.strip_prefix("column-") { (0..1, r) } else if let Some(r) = name.strip_prefix("row-") { (1..2, r) } else { (0..2, name) };
+        let one = |t: &[T]| if t.len() == 1 { Some(t[0].clone()) } else { None };
+        let (mut w, mut s, mut c) = (None, None, None);
+        match rest {
+            "rule" => {
+                let l = list(v, &|t| self.border_one(st, t))?;
+                w = Some(l.map(|b| b.w));
+                s = Some(l.map(|b| b.s));
+                c = Some(l.map(|b| b.c))
+            }
+            "rule-width" => w = Some(list(v, &|t| self.border_w(st, &one(t)?))?),
+            "rule-style" => s = Some(list(v, &|t| BStyle::parse(&one(t)?))?),
+            "rule-color" => c = Some(list(v, &|t| self.ocolor(st, &one(t)?))?),
+            _ => {}
+        }
+        fn first<X: Clone>(r: &Rep<X>) -> X {
+            r.pre.first().or(r.auto.first()).unwrap().clone()
+        }
+        if w.is_some() || s.is_some() || c.is_some() {
+            for k in ax {
+                let b = if k == 0 { &mut st.col_rule } else { &mut st.row_rule };
+                let g = &mut Rc::make_mut(&mut st.gaps).ax[k];
+                if let Some(w) = &w {
+                    b.w = first(w);
+                    g.w = w.clone()
+                }
+                if let Some(s) = &s {
+                    b.s = first(s);
+                    g.s = s.clone()
+                }
+                if let Some(c) = &c {
+                    b.c = first(c);
+                    g.c = c.clone()
+                }
+            }
+            return Some(());
+        }
+        let nw = no_ws(v);
+        let id = if nw.len() == 1 { nw[0].ident() } else { None };
+        if rest == "rule-break" || rest == "rule-visibility-items" {
+            let l: &[&str] = if rest == "rule-break" { &["normal", "none", "intersection"] } else { &["normal", "all", "around", "between"] };
+            let x = l.iter().position(|x| Some(*x) == id)? as u8;
+            for k in ax {
+                let g = &mut Rc::make_mut(&mut st.gaps).ax[k];
+                if rest == "rule-break" { g.brk = x } else { g.vis = x }
+            }
+            return Some(());
+        }
+        let r = rest.strip_prefix("rule-inset")?;
+        let val = |t: &T| -> Option<Option<LP>> { if t.is("overlap-join") { Some(None) } else { self.len_(st, t, true).map(Some) } };
+        let l: Vec<Option<LP>> = nw.iter().filter(|t| !matches!(t, T::Delim('/'))).map(val).collect::<Option<_>>()?;
+        let a = l.first()?.clone();
+        let b = l.get(1).cloned().unwrap_or(a.clone());
+        for k in ax {
+            let g = &mut Rc::make_mut(&mut st.gaps).ax[k].inset;
+            match r {
+                "" => {
+                    let c = l.get(2).cloned().unwrap_or(a.clone());
+                    let d = l.get(3).cloned().unwrap_or(if l.len() > 2 { c.clone() } else { b.clone() });
+                    *g = [a.clone(), b.clone(), c, d]
+                }
+                "-cap" => {
+                    g[0] = a.clone();
+                    g[1] = b.clone()
+                }
+                "-junction" => {
+                    g[2] = a.clone();
+                    g[3] = b.clone()
+                }
+                "-start" => {
+                    g[0] = a.clone();
+                    g[2] = a.clone()
+                }
+                "-end" => {
+                    g[1] = a.clone();
+                    g[3] = a.clone()
+                }
+                "-cap-start" => g[0] = a.clone(),
+                "-cap-end" => g[1] = a.clone(),
+                "-junction-start" => g[2] = a.clone(),
+                "-junction-end" => g[3] = a.clone(),
+                _ => return None,
+            }
+        }
+        Some(())
+    }
     fn bg_repeat(t: &[T]) -> Option<((Rep, Rep), usize)> {
         let one = |x: &T| {
             Some(match x.ident()?.to_ascii_lowercase().as_str() {
@@ -3431,19 +3557,16 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             st.col_width = w;
             Some(())
         }
-        "column-rule" | "-webkit-column-rule" => set!(col_rule = cx.border_one(s, v)?),
-        "row-rule" => set!(row_rule = cx.border_one(s, v)?),
-        "rule" => {
-            let b = cx.border_one(s, v)?;
-            st.col_rule = b.clone();
-            set!(row_rule = b)
+"rule-overlap" => {
+            Rc::make_mut(&mut st.gaps).over = match ids? {
+                "column-over-row" => true,
+                "row-over-column" => false,
+                _ => return None,
+            };
+            Some(())
         }
-        "column-rule-width" => set!(col_rule.w = cx.border_w(s, one?)?),
-        "column-rule-style" => set!(col_rule.s = kwf!(BStyle)),
-        "column-rule-color" => set!(col_rule.c = cx.ocolor(s, one?)?),
-        "row-rule-width" => set!(row_rule.w = cx.border_w(s, one?)?),
-        "row-rule-style" => set!(row_rule.s = kwf!(BStyle)),
-        "row-rule-color" => set!(row_rule.c = cx.ocolor(s, one?)?),
+        "-webkit-column-rule" => cx.gap_rule(st, "column-rule", v),
+        _ if name.starts_with("column-rule") || name.starts_with("row-rule") || name.starts_with("rule") => cx.gap_rule(st, name, v),
         "column-fill" => set!(col_fill_auto = ids? == "auto"),
         "column-span" | "-webkit-column-span" => set!(col_span = ids? == "all"),
         "break-before" | "page-break-before" | "-webkit-column-break-before" => set!(br_before = brk(name, one?)?),
@@ -3927,7 +4050,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         | "scroll-snap-type" | "scroll-snap-align" | "scroll-margin" | "scroll-padding" | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "view-transition-name" | "timeline-scope"
         | "interpolate-size" | "animation-timeline" | "font-language-override" | "math-depth" | "math-style" | "math-shift" | "color-adjust" | "speak" | "size" | "page"
-        | "column-rule-break" | "hyphenate-limit-chars" | "overlay" | "offset-position" => Some(()),
+        | "hyphenate-limit-chars" | "overlay" | "offset-position" => Some(()),
         _ => None,
     }
 }

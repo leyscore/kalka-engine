@@ -520,21 +520,27 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         }
         "column-rule-width" => {
             d.col_rule.w = s.col_rule.w.clone();
+            std::rc::Rc::make_mut(&mut d.gaps).ax[0].w = s.gaps.ax[0].w.clone();
         }
         "column-rule-style" => {
             d.col_rule.s = s.col_rule.s.clone();
+            std::rc::Rc::make_mut(&mut d.gaps).ax[0].s = s.gaps.ax[0].s.clone();
         }
         "column-rule-color" => {
             d.col_rule.c = s.col_rule.c.clone();
+            std::rc::Rc::make_mut(&mut d.gaps).ax[0].c = s.gaps.ax[0].c.clone();
         }
         "row-rule-width" => {
             d.row_rule.w = s.row_rule.w.clone();
+            std::rc::Rc::make_mut(&mut d.gaps).ax[1].w = s.gaps.ax[1].w.clone();
         }
         "row-rule-style" => {
             d.row_rule.s = s.row_rule.s.clone();
+            std::rc::Rc::make_mut(&mut d.gaps).ax[1].s = s.gaps.ax[1].s.clone();
         }
         "row-rule-color" => {
             d.row_rule.c = s.row_rule.c.clone();
+            std::rc::Rc::make_mut(&mut d.gaps).ax[1].c = s.gaps.ax[1].c.clone();
         }
         "column-fill" => {
             d.col_fill_auto = s.col_fill_auto.clone();
@@ -709,7 +715,7 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
             d.offset_anchor = s.offset_anchor.clone();
         }
         "column-rule-break" => {
-            d.rule_break = s.rule_break.clone();
+            d.gaps = s.gaps.clone();
         }
         "zoom" => {
             d.zoom = s.zoom.clone();
@@ -896,6 +902,7 @@ pub fn shorthand(n: &str) -> Option<&'static [&'static str]> {
         "list-style" => &["list-style-type", "list-style-position", "list-style-image"],
         "columns" => &["column-count", "column-width"],
         "column-rule" => &["column-rule-width", "column-rule-style", "column-rule-color"],
+        "rule" => &["column-rule-width", "column-rule-style", "column-rule-color", "row-rule-width", "row-rule-style", "row-rule-color"],
         "row-rule" => &["row-rule-width", "row-rule-style", "row-rule-color"],
         "font-variant" => &["font-variant-caps", "font-variant-position", "font-variant-ligatures", "font-variant-numeric", "font-variant-east-asian", "font-variant-alternates", "font-variant-emoji"],
         "font" => &["font-family", "font-size", "font-weight", "font-style", "font-stretch", "line-height", "font-variant", "font-size-adjust", "font-kerning", "font-feature-settings", "font-variation-settings", "font-optical-sizing"],

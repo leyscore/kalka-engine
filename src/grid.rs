@@ -848,25 +848,10 @@ impl L<'_> {
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))));
         // Filets entre les pistes
-        if st.col_rule.width() > 0.0 || st.row_rule.width() > 0.0 {
-            let mut put = |i: f32, bb: f32, wi: f32, wb: f32, ver: bool| {
-                let (x, y) = Asm::phys(wm, st.dir, i, bb, wi, wb, w, h);
-                f.rules.push((if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }, ver != v))
-            };
-            let rw = st.col_rule.width();
-            if rw > 0.0 {
-                for k in 1..cp.len() {
-                    let m = (cp[k - 1].0 + cp[k - 1].1 + cp[k].0) / 2.0;
-                    put(start + m - rw / 2.0, top, rw, ih, true)
-                }
-            }
-            let rw = st.row_rule.width();
-            if rw > 0.0 {
-                for k in 1..rp.len() {
-                    let m = (rp[k - 1].0 + rp[k - 1].1 + rp[k].0) / 2.0;
-                    put(start, top + m - rw / 2.0, cw, rw, false)
-                }
-            }
+        if crate::gaps::any(st) {
+            let it: Vec<_> = pl.items.iter().map(|g| (g.s[1] as usize, g.n[1] as usize, g.s[0] as usize, g.n[0] as usize)).collect();
+            let l = crate::gaps::grid(st, &cp, &rp, [gap[1], gap[0]], &it);
+            self.put_bars(&mut f, st, l, start, top)
         }
         f
     }

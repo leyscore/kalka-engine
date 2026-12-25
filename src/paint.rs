@@ -366,7 +366,7 @@ impl<'a> Painter<'a> {
             if st.outline.width() > 0.0 || st.outline_auto {
                 sub.outl.push(Op::Outline(f.clone(), x, y, env.clip.clone()))
             }
-            if !f.rules.is_empty() && !is_fieldset(f.bx.as_ref().unwrap()) {
+            if !f.bars.is_empty() || !f.rules.is_empty() && !is_fieldset(f.bx.as_ref().unwrap()) {
                 let op = Op::Rules(f.clone(), x, y, env.clip.clone());
                 sub.bgs.push(op)
             }
@@ -537,6 +537,9 @@ impl<'a> Painter<'a> {
                     }
                 }
                 Op::Rules(f, x, y, c) => {
+                    for (r, b, v) in &f.bars {
+                        border::bar(out, m, &snap(&r.off(*x, *y)), b.s, &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)
+                    }
                     for (r, v) in &f.rules {
                         let b = if *v == !f.st.wm.vertical() { &f.st.col_rule } else { &f.st.row_rule };
                         border::bar(out, m, &snap(&r.off(*x, *y)), b.s, &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)

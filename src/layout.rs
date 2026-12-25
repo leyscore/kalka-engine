@@ -112,7 +112,7 @@ pub enum FK {
 }
 impl Frag {
     pub fn new(bx: Option<B>, st: Rc<Style>, k: FK) -> Frag {
-        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false }
+        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false }
     }
 }
 pub struct Kid {
@@ -134,6 +134,8 @@ pub struct Frag {
     pub oof: RefCell<Vec<Oof>>,
     /// Filets entre colonnes : (rectangle, vertical ?)
     pub rules: Vec<(Rect, bool)>,
+    /// Filets des espaces : rectangle, trait, vertical
+    pub bars: Vec<(Rect, Border, bool)>,
     /// Bordures fusionnées d'un tableau : (rectangle, bordure, couleur, horizontal)
     pub cborders: Vec<(Rect, Border, crate::color::Color, bool)>,
     /// Bandes de fond des rangées et colonnes d'un tableau : (rectangle du fond, zone peinte, style)
@@ -1049,7 +1051,7 @@ impl<'a> L<'a> {
             pad: self.padding(b, cs.mp),
             base,
             oof: RefCell::new(oof),
-            rules: vec![],
+            rules: vec![], bars: vec![],
             cborders: vec![],
             cellbg: vec![],
             end: Strut::default(),
@@ -1256,7 +1258,7 @@ impl<'a> L<'a> {
             pad: [0.0; 4],
             base: None,
             oof: RefCell::default(),
-            rules: vec![],
+            rules: vec![], bars: vec![],
             cborders: vec![],
             cellbg: vec![],
             end: Strut::default(),
@@ -1755,7 +1757,7 @@ impl<'a> L<'a> {
                     ka.v.push((0.0, -(i as f32) * h, bare(dup(&f))));
                     let (kk, _) = ka.finish(colw, h);
                     let (pw, ph) = if wm.vertical() { (h, colw) } else { (colw, h) };
-                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(i as f32 * h, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false };
+                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(i as f32 * h, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false };
                     if i == 0 {
                         // Les positionnés gardent leur place dans la première colonne
                         *cf.oof.borrow_mut() = oofs.clone()
@@ -1954,6 +1956,17 @@ impl<'a> L<'a> {
         }
         f.kids.push(Kid { x, y, f: k })
     }
+    /// Filets des espaces, ramenés aux coordonnées physiques du fragment.
+    pub fn put_bars(&self, f: &mut Frag, st: &Style, l: Vec<crate::gaps::Bar>, start: f32, top: f32) {
+        let v = st.wm.vertical();
+        let (w, h) = (f.is(st.wm), f.bs(st.wm));
+        for b in l {
+            let rw = b.st.width();
+            let (i, bb, wi, wb) = if b.ax == 0 { (start + b.pos - rw / 2.0, top + b.a, rw, b.b - b.a) } else { (start + b.a, top + b.pos - rw / 2.0, b.b - b.a, rw) };
+            let (x, y) = Asm::phys(st.wm, st.dir, i, bb, wi, wb, w, h);
+            f.bars.push((if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }, b.st, (b.ax == 0) != v))
+        }
+    }
     /// None quand l'élément ne doit pas se voir (position-visibility).
     pub fn absolute(&self, o: &Oof, cb: Rect, cst: &Style, seen: crate::anchor::Seen) -> Option<(f32, f32, Rc<Frag>)> {
         if crate::anchor::concerned(&o.bx) {
@@ -2149,6 +2162,7 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
         base: f.base,
         oof: RefCell::new(f.oof.borrow().clone()),
         rules: f.rules.clone(),
+        bars: f.bars.clone(),
         cborders: f.cborders.clone(),
         cellbg: f.cellbg.clone(),
         end: f.end,

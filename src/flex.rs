@@ -396,8 +396,11 @@ impl L<'_> {
         let mut lastb = None;
         let mut order: Vec<usize> = (0..lines.len()).collect();
         let _ = &mut order;
+        let mut marks: Vec<(f32, f32, Vec<(f32, f32)>)> = vec![];
         for (li, l) in lines.iter().enumerate() {
             let c = lc[li];
+            let lpos = if rev_c { total_c - y - c } else { y };
+            marks.push((lpos, lpos + c, vec![]));
             // Étirement
             for t in items[l.clone()].iter_mut() {
                 let k = &t.b;
@@ -498,6 +501,7 @@ impl L<'_> {
                 let mpos = x + t.m[0];
                 x += t.main + t.m[0] + t.m[1] + gm + gx;
                 let mpos = if d.rev { inner - mpos - t.main - (t.m[1] - t.m[0]) * 0.0 } else { mpos };
+                marks[li].2.push((mpos - t.m[0], mpos + t.main + t.m[1]));
                 let cpos = if rev_c { total_c - y - c + cy + t.m[2] } else { y + cy + t.m[2] };
                 let (mpos, cpos) = (q(mpos), q(cpos));
                 let (i, bb) = if d.row { (mpos, cpos) } else { (cpos, mpos) };
@@ -560,7 +564,12 @@ impl L<'_> {
             let mut hh = h;
             self.put_marker(b, m, &mut asm, start, top, &mut bs, &mut hh, cs)
         }
-        self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))))
+        let mut f = self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))));
+        if crate::gaps::any(st) {
+            let l = crate::gaps::flex(st, d.row, inner, &marks);
+            self.put_bars(&mut f, st, l, start, top)
+        }
+        f
     }
     /// Ligne de base d'un enfant sur l'axe des blocs du conteneur, depuis son bord de bordure.
     pub fn item_base(&self, f: &Frag, k: &Bx, p: &Style, _row: bool, last: bool) -> f32 {

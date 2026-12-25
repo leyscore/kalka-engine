@@ -16,6 +16,7 @@ mod flex;
 mod fonts;
 mod fx;
 mod geom;
+mod gaps;
 mod grid;
 mod hints;
 mod html;
