@@ -4,7 +4,7 @@ use crate::cascade::Cascade;
 use crate::fonts::Fonts;
 use crate::geom::Rect;
 use crate::style::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
 
@@ -124,7 +124,7 @@ pub enum FK {
 }
 impl Frag {
     pub fn new(bx: Option<B>, st: Rc<Style>, k: FK) -> Frag {
-        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false }
+        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL) }
     }
 }
 pub struct Kid {
@@ -157,6 +157,8 @@ pub struct Frag {
     /// Défilement initial (rtl, sens inversé) : zone qui déborde
     pub base_syn: bool,
     pub hide: bool,
+    /// Tout ce que peignent ce fragment et ses enfants, dans le repère de la page ; tout si inconnu
+    pub ink: Cell<Rect>,
 }
 impl Frag {
     pub fn is(&self, wm: Wm) -> f32 {
@@ -1161,6 +1163,7 @@ impl<'a> L<'a> {
             end: Strut::default(),
             base_syn: false,
             hide: false,
+            ink: Cell::new(Rect::ALL),
         };
         self.sizes_note(b, &f);
         self.place_oof(&mut f, cs.frag);
@@ -1426,6 +1429,7 @@ impl<'a> L<'a> {
             end: Strut::default(),
             base_syn: false,
             hide: false,
+            ink: Cell::new(Rect::ALL),
         })
     }
     /// Pousse une position au début de la colonne suivante.
@@ -2272,7 +2276,7 @@ impl<'a> L<'a> {
                     ka.v.push((0.0, -c0, bare(dup(&f))));
                     let (kk, _) = ka.finish(colw, ch);
                     let (pw, ph) = if wm.vertical() { (ch, colw) } else { (colw, ch) };
-                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false };
+                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL) };
                     // Chaque positionné part de la colonne où tombe sa place
                     let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
                     for o in &oofs {
@@ -2900,6 +2904,7 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
         end: f.end,
         base_syn: f.base_syn,
         hide: f.hide,
+        ink: Cell::new(Rect::ALL),
     })
 }
 /// Même fragment, sans décor.

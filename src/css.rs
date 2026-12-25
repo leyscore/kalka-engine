@@ -1215,6 +1215,10 @@ impl Selector {
     }
 }
 
+/// Liste de sélecteurs écrite à part ; vide si elle est fausse.
+pub fn selectors(s: &str) -> Vec<Selector> {
+    SelParser { ns: &[], parent: None, forgiving: false, scope: false }.list(&tokenize(s), false).unwrap_or_default()
+}
 pub struct SelParser<'a> {
     pub ns: &'a [(String, String)],
     pub parent: Option<&'a Rc<Vec<Selector>>>,

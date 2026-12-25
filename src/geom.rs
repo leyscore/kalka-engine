@@ -204,6 +204,28 @@ pub struct Rect {
     pub h: f32,
 }
 impl Rect {
+    /// Partout, et nulle part
+    pub const ALL: Rect = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
+    pub const NONE: Rect = Rect { x: 1e9, y: 1e9, w: -2e9, h: -2e9 };
+    pub fn arr(&self) -> [f32; 4] {
+        [self.x, self.y, self.w, self.h]
+    }
+    pub fn has(&self, o: &Rect) -> bool {
+        o.x >= self.x && o.y >= self.y && o.r() <= self.r() && o.b() <= self.b()
+    }
+    pub fn meets(&self, o: &Rect) -> bool {
+        self.x < o.r() && o.x < self.r() && self.y < o.b() && o.y < self.b()
+    }
+    /// Plus petit rectangle droit qui contient ce rectangle transformé.
+    pub fn map(&self, m: &H) -> Rect {
+        let p = [(self.x, self.y), (self.r(), self.y), (self.x, self.b()), (self.r(), self.b())].map(|p| m.at3(p.0, p.1));
+        if p.iter().any(|p| p.2 <= 1e-4) {
+            return Rect::ALL;
+        }
+        let f = |v: [f32; 4]| v.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(*v), a.1.max(*v)));
+        let (x, y) = (f(p.map(|p| p.0 / p.2)), f(p.map(|p| p.1 / p.2)));
+        Rect { x: x.0, y: y.0, w: x.1 - x.0, h: y.1 - y.0 }
+    }
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
     }

@@ -52,7 +52,7 @@ impl Inner {
 }
 
 /// Styles, boîtes puis fragments ; recommence tant que les conteneurs changent.
-fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
+pub fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
     if !c.has_container {
         return Some(());
     }
@@ -76,7 +76,7 @@ fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
     }
     Some(())
 }
-fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {
+pub fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {
     let v = root.st.wm.vertical();
     let (aw, ah) = if v { (l.vh, l.vw) } else { (l.vw, l.vh) };
     l.root(root, aw, ah)

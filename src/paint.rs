@@ -54,15 +54,20 @@ struct Env {
     cols: Rc<Vec<(Rect, Rect)>>,
 }
 impl Env {
-    fn refit(&mut self, m: &H) {
+    fn refit(&mut self, m: &H, dry: bool) {
+        if dry {
+            // À blanc : les colonnes découpent peu, leur étendue suffit
+            self.clip = self.base.clone();
+            return;
+        }
         self.clip = self.cols.iter().fold(self.base.clone(), |c, r| c.rect(m, &r.0))
     }
-    fn shift(&mut self, m: &H, o: (f32, f32)) {
+    fn shift(&mut self, m: &H, o: (f32, f32), dry: bool) {
         if self.cols.is_empty() || o == (0.0, 0.0) {
             return;
         }
         self.cols = Rc::new(self.cols.iter().map(|c| (c.0.off(o.0, o.1), c.1.off(o.0, o.1))).collect());
-        self.refit(m)
+        self.refit(m, dry)
     }
     /// Partie de la boîte qui tombe dans la colonne courante.
     fn piece(&self, r: Rect) -> Rect {
@@ -108,6 +113,71 @@ struct ZItem {
     w: Z,
 }
 
+/// Un morceau d'élément posé sur la page.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    /// Nœud, ou élément qui porte le pseudo-élément
+    pub node: usize,
+    pub kind: Kind,
+    /// Rectangle avant transformation, et matrice vers la page
+    pub rect: Rect,
+    pub m: H,
+    /// Zone de la page où il reste visible
+    pub clip: Rect,
+    pub no_hit: bool,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Element,
+    Pseudo,
+    Text,
+}
+/// Parcours à blanc : le peintre note l'ordre, la place et l'étendue de chaque chose au lieu de la dessiner.
+#[derive(Default)]
+pub struct Probe {
+    pub placed: RefCell<Vec<Placed>>,
+    /// Étendue dessinée, sans la marge de sécurité du texte
+    pub ink: std::cell::Cell<Option<Rect>>,
+    up: RefCell<HashMap<*const Frag, *const Frag>>,
+    more: RefCell<HashMap<*const Frag, Vec<*const Frag>>>,
+    made: RefCell<Vec<Rc<Frag>>>,
+    /// Débordement des flous en cours, en pixels de la page
+    grow: std::cell::Cell<f32>,
+}
+impl Probe {
+    fn link(&self, f: &Rc<Frag>, p: &Rc<Frag>) {
+        let (f1, p1) = (Rc::as_ptr(f), Rc::as_ptr(p));
+        let old = *self.up.borrow_mut().entry(f1).or_insert(p1);
+        if old == p1 {
+            if f.ink.get() == Rect::ALL {
+                f.ink.set(Rect::NONE)
+            }
+            return;
+        }
+        // Un même fragment sert dans plusieurs colonnes : il compte pour chaque parent
+        let mut m = self.more.borrow_mut();
+        let v = m.entry(f1).or_default();
+        if !v.contains(&p1) {
+            v.push(p1);
+            drop(m);
+            self.add(p1, f.ink.get())
+        }
+    }
+    fn add(&self, f: *const Frag, r: Rect) {
+        // Les fragments vivent aussi longtemps que l'arbre parcouru, ou dans `made`
+        let i = unsafe { &(*f).ink };
+        if r.empty() || i.get().has(&r) || !self.up.borrow().contains_key(&f) {
+            return;
+        }
+        i.set(i.get().union(&r));
+        let p = self.up.borrow()[&f];
+        self.add(p, r);
+        for p in self.more.borrow().get(&f).into_iter().flatten() {
+            self.add(*p, r)
+        }
+    }
+}
+
 pub struct Painter<'a> {
     pub l: &'a L<'a>,
     pub res: &'a Res,
@@ -131,6 +201,10 @@ pub struct Painter<'a> {
     backs: bool,
     tmask: RefCell<Option<Rc<Mask>>>,
     runs: RefCell<HashMap<usize, Rc<RefCell<Run>>>>,
+    pub probe: Option<Probe>,
+    /// Zone de la page à peindre : le reste est écarté sans être parcouru
+    pub zone: std::cell::Cell<Option<Rect>>,
+    pub back_blur: f32,
 }
 
 pub fn is_ctx(st: &Style, item: bool, inline: bool) -> bool {
@@ -222,12 +296,20 @@ impl<'a> Painter<'a> {
         }
         let blends = l.c.styles.iter().flatten().any(|s| s.blend != Blend::Normal);
         let backs = l.c.styles.iter().flatten().chain(l.c.pseudo.values()).any(|s| !s.backdrop.is_empty());
-        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs }
+        let back_blur = l.c.styles.iter().flatten().chain(l.c.pseudo.values()).flat_map(|s| s.backdrop.iter()).map(|f| if let Filter::Blur(b) = f { *b * 3.0 } else { 0.0 }).fold(0.0, f32::max);
+        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur }
     }
 
+    /// Efface les restes du dessin précédent.
+    pub fn reset(&self) {
+        self.runs.borrow_mut().clear();
+        self.escaped.borrow_mut().clear();
+        self.root_bg.borrow_mut().take();
+        self.tmask.borrow_mut().take();
+    }
     /// Peint la page dans un calque ; `m` place la page, `clip` la limite.
     pub fn page(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
-        if self.blends {
+        if self.blends && self.probe.is_none() {
             // Le groupe de la racine est isolé du blanc de la fenêtre
             let mut l = Layer::new(clip.cut(out.bounds()).r);
             let c = Clip { r: l.bounds(), m: None };
@@ -270,6 +352,14 @@ impl<'a> Painter<'a> {
     fn child(&self, p: &Rc<Frag>, k: &Kid, x: f32, y: f32, env: &Env, sub: &mut Sub, zs: &mut Vec<ZItem>) {
         let f = &k.f;
         let (x, y) = (x + k.x, y + k.y);
+        if let Some(b) = &self.probe {
+            b.link(f, p)
+        } else if let Some(z) = self.zone.get() {
+            // Une ligne se peint entière : ses traits se mesurent sur tout son texte
+            if !matches!(p.k, FK::Line | FK::Inline(..)) && !matches!(f.k, FK::Text(_) | FK::Inline(..)) && !f.ink.get().meets(&z) {
+                return;
+            }
+        }
         let same = f.bx.as_ref().zip(p.bx.as_ref()).is_some_and(|(a, b)| a.id == b.id) && matches!(p.k, FK::Bare);
         let mut lone = None;
         // Insécable : peint en entier, sans découpe, dans la colonne où il commence
@@ -285,7 +375,7 @@ impl<'a> Painter<'a> {
             }
             let mut e = env.clone();
             e.cols = Rc::default();
-            e.refit(&self.cur_m());
+            e.refit(&self.cur_m(), self.probe.is_some());
             lone = Some(e)
         }
         let env = lone.as_ref().unwrap_or(env);
@@ -304,7 +394,7 @@ impl<'a> Painter<'a> {
                 let o = self.l.rel_offset(&w.st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
                 x += o.0;
                 y += o.1;
-                env.shift(&self.cur_m(), o)
+                env.shift(&self.cur_m(), o, self.probe.is_some())
             }
             if let Some(w) = b.wrap.iter().rev().find(|w| !b.oof() && (is_ctx(&w.st, false, true) || w.st.pos == Pos::Relative)) {
                 let mut g = Frag::new(None, w.st.clone(), FK::Bare);
@@ -312,14 +402,19 @@ impl<'a> Painter<'a> {
                 g.h = f.h;
                 g.kids.push(Kid { x: 0.0, y: 0.0, f: f.clone() });
                 let ctx = is_ctx(&w.st, false, true);
-                return self.item(&Rc::new(g), x, y, env, Some(ctx), zs);
+                let g = Rc::new(g);
+                if let Some(b) = &self.probe {
+                    b.made.borrow_mut().push(g.clone());
+                    b.link(&g, p)
+                }
+                return self.item(&g, x, y, env, Some(ctx), zs);
             }
         }
         if st.pos == Pos::Relative && !b.oof() {
             let o = self.l.rel_offset(st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
             x += o.0;
             y += o.1;
-            env.shift(&self.cur_m(), o)
+            env.shift(&self.cur_m(), o, self.probe.is_some())
         } else if st.pos == Pos::Sticky {
             let o = sticky(st, &Rect::new(x, y, f.w, f.h), &env);
             x += o.0;
@@ -558,10 +653,18 @@ impl<'a> Painter<'a> {
     }
     /// Les découpes sont calculées tout de suite avec la matrice courante.
     fn clip_rect(&self, c: &Clip, r: &Rect) -> Clip {
-        c.rect(&self.cur_m(), r)
+        self.cut(c, &self.cur_m(), r)
+    }
+    /// Découpe droite ; à blanc, son étendue suffit.
+    fn cut(&self, c: &Clip, m: &H, r: &Rect) -> Clip {
+        if self.probe.is_none() {
+            return c.rect(m, r);
+        }
+        let b = r.map(m);
+        c.cut([b.x.floor() as i32, b.y.floor() as i32, b.r().ceil() as i32, b.b().ceil() as i32])
     }
     fn clip_rr(&self, c: &Clip, r: &RRect) -> Clip {
-        if r.square() { self.clip_rect(c, &r.r) } else { c.path(&self.cur_m(), &r.path(), false) }
+        if r.square() || self.probe.is_some() { self.clip_rect(c, &r.r) } else { c.path(&self.cur_m(), &r.path(), false) }
     }
     fn cur_m(&self) -> H {
         CUR.with(|c| *c.borrow().last().unwrap_or(&H::ID))
@@ -591,7 +694,96 @@ impl<'a> Painter<'a> {
         self.ops(out, &s.inl, m);
         self.ops(out, &s.outl, m)
     }
+    fn note_sub(&self, b: &Probe, s: &Sub, m: &H) {
+        self.note(b, &s.own, m);
+        self.note(b, &s.bgs, m);
+        for f in &s.floats {
+            self.note_sub(b, f, m)
+        }
+        self.note(b, &s.inl, m);
+        self.note(b, &s.outl, m)
+    }
+    /// Note ce que chaque dessin couvrirait.
+    fn note(&self, b: &Probe, v: &[Op], m: &H) {
+        for o in v {
+            // `e` : dessin hors du rectangle ; `loose` : marge de sécurité, absente de l'étendue annoncée
+            let (f, x, y, c, e, loose) = match o {
+                Op::Sub(s) => {
+                    self.note_sub(b, s, m);
+                    continue;
+                }
+                Op::Deco(f, x, y, c) => {
+                    let st = &f.st;
+                    let mut r = Rect::new(*x, *y, f.w, f.h);
+                    for h in st.bshadow.iter().filter(|h| !h.inset && !h.color.is_clear()) {
+                        r = r.union(&Rect::new(*x, *y, f.w, f.h).grow(h.spread + h.blur * 1.5).off(h.x, h.y))
+                    }
+                    if st.bimage.src != Img::None {
+                        let o = st.bimage.outset.iter().zip(f.bor).map(|(o, b)| match o {
+                            Ok(l) => l.raw(0.0),
+                            Err(k) => k * b,
+                        });
+                        r = r.union(&Rect::new(*x, *y, f.w, f.h).grow(o.fold(0.0, f32::max)))
+                    }
+                    for i in st.bg.iter().chain(st.mask.iter()).map(|l| &l.image).chain([&st.bimage.src]) {
+                        if let Img::Url(u) = i {
+                            self.res.image(u);
+                        }
+                    }
+                    (f, *x, *y, c, r, 4.0)
+                }
+                Op::Cells(f, x, y, c) => (f, *x, *y, c, f.cellbg.iter().fold(Rect::new(*x, *y, f.w, f.h), |a, z| a.union(&z.1.off(*x, *y))), 2.0),
+                Op::Collapsed(f, x, y, c) => (f, *x, *y, c, f.cborders.iter().fold(Rect::new(*x, *y, f.w, f.h), |a, z| a.union(&z.0.off(*x, *y))), 2.0),
+                Op::Rules(f, x, y, c) => {
+                    let r = f.bars.iter().map(|b| b.0).chain(f.rules.iter().map(|r| r.0)).fold(Rect::new(*x, *y, f.w, f.h), |a, z| a.union(&z.off(*x, *y)));
+                    (f, *x, *y, c, r, 20.0)
+                }
+                Op::Text(f, x, y, c, ..) => {
+                    let st = &f.st;
+                    let r = Rect::new(*x, *y, f.w, f.h);
+                    let e = st.tshadow.iter().filter(|s| !s.color.is_clear()).fold(r, |a, s| a.union(&r.grow(s.blur * 1.5).off(s.x, s.y)));
+                    (f, *x, *y, c, e, st.font_size * 2.0 + 20.0)
+                }
+                Op::Repl(f, x, y, c) => {
+                    let free = f.st.ovx == Overflow::Visible && matches!(&f.bx.as_ref().unwrap().k, K::Repl(r) if matches!(r.k, RK::Svg(_)));
+                    (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h), if free { 1e9 } else { 2.0 })
+                }
+                Op::Ctl(f, x, y, c) => (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h), 24.0),
+                Op::Outline(f, x, y, c) => {
+                    let w = if f.st.outline_auto { 3.0 } else { (f.st.outline_off + f.st.outline.width()).max(0.0) };
+                    (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h).grow(w), 2.0)
+                }
+            };
+            let k = Rect::new(c.r[0] as f32, c.r[1] as f32, (c.r[2] - c.r[0]) as f32, (c.r[3] - c.r[1]) as f32);
+            let g = b.grow.get();
+            if !c.empty() {
+                let seen = e.map(m).inter(&k);
+                if !seen.empty() {
+                    let seen = seen.grow(g);
+                    b.ink.set(Some(b.ink.get().map_or(seen, |i| i.union(&seen))))
+                }
+                let far = e.grow(loose).map(m).inter(&k);
+                if !far.empty() {
+                    b.add(Rc::as_ptr(f), far.grow(g + 1.0))
+                }
+            }
+            let text = matches!(o, Op::Text(..));
+            if !text && !matches!(o, Op::Deco(..)) {
+                continue;
+            }
+            let Some(bx) = &f.bx else { continue };
+            let (node, kind) = match (bx.node, bx.of) {
+                (Some(n), _) => (n, if text { Kind::Text } else { Kind::Element }),
+                (_, Some(n)) => (n, Kind::Pseudo),
+                _ => continue,
+            };
+            b.placed.borrow_mut().push(Placed { node, kind, rect: Rect::new(x, y, f.w, f.h), m: *m, clip: k, no_hit: f.st.pointer_none })
+        }
+    }
     fn ops(&self, out: &mut Layer, v: &[Op], m: &H) {
+        if let Some(b) = &self.probe {
+            return self.note(b, v, m);
+        }
         for o in v {
             match o {
                 Op::Deco(f, x, y, c) => self.deco(out, f, *x, *y, m, c),
@@ -688,7 +880,7 @@ impl<'a> Painter<'a> {
     fn ctx(&self, out: &mut Layer, c: Ctx, pm: &M4) {
         let Ctx { f, x, y, env } = c;
         let st = f.st.clone();
-        if self.depth.get() > 300 || env.clip.empty() {
+        if self.depth.get() > 300 || (env.clip.empty() && self.probe.is_none()) {
             return;
         }
         let mut m = if env.p3d { *pm } else { pm.flat() };
@@ -711,6 +903,39 @@ impl<'a> Painter<'a> {
         }
         let r = Rect::new(x, y, f.w, f.h);
         let mut clip = if env.cols.is_empty() { env.clip.clone() } else { env.base.clone() };
+        if let Some(b) = &self.probe {
+            match &*st.clip_path {
+                ClipPath::Shape(s, k) => {
+                    let rf = self.refbox(&f, *k, &r);
+                    clip = self.cut(&clip, &h, &crate::svg::bounds(&shape_path(s, &rf.r, &rf.r)).unwrap_or(Rect::NONE))
+                }
+                ClipPath::Box(k) => clip = self.cut(&clip, &h, &self.refbox(&f, *k, &r).r),
+                _ => {}
+            }
+            for i in st.mask.iter().map(|l| &l.image) {
+                if let Img::Url(u) = i {
+                    self.res.image(u);
+                }
+            }
+            let whole = clip.clone();
+            for c in env.cols.iter() {
+                clip = self.cut(&clip, &h, &c.0)
+            }
+            let g = b.grow.get();
+            // Un filtre SVG ou un fond relu peut dépendre de tout
+            let far = !st.backdrop.is_empty() || st.filter.iter().any(|f| matches!(f, Filter::Url(_)));
+            let e = st.filter.iter().fold(0f32, |a, f| a + match f {
+                Filter::Blur(s) => s * 3.0 + 1.0,
+                Filter::Drop(s) => s.blur * 1.5 + s.x.abs().max(s.y.abs()) + 1.0,
+                _ => 0.0,
+            }) * h.scale_of().max(1.0);
+            b.grow.set(g + if far { 1e8 } else { e });
+            self.depth.set(self.depth.get() + 1);
+            self.inside(out, &f, x, y, &env, &m, clip, whole);
+            self.depth.set(self.depth.get() - 1);
+            b.grow.set(g);
+            return;
+        }
         // clip-path simple : une découpe suffit
         let mut post_clip = None;
         match &*st.clip_path {
@@ -1142,6 +1367,9 @@ impl<'a> Painter<'a> {
 
     // ------------------------------------------------------------ fonds
     fn canvas_bg(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Rc<Style>, r: &Rect, f: &Frag) {
+        if self.probe.is_some() {
+            return;
+        }
         let c = clip.cut(out.bounds());
         if !st.bgc.is_clear() {
             out.rect(c.r, &c, &solid(&st.bgc), Blend::Normal)

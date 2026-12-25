@@ -588,6 +588,17 @@ impl<'a> Cascade<'a> {
         }
         None
     }
+    /// Éléments du document qui répondent à une liste de sélecteurs, dans l'ordre.
+    pub fn query(&self, css: &str) -> Vec<NodeId> {
+        let l = crate::css::selectors(css);
+        let mut v = vec![];
+        self.dom.walk_tree(0, &mut |n| {
+            if self.dom.elem(n).is_some() && self.any(&l, n, 0) {
+                v.push(n)
+            }
+        });
+        v
+    }
     fn any(&self, l: &[Selector], n: NodeId, sc: NodeId) -> bool {
         l.iter().any(|s| s.pseudo.is_none() && self.matches(s, 0, n, sc))
     }

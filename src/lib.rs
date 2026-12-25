@@ -39,6 +39,11 @@ mod text;
 mod tile;
 
 
-pub mod vif;
+mod vif;
+pub use fonts::builtin;
+pub use paint::Kind;
+pub use vif::{Boite, Engine, Node, Page, STACK};
 #[doc(hidden)]
 pub use page::{Tools, disk, shot};
+#[doc(hidden)]
+pub use cascade::css_text as decode_text;
