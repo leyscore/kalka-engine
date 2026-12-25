@@ -1459,7 +1459,7 @@ impl L<'_> {
                         if self.clamp_dots.get() {
                             // Dernière ligne visible : points de suspension
                             if let Some(l) = asm.v.pop() {
-                                let mut fr = Rc::try_unwrap(l.2).ok().unwrap();
+                                let mut fr = Rc::try_unwrap(l.2).unwrap_or_else(|f| Rc::try_unwrap(dup(&f)).ok().unwrap());
                                 self.ellipsis(b, &mut fr, room(&br), "\u{2026}", true);
                                 asm.v.push((l.0, l.1, Rc::new(fr)))
                             }

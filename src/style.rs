@@ -210,7 +210,7 @@ impl Size {
 
 macro_rules! kw {
     ($n:ident { $($v:ident = $s:literal $(| $s2:literal)*),* $(,)? }) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum $n { $($v),* }
         impl $n {
             pub fn parse(t: &T) -> Option<$n> {

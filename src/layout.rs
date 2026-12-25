@@ -378,6 +378,8 @@ pub struct L<'a> {
     pub viol: std::cell::Cell<bool>,
     /// Bande de colonnes de la boîte qui pose ses positionnés
     oof_frag: std::cell::Cell<Option<(f32, f32)>>,
+    /// Boîtes de l'arbre par numéro
+    known: RefCell<Vec<Option<B>>>,
 }
 
 pub fn sz(st: &Style, v: bool) -> &Size {
@@ -433,6 +435,39 @@ impl<'a> L<'a> {
             short: std::cell::Cell::new(f32::MAX),
             viol: Default::default(),
             oof_frag: Default::default(),
+            known: Default::default(),
+        }
+    }
+    /// Note les boîtes d'un arbre, pour les retrouver depuis une simple référence.
+    fn know(&self, b: &B) {
+        let mut k = self.known.borrow_mut();
+        fn go(b: &B, k: &mut Vec<Option<B>>) {
+            if b.id < 1 << 28 {
+                if k.len() <= b.id {
+                    k.resize(b.id + 1, None)
+                }
+                k[b.id] = Some(b.clone())
+            }
+            for c in b.kids.iter().chain(&b.marker) {
+                go(c, k)
+            }
+        }
+        go(b, &mut k)
+    }
+    /// Oublie tout ce qui ne servait qu'à la mise en page.
+    pub fn forget(&self) {
+        *self.known.borrow_mut() = vec![];
+        *self.cache.borrow_mut() = HashMap::default();
+        *self.mmc.borrow_mut() = HashMap::default();
+        *self.tmc.borrow_mut() = HashMap::default();
+        *self.tables.borrow_mut() = HashMap::default();
+        *self.grid_sub.borrow_mut() = HashMap::default();
+        *self.sizes.borrow_mut() = vec![]
+    }
+    fn rc(&self, b: &Bx) -> B {
+        match self.known.borrow().get(b.id) {
+            Some(Some(k)) if std::ptr::eq(&**k, b) => k.clone(),
+            _ => share(b),
         }
     }
     pub fn border(&self, b: &Bx) -> [f32; 4] {
@@ -1098,13 +1133,13 @@ impl<'a> L<'a> {
         let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7;
         let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }]);
         if let Some(f) = self.cache.borrow().get(&key) {
-            return dup(f);
+            return reuse(f);
         }
         let mut bfc = Bfc::default();
         let clamp = self.clamp.replace(None);
         let f = Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut bfc, 0.0, 0.0));
         self.clamp.set(clamp);
-        self.cache.borrow_mut().insert(key, dup(&f));
+        self.cache.borrow_mut().insert(key, reuse(&f));
         f
     }
     /// Met en page une boîte. (bx, by) : coin de sa boîte de bordure dans le contexte de blocs.
@@ -1147,7 +1182,7 @@ impl<'a> L<'a> {
         let (pw, ph) = if st.wm.vertical() { (h, w) } else { (w, h) };
         let (kids, oof) = asm.finish(w, h);
         let mut f = Frag {
-            bx: Some(share(b)),
+            bx: Some(self.rc(b)),
             st: st.clone(),
             k,
             w: pw,
@@ -2544,6 +2579,7 @@ impl<'a> L<'a> {
     }
     /// Page entière : la racine dans une boîte de la taille de la fenêtre.
     pub fn root(&self, r: &B, _aw: f32, _ah: f32) -> (f32, f32, Rc<Frag>) {
+        self.know(r);
         let mut b = crate::boxes::clone(r);
         let mut s = Style::default();
         s.display = Disp::FlowRoot;
@@ -2906,6 +2942,10 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
         hide: f.hide,
         ink: Cell::new(Rect::ALL),
     })
+}
+/// Le même fragment s'il ne porte plus rien à placer, sinon une copie : ses positionnés vont à qui le reçoit.
+pub fn reuse(f: &Rc<Frag>) -> Rc<Frag> {
+    if f.oof.borrow().is_empty() { f.clone() } else { dup(f) }
 }
 /// Même fragment, sans décor.
 pub fn bare(f: Rc<Frag>) -> Rc<Frag> {

@@ -258,6 +258,8 @@ pub struct Glyph {
 
 type FaceKey = (usize, u32, Vec<([u8; 4], u32)>);
 
+/// Listes du style gardées en vie avec la réponse
+type Held = (Rc<Vec<Family>>, Rc<Vec<([u8; 4], f32)>>, Rc<str>);
 type Quick = (usize, usize, usize, [u32; 5], u8, Option<(u8, u32)>);
 
 /// Octets d'une police de page, partagés entre les pages et les fils d'exécution.
@@ -292,7 +294,7 @@ pub struct Fonts {
     palettes: RefCell<HashMap<(String, String), (u16, Vec<(u16, [f32; 4])>)>>,
     lists: RefCell<HashMap<String, Rc<Vec<Pick>>>>,
     /// Même table, par adresse des listes du style, gardées en vie avec la réponse
-    quick: RefCell<HashMap<Quick, (Style, Rc<Vec<Pick>>)>>,
+    quick: RefCell<HashMap<Quick, (Held, Rc<Vec<Pick>>)>>,
 }
 
 pub fn system_dirs() -> Vec<String> {
@@ -836,7 +838,7 @@ impl Fonts {
             return l.1.clone();
         }
         let r = self.list2(st);
-        self.quick.borrow_mut().insert(k, (st.clone(), r.clone()));
+        self.quick.borrow_mut().insert(k, ((st.family.clone(), st.variations.clone(), st.palette.clone()), r.clone()));
         r
     }
     fn list2(&self, st: &Style) -> Rc<Vec<Pick>> {

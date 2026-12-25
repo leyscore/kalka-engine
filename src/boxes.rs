@@ -125,6 +125,8 @@ pub struct Builder<'a> {
     lvl: std::cell::Cell<u32>,
     quote: RefCell<i32>,
     path: RefCell<Vec<usize>>,
+    /// Styles des boîtes anonymes, par style du parent
+    anons: RefCell<HashMap<(*const Style, Disp), (Rc<Style>, Rc<Style>)>>,
     pub depth: u32,
 }
 
@@ -137,7 +139,7 @@ const QUOTES: &[(&str, [&str; 4])] = &[
 
 impl<'a> Builder<'a> {
     pub fn new(c: &'a Cascade<'a>, res: &'a Res, depth: u32) -> Builder<'a> {
-        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), depth }
+        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), anons: RefCell::default(), depth }
     }
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
@@ -145,10 +147,17 @@ impl<'a> Builder<'a> {
         Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, mark: false, ifc: OnceCell::new() }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
-        let mut s = Style::child_of(p, &self.c.init);
-        s.display = d;
-        s.orig_inline = d.inline_level();
-        Rc::new(s)
+        self.anons
+            .borrow_mut()
+            .entry((Rc::as_ptr(p), d))
+            .or_insert_with(|| {
+                let mut s = Style::child_of(p, &self.c.init);
+                s.display = d;
+                s.orig_inline = d.inline_level();
+                (p.clone(), Rc::new(s))
+            })
+            .1
+            .clone()
     }
     fn anon(&self, p: &Rc<Style>, d: Disp, kids: Vec<B>) -> B {
         let st = self.anon_style(p, d);

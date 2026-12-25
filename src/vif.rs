@@ -83,6 +83,7 @@ impl View {
         let mut c = Cascade::new(d, f, &k.res, url, w, h);
         crate::page::build(&mut c, &k.res, 0)?;
         c.run();
+        c.forget();
         let c = Rc::new(c);
         let rc = unsafe { long(&c) };
         let mut l = L::new(rc, w, h);
@@ -91,6 +92,7 @@ impl View {
         let rl = unsafe { long(&l) };
         let root = Builder::new(rc, &k.res, 0).build()?;
         let (_, _, frag) = crate::page::root_frag(rl, &root);
+        l.forget();
         let painter = Painter::new(rl, &k.res, &k.glyphs, &root, 0);
         Some(View { painter, frag, _root: root, _l: l, _c: c, _fonts: fonts, _kit: kit.clone(), _dom: dom.clone() })
     }
