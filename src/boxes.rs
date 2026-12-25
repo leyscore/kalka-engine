@@ -905,7 +905,7 @@ impl<'a> Builder<'a> {
         let mut run: Vec<B> = vec![];
         let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
             let r = std::mem::take(run);
-            if !r.is_empty() && !r.iter().all(blank) {
+            if !r.is_empty() && !r.iter().all(|k| matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')))) {
                 let a = self.anon(st, Disp::Block, r);
                 o.push(if st.line_clamp.is_some() { cutting(st, a) } else { a })
             }
@@ -954,10 +954,10 @@ impl<'a> Builder<'a> {
             if ok(&k) {
                 flush(&mut run, &mut o);
                 o.push(k)
-            } else if run.is_empty() && (blank(&k) || k.oof()) {
-                if k.oof() {
-                    o.push(k)
-                }
+            } else if matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))) && (run.is_empty() || !blank(&k)) {
+                // Du blanc entre les parties d'un tableau ne fait jamais de cellule
+            } else if run.is_empty() && k.oof() {
+                o.push(k)
             } else {
                 run.push(k)
             }
@@ -1239,7 +1239,7 @@ impl<'a> Builder<'a> {
         let block = |st: &Rc<Style>, pre: bool, wrap: bool| {
             let mut s = Style::child_of(st, &self.c.init);
             s.display = Disp::Block;
-            if pre {
+            if pre && s.ws == WsCollapse::Collapse {
                 s.ws = WsCollapse::Preserve
             }
             s.nowrap = !wrap;

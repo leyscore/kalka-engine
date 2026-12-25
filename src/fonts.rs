@@ -810,6 +810,10 @@ impl Fonts {
         if mono {
             names.push("dejavu sans mono")
         }
+        if c < 32 || (0x7f..0xa0).contains(&c) {
+            // Caractères de commande : la case dessinée, pas le glyphe vide d'une autre police
+            names.push("unifont")
+        }
         names.extend(FALLBACK);
         names.extend(["noto color emoji", "apple color emoji", "segoe ui emoji"]);
         let e = self.sys(|m| {
@@ -1021,7 +1025,7 @@ impl Fonts {
             } else {
                 for i in r.a..r.b {
                     let c = match tx[i] {
-                        '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}' if f.face.gid(tx[i] as u32).is_none() || tx[i] < ' ' => ' ',
+                        '\t' | '\n' | '\r' | '\u{a0}' if f.face.gid(tx[i] as u32).is_none() || tx[i] < ' ' => ' ',
                         '\u{fe0e}' | '\u{fe0f}' if !f.face.bitmap && !f.face.color => '\u{200d}',
                         '\u{ad}' => '\u{200b}',
                         '\u{2010}' | '\u{2011}' if f.face.gid(tx[i] as u32).is_none() => '-',

@@ -118,6 +118,10 @@ fn joins(c: char) -> bool {
 fn invisible(c: char) -> bool {
     matches!(c as u32, 0xAD | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2069 | 0xFEFF)
 }
+/// Autres espaces (U+3000...) : pendent en fin de ligne, ou se coupent un à un avec break-spaces.
+fn espace(c: char) -> bool {
+    matches!(c as u32, 0x1680 | 0x2000..=0x2006 | 0x2008..=0x200A | 0x205F | 0x3000)
+}
 /// Espace que la fin de ligne efface.
 fn soft(st: &Style, c: char) -> bool {
     c == ' ' && matches!(st.ws, WsCollapse::Collapse | WsCollapse::PreserveBreaks)
@@ -889,7 +893,9 @@ impl L<'_> {
             let ok = if p == '\n' {
                 true
             } else if sp(p) {
-                if sp(c) { st.ws == WsCollapse::BreakSpaces || (st.line_break == LineBreak::Anywhere && !soft(st, p)) } else { true }
+                if sp(c) { st.ws == WsCollapse::BreakSpaces || c == '\t' && soft(st, p) || (st.line_break == LineBreak::Anywhere && !soft(st, p)) } else { true }
+            } else if st.ws == WsCollapse::BreakSpaces && espace(p) {
+                true
             } else if sp(c) {
                 st.ws == WsCollapse::BreakSpaces && st.line_break == LineBreak::Anywhere
             } else if st.line_break != LineBreak::Anywhere && st.word_break != WordBreak::BreakAll && ('!'..='~').contains(&p) && ('!'..='~').contains(&c) {
@@ -1020,7 +1026,8 @@ impl L<'_> {
     fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>, fixed: &[(f32, f32, Rc<Frag>, usize)]) -> Broken {
         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
         let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false };
-        let lim = |o: &Broken| limit.unwrap_or(o.r - o.l).min(o.r - o.l) - indent + 0.0158;
+        // La limite (text-wrap: balance) rétrécit le bloc, flottants compris
+        let lim = |o: &Broken| o.r - o.l - limit.map_or(0.0, |w| (cw - w).max(0.0)) - indent + 0.0158;
         let mut w = 0f32;
         let mut i = start.it;
         let mut off = start.off;
@@ -1150,7 +1157,7 @@ impl L<'_> {
                         }
                     }
                     let tw = self.tab(&it.st, &b.st, w + indent);
-                    if w + tw > lim(&o) && it.st.ws == WsCollapse::BreakSpaces {
+                    if w + tw > lim(&o) && (it.st.ws == WsCollapse::BreakSpaces || it.st.nowrap) {
                         if let Some(s) = best.take() {
                             return done(o, s, bfc, self);
                         }
@@ -1203,7 +1210,7 @@ impl L<'_> {
                         }
                         let tw = cq(f.px[te] - f.px[a] - if te < it.b { f.asp.iter().find(|s| s.0 == te).map_or(0.0, |s| s.1) } else { 0.0 });
                         let av = lim(&o);
-                        if w + tw > av && !over {
+                        if w + tw > av && !over && (te > cur || !hang) {
                             if let Some(s) = best.take() {
                                 return done(o, s, bfc, self);
                             }
@@ -1283,7 +1290,7 @@ impl L<'_> {
         let mut oofs: Vec<(f32, f32, Oof)> = vec![];
         let v0 = asm.v.len();
         // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
-        let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap && bfc.fl.iter().all(|f| f.y1 <= y0) { self.balance(b, &f0, cw, hdef) } else { None };
+        let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap { self.balance(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0) } else { None };
         let mut last_trim = 0.0;
         let mut stop = None;
         let mut lines = 0;
@@ -1591,12 +1598,19 @@ impl L<'_> {
         };
         (x, t.or(b.map(|b| -b)).unwrap_or(0.0))
     }
-    fn balance(&self, b: &Bx, f: &Ifc, cw: f32, hdef: Option<f32>) -> Option<f32> {
+    #[allow(clippy::too_many_arguments)]
+    fn balance(&self, b: &Bx, f0: &Rc<Ifc>, f1: Option<&Rc<Ifc>>, cw: f32, hdef: Option<f32>, bfc: &Bfc, x0: f32, y0: f32) -> Option<f32> {
+        let lh = self.lh(&b.st);
+        let (l, hanging, _) = &b.st.indent;
+        let ind = l.get(cw);
         let count = |w: f32| -> usize {
             let mut n = 0;
+            let mut bfc = bfc.clone();
             let mut p = Pt { it: 0, off: 0 };
             loop {
-                let r = self.brkline(b, f, p, 0.0, cw, hdef, &mut Bfc::default(), 0.0, 0.0, 0.0, Some(w), &[]);
+                let f = if n == 0 { f1.unwrap_or(f0) } else { f0 };
+                let i = if (n == 0) != *hanging { ind } else { 0.0 };
+                let r = self.brkline(b, f, p, i, cw, hdef, &mut bfc, x0, y0 + n as f32 * lh, 0.0, Some(w), &[]);
                 n += 1;
                 if n > 7 {
                     return n;
@@ -1608,11 +1622,13 @@ impl L<'_> {
             }
         };
         let n = count(cw);
-        if n < 2 || n > 6 || f.it.iter().any(|i| i.k == IK::Br) {
+        if n < 2 || n > 6 || self.clamp.get().is_some_and(|c| n > c as usize) || f0.it.iter().any(|i| i.k == IK::Br) {
             return None;
         }
         let (mut lo, mut hi) = (cw / 2.0 / n as f32, cw);
-        lo = lo.max(self.mm(b).0.min(cw));
+        if b.st.ov_wrap != OvWrap::Normal {
+            lo = lo.max(self.mm(b).0.min(cw))
+        }
         while hi - lo > 0.5 {
             let m = (lo + hi) / 2.0;
             if count(m) > n { lo = m } else { hi = m }
@@ -1763,7 +1779,7 @@ impl L<'_> {
         let mut li: Vec<Li> = br.li.clone();
         let _ = hdef;
         // Espaces de fin
-        let mut hang = 0f32;
+        let (mut hang, mut always) = (0f32, 0f32);
         for x in li.iter_mut().rev() {
             match x.k {
                 LK::Text(_) => {
@@ -1788,14 +1804,18 @@ impl L<'_> {
             match x.k {
                 LK::Text(_) if x.b > x.a => {
                     let it = &f.it[x.it];
-                    if it.st.ws != WsCollapse::Preserve || it.st.nowrap {
+                    let keep = it.st.ws == WsCollapse::Preserve;
+                    if it.st.ws == WsCollapse::BreakSpaces || keep && it.st.nowrap {
                         break;
                     }
                     let mut e = x.b;
-                    while e > x.a && f.tx[e - 1] == ' ' {
+                    while e > x.a && (f.tx[e - 1] == ' ' || matches!(f.tx[e - 1], '\u{1680}' | '\u{3000}')) {
                         e -= 1
                     }
                     hang += f.px[x.b] - f.px[e];
+                    if !keep {
+                        always += f.px[x.b] - f.px[e]
+                    }
                     if e > x.a {
                         break;
                     }
@@ -1804,6 +1824,21 @@ impl L<'_> {
                 LK::Tab if f.it[x.it].st.ws == WsCollapse::Preserve && !f.it[x.it].st.nowrap => hang += x.w,
                 LK::Tab => break,
                 _ => {}
+            }
+        }
+        // Espaces de fin dans l'autre sens que le paragraphe : à part, au niveau du paragraphe
+        if f.bidi {
+            if let Some(n) = li.iter().rposition(|x| !matches!(x.k, LK::Close | LK::Br | LK::Oof)) {
+                let x = li[n].clone();
+                if matches!(x.k, LK::Text(false)) && f.it[x.it].st.ws != WsCollapse::BreakSpaces {
+                    let e = (x.a..x.b).rev().find(|c| f.tx[*c] != ' ').map_or(x.a, |c| c + 1);
+                    if e > x.a && e < x.b && !f.gb.is_empty() {
+                        let w = cq(self.piece(f, &f.it[x.it], x.a, e).1);
+                        li[n].b = e;
+                        li[n].w = w;
+                        li.insert(n + 1, Li { it: x.it, a: e, b: x.b, w: x.w - w, k: LK::Text(false) })
+                    }
+                }
             }
         }
         // Trait d'union
@@ -1820,7 +1855,7 @@ impl L<'_> {
         let last = br.next.is_none() || br.forced;
         if last {
             // Les espaces de fin ne pendent que s'ils dépassent
-            hang = hang.min((total + ind - avail).max(0.0))
+            hang = hang.min((total + ind - avail).max(0.0)).max(always)
         }
         let base = f.base(br.li.first().map(|x| x.a).unwrap_or(0));
         let plain = b.st.ubidi == UBidi::Plaintext;
