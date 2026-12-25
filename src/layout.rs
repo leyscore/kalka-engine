@@ -1926,10 +1926,10 @@ impl<'a> L<'a> {
                 if balance {
                     let done = if k > 0 { crate::brk::col_n(hb, k * nn).0 } else { 0.0 };
                     let (tot, tall) = if k > 0 {
-                        ((self.extent(&f, wm, false) - done).max(0.0), 0.0)
+                        ((self.extent(&f, wm, true) - done).max(0.0), 0.0)
                     } else {
                         let whole = run(None);
-                        let t = self.extent(&whole, wm, false);
+                        let t = self.extent(&whole, wm, true);
                         (t, self.tallest(&whole, wm).min(t))
                     };
                     let mut lo = (tot / n as f32).max(tall).ceil().max(1.0);
@@ -1941,8 +1941,7 @@ impl<'a> L<'a> {
                     hb = bands(k, h);
                     f = run(Some(hb));
                     let mut tries = 0;
-                    if std::env::var_os("DBG").is_some() { eprintln!("col {} k {} tot {} tall {} avail {:?} h {} n {} short {}", b.id, k, tot, tall, avail, h, count(&f, hb, false), self.short.get()) }
-                    while count(&f, hb, false) > (k + 1) * nn && avail.is_none_or(|m| h < m) && tries < 400 {
+                    while count(&f, hb, true) > (k + 1) * nn && avail.is_none_or(|m| h < m) && tries < 400 {
                         let step = self.shortage(&f, wm, hb, k * nn).unwrap_or(f32::MAX).min(self.short.replace(f32::MAX));
                         let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
                         let mut next = (h + step).ceil();

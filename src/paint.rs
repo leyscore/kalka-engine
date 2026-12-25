@@ -47,6 +47,29 @@ struct Env {
     /// Boîte positionnée ou contexte courant
     cur: usize,
     lbase: f32,
+    /// Découpe sans celle des colonnes, et colonnes traversées : (découpe, rectangle).
+    /// Les décalages et transformations déplacent les colonnes avec le contenu.
+    base: Clip,
+    cols: Rc<Vec<(Rect, Rect)>>,
+}
+impl Env {
+    fn refit(&mut self, m: &H) {
+        self.clip = self.cols.iter().fold(self.base.clone(), |c, r| c.rect(m, &r.0))
+    }
+    fn shift(&mut self, m: &H, o: (f32, f32)) {
+        if self.cols.is_empty() || o == (0.0, 0.0) {
+            return;
+        }
+        self.cols = Rc::new(self.cols.iter().map(|c| (c.0.off(o.0, o.1), c.1.off(o.0, o.1))).collect());
+        self.refit(m)
+    }
+    /// Partie de la boîte qui tombe dans la colonne courante.
+    fn piece(&self, r: Rect) -> Rect {
+        let Some((_, c)) = self.cols.last() else { return r };
+        let (x0, y0) = (r.x.max(c.x), r.y.max(c.y));
+        // Une boîte finie avant la colonne y compte pour rien, posée au début
+        Rect::new(x0, y0, (r.r().min(c.r()) - x0).max(0.0), (r.b().min(c.b()) - y0).max(0.0))
+    }
 }
 enum Op {
     Deco(Rc<Frag>, f32, f32, Clip),
@@ -214,13 +237,13 @@ impl<'a> Painter<'a> {
     }
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, port: vp, cur: 0, lbase: 0.0 };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, port: vp, cur: 0, lbase: 0.0, base: clip.clone(), cols: Rc::default() };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y) {
                 let (x, y, f) = f.kids.first().map(|k| (x + k.x, y + k.y, &k.f)).unwrap_or((x, y, f));
                 let r = Rect::new(x, y, f.w, f.h);
-                let mm = m.mul(&self.tf(f, x, y).h());
+                let mm = m.mul(&self.tf(f, &Rect::new(x, y, f.w, f.h)).h());
                 let mm = if s.0.st.has_transform() && s.0.bx.as_ref().map(|b| b.id) == f.bx.as_ref().map(|b| b.id) { mm } else { *m };
                 let rs = &f.st.clone();
                 if rs.opacity < 1.0 || !rs.filter.is_empty() || *rs.clip_path != ClipPath::None || has_mask(rs) {
@@ -261,7 +284,8 @@ impl<'a> Painter<'a> {
             for w in b.wrap.iter().filter(|w| w.st.pos == Pos::Relative) {
                 let o = self.l.rel_offset(&w.st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cdir);
                 x += o.0;
-                y += o.1
+                y += o.1;
+                env.shift(&self.cur_m(), o)
             }
             if let Some(w) = b.wrap.iter().rev().find(|w| is_ctx(&w.st, false, true) || w.st.pos == Pos::Relative) {
                 let mut g = Frag::new(None, w.st.clone(), FK::Bare);
@@ -275,7 +299,8 @@ impl<'a> Painter<'a> {
         if st.pos == Pos::Relative && !b.oof() {
             let o = self.l.rel_offset(st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cdir);
             x += o.0;
-            y += o.1
+            y += o.1;
+            env.shift(&self.cur_m(), o)
         } else if st.pos == Pos::Sticky {
             let o = sticky(st, &Rect::new(x, y, f.w, f.h), &env);
             x += o.0;
@@ -361,6 +386,7 @@ impl<'a> Painter<'a> {
             let (l, t, r, b) = (q(l, 0.0), q(t, 0.0), q(r, f.w), q(b, f.h));
             // Appliqué dans le repère de la page : la matrice est posée plus tard
             env.clip = self.clip_rect(&env.clip, &Rect::new(x + l, y + t, (r - l).max(0.0), (b - t).max(0.0)));
+            env.base = env.clip.clone()
         }
         if vis && own {
             let op = Op::Deco(f.clone(), x, y, env.clip.clone());
@@ -434,7 +460,9 @@ impl<'a> Painter<'a> {
                 } else if first && last {
                     r = Rect::new(-1e6, -1e6, 2e6, 2e6)
                 }
-                env.clip = self.clip_rect(&env.clip, &r)
+                env.clip = self.clip_rect(&env.clip, &r);
+                let t = if v { Rect::new(x, -1e6, f.w, 2e6) } else { Rect::new(-1e6, y, 2e6, f.h) };
+                env.cols = Rc::new(env.cols.iter().copied().chain([(r, t)]).collect())
             }
             _ => {}
         }
@@ -494,6 +522,7 @@ impl<'a> Painter<'a> {
                     pr.h = 2e6
                 }
                 env.clip = if rr.square() || (cx != cy && !paint_c) { self.clip_rect(&env.clip, &pr) } else { self.clip_rr(&env.clip, &RRect { r: pr, ..rr.outset(mg) }) };
+                env.base = env.clip.clone();
                 if st.scrolls() {
                     env.port = pr
                 }
@@ -582,12 +611,12 @@ impl<'a> Painter<'a> {
         }
     }
     /// Matrice de transformation d'un fragment, dans le repère de son parent.
-    fn tf(&self, f: &Frag, x: f32, y: f32) -> M4 {
+    fn tf(&self, f: &Frag, r: &Rect) -> M4 {
         let st = &f.st;
         if !st.has_transform() || matches!(f.k, FK::Inline(..)) {
             return M4::ID;
         }
-        let (w, h) = (f.w, f.h);
+        let (x, y, w, h) = (r.x, r.y, r.w, r.h);
         let (mut bx, mut by, mut bw, mut bh) = (0.0, 0.0, w, h);
         if st.tbox == BoxRef::Content {
             bx = f.bor[3] + f.pad[3];
@@ -644,7 +673,7 @@ impl<'a> Painter<'a> {
             if let Some(p) = &env.persp {
                 m = m.mul(p)
             }
-            m = m.mul(&self.tf(&f, x, y))
+            m = m.mul(&self.tf(&f, &env.piece(Rect::new(x, y, f.w, f.h))))
         }
         if m.0.iter().any(|v| !v.is_finite()) {
             return;
@@ -657,7 +686,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let r = Rect::new(x, y, f.w, f.h);
-        let mut clip = env.clip.clone();
+        let mut clip = if env.cols.is_empty() { env.clip.clone() } else { env.base.clone() };
         // clip-path simple : une découpe suffit
         let mut post_clip = None;
         match &*st.clip_path {
@@ -678,6 +707,10 @@ impl<'a> Painter<'a> {
         if clip.empty() {
             return;
         }
+        let whole = clip.clone();
+        for c in env.cols.iter() {
+            clip = clip.rect(&h, &c.0)
+        }
         let blur = st.filter.iter().fold(0f32, |a, f| a + match f {
             Filter::Blur(s) => s * 3.0 + 1.0,
             Filter::Drop(s) => s.blur * 3.0 + s.x.abs().max(s.y.abs()) + 1.0,
@@ -688,11 +721,11 @@ impl<'a> Painter<'a> {
         let group = st.opacity < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1)) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
         self.depth.set(self.depth.get() + 1);
         if !group {
-            self.inside(out, &f, x, y, &env, &m, clip, false);
+            self.inside(out, &f, x, y, &env, &m, clip, whole);
             self.depth.set(self.depth.get() - 1);
             return;
         }
-        let mut b = clip.cut(out.bounds()).r;
+        let mut b = whole.cut(out.bounds()).r;
         if b[0] < b[2] && b[1] < b[3] {
             if blur > 0.0 {
                 let e = blur.ceil().min(2000.0) as i32;
@@ -702,20 +735,20 @@ impl<'a> Painter<'a> {
                 self.backdrop(out, &st, &r, &h, &clip)
             }
             let mut l = Layer::new(b);
-            self.inside(&mut l, &f, x, y, &env, &m, Clip { r: b, m: None }, true);
+            self.inside(&mut l, &f, x, y, &env, &m, env.cols.iter().fold(Clip { r: b, m: None }, |k, c| k.rect(&h, &c.0)), Clip { r: b, m: None });
             for z in st.filter.iter() {
                 l = self.filter(l, z, &h, &r, &st)
             }
             if mask {
                 self.mask(&mut l, &f, &st, &r, &h)
             }
-            out.compose(&l, &clip, st.opacity, st.blend)
+            out.compose(&l, &whole, st.opacity, st.blend)
         }
         self.depth.set(self.depth.get() - 1)
     }
     /// Contenu d'un contexte d'empilement.
     #[allow(clippy::too_many_arguments)]
-    fn inside(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, m: &M4, clip: Clip, _iso: bool) {
+    fn inside(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, m: &M4, clip: Clip, base: Clip) {
         let h = m.h();
         CUR.with(|c| c.borrow_mut().push(h));
         let bg = if f.bx.as_ref().is_some_and(|b| b.root) { self.root_bg.borrow_mut().take() } else { None };
@@ -724,6 +757,7 @@ impl<'a> Painter<'a> {
         }
         let mut env = env.clone();
         env.clip = clip;
+        env.base = base;
         env.persp = None;
         env.p3d = false;
         let mut s = Sub::default();
@@ -741,7 +775,7 @@ impl<'a> Painter<'a> {
                 if let Some(p) = &c.env.persp {
                     k = k.mul(p)
                 }
-                let t = k.mul(&self.tf(&c.f, c.x, c.y)).0;
+                let t = k.mul(&self.tf(&c.f, &c.env.piece(Rect::new(c.x, c.y, c.f.w, c.f.h)))).0;
                 let (a, b) = (c.x + c.f.w / 2.0, c.y + c.f.h / 2.0);
                 let w = t[3] * a + t[7] * b + t[15];
                 (t[2] * a + t[6] * b + t[14]) / if w != 0.0 { w } else { 1.0 }

@@ -202,7 +202,8 @@ pub fn lonely(log: &[bool], orphans: usize, widows: usize, head: bool) -> Option
 impl L<'_> {
     /// Cette boîte peut-elle se couper juste avant son dernier enfant ?
     pub fn can_tail(&self, k: &Bx) -> bool {
-        if self.solid(k) || k.has_lines() || matches!(k.st.display, Disp::Table | Disp::InlineTable) || k.st.wm.vertical() && !matches!(k.k, K::Box) {
+        let oof = k.oof();
+        if self.solid(k) && (!oof || k.st.br_inside == BreakK::Auto) || k.has_lines() || matches!(k.st.display, Disp::Table | Disp::InlineTable) || k.st.wm.vertical() && !matches!(k.k, K::Box) {
             return false;
         }
         let v: Vec<&B> = k.kids.iter().filter(|k| !k.oof() && !k.floating()).collect();
