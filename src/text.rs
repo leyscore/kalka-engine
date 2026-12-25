@@ -1,0 +1,251 @@
+//! Dessin des lettres et des traits de texte.
+use crate::color::Color;
+use crate::fonts::{Glyph, SFont, Seg};
+use crate::geom::*;
+use crate::raster::*;
+use crate::stroke::{Stroke, stroke};
+use crate::style::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+type GKey = (usize, u32, u8, u8, [u32; 4]);
+#[derive(Default)]
+pub struct Glyphs {
+    masks: RefCell<HashMap<GKey, Rc<Mask>>>,
+    luts: RefCell<HashMap<u8, Rc<[u8; 256]>>>,
+    bits: RefCell<HashMap<(usize, u32, u32), Option<Rc<(Rc<crate::res::Bitmap>, f32, f32, f32)>>>>,
+}
+
+/// Contour d'un glyphe à sa taille, penché au besoin.
+pub fn outline(f: &SFont, id: u32) -> Path {
+    let s = f.size;
+    let k = f.skew * s;
+    f.face
+        .outline(id)
+        .iter()
+        .map(|g| match *g {
+            Seg::M(x, y) => Seg::M(x * s - y * k, y * s),
+            Seg::L(x, y) => Seg::L(x * s - y * k, y * s),
+            Seg::Q(a, b, x, y) => Seg::Q(a * s - b * k, b * s, x * s - y * k, y * s),
+            Seg::C(a, b, c, d, x, y) => Seg::C(a * s - b * k, b * s, c * s - d * k, d * s, x * s - y * k, y * s),
+            Seg::Z => Seg::Z,
+        })
+        .collect()
+}
+/// Épaisseur ajoutée par le faux gras.
+pub fn embolden(size: f32) -> f32 {
+    let k = if size <= 9.0 { 1.0 / 24.0 } else if size >= 36.0 { 1.0 / 32.0 } else { 1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * (size - 9.0) / 27.0 };
+    size * k
+}
+fn union(a: Mask, b: Mask) -> Mask {
+    if a.a.is_empty() {
+        return b;
+    }
+    if b.a.is_empty() {
+        return a;
+    }
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let (r, t) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+    let mut o = Mask { x, y, w: r - x, h: t - y, a: vec![0; ((r - x) * (t - y)) as usize] };
+    for m in [&a, &b] {
+        for j in 0..m.h {
+            for i in 0..m.w {
+                let k = ((j + m.y - y) * o.w + i + m.x - x) as usize;
+                o.a[k] = o.a[k].max(m.a[(j * m.w + i) as usize])
+            }
+        }
+    }
+    o
+}
+const BIG: [i32; 4] = [-4000, -4000, 4000, 4000];
+
+impl Glyphs {
+    /// Correction de contraste de Skia (contraste 0,2, gamma 1,2).
+    fn lut(&self, c: [u8; 4]) -> Rc<[u8; 256]> {
+        let f = |v: u8| (v as f32 / 255.0).powf(1.2);
+        let a = c[3].max(1) as f32;
+        let un = |v: u8| ((v as f32 * 255.0 / a).round().min(255.0)) as u8;
+        let l = 0.2126 * f(un(c[0])) + 0.7152 * f(un(c[1])) + 0.0722 * f(un(c[2]));
+        let l = (l.powf(1.0 / 1.2) * 255.0).round() as u8;
+        let q = l >> 5;
+        let l = (q << 5) | (q << 2) | (q >> 1);
+        self.luts
+            .borrow_mut()
+            .entry(l)
+            .or_insert_with(|| {
+                let g = 1.2f32;
+                let src = l as f32 / 255.0;
+                let dst = 1.0 - src;
+                let (ls, ld) = (src.powf(g), dst.powf(g));
+                let ac = 0.2 * ld;
+                Rc::new(std::array::from_fn(|i| {
+                    let a = i as f32 / 255.0;
+                    let b = a + (1.0 - a) * ac * a;
+                    let r = if (dst - src).abs() < 1.0 / 256.0 { b } else { ((ls * b + (1.0 - b) * ld).powf(1.0 / g) - dst) / (src - dst) };
+                    (r * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+                }))
+            })
+            .clone()
+    }
+    fn mask(&self, f: &Rc<SFont>, id: u32, m: &H, sx: u8, sy: u8) -> Rc<Mask> {
+        let v = &m.0;
+        let key = (f.key, id, sx, sy, [v[0].to_bits(), v[1].to_bits(), v[3].to_bits(), v[4].to_bits()]);
+        if let Some(m) = self.masks.borrow().get(&key) {
+            return m.clone();
+        }
+        let p = outline(f, id);
+        let t = H::new(v[0], v[3], v[1], v[4], sx as f32 / 4.0, sy as f32 / 4.0);
+        let mut k = cover(&t, &p, false, BIG);
+        if f.bold {
+            let w = embolden(f.size * m.scale_of()) / m.scale_of().max(1e-6);
+            k = union(k, cover(&t, &stroke(&p, &Stroke { join: 0, ..Stroke::new(w) }, 0.05), false, BIG))
+        }
+        let k = Rc::new(k);
+        self.masks.borrow_mut().insert(key, k.clone());
+        k
+    }
+    /// Pose un glyphe dont l'origine est (x, y) dans le repère m.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glyph(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, fg: &Color, blend: Blend) {
+        if f.face.bitmap && self.bitmap(l, m, f, id, x, y, c, p, blend) {
+            return;
+        }
+        if f.face.color && crate::colr::draw(l, m, f, id, x, y, c, fg, blend) {
+            return;
+        }
+        let sc = m.scale_of() * f.size;
+        if !m.affine() || sc > 256.0 {
+            let t = m.mul(&H::tr(x, y));
+            let o = outline(f, id);
+            l.fill(&t, &o, false, c, p, blend);
+            if f.bold {
+                l.fill(&t, &stroke(&o, &Stroke::new(embolden(f.size)), 0.05), false, c, p, blend)
+            }
+            return;
+        }
+        let (dx, dy) = m.at(x, y);
+        if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1e6 || dy.abs() > 1e6 {
+            return;
+        }
+        let v = &m.0;
+        let sub = |a: f32| {
+            let a = a + 0.125;
+            let i = a.floor();
+            (i as i32, ((a - i) * 4.0) as u8 & 3)
+        };
+        let whole = |a: f32| ((a + 0.5).floor() as i32, 0u8);
+        // La ligne de base est calée sur un pixel entier quand le texte est droit
+        let ((ix, sx), (iy, sy)) = if v[3] == 0.0 && v[1] == 0.0 { (sub(dx), whole(dy)) } else if v[0] == 0.0 && v[4] == 0.0 { (whole(dx), sub(dy)) } else { (sub(dx), sub(dy)) };
+        let k = self.mask(f, id, m, sx, sy);
+        if k.a.is_empty() {
+            return;
+        }
+        let r = [k.x + ix, k.y + iy, k.x + ix + k.w, k.y + iy + k.h];
+        if c.cut(r).cut(l.bounds()).empty() {
+            return;
+        }
+        let a = match p {
+            Paint::Solid(s) => {
+                let t = self.lut(*s);
+                k.a.iter().map(|v| t[*v as usize]).collect()
+            }
+            _ => k.a.clone(),
+        };
+        l.mask(&Mask { x: r[0], y: r[1], w: k.w, h: k.h, a }, c, p, blend)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn bitmap(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, blend: Blend) -> bool {
+        let sz = f.size * m.scale_of();
+        let key = (f.key, id, sz.round() as u32);
+        let b = self.bits.borrow().get(&key).cloned();
+        let b = match b {
+            Some(b) => b,
+            None => {
+                let g = load_bitmap(f, id, sz);
+                self.bits.borrow_mut().insert(key, g.clone());
+                g
+            }
+        };
+        let Some(b) = b else { return false };
+        let k = f.size / b.3;
+        let t = m.mul(&H::tr(x + b.1 * k, y - b.2 * k)).mul(&H::sc(k, k));
+        if let Some(s) = ImgSh::new(&b.0, &t, false, (false, false)) {
+            let r = Rect::new(0.0, 0.0, b.0.w as f32, b.0.h as f32);
+            match p {
+                Paint::Solid(q) if q[3] < 255 => {
+                    let mut tmp = Layer::new(c.cut(l.bounds()).r);
+                    tmp.fill(&t, &rect_path(&r), false, &Clip { r: tmp.bounds(), m: None }, &Paint::Sh(&s), Blend::Normal);
+                    l.compose(&tmp, c, q[3] as f32 / 255.0, blend)
+                }
+                _ => l.fill(&t, &rect_path(&r), false, c, &Paint::Sh(&s), blend),
+            }
+        }
+        true
+    }
+}
+fn load_bitmap(f: &SFont, id: u32, size: f32) -> Option<Rc<(Rc<crate::res::Bitmap>, f32, f32, f32)>> {
+    use skrifa::MetadataProvider;
+    use skrifa::bitmap::*;
+    let g = f.face.fref.bitmap_strikes().glyph_for_size(skrifa::instance::Size::new(size), skrifa::GlyphId::new(id))?;
+    let (bm, w, h) = match &g.data {
+        BitmapData::Png(d) => {
+            let b = crate::res::decode(d)?;
+            let (w, h) = (b.w, b.h);
+            (b, w, h)
+        }
+        BitmapData::Bgra(d) => {
+            let mut px = d.to_vec();
+            px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            (crate::res::Bitmap::new(g.width, g.height, px), g.width, g.height)
+        }
+        _ => return None,
+    };
+    let _ = w;
+    let top = if g.placement_origin == Origin::BottomLeft { g.bearing_y + h as f32 } else { g.bearing_y };
+    Some(Rc::new((Rc::new(bm), g.bearing_x + g.inner_bearing_x, top + g.inner_bearing_y, g.ppem_y)))
+}
+
+/// Repère d'une ligne : u le long du texte, v vers le dessous.
+pub fn line_h(wm: Wm, r: &Rect) -> H {
+    match wm {
+        Wm::Htb => H::tr(r.x, r.y),
+        Wm::Slr => H::new(0.0, -1.0, 1.0, 0.0, r.x, r.y + r.h),
+        _ => H::new(0.0, 1.0, -1.0, 0.0, r.x + r.w, r.y),
+    }
+}
+/// Matrice et origine d'un glyphe dans le repère de la ligne.
+/// `base` : ligne de base des lettres couchées ; `asc` : axe central.
+pub fn place(g: &Glyph, u: f32, asc: f32, base: f32) -> (H, f32, f32) {
+    if g.up {
+        // Debout dans une ligne tournée : on annule la rotation autour du point
+        // Repère local : x' = -v, y' = u
+        let r = H::new(0.0, -1.0, 1.0, 0.0, u, asc);
+        return (r, g.xo, g.yo);
+    }
+    (H::ID, u + g.xo, base + g.yo)
+}
+
+/// Endroits où les glyphes croisent une bande horizontale.
+pub fn crossings(f: &SFont, id: u32, x: f32, y: f32, top: f32, bot: f32, out: &mut Vec<(f32, f32)>) {
+    let o = outline(f, id);
+    let mut r: Option<(f32, f32)> = None;
+    for (v, _) in polys(&o, 0.1) {
+        let n = v.len();
+        for i in 0..n {
+            let (a, b) = (v[i], v[(i + 1) % n]);
+            let (a, b) = ((a.0 + x, a.1 + y), (b.0 + x, b.1 + y));
+            let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
+            if hi.1 <= top || lo.1 >= bot {
+                continue;
+            }
+            let at = |yy: f32| if hi.1 == lo.1 { lo.0 } else { lo.0 + (hi.0 - lo.0) * ((yy - lo.1) / (hi.1 - lo.1)).clamp(0.0, 1.0) };
+            for z in [at(top), at(bot)] {
+                r = Some(r.map(|r| (r.0.min(z), r.1.max(z))).unwrap_or((z, z)))
+            }
+        }
+    }
+    if let Some(r) = r {
+        out.push(r)
+    }
+}

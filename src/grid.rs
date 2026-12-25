@@ -1,0 +1,1265 @@
+//! Grilles.
+use crate::boxes::*;
+use crate::flex::spread;
+use crate::geom::Rect;
+use crate::layout::*;
+use crate::style::*;
+use std::rc::Rc;
+
+type Names = Vec<Vec<Rc<str>>>;
+/// Pistes reçues du parent par une sous-grille.
+#[derive(Clone, Default)]
+pub struct Sub {
+    pub ax: [Option<(Vec<f32>, f32, Names)>; 2],
+    pub ver: u32,
+}
+struct Axis {
+    tracks: Vec<Track>,
+    names: Names,
+    /// Pistes d'un auto-fit : (début, fin)
+    fit: Option<(usize, usize)>,
+    sub: bool,
+}
+#[derive(Clone)]
+struct Gi {
+    b: B,
+    /// Pour chaque axe (0 lignes, 1 colonnes) : début et longueur
+    s: [i32; 2],
+    n: [i32; 2],
+}
+struct Placed {
+    ax: [Axis; 2],
+    items: Vec<Gi>,
+    /// Nombre de pistes et décalage de la grille explicite
+    cnt: [i32; 2],
+    off: [i32; 2],
+}
+struct C {
+    s: usize,
+    n: usize,
+    min: f32,
+    minc: f32,
+    maxc: f32,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Def(f32),
+    Min,
+    Max,
+}
+const AUTO: Track = Track { min: Ts::Auto, max: Ts::Auto, fit: None };
+
+fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Option<usize>) -> Axis {
+    let mut tr = vec![];
+    let mut nm: Names = vec![vec![]];
+    let mut fit = None;
+    let sz = |t: &Track| -> f32 {
+        let g = |s: &Ts| if let Ts::Len(l) = s { l.opt(avail) } else { None };
+        match (g(&t.min), g(&t.max)) {
+            (Some(a), Some(b)) => b.max(a),
+            (Some(a), _) => a,
+            (_, Some(b)) => b,
+            _ => 0.0,
+        }
+    };
+    fn flat(l: &[Tl], tr: &mut Vec<Track>, nm: &mut Names) {
+        for x in l {
+            match x {
+                Tl::Names(n) => nm.last_mut().unwrap().extend(n.iter().cloned()),
+                Tl::Track(t) => {
+                    tr.push(t.clone());
+                    nm.push(vec![])
+                }
+                Tl::Repeat(n, l) => {
+                    for _ in 0..(*n).max(1).min(10000) {
+                        flat(l, tr, nm)
+                    }
+                }
+            }
+        }
+    }
+    for x in &t.list {
+        match x {
+            Tl::Repeat(k, l) if *k <= 0 => {
+                // Répétition automatique
+                let (mut a, mut b) = (vec![], vec![vec![]]);
+                let rest: Vec<Tl> = t.list.iter().filter(|y| !matches!(y, Tl::Repeat(k, _) if *k <= 0)).cloned().collect();
+                flat(&rest, &mut a, &mut b);
+                let used: f32 = a.iter().map(|t| sz(t) + gap).sum();
+                let (mut a, mut b) = (vec![], vec![vec![]]);
+                flat(l, &mut a, &mut b);
+                let n = if t.subgrid {
+                    let c = count.unwrap_or(0) + 1;
+                    let fixed: usize = rest.len();
+                    (c.saturating_sub(fixed)) / l.len().max(1)
+                } else {
+                    let one: f32 = a.iter().map(|t| sz(t).max(1.0 * (sz(t) == 0.0) as u8 as f32) + gap).sum();
+                    match avail {
+                        Some(w) if one > 0.0 => {
+                            let r = (w + gap - used) / one;
+                            (if at_least { (r - 0.001).ceil() } else { (r + 0.001).floor() }).clamp(1.0, 5000.0) as usize
+                        }
+                        _ => 1,
+                    }
+                };
+                let s = tr.len();
+                for _ in 0..n {
+                    flat(l, &mut tr, &mut nm);
+                    if t.subgrid {
+                        nm.push(vec![])
+                    }
+                }
+                if *k == -1 {
+                    fit = Some((s, tr.len()))
+                }
+            }
+            Tl::Names(n) if t.subgrid => {
+                nm.last_mut().unwrap().extend(n.iter().cloned());
+                nm.push(vec![])
+            }
+            Tl::Repeat(k, l) if t.subgrid => {
+                for _ in 0..*k {
+                    for y in l {
+                        if let Tl::Names(n) = y {
+                            nm.last_mut().unwrap().extend(n.iter().cloned());
+                            nm.push(vec![])
+                        }
+                    }
+                }
+            }
+            x => flat(std::slice::from_ref(x), &mut tr, &mut nm),
+        }
+    }
+    Axis { tracks: tr, names: nm, fit, sub: t.subgrid }
+}
+
+impl L<'_> {
+    fn sub_of(&self, b: &Bx) -> Option<Sub> {
+        self.grid_sub.borrow().get(&(b.id & ((1 << 39) - 1))).cloned()
+    }
+    /// Trouve la place de chaque enfant. `sp` : nombre de pistes imposées par un parent (lignes, colonnes).
+    fn grid_place(&self, b: &Bx, aw: [Option<f32>; 2], gap: [f32; 2], least: [bool; 2], sp: [Option<usize>; 2], pn: [Option<&Names>; 2]) -> Placed {
+        let st = &b.st;
+        let tpl = [&st.trows, &st.tcols];
+        let mut ax: Vec<Axis> = (0..2).map(|i| expand(tpl[i], aw[i], gap[i], least[i], sp[i])).collect();
+        for i in 0..2 {
+            if ax[i].sub {
+                match sp[i] {
+                    Some(n) => {
+                        ax[i].tracks = vec![AUTO; n];
+                        ax[i].names.resize(n + 1, vec![]);
+                        if let Some(p) = pn[i] {
+                            for (k, v) in p.iter().enumerate().take(n + 1) {
+                                ax[i].names[k].extend(v.iter().cloned())
+                            }
+                        }
+                    }
+                    None => {
+                        ax[i].tracks.clear();
+                        ax[i].names.truncate(1);
+                        ax[i].sub = false
+                    }
+                }
+            }
+        }
+        // Zones nommées
+        let ar = &st.areas;
+        let expl0 = [ax[0].tracks.len(), ax[1].tracks.len()];
+        let an = [ar.len(), ar.first().map(|r| r.len()).unwrap_or(0)];
+        let autos = [&st.arows, &st.acols];
+        for i in 0..2 {
+            if an[i] > expl0[i] && !ax[i].sub {
+                for k in expl0[i]..an[i] {
+                    let t = if autos[i].is_empty() { AUTO } else { autos[i][(k - expl0[i]) % autos[i].len()].clone() };
+                    ax[i].tracks.push(t);
+                    ax[i].names.push(vec![])
+                }
+            }
+        }
+        let mut seen: Vec<Rc<str>> = vec![];
+        for (r, row) in ar.iter().enumerate() {
+            for (c, n) in row.iter().enumerate() {
+                if &**n == "." || &**n == "" || seen.contains(n) {
+                    continue;
+                }
+                seen.push(n.clone());
+                let r1 = (r..ar.len()).take_while(|k| ar[*k].get(c) == Some(n)).last().unwrap_or(r) + 1;
+                let c1 = (c..row.len()).take_while(|k| row[*k] == *n).last().unwrap_or(c) + 1;
+                let (s, e): (Rc<str>, Rc<str>) = (format!("{n}-start").into(), format!("{n}-end").into());
+                for (i, a, z) in [(0, r, r1), (1, c, c1)] {
+                    if let Some(x) = ax[i].names.get_mut(a) {
+                        x.push(s.clone())
+                    }
+                    if let Some(x) = ax[i].names.get_mut(z) {
+                        x.push(e.clone())
+                    }
+                }
+            }
+        }
+        let expl = [ax[0].tracks.len() as i32, ax[1].tracks.len() as i32];
+        // Ligne visée par une propriété
+        let line = |i: usize, g: &GridLine, end: bool| -> Option<i32> {
+            if g.is_auto() || g.span {
+                return None;
+            }
+            let nm = &ax[i].names;
+            if let Some(n) = &g.name {
+                let full: Rc<str> = format!("{n}-{}", if end { "end" } else { "start" }).into();
+                if g.n == 0 {
+                    if let Some(k) = nm.iter().position(|v| v.contains(&full)) {
+                        return Some(k as i32);
+                    }
+                }
+                let want = if g.n == 0 { 1 } else { g.n };
+                let v: Vec<i32> = nm.iter().enumerate().filter(|(_, v)| v.contains(n)).map(|(k, _)| k as i32).collect();
+                return Some(if want > 0 {
+                    v.get(want as usize - 1).copied().unwrap_or(expl[i] + want - v.len() as i32)
+                } else {
+                    let k = v.len() as i32 + want;
+                    if k >= 0 { v[k as usize] } else { k }
+                });
+            }
+            Some(if g.n > 0 { g.n - 1 } else { expl[i] + 1 + g.n })
+        };
+        let span = |i: usize, g: &GridLine, from: i32, back: bool| -> (i32, i32) {
+            // Longueur ; avec un nom, compte les lignes de ce nom
+            let n = g.n.max(1);
+            if let Some(nm) = &g.name {
+                let mut left = n;
+                let mut k = from;
+                loop {
+                    k += if back { -1 } else { 1 };
+                    let inside = k >= 0 && k <= expl[i];
+                    if !inside || ax[i].names.get(k as usize).is_some_and(|v| v.contains(nm)) {
+                        left -= 1
+                    }
+                    if left == 0 {
+                        return (k, (k - from).abs());
+                    }
+                }
+            }
+            (if back { from - n } else { from + n }, n)
+        };
+        let resolve = |i: usize, st: &Style| -> (Option<i32>, i32) {
+            let (s, e) = (&st.gline[i], &st.gline[i + 2]);
+            let (a, z) = (line(i, s, false), line(i, e, true));
+            let r = match (a, z) {
+                (Some(a), Some(z)) => if a == z { (Some(a), 1) } else { (Some(a.min(z)), (a - z).abs()) },
+                (Some(a), None) => if e.span { (Some(a), span(i, e, a, false).1) } else { (Some(a), 1) },
+                (None, Some(z)) => if s.span { let (k, n) = span(i, s, z, true); (Some(k), n) } else { (Some(z - 1), 1) },
+                _ => {
+                    let g = if s.span { s } else { e };
+                    let auto_name = g.span && g.name.is_some();
+                    (None, if g.span && !auto_name { g.n.max(1) } else { 1 })
+                }
+            };
+            match sp[i].filter(|_| ax[i].sub) {
+                Some(n) => {
+                    // Une sous-grille n'a pas de pistes en plus
+                    let n = n as i32;
+                    match r {
+                        (Some(a), l) => {
+                            let s = a.clamp(0, n - 1);
+                            (Some(s), (a + l).clamp(s + 1, n) - s)
+                        }
+                        (None, l) => (None, l.min(n)),
+                    }
+                }
+                None => r,
+            }
+        };
+        let kids = self.ordered(b);
+        let mut pos: Vec<([Option<i32>; 2], [i32; 2])> = kids
+            .iter()
+            .map(|k| {
+                let mut r = resolve(0, &k.st);
+                let mut c = resolve(1, &k.st);
+                // Sous-grille sans longueur : autant que de noms de lignes
+                let kt = [&k.st.trows, &k.st.tcols];
+                for (i, x) in [(0usize, &mut r), (1, &mut c)] {
+                    if kt[i].subgrid && k.st.display.is_grid() && !k.st.gline[i].span && !k.st.gline[i + 2].span && x.1 == 1 && (k.st.gline[i].is_auto() || k.st.gline[i + 2].is_auto()) {
+                        let e = expand(kt[i], None, 0.0, false, None);
+                        x.1 = (e.names.len() as i32 - 2).max(1)
+                    }
+                }
+                ([r.0, c.0], [r.1, c.1])
+            })
+            .collect();
+        // Bornes de la grille implicite
+        let mut lo = [0i32; 2];
+        let mut hi = expl;
+        for p in &pos {
+            for i in 0..2 {
+                if let Some(a) = p.0[i] {
+                    lo[i] = lo[i].min(a);
+                    hi[i] = hi[i].max(a + p.1[i])
+                }
+            }
+        }
+        // Axe majeur : lignes (0) sauf si grid-auto-flow: column
+        let (mj, mn) = if st.gflow_col { (1, 0) } else { (0, 1) };
+        for p in &pos {
+            if p.0[mn].is_none() {
+                hi[mn] = hi[mn].max(lo[mn] + p.1[mn])
+            }
+        }
+        hi[mn] = hi[mn].max(lo[mn] + if kids.is_empty() { 0 } else { 1 });
+        let mut occ: std::collections::HashSet<(i32, i32)> = Default::default();
+        let free = |o: &std::collections::HashSet<(i32, i32)>, a: i32, b: i32, la: i32, lb: i32| (a..a + la).all(|x| (b..b + lb).all(|y| !o.contains(&(x, y))));
+        let fill = |o: &mut std::collections::HashSet<(i32, i32)>, a: i32, b: i32, la: i32, lb: i32| {
+            if (la as i64) * (lb as i64) > 4_000_000 {
+                return;
+            }
+            for x in a..a + la {
+                for y in b..b + lb {
+                    o.insert((x, y));
+                }
+            }
+        };
+        for p in &pos {
+            if let (Some(a), Some(b)) = (p.0[mj], p.0[mn]) {
+                fill(&mut occ, a, b, p.1[mj], p.1[mn])
+            }
+        }
+        let mut curs: std::collections::HashMap<i32, i32> = Default::default();
+        for p in pos.iter_mut() {
+            if let (Some(a), None) = (p.0[mj], p.0[mn]) {
+                let mut b = if st.gdense { lo[mn] } else { curs.get(&a).copied().unwrap_or(lo[mn]) };
+                while !free(&occ, a, b, p.1[mj], p.1[mn]) {
+                    b += 1
+                }
+                p.0[mn] = Some(b);
+                hi[mn] = hi[mn].max(b + p.1[mn]);
+                fill(&mut occ, a, b, p.1[mj], p.1[mn]);
+                curs.insert(a, b + p.1[mn]);
+            }
+        }
+        let (mut ca, mut cb) = (lo[mj], lo[mn]);
+        for p in pos.iter_mut() {
+            if p.0[mj].is_some() {
+                continue;
+            }
+            if st.gdense {
+                (ca, cb) = (lo[mj], lo[mn])
+            }
+            if let Some(b) = p.0[mn] {
+                if b < cb && !st.gdense {
+                    ca += 1
+                }
+                cb = b;
+                while !free(&occ, ca, b, p.1[mj], p.1[mn]) {
+                    ca += 1
+                }
+            } else {
+                loop {
+                    if cb + p.1[mn] > hi[mn] {
+                        ca += 1;
+                        cb = lo[mn];
+                        continue;
+                    }
+                    if free(&occ, ca, cb, p.1[mj], p.1[mn]) {
+                        break;
+                    }
+                    cb += 1
+                }
+                p.0[mn] = Some(cb)
+            }
+            p.0[mj] = Some(ca);
+            fill(&mut occ, ca, cb, p.1[mj], p.1[mn]);
+            hi[mj] = hi[mj].max(ca + p.1[mj])
+        }
+        for i in 0..2 {
+            if let Some(n) = sp[i].filter(|_| ax[i].sub) {
+                for p in pos.iter_mut() {
+                    let s = p.0[i].unwrap().clamp(0, n as i32 - 1);
+                    p.0[i] = Some(s);
+                    p.1[i] = p.1[i].min(n as i32 - s).max(1)
+                }
+                lo[i] = 0;
+                hi[i] = n as i32
+            }
+        }
+        // Pistes implicites avant et après
+        for i in 0..2 {
+            let au = autos[i];
+            let pre = (-lo[i]) as usize;
+            let post = (hi[i] - expl[i]).max(0) as usize;
+            let pre = pre.min(20000);
+            let post = post.min(20000);
+            if pre > 0 {
+                let n = au.len();
+                let v: Vec<Track> = (0..pre).map(|k| if n == 0 { AUTO } else { au[(n - pre % n + k) % n].clone() }).collect();
+                ax[i].tracks.splice(0..0, v);
+                ax[i].names.splice(0..0, vec![vec![]; pre]);
+                if let Some(f) = ax[i].fit.as_mut() {
+                    f.0 += pre;
+                    f.1 += pre
+                }
+            }
+            for k in 0..post {
+                ax[i].tracks.push(if au.is_empty() { AUTO } else { au[k % au.len()].clone() });
+                ax[i].names.push(vec![])
+            }
+        }
+        let items = kids.into_iter().zip(&pos).map(|(b, p)| Gi { b, s: [p.0[0].unwrap() - lo[0], p.0[1].unwrap() - lo[1]], n: p.1 }).collect();
+        let c = ax.pop().unwrap();
+        let r = ax.pop().unwrap();
+        Placed { cnt: [hi[0] - lo[0], hi[1] - lo[1]], ax: [r, c], items, off: [-lo[0], -lo[1]] }
+    }
+    fn gaps(&self, st: &Style, w: f32, h: Option<f32>) -> [f32; 2] {
+        [st.gap.0.as_ref().map(|g| g.get(h.unwrap_or(0.0))).unwrap_or(0.0), st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(0.0)]
+    }
+    /// Contributions en largeur des enfants (ceux des sous-grilles compris).
+    fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize) {
+        for g in &pl.items {
+            let k = &g.b;
+            let (s, n) = (g.s[1] as usize, g.n[1] as usize);
+            let e = if s == 0 { edge.0 } else { 0.0 } + if s + n == cnt { edge.1 } else { 0.0 };
+            let ks = &k.st;
+            if ks.display.is_grid() && ks.tcols.subgrid && ks.wm.vertical() == p.wm.vertical() {
+                let a = Ax::of(ks);
+                let (bo, pa, ma) = (self.border(k), self.padding(k, w), self.margin(ks, w));
+                let (x, y) = (bo[a.is] + pa[a.is] + ma[a.is], bo[a.ie] + pa[a.ie] + ma[a.ie]);
+                let sp = self.grid_place(k, [None, None], [0.0; 2], [false; 2], [ks.trows.subgrid.then_some(g.n[0] as usize), Some(n)], [None, None]);
+                let es = if s == 0 { edge.0 } else { 0.0 };
+                let ee = if s + n == cnt { edge.1 } else { 0.0 };
+                self.col_contrib(ks, &sp, w, out, base + s, (x + es, y + ee), n);
+                out.push(C { s: base + s, n, min: x + y + e, minc: x + y + e, maxc: x + y + e });
+                continue;
+            }
+            let c = self.mm_outer(k, p);
+            let v = p.wm.vertical();
+            let ax = Ax::of(p);
+            let min = if sz(ks, v).is_auto() || matches!(sz(ks, v), Size::Len(l) if l.has_pct()) {
+                let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
+                let mbp = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie) + sum(&ma, ax.is, ax.ie);
+                match sz_min(ks, v) {
+                    Size::Auto if ks.scrolls() => mbp,
+                    Size::Auto => c.0,
+                    m => self.item_size(p, k, m, true, None, w, None).map(|x| x + sum(&ma, ax.is, ax.ie)).unwrap_or(mbp),
+                }
+            } else {
+                c.0
+            };
+            out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e })
+        }
+    }
+    pub fn mm_grid(&self, b: &Bx) -> (f32, f32) {
+        let st = &b.st;
+        let g = self.gaps(st, 0.0, None);
+        let sub = self.sub_of(b);
+        if let Some((v, gap, _)) = sub.as_ref().and_then(|s| s.ax[1].as_ref()) {
+            let t = v.iter().sum::<f32>() + gap * (v.len() as f32 - 1.0).max(0.0);
+            return (t, t);
+        }
+        let pl = self.grid_place(b, [None, None], g, [false; 2], [None, None], [None, None]);
+        let mut c = vec![];
+        self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize);
+        let tr = &pl.ax[1].tracks;
+        let f = |m| {
+            let mut gp = vec![g[1]; tr.len()];
+            let fit = collapse(&pl, 1, &mut gp);
+            let r = tracks(tr, &c, m, &gp, false, 0.0, &fit);
+            r.iter().sum::<f32>() + total_gap(&gp, r.len())
+        };
+        (f(Mode::Min), f(Mode::Max))
+    }
+    pub fn grid(&self, b: &Bx, cs: &Cs) -> Frag {
+        let st = &b.st;
+        let a = Ax::of(st);
+        let wm = st.wm;
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let w = self.isize(b, cs);
+        let cw = (w - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie)).max(0.0);
+        let (top, bot, start) = (bo[a.bs] + pa[a.bs], bo[a.be] + pa[a.be], bo[a.is] + pa[a.is]);
+        let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0)).or_else(|| self.ratio(b).filter(|_| !b.is_repl()).map(|(r, bb)| (self.ratio_bs(b, w, r, bb, &bo, &pa) - top - bot).max(0.0)));
+        let hmin = (self.clamp_bs(b, 0.0, cs, None) - top - bot).max(0.0);
+        let hmax = {
+            let m = self.clamp_bs(b, 1e7, cs, None);
+            if m < 1e6 { Some((m - top - bot).max(0.0)) } else { None }
+        };
+        let gap = self.gaps(st, cw, hdef);
+        let sub = self.sub_of(b).unwrap_or_default();
+        let sp = [sub.ax[0].as_ref().map(|x| x.0.len()), sub.ax[1].as_ref().map(|x| x.0.len())];
+        let (ha, least) = match (hdef, hmax, hmin) {
+            (Some(h), ..) => (Some(h), false),
+            (_, Some(m), _) => (Some(m), false),
+            (_, _, m) if m > 0.0 => (Some(m), true),
+            _ => (None, false),
+        };
+        let pl = self.grid_place(b, [ha, Some(cw)], gap, [least, false], sp, [sub.ax[0].as_ref().map(|x| &x.2), sub.ax[1].as_ref().map(|x| &x.2)]);
+        let lanes = matches!(st.display, Disp::GridLanes | Disp::InlineGridLanes);
+        // Colonnes
+        let nc = pl.ax[1].tracks.len();
+        let nr = pl.ax[0].tracks.len();
+        let mut gc = vec![gap[1]; nc];
+        let mut gr = vec![gap[0]; nr];
+        let str_ = |x: Align| matches!(x.k, Al::Normal | Al::Stretch);
+        let cols = match &sub.ax[1] {
+            Some(x) => {
+                gc = vec![x.1; nc];
+                x.0.clone()
+            }
+            None => {
+                let mut c = vec![];
+                self.col_contrib(st, &pl, cw, &mut c, 0, (0.0, 0.0), nc);
+                let fit = collapse(&pl, 1, &mut gc);
+                tracks(&pl.ax[1].tracks, &c, Mode::Def(cw), &gc, str_(st.jc), 0.0, &fit)
+            }
+        };
+        let mut jc = st.jc;
+        jc.k = match jc.k {
+            Al::Left => if st.rtl() { Al::End } else { Al::Start },
+            Al::Right => if st.rtl() { Al::Start } else { Al::End },
+            x => x,
+        };
+        let real = |g: &[f32], i: usize, n: usize| -> Vec<(f32, f32)> {
+            let _ = (g, i, n);
+            vec![]
+        };
+        let _ = real;
+        let pos = |sizes: &[f32], gaps: &[f32], al: Align, space: f32| -> Vec<(f32, f32)> {
+            let t = sizes.iter().sum::<f32>() + total_gap(gaps, sizes.len());
+            let live = sizes.len();
+            let (mut x, g) = spread(al, space - t, live, false, true);
+            let mut v = vec![];
+            for (i, s) in sizes.iter().enumerate() {
+                v.push((x, *s));
+                x += s + if i + 1 < sizes.len() { gaps[i] + g } else { 0.0 }
+            }
+            v
+        };
+        let cp = pos(&cols, &gc, if sub.ax[1].is_some() { al(Al::Start) } else { jc }, cw);
+        let area = |p: &[(f32, f32)], s: usize, n: usize| -> (f32, f32) {
+            if p.is_empty() {
+                return (0.0, 0.0);
+            }
+            let s = s.min(p.len() - 1);
+            let e = (s + n - 1).min(p.len() - 1);
+            (p[s].0, p[e].0 + p[e].1 - p[s].0)
+        };
+        if lanes {
+            return self.lanes(b, cs, &pl, &cp, w, top, bot, start, gap[0]);
+        }
+        // Rangées
+        let self_al = |k: &Bx, inline: bool| -> Align {
+            let ks = &k.st;
+            let mut x = if inline { if ks.js.k == Al::Auto { st.ji } else { ks.js } } else if ks.as_.k == Al::Auto { st.ai } else { ks.as_ };
+            if matches!(x.k, Al::Normal | Al::Auto) {
+                let ratio = self.ratio(k).is_some();
+                x.k = if k.is_repl() || ratio && {
+                    let v = wm.vertical();
+                    !(sz(ks, v).is_auto() && sz(ks, !v).is_auto()) || !inline
+                } { Al::Start } else { Al::Stretch }
+            }
+            x
+        };
+        let kid_ma = |k: &Bx, aw: f32| self.margin(&k.st, aw);
+        let v = wm.vertical();
+        // Largeur imposée par l'étirement
+        let fi = |k: &B, aw: f32| -> Option<f32> {
+            let ks = &k.st;
+            let al = self_al(k, true);
+            if al.k == Al::Stretch && sz(ks, v).is_auto() && !ks.margin[a.is].is_auto() && !ks.margin[a.ie].is_auto() {
+                let ma = kid_ma(k, aw);
+                let (bo, pa) = (self.border(k), self.padding(k, aw));
+                let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
+                let mut x = (aw - sum(&ma, a.is, a.ie)).max(0.0);
+                if let Some(m) = self.item_size(st, k, sz_max(ks, v), true, Some(aw), aw, Some(aw)) {
+                    x = x.min(m)
+                }
+                if let Some(m) = self.item_size(st, k, sz_min(ks, v), true, Some(aw), aw, Some(aw)) {
+                    x = x.max(m)
+                }
+                return Some(x.max(pb));
+            }
+            None
+        };
+        let set_sub = |g: &Gi, rows: Option<(&[f32], &[f32])>| {
+            let ks = &g.b.st;
+            if !ks.display.is_grid() || !(ks.tcols.subgrid || ks.trows.subgrid) {
+                return;
+            }
+            let ka = Ax::of(ks);
+            let kg = self.gaps(ks, cw, None);
+            let (kb, kp, km) = (self.border(&g.b), self.padding(&g.b, cw), self.margin(ks, cw));
+            let mk = |i: usize, sizes: &[f32], gaps: &[f32], e0: f32, e1: f32| -> (Vec<f32>, f32, Names) {
+                let (s, n) = (g.s[i] as usize, g.n[i] as usize);
+                let mut v: Vec<f32> = sizes[s.min(sizes.len())..(s + n).min(sizes.len())].to_vec();
+                let pg = gaps.get(s).copied().unwrap_or(0.0);
+                let own = if (if i == 0 { &ks.gap.0 } else { &ks.gap.1 }).is_some() { kg[i] } else { pg };
+                // La différence d'écart se prend sur les pistes voisines
+                let d = (pg - own) / 2.0;
+                let m = v.len();
+                for (k, x) in v.iter_mut().enumerate() {
+                    if k > 0 {
+                        *x += d
+                    }
+                    if k + 1 < m {
+                        *x += d
+                    }
+                }
+                if let Some(x) = v.first_mut() {
+                    *x = (*x - e0).max(0.0)
+                }
+                if let Some(x) = v.last_mut() {
+                    *x = (*x - e1).max(0.0)
+                }
+                let nm = pl.ax[i].names[s.min(pl.ax[i].names.len())..(s + n + 1).min(pl.ax[i].names.len())].to_vec();
+                (v, own, nm)
+            };
+            let mut m = self.grid_sub.borrow_mut();
+            let e = m.entry(g.b.id).or_default();
+            e.ver += 1;
+            e.ax[1] = ks.tcols.subgrid.then(|| mk(1, &cols, &gc, kb[ka.is] + kp[ka.is] + km[ka.is], kb[ka.ie] + kp[ka.ie] + km[ka.ie]));
+            e.ax[0] = match rows {
+                Some((r, gr)) if ks.trows.subgrid => Some(mk(0, r, gr, kb[ka.bs] + kp[ka.bs] + km[ka.bs], kb[ka.be] + kp[ka.be] + km[ka.be])),
+                _ => None,
+            };
+        };
+        let mut rows: Vec<f32>;
+        let mut shims: Vec<f32> = vec![0.0; pl.items.len()];
+        let mut ih;
+        match &sub.ax[0] {
+            Some(x) => {
+                gr = vec![x.1; nr];
+                rows = x.0.clone();
+                for g in &pl.items {
+                    set_sub(g, None)
+                }
+                ih = rows.iter().sum::<f32>() + total_gap(&gr, nr)
+            }
+            None => {
+                // Hauteurs des enfants à la largeur de leur zone
+                let mut c: Vec<C> = vec![];
+                let mut bases: Vec<Option<(f32, f32)>> = vec![];
+                let fit = collapse(&pl, 0, &mut gr);
+                for g in &pl.items {
+                    set_sub(g, None);
+                    let (s, n) = (g.s[0] as usize, g.n[0] as usize);
+                    let aw = area(&cp, g.s[1] as usize, g.n[1] as usize).1;
+                    let k = &g.b;
+                    let ks = &k.st;
+                    if ks.display.is_grid() && ks.trows.subgrid {
+                        self.sub_rows(k, g, aw, st, &mut c);
+                        bases.push(None);
+                        continue;
+                    }
+                    let ma = kid_ma(k, aw);
+                    let m = sum(&ma, a.bs, a.be);
+                    // Rangées fixes : la hauteur de la zone est connue
+                    let ahd = {
+                        let t = &pl.ax[0].tracks;
+                        let mut tot = Some(0.0);
+                        for i in s..(s + n).min(t.len()) {
+                            tot = match (&t[i].min, &t[i].max, tot) {
+                                (Ts::Len(x), Ts::Len(y), Some(z)) if x == y && !fit.contains(&i) => x.opt(hdef).map(|x| z + x + if i > s { gap[0] } else { 0.0 }),
+                                _ => None,
+                            }
+                        }
+                        tot
+                    };
+                    let f = self.lay_item(st, k, aw, ahd, fi(k, aw), None, false, false);
+                    let h = f.bs(wm) + m;
+                    let min = if sz(ks, !v).is_auto() {
+                        let (bo, pa) = (self.border(k), self.padding(k, aw));
+                        let mbp = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) + m;
+                        match sz_min(ks, !v) {
+                            Size::Auto if ks.scrolls() => mbp,
+                            Size::Auto => h,
+                            z => self.item_size(st, k, z, false, None, aw, None).map(|x| x + m).unwrap_or(mbp),
+                        }
+                    } else {
+                        h
+                    };
+                    let al_ = self_al(k, false);
+                    let bl = if al_.k == Al::Baseline && !ks.margin[a.bs].is_auto() && !ks.margin[a.be].is_auto() { Some((self.item_base(&f, k, st, true, false) + ma[a.bs], h)) } else { None };
+                    bases.push(bl);
+                    c.push(C { s, n, min, minc: h, maxc: h })
+                }
+                // Lignes de base partagées
+                for (i, g) in pl.items.iter().enumerate() {
+                    if let Some(x) = bases[i] {
+                        let m = pl.items.iter().enumerate().filter(|(_, o)| o.s[0] == g.s[0]).filter_map(|(j, _)| bases[j]).map(|z| z.0).fold(0f32, f32::max);
+                        shims[i] = m - x.0
+                    }
+                }
+                if c.len() == shims.len() {
+                    for (x, s) in c.iter_mut().zip(&shims) {
+                        x.min += s;
+                        x.minc += s;
+                        x.maxc += s
+                    }
+                }
+                let t = &pl.ax[0].tracks;
+                match hdef {
+                    Some(h) => {
+                        rows = tracks(t, &c, Mode::Def(h), &gr, str_(st.ac), 0.0, &fit);
+                        ih = h
+                    }
+                    None => {
+                        rows = tracks(t, &c, Mode::Max, &gr, false, hmin, &fit);
+                        let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
+                        let h = (self.bsize(b, cs, w, tot + top + bot) - top - bot).max(0.0);
+                        ih = h;
+                        let pct = t.iter().any(|t| [&t.min, &t.max].iter().any(|x| matches!(x, Ts::Len(l) if l.has_pct())));
+                        if pct || h > tot + 0.01 {
+                            rows = tracks(t, &c, Mode::Def(h), &gr, str_(st.ac), 0.0, &fit)
+                        }
+                    }
+                }
+            }
+        }
+        if cs.fh.is_none() && sub.ax[0].is_none() {
+            // Hauteur finale du conteneur
+            let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
+            ih = hdef.unwrap_or(ih.max(0.0));
+            let _ = tot;
+        }
+        let h = match cs.fh {
+            Some(h) => h,
+            None if hdef.is_some() && self.bsize_def(b, cs).is_none() => {
+                let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
+                self.bsize(b, cs, w, tot + top + bot)
+            }
+            None => self.bsize(b, cs, w, ih + top + bot),
+        };
+        let ih = (h - top - bot).max(0.0);
+        let rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih);
+        let mut asm = Asm::new(st);
+        let mut fb: Vec<(i32, i32, f32, bool)> = vec![];
+        for (i, g) in pl.items.iter().enumerate() {
+            let k = &g.b;
+            let ks = &k.st;
+            let (ax, aw) = area(&cp, g.s[1] as usize, g.n[1] as usize);
+            let (ay, ah) = area(&rp, g.s[0] as usize, g.n[0] as usize);
+            set_sub(g, Some((&rows, &gr)));
+            let mut ma = kid_ma(k, aw);
+            let (ja, aa) = (self_al(k, true), self_al(k, false));
+            let fw = fi(k, aw);
+            let fh = if aa.k == Al::Stretch && sz(ks, !v).is_auto() && !ks.margin[a.bs].is_auto() && !ks.margin[a.be].is_auto() {
+                let (bo, pa) = (self.border(k), self.padding(k, aw));
+                let pb = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be);
+                let mut x = (ah - sum(&ma, a.bs, a.be)).max(0.0);
+                if let Some(m) = self.item_size(st, k, sz_max(ks, !v), false, Some(ah), aw, Some(ah)) {
+                    x = x.min(m)
+                }
+                if let Some(m) = self.item_size(st, k, sz_min(ks, !v), false, Some(ah), aw, Some(ah)) {
+                    x = x.max(m)
+                }
+                Some(x.max(pb))
+            } else {
+                None
+            };
+            let f = self.lay_item(st, k, aw, Some(ah), fw, fh, true, false);
+            let (fw, fh) = (f.is(wm), f.bs(wm));
+            let place = |room: f32, al: Align, i0: usize, i1: usize, ma: &mut [f32; 4], inline: bool| -> f32 {
+                let au = (ks.margin[i0].is_auto(), ks.margin[i1].is_auto());
+                if au.0 || au.1 {
+                    let r = room.max(0.0);
+                    return match au {
+                        (true, true) => r / 2.0,
+                        (true, false) => r,
+                        _ => ma[i0],
+                    };
+                }
+                let k = if al.safe && room < 0.0 { Al::Start } else { al.k };
+                let ka = Ax::of(ks);
+                let own = ka.is == i0 || ka.bs == i0;
+                ma[i0]
+                    + match k {
+                        Al::Center => room / 2.0,
+                        Al::End | Al::FlexEnd | Al::LastBaseline => room,
+                        Al::SelfStart => if own { 0.0 } else { room },
+                        Al::SelfEnd => if own { room } else { 0.0 },
+                        Al::Left if inline && st.rtl() => room,
+                        Al::Right if inline && !st.rtl() => room,
+                        _ => 0.0,
+                    }
+            };
+            let x = place(aw - fw - sum(&ma, a.is, a.ie), ja, a.is, a.ie, &mut ma, true);
+            let y = place(ah - fh - sum(&ma, a.bs, a.be), aa, a.bs, a.be, &mut ma, false) + shims[i];
+            let (x, y) = (q(start + ax + x), q(top + ay + y));
+            fb.push((g.s[0], g.s[1], y + self.item_base(&f, k, st, true, false), aa.k == Al::Baseline));
+            asm.v.push((x, y, dup(&f)))
+        }
+        let base = {
+            let r0 = fb.iter().map(|f| f.0).min();
+            fb.iter().filter(|f| Some(f.0) == r0).min_by_key(|f| (!f.3, f.1)).map(|f| f.2)
+        };
+        let lastb = {
+            let r1 = fb.iter().map(|f| f.0).max();
+            fb.iter().filter(|f| Some(f.0) == r1).max_by_key(|f| f.1).map(|f| f.2)
+        };
+        for k in b.kids.iter().filter(|k| k.oof()) {
+            let ks = &k.st;
+            // Zone visée par un positionné ; auto = bord de retrait
+            let edge = |i: usize, p: &[(f32, f32)], lo: f32, hi: f32, o: f32| -> (f32, f32) {
+                let find = |g: &GridLine, end: bool| -> Option<f32> {
+                    if g.is_auto() || g.span {
+                        return None;
+                    }
+                    let names = &pl.ax[i].names;
+                    let ln = if let Some(n) = &g.name {
+                        let full: Rc<str> = format!("{n}-{}", if end { "end" } else { "start" }).into();
+                        let v: Vec<usize> = names.iter().enumerate().filter(|(_, v)| v.contains(n) || (g.n == 0 && v.contains(&full))).map(|x| x.0).collect();
+                        let want = if g.n == 0 { 1 } else { g.n };
+                        *(if want > 0 { v.get(want as usize - 1) } else { v.len().checked_sub((-want) as usize).and_then(|k| v.get(k)) })? as i32
+                    } else {
+                        let ex = pl.off[i];
+                        let tpl = expand(if i == 0 { &st.trows } else { &st.tcols }, if i == 0 { hdef } else { Some(cw) }, gap[i], false, sp[i]).tracks.len().max(if i == 0 { st.areas.len() } else { st.areas.first().map(|r| r.len()).unwrap_or(0) }) as i32;
+                        if g.n > 0 { ex + g.n - 1 } else { ex + tpl + 1 + g.n }
+                    };
+                    if ln < 0 || ln as usize > p.len() || p.is_empty() {
+                        return None;
+                    }
+                    let ln = ln as usize;
+                    Some(o + if end && ln > 0 || ln == p.len() { p[ln - 1].0 + p[ln - 1].1 } else { p[ln].0 })
+                };
+                let (s, e) = (find(&ks.gline[i], false), find(&ks.gline[i + 2], true));
+                let (a, z) = (s.unwrap_or(lo), e.unwrap_or(hi));
+                if let (Some(_), Some(_)) = (s, e) {
+                    if z < a {
+                        return (z, a - z);
+                    }
+                }
+                (a, (z - a).max(0.0))
+            };
+            let any = ks.gline.iter().any(|g| !g.is_auto());
+            let (x, aw) = edge(1, &cp, bo[a.is], w - bo[a.ie], start);
+            let (y, ah) = edge(0, &rp, bo[a.bs], h - bo[a.be], top);
+            let r = any.then(|| {
+                let (px, py) = Asm::phys(wm, st.dir, x, y, aw, ah, w, h);
+                if v { Rect::new(px, py, ah, aw) } else { Rect::new(px, py, aw, ah) }
+            });
+            let (sx, sw, sy, sh) = if any && Self::abs_cb(st, &FK::Box, false) { (x, aw, y, ah) } else { (start, cw, top, ih) };
+            let at = |al: Align| match al.k {
+                Al::Center => 1u8,
+                Al::End | Al::FlexEnd | Al::SelfEnd | Al::LastBaseline => 2,
+                Al::Right if !st.rtl() => 2,
+                Al::Left if st.rtl() => 2,
+                _ => 0,
+            };
+            let (ja, aa) = (at(self_al(k, true)), at(self_al(k, false)));
+            let p = |k: u8, s: f32| [0.0, s / 2.0, s][k as usize];
+            let mut o = Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ja, ay: aa, inl: vec![], wm, dir: st.dir, area: None };
+            o.area = r;
+            asm.oof.push((sx + p(ja, sw), sy + p(aa, sh), o))
+        }
+        let mut f = self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))));
+        // Filets entre les pistes
+        if st.col_rule.width() > 0.0 || st.row_rule.width() > 0.0 {
+            let mut put = |i: f32, bb: f32, wi: f32, wb: f32, ver: bool| {
+                let (x, y) = Asm::phys(wm, st.dir, i, bb, wi, wb, w, h);
+                f.rules.push((if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }, ver != v))
+            };
+            let rw = st.col_rule.width();
+            if rw > 0.0 {
+                for k in 1..cp.len() {
+                    let m = (cp[k - 1].0 + cp[k - 1].1 + cp[k].0) / 2.0;
+                    put(start + m - rw / 2.0, top, rw, ih, true)
+                }
+            }
+            let rw = st.row_rule.width();
+            if rw > 0.0 {
+                for k in 1..rp.len() {
+                    let m = (rp[k - 1].0 + rp[k - 1].1 + rp[k].0) / 2.0;
+                    put(start, top + m - rw / 2.0, cw, rw, false)
+                }
+            }
+        }
+        f
+    }
+    /// Hauteurs venues des enfants d'une sous-grille.
+    fn sub_rows(&self, k: &B, g: &Gi, aw: f32, p: &Style, out: &mut Vec<C>) {
+        let ks = &k.st;
+        let a = Ax::of(ks);
+        let (bo, pa, ma) = (self.border(k), self.padding(k, aw), self.margin(ks, aw));
+        let (e0, e1) = (bo[a.bs] + pa[a.bs] + ma[a.bs], bo[a.be] + pa[a.be] + ma[a.be]);
+        let sub = self.sub_of(k).unwrap_or_default();
+        let n = g.n[0] as usize;
+        let iw = aw - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie) - sum(&ma, a.is, a.ie);
+        let gp = self.gaps(ks, iw, None);
+        let pl = self.grid_place(k, [None, Some(iw)], gp, [false; 2], [Some(n), sub.ax[1].as_ref().map(|x| x.0.len())], [None, None]);
+        let (cols, cg) = match &sub.ax[1] {
+            Some(x) => (x.0.clone(), x.1),
+            None => {
+                let mut c = vec![];
+                self.col_contrib(ks, &pl, iw, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize);
+                let g = vec![gp[1]; pl.ax[1].tracks.len()];
+                (tracks(&pl.ax[1].tracks, &c, Mode::Def(iw), &g, true, 0.0, &[]), gp[1])
+            }
+        };
+        out.push(C { s: g.s[0] as usize, n, min: e0 + e1, minc: e0 + e1, maxc: e0 + e1 });
+        for i in &pl.items {
+            let (s, m) = (i.s[1] as usize, i.n[1] as usize);
+            let w = cols.iter().skip(s).take(m).sum::<f32>() + cg * (m as f32 - 1.0);
+            let im = self.margin(&i.b.st, w);
+            let f = self.lay_item(ks, &i.b, w, None, if sz(&i.b.st, ks.wm.vertical()).is_auto() && !i.b.is_repl() { Some((w - sum(&im, a.is, a.ie)).max(0.0)) } else { None }, None, false, false);
+            let (rs, rn) = (i.s[0] as usize, i.n[0] as usize);
+            let h = f.bs(p.wm) + sum(&im, a.bs, a.be) + if rs == 0 { e0 } else { 0.0 } + if rs + rn == n { e1 } else { 0.0 };
+            out.push(C { s: g.s[0] as usize + rs, n: rn, min: h, minc: h, maxc: h })
+        }
+    }
+    /// Colonnes en maçonnerie : chaque enfant va dans la colonne la plus courte.
+    #[allow(clippy::too_many_arguments)]
+    fn lanes(&self, b: &Bx, cs: &Cs, pl: &Placed, cp: &[(f32, f32)], w: f32, top: f32, bot: f32, start: f32, gap: f32) -> Frag {
+        let st = &b.st;
+        let wm = st.wm;
+        let n = cp.len().max(1);
+        let mut hs = vec![0f32; n];
+        let mut asm = Asm::new(st);
+        let a = Ax::of(st);
+        let mut base = None;
+        for g in &pl.items {
+            let k = &g.b;
+            let sp = (g.n[1] as usize).clamp(1, n);
+            let fixed = !k.st.gline[1].is_auto() && !k.st.gline[1].span;
+            let at = |s: usize| hs[s..s + sp].iter().copied().fold(0f32, f32::max);
+            let mut best = if fixed { (g.s[1] as usize).min(n - sp) } else { 0 };
+            if !fixed {
+                for s in 1..=n - sp {
+                    if at(s) < at(best) - 0.5 {
+                        best = s
+                    }
+                }
+            }
+            let y = at(best);
+            let aw = if cp.is_empty() { 0.0 } else { cp[best + sp - 1].0 + cp[best + sp - 1].1 - cp[best].0 };
+            let ma = self.margin(&k.st, aw);
+            let auto = sz(&k.st, wm.vertical()).is_auto() && !k.is_repl();
+            let f = self.lay_item(st, k, aw, None, auto.then(|| (aw - sum(&ma, a.is, a.ie)).max(0.0)), None, false, false);
+            let h = f.bs(wm) + sum(&ma, a.bs, a.be);
+            if base.is_none() {
+                base = Some(top + y + ma[a.bs] + self.item_base(&f, k, st, true, false))
+            }
+            asm.v.push((start + cp.get(best).map(|c| c.0).unwrap_or(0.0) + ma[a.is], top + y + ma[a.bs], dup(&f)));
+            for x in &mut hs[best..best + sp] {
+                *x = y + h + gap
+            }
+        }
+        let c = (hs.iter().copied().fold(0f32, f32::max) - gap).max(0.0);
+        let h = self.bsize(b, cs, w, c + top + bot);
+        self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, x)))
+    }
+}
+fn total_gap(g: &[f32], n: usize) -> f32 {
+    if n == 0 { 0.0 } else { g[..n - 1].iter().sum() }
+}
+/// Pistes vides d'un auto-fit : elles et leur écart disparaissent.
+fn collapse(pl: &Placed, i: usize, gaps: &mut [f32]) -> Vec<usize> {
+    let Some((s, e)) = pl.ax[i].fit else { return vec![] };
+    let n = pl.ax[i].tracks.len();
+    let v: Vec<usize> = (s..e).filter(|k| !pl.items.iter().any(|g| (g.s[i] as usize) <= *k && *k < (g.s[i] + g.n[i]) as usize)).collect();
+    for k in &v {
+        if *k < n {
+            gaps[*k] = 0.0
+        }
+    }
+    // L'écart avant une suite vide en fin de grille disparaît aussi
+    let mut k = n;
+    while k > 0 && v.contains(&(k - 1)) {
+        k -= 1
+    }
+    if k > 0 && k < n {
+        gaps[k - 1] = 0.0
+    }
+    v
+}
+
+/// Tailles des pistes (CSS Grid § 12).
+fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min_total: f32, gone: &[usize]) -> Vec<f32> {
+    let n = t.len();
+    if n == 0 {
+        return vec![];
+    }
+    let avail = if let Mode::Def(w) = mode { Some(w) } else { None };
+    const INF: f32 = f32::MAX;
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum K {
+        Fix,
+        Auto,
+        Min,
+        Max,
+        Fr,
+    }
+    let mut base = vec![0f32; n];
+    let mut lim = vec![INF; n];
+    let mut kmin = vec![K::Fix; n];
+    let mut kmax = vec![K::Fix; n];
+    let mut fr = vec![0f32; n];
+    let mut cap = vec![INF; n];
+    for i in 0..n {
+        if gone.contains(&i) {
+            lim[i] = 0.0;
+            continue;
+        }
+        let x = &t[i];
+        kmin[i] = match &x.min {
+            Ts::Len(l) => match l.opt(avail) {
+                Some(v) => {
+                    base[i] = v.max(0.0);
+                    K::Fix
+                }
+                None => K::Auto,
+            },
+            Ts::Min => K::Min,
+            Ts::Max => K::Max,
+            _ => K::Auto,
+        };
+        kmax[i] = match &x.max {
+            Ts::Len(l) => match l.opt(avail) {
+                Some(v) => {
+                    lim[i] = v.max(base[i]);
+                    K::Fix
+                }
+                None => K::Auto,
+            },
+            Ts::Min => K::Min,
+            Ts::Max => K::Max,
+            Ts::Fr(f) => {
+                fr[i] = *f;
+                K::Fr
+            }
+            Ts::Auto => K::Auto,
+        };
+        if let Some(l) = &x.fit {
+            kmin[i] = K::Auto;
+            kmax[i] = K::Max;
+            lim[i] = INF;
+            base[i] = 0.0;
+            if let Some(v) = l.opt(avail) {
+                cap[i] = v
+            }
+        }
+    }
+    let gsum = |s: usize, e: usize| -> f32 { if e > s + 1 { gaps[s..e - 1].iter().sum() } else { 0.0 } };
+    let mut groups: Vec<Vec<&C>> = vec![];
+    let mut spans: Vec<usize> = items.iter().filter(|c| (c.s..(c.s + c.n).min(n)).all(|i| kmax[i] != K::Fr)).map(|c| c.n).collect();
+    spans.sort();
+    spans.dedup();
+    for s in spans {
+        groups.push(items.iter().filter(|c| c.n == s && (c.s..(c.s + c.n).min(n)).all(|i| kmax[i] != K::Fr)).collect())
+    }
+    let nf = groups.len();
+    let fl: Vec<&C> = items.iter().filter(|c| (c.s..(c.s + c.n).min(n)).any(|i| kmax[i] == K::Fr)).collect();
+    if !fl.is_empty() {
+        groups.push(fl)
+    }
+    for (gi, g) in groups.iter().enumerate() {
+        let flex = gi >= nf;
+        // Étape : 0 minimum, 1 min-content, 2 max-content, 3 et 4 limites de croissance
+        for step in 0..5 {
+            if flex && step > 2 {
+                break;
+            }
+            let hit = |i: usize| -> bool {
+                (!flex || kmax[i] == K::Fr)
+                    && match step {
+                        0 => kmin[i] != K::Fix,
+                        1 => matches!(kmin[i], K::Min | K::Max),
+                        2 => kmin[i] == K::Max || (mode == Mode::Max && kmin[i] == K::Auto && false),
+                        3 => matches!(kmax[i], K::Auto | K::Min | K::Max),
+                        _ => matches!(kmax[i], K::Auto | K::Max),
+                    }
+            };
+            let mut plan = vec![0f32; n];
+            let mut inf_was = vec![false; n];
+            for c in g {
+                let (s, e) = (c.s.min(n), (c.s + c.n).min(n));
+                let tr: Vec<usize> = (s..e).filter(|i| hit(*i)).collect();
+                if tr.is_empty() {
+                    continue;
+                }
+                let want = match step {
+                    0 => match mode {
+                        Mode::Def(_) => {
+                            // Le minimum automatique ne dépasse pas des pistes à limite fixe
+                            let mut m = c.min;
+                            if (s..e).all(|i| kmax[i] == K::Fix) {
+                                m = m.min((s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e)).max(0.0)
+                            }
+                            m
+                        }
+                        Mode::Min => c.minc.min(if (s..e).all(|i| kmax[i] == K::Fix) { (s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e) } else { INF }).max(0.0),
+                        Mode::Max => c.maxc.min(if (s..e).all(|i| kmax[i] == K::Fix || cap[i] < INF) { (s..e).map(|i| if kmax[i] == K::Fix { lim[i] } else { cap[i] }).sum::<f32>() + gsum(s, e) } else { INF }).max(0.0).max(c.min.min(c.maxc) * 0.0),
+                    },
+                    1 | 3 => c.minc,
+                    _ => {
+                        if step == 4 && c.n == 1 && cap[s] < INF { c.maxc.min(cap[s]).max(c.minc) } else { c.maxc }
+                    }
+                };
+                let limits = step >= 3;
+                let cur = |i: usize| if limits { if lim[i] == INF { base[i] } else { lim[i] } } else { base[i] };
+                let mut space = want - (s..e).map(cur).sum::<f32>() - gsum(s, e);
+                if space <= 0.0 && !limits {
+                    continue;
+                }
+                space = space.max(0.0);
+                let mut add = vec![0f32; e - s];
+                if flex {
+                    let f: f32 = tr.iter().map(|i| fr[*i]).sum();
+                    for i in &tr {
+                        add[i - s] = if f > 0.0 { space * fr[*i] / f } else { space / tr.len() as f32 }
+                    }
+                } else {
+                    // Jusqu'aux limites, à parts égales
+                    let mut open = tr.clone();
+                    while space > 1e-4 && !open.is_empty() {
+                        let part = space / open.len() as f32;
+                        let mut next = vec![];
+                        for i in &open {
+                            let l = if limits { if lim[*i] == INF || inf_was[*i] { INF } else { lim[*i] } } else { lim[*i] };
+                            let l = if cap[*i] < INF && lim[*i] == INF { cap[*i].max(base[*i]) } else { l };
+                            let room = (l - cur(*i) - add[i - s]).max(0.0);
+                            let x = part.min(room);
+                            add[i - s] += x;
+                            space -= x;
+                            if room > part {
+                                next.push(*i)
+                            }
+                        }
+                        if next.len() == open.len() && part <= 1e-4 {
+                            break;
+                        }
+                        open = next
+                    }
+                    if space > 1e-4 {
+                        // Au-delà des limites
+                        let b: Vec<usize> = if limits {
+                            tr.clone()
+                        } else {
+                            let v: Vec<usize> = tr.iter().copied().filter(|i| if step == 2 { matches!(kmax[*i], K::Max | K::Auto) } else { kmax[*i] != K::Fix }).collect();
+                            if v.is_empty() { tr.clone() } else { v }
+                        };
+                        for i in &b {
+                            add[i - s] += space / b.len() as f32
+                        }
+                    }
+                }
+                for i in &tr {
+                    plan[*i] = plan[*i].max(add[i - s]);
+                    if limits && lim[*i] == INF {
+                        inf_was[*i] = true
+                    }
+                }
+            }
+            for i in 0..n {
+                if step >= 3 {
+                    if inf_was[i] {
+                        lim[i] = base[i] + plan[i]
+                    } else if plan[i] > 0.0 && lim[i] < INF {
+                        lim[i] += plan[i]
+                    }
+                } else {
+                    base[i] += plan[i];
+                    if lim[i] < base[i] {
+                        lim[i] = base[i]
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..n {
+        if lim[i] == INF && kmax[i] != K::Fr {
+            lim[i] = base[i]
+        }
+        if cap[i] < INF {
+            lim[i] = lim[i].min(cap[i]).max(base[i])
+        }
+    }
+    let gt = total_gap(gaps, n);
+    // Agrandir jusqu'aux limites
+    match mode {
+        Mode::Max => {
+            for i in 0..n {
+                if kmax[i] != K::Fr {
+                    base[i] = lim[i].max(base[i])
+                }
+            }
+        }
+        Mode::Def(w) => {
+            let mut free = w - gt - base.iter().sum::<f32>();
+            let mut open: Vec<usize> = (0..n).filter(|i| kmax[*i] != K::Fr && lim[*i] > base[*i]).collect();
+            while free > 1e-3 && !open.is_empty() {
+                let part = free / open.len() as f32;
+                let mut next = vec![];
+                for i in open {
+                    let r = lim[i] - base[i];
+                    let x = part.min(r);
+                    base[i] += x;
+                    free -= x;
+                    if r > part {
+                        next.push(i)
+                    }
+                }
+                open = next
+            }
+        }
+        _ => {}
+    }
+    // Pistes flexibles
+    if fr.iter().any(|f| *f > 0.0) {
+        let find = |s: usize, e: usize, space: f32, base: &[f32]| -> f32 {
+            let mut inflex: Vec<bool> = (s..e).map(|i| fr[i] == 0.0).collect();
+            loop {
+                let left = space - (s..e).filter(|i| inflex[i - s]).map(|i| base[i]).sum::<f32>();
+                let f: f32 = (s..e).filter(|i| !inflex[i - s]).map(|i| fr[i]).sum::<f32>().max(1.0);
+                let h = left / f;
+                let mut again = false;
+                for i in s..e {
+                    if !inflex[i - s] && h * fr[i] < base[i] - 1e-3 {
+                        inflex[i - s] = true;
+                        again = true
+                    }
+                }
+                if !again {
+                    return h.max(0.0);
+                }
+            }
+        };
+        let f = match mode {
+            Mode::Def(w) => find(0, n, w - gt, &base),
+            Mode::Min => 0.0,
+            Mode::Max => {
+                let mut f = 0f32;
+                for i in 0..n {
+                    if fr[i] > 0.0 {
+                        f = f.max(base[i] / fr[i].max(1.0))
+                    }
+                }
+                for c in items {
+                    let (s, e) = (c.s.min(n), (c.s + c.n).min(n));
+                    if (s..e).any(|i| fr[i] > 0.0) {
+                        f = f.max(find(s, e, c.maxc - gsum(s, e), &base))
+                    }
+                }
+                if min_total > 0.0 {
+                    let t: f32 = (0..n).map(|i| base[i].max(f * fr[i])).sum::<f32>() + gt;
+                    if t < min_total {
+                        f = find(0, n, min_total - gt, &base)
+                    }
+                }
+                f
+            }
+        };
+        for i in 0..n {
+            if fr[i] > 0.0 {
+                base[i] = base[i].max(f * fr[i])
+            }
+        }
+    }
+    // Étirer les pistes auto
+    if stretch {
+        if let Mode::Def(w) = mode {
+            let free = w - gt - base.iter().sum::<f32>();
+            let a: Vec<usize> = (0..n).filter(|i| kmax[*i] == K::Auto && !gone.contains(i)).collect();
+            if free > 0.0 && !a.is_empty() {
+                for i in &a {
+                    base[*i] += free / a.len() as f32
+                }
+            }
+        }
+    }
+    base.iter().map(|b| q(*b + 0.0005)).collect()
+}

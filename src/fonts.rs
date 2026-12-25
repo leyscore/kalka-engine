@@ -23,6 +23,9 @@ pub struct Face {
     pub ul: (f32, f32),
     pub st: (f32, f32),
     pub bitmap: bool,
+    /// Largeur moyenne et x maximal, en cadratins
+    pub avg: Option<f32>,
+    pub xmax: Option<f32>,
     pub color: bool,
     pub palette: Option<(u16, Vec<(u16, [f32; 4])>)>,
     pub smcp: OnceCell<Vec<[u8; 4]>>,
@@ -90,6 +93,7 @@ impl Face {
         }
         let bitmap = !fref.bitmap_strikes().is_empty() && (fref.cbdt().is_ok() || fref.sbix().is_ok());
         let color = fref.colr().is_ok();
+        let xm = fref.head().ok().map(|h| h.x_max() as f32 / upem);
         let mut f = Face {
             id,
             fref,
@@ -100,6 +104,8 @@ impl Face {
             ul: sm.underline.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((0.1, 0.05)),
             st: sm.strikeout.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((-0.3, 0.05)),
             bitmap,
+            avg: os2.as_ref().map(|o| o.x_avg_char_width() as f32 / upem).filter(|x| *x > 0.0),
+            xmax: xm,
             color,
             palette: None,
             smcp: OnceCell::new(),

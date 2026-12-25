@@ -860,7 +860,7 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
     }
     true
 }
-fn layers(d: &mut Rc<Vec<Layer>>, s: &[Layer], f: impl Fn(&mut Layer, &Layer)) {
+fn layers(d: &mut Rc<Vec<BgLayer>>, s: &[BgLayer], f: impl Fn(&mut BgLayer, &BgLayer)) {
     for (i, l) in Rc::make_mut(d).iter_mut().enumerate() {
         f(l, &s[i % s.len()])
     }

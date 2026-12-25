@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 base64 = "0.23.1"
 harfrust = "0.16.2"
+icu_locale_core = "2"
 icu_segmenter = "2.4.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 memmap2 = "0.9.12"

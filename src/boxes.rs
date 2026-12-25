@@ -70,6 +70,8 @@ pub struct Bx {
     pub legend: bool,
     /// Lettrine
     pub letter: bool,
+    /// Racine du document
+    pub root: bool,
     pub ifc: OnceCell<Rc<crate::inline::Ifc>>,
 }
 impl Bx {
@@ -127,7 +129,7 @@ impl<'a> Builder<'a> {
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
         *n += 1;
-        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, ifc: OnceCell::new() }
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, ifc: OnceCell::new() }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
         let mut s = Style::child_of(p, &self.c.init);
@@ -150,7 +152,9 @@ impl<'a> Builder<'a> {
             return None;
         }
         let v = self.elem(r, &None);
-        v.into_iter().next()
+        let mut b = clone(v.first()?);
+        b.root = true;
+        Some(Rc::new(b))
     }
 
     // ------------------------------------------------------------ compteurs
@@ -474,7 +478,7 @@ impl<'a> Builder<'a> {
                 self.first_letter(&mut kids, &f, 0);
             }
         }
-        let mut marker = None;
+        let mut marker: Option<B> = Option::None;
         if matches!(st.display, ListItem | InlineListItem) {
             if let Some(m) = self.marker(node, el, &st) {
                 if st.lst_in || st.display == InlineListItem {
@@ -807,11 +811,11 @@ impl<'a> Builder<'a> {
             if d == Row {
                 let cs = self.anon_style(st, Cell);
                 let k = self.block_kids(&cs, r);
-                o.push(Rc::new(self.bx(None, cs, K::Box, k)))
+                o.push(Rc::new(self.bx(Option::None, cs, K::Box, k)))
             } else {
                 let rs = self.anon_style(st, Row);
                 let k = self.table_kids(&rs, Row, r);
-                o.push(Rc::new(self.bx(None, rs, K::Box, k)))
+                o.push(Rc::new(self.bx(Option::None, rs, K::Box, k)))
             }
         };
         for k in kids {
@@ -1275,6 +1279,7 @@ pub fn clone(b: &B) -> Bx {
         marker: b.marker.clone(),
         legend: b.legend,
         letter: b.letter,
+        root: b.root,
         ifc: OnceCell::new(),
     }
 }

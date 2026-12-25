@@ -1,0 +1,943 @@
+//! Tableaux.
+use crate::boxes::*;
+use crate::geom::Rect;
+use crate::layout::*;
+use crate::style::*;
+use std::rc::Rc;
+
+pub struct Row {
+    pub b: B,
+    pub sec: usize,
+}
+pub struct TCell {
+    pub b: B,
+    pub r: usize,
+    pub c: usize,
+    pub rs: usize,
+    pub cs: usize,
+    pub bor: [f32; 4],
+}
+type Edge = (f32, BStyle, crate::color::Color, u8);
+pub struct Info {
+    pub secs: Vec<B>,
+    pub rows: Vec<Row>,
+    pub cells: Vec<TCell>,
+    pub n: usize,
+    /// Pour chaque colonne : boîte de colonne et de groupe
+    pub cols: Vec<(Option<B>, Option<B>)>,
+    pub caps: Vec<B>,
+    pub edge: Option<[f32; 4]>,
+    /// Bordures fusionnées : verticales [rangée][colonne 0..=n], horizontales [rangée 0..=r][colonne]
+    vb: Vec<Vec<Edge>>,
+    hb: Vec<Vec<Edge>>,
+}
+const NONE: Edge = (0.0, BStyle::None, crate::color::Color::CLEAR, 0);
+
+fn better(a: &Edge, b: &Edge) -> bool {
+    // b l'emporte-t-il sur a ?
+    if a.1 == BStyle::Hidden {
+        return false;
+    }
+    if b.1 == BStyle::Hidden {
+        return true;
+    }
+    if b.1 == BStyle::None {
+        return false;
+    }
+    if a.1 == BStyle::None {
+        return true;
+    }
+    if a.0 != b.0 {
+        return b.0 > a.0;
+    }
+    let o = |s: BStyle| match s {
+        BStyle::Double => 8,
+        BStyle::Solid => 7,
+        BStyle::Dashed => 6,
+        BStyle::Dotted => 5,
+        BStyle::Ridge => 4,
+        BStyle::Outset => 3,
+        BStyle::Groove => 2,
+        BStyle::Inset => 1,
+        _ => 0,
+    };
+    if o(a.1) != o(b.1) {
+        return o(b.1) > o(a.1);
+    }
+    b.3 > a.3
+}
+
+struct Col {
+    min: f32,
+    max: f32,
+    pct: Option<f32>,
+    fix: bool,
+}
+
+impl L<'_> {
+    pub fn tinfo(&self, t: &Bx) -> Rc<Info> {
+        if let Some(i) = self.tables.borrow().get(&t.id) {
+            return i.clone();
+        }
+        let i = Rc::new(self.tinfo2(t));
+        for c in &i.cells {
+            if i.edge.is_some() {
+                self.cbor.borrow_mut().insert(c.b.id, c.bor);
+            }
+        }
+        self.tables.borrow_mut().insert(t.id, i.clone());
+        i
+    }
+    fn tinfo2(&self, t: &Bx) -> Info {
+        let (mut head, mut foot, mut body) = (vec![], vec![], vec![]);
+        let mut caps = vec![];
+        let mut cols: Vec<(Option<B>, Option<B>)> = vec![];
+        let attr = |b: &B, n: &str| b.node.and_then(|x| self.c.dom.attr(x, n)).and_then(crate::hints::int);
+        for k in &t.kids {
+            if k.oof() {
+                continue;
+            }
+            match k.st.display {
+                Disp::HeaderGroup if head.is_empty() => head.push(k.clone()),
+                Disp::FooterGroup if foot.is_empty() => foot.push(k.clone()),
+                Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup => body.push(k.clone()),
+                Disp::Caption => caps.push(k.clone()),
+                Disp::Column => {
+                    for _ in 0..attr(k, "span").unwrap_or(1).clamp(1, 1000) {
+                        cols.push((Some(k.clone()), None))
+                    }
+                }
+                Disp::ColumnGroup => {
+                    if k.kids.is_empty() {
+                        for _ in 0..attr(k, "span").unwrap_or(1).clamp(1, 1000) {
+                            cols.push((None, Some(k.clone())))
+                        }
+                    }
+                    for c in &k.kids {
+                        for _ in 0..attr(c, "span").unwrap_or(1).clamp(1, 1000) {
+                            cols.push((Some(c.clone()), Some(k.clone())))
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let secs: Vec<B> = head.into_iter().chain(body).chain(foot).collect();
+        let mut rows: Vec<Row> = vec![];
+        let mut cells: Vec<TCell> = vec![];
+        let mut n = cols.len();
+        for (si, s) in secs.iter().enumerate() {
+            let rw: Vec<B> = s.kids.iter().filter(|r| !r.oof() && r.st.display == Disp::Row).cloned().collect();
+            let r0 = rows.len();
+            let nr = rw.len();
+            // Colonnes prises par les rowspan : rangées restantes
+            let mut busy: Vec<usize> = vec![];
+            for (ri, r) in rw.into_iter().enumerate() {
+                let mut c = 0;
+                for k in r.kids.iter().filter(|k| !k.oof() && k.st.display == Disp::Cell) {
+                    while busy.get(c).copied().unwrap_or(0) > 0 {
+                        c += 1
+                    }
+                    let cs = attr(k, "colspan").filter(|v| *v > 0).unwrap_or(1).min(1000) as usize;
+                    let rs = match attr(k, "rowspan") {
+                        Some(0) => nr - ri,
+                        Some(v) if v > 0 => (v as usize).min(nr - ri),
+                        _ => 1,
+                    };
+                    if busy.len() < c + cs {
+                        busy.resize(c + cs, 0)
+                    }
+                    for b in &mut busy[c..c + cs] {
+                        *b = (*b).max(rs)
+                    }
+                    cells.push(TCell { b: k.clone(), r: r0 + ri, c, rs, cs, bor: [0.0; 4] });
+                    c += cs;
+                    n = n.max(c)
+                }
+                for b in busy.iter_mut() {
+                    *b = b.saturating_sub(1)
+                }
+                rows.push(Row { b: r, sec: si })
+            }
+        }
+        // Colonnes qui ne servent qu'à des colspan : fusionnées par Chromium si aucune cellule n'y commence
+        cols.resize(n, (None, None));
+        let mut i = Info { secs, rows, cells, n, cols, caps, edge: None, vb: vec![], hb: vec![] };
+        if t.st.bcollapse == BorderCollapse::Collapse {
+            self.collapse(t, &mut i)
+        }
+        i
+    }
+    fn collapse(&self, t: &Bx, i: &mut Info) {
+        let a = Ax::of(&t.st);
+        let (nr, n) = (i.rows.len(), i.n);
+        let mut vb = vec![vec![NONE; n + 1]; nr];
+        let mut hb = vec![vec![NONE; n]; nr + 1];
+        let e = |s: &Style, side: usize, p: u8| -> Edge {
+            let b = &s.border[side];
+            (b.width(), b.s, b.c.unwrap_or(s.color), p)
+        };
+        let put = |x: &mut Edge, y: Edge| {
+            if better(x, &y) {
+                *x = y
+            }
+        };
+        let taken: Vec<Vec<usize>> = {
+            let mut g = vec![vec![usize::MAX; n]; nr];
+            for (k, c) in i.cells.iter().enumerate() {
+                for r in c.r..c.r + c.rs {
+                    for x in c.c..(c.c + c.cs).min(n) {
+                        g[r][x] = k
+                    }
+                }
+            }
+            g
+        };
+        for c in &i.cells {
+            let s = &c.b.st;
+            for r in c.r..c.r + c.rs {
+                put(&mut vb[r][c.c], e(s, a.is, 60));
+                put(&mut vb[r][(c.c + c.cs).min(n)], e(s, a.ie, 61))
+            }
+            for x in c.c..(c.c + c.cs).min(n) {
+                put(&mut hb[c.r][x], e(s, a.bs, 60));
+                put(&mut hb[c.r + c.rs][x], e(s, a.be, 61))
+            }
+        }
+        // Une rangée ou une colonne ne trace pas à l'intérieur d'une cellule étendue
+        let cut_h = |r: usize, x: usize| r > 0 && r < nr && taken[r - 1][x] != usize::MAX && taken[r - 1][x] == taken[r][x];
+        let cut_v = |r: usize, x: usize| x > 0 && x < n && taken[r][x - 1] != usize::MAX && taken[r][x - 1] == taken[r][x];
+        for (r, w) in i.rows.iter().enumerate() {
+            let s = &w.b.st;
+            if n > 0 {
+                put(&mut vb[r][0], e(s, a.is, 50));
+                put(&mut vb[r][n], e(s, a.ie, 50))
+            }
+            for x in 0..n {
+                if !cut_h(r, x) {
+                    put(&mut hb[r][x], e(s, a.bs, 50))
+                }
+                if !cut_h(r + 1, x) {
+                    put(&mut hb[r + 1][x], e(s, a.be, 51))
+                }
+            }
+        }
+        for (k, sc) in i.secs.iter().enumerate() {
+            let rs: Vec<usize> = (0..nr).filter(|r| i.rows[*r].sec == k).collect();
+            let (Some(&r0), Some(&r1)) = (rs.first(), rs.last()) else { continue };
+            let s = &sc.st;
+            for r in rs {
+                put(&mut vb[r][0], e(s, a.is, 40));
+                put(&mut vb[r][n], e(s, a.ie, 40))
+            }
+            for x in 0..n {
+                put(&mut hb[r0][x], e(s, a.bs, 40));
+                put(&mut hb[r1 + 1][x], e(s, a.be, 41))
+            }
+        }
+        for x in 0..n {
+            for (which, p) in [(0, 30u8), (1, 20)] {
+                let b = if which == 0 { &i.cols[x].0 } else { &i.cols[x].1 };
+                let Some(b) = b else { continue };
+                let same = |y: usize| -> bool {
+                    let o = if which == 0 { &i.cols[y].0 } else { &i.cols[y].1 };
+                    which == 1 && o.as_ref().is_some_and(|o| o.id == b.id)
+                };
+                let s = &b.st;
+                for r in 0..nr {
+                    if !(x > 0 && same(x - 1)) && !cut_v(r, x) {
+                        put(&mut vb[r][x], e(s, a.is, p))
+                    }
+                    if !(x + 1 < n && same(x + 1)) && !cut_v(r, x + 1) {
+                        put(&mut vb[r][x + 1], e(s, a.ie, p + 1))
+                    }
+                }
+                if nr > 0 {
+                    put(&mut hb[0][x], e(s, a.bs, p));
+                    put(&mut hb[nr][x], e(s, a.be, p))
+                }
+            }
+        }
+        for r in 0..nr {
+            put(&mut vb[r][0], e(&t.st, a.is, 10));
+            put(&mut vb[r][n], e(&t.st, a.ie, 10))
+        }
+        if nr > 0 {
+            for x in 0..n {
+                put(&mut hb[0][x], e(&t.st, a.bs, 10));
+                put(&mut hb[nr][x], e(&t.st, a.be, 10))
+            }
+        }
+        let mut ed = [0f32; 4];
+        if nr == 0 || n == 0 {
+            for k in 0..4 {
+                ed[k] = t.st.border[k].width() / 2.0
+            }
+        } else {
+            for r in 0..nr {
+                ed[a.is] = ed[a.is].max(vb[r][0].0 / 2.0);
+                ed[a.ie] = ed[a.ie].max(vb[r][n].0 / 2.0)
+            }
+            for x in 0..n {
+                ed[a.bs] = ed[a.bs].max(hb[0][x].0 / 2.0);
+                ed[a.be] = ed[a.be].max(hb[nr][x].0 / 2.0)
+            }
+        }
+        for c in i.cells.iter_mut() {
+            let m = |v: &mut dyn Iterator<Item = f32>| v.fold(0f32, f32::max) / 2.0;
+            let ce = (c.c + c.cs).min(n);
+            c.bor[a.is] = m(&mut (c.r..c.r + c.rs).map(|r| vb[r][c.c].0));
+            c.bor[a.ie] = m(&mut (c.r..c.r + c.rs).map(|r| vb[r][ce].0));
+            c.bor[a.bs] = m(&mut (c.c..ce).map(|x| hb[c.r][x].0));
+            c.bor[a.be] = m(&mut (c.c..ce).map(|x| hb[c.r + c.rs][x].0))
+        }
+        i.edge = Some(ed);
+        i.vb = vb;
+        i.hb = hb
+    }
+    fn spacing(&self, t: &Bx) -> (f32, f32) {
+        if t.st.bcollapse == BorderCollapse::Collapse { (0.0, 0.0) } else if t.st.wm.vertical() { (t.st.bspacing.0, t.st.bspacing.1) } else { t.st.bspacing }
+    }
+    /// Colonnes : minimum, maximum, pourcentage, taille fixe.
+    fn cols(&self, t: &Bx, i: &Info, fixed: bool) -> Vec<Col> {
+        let v = t.st.wm.vertical();
+        let sp = self.spacing(t).0;
+        let mut c: Vec<Col> = (0..i.n).map(|_| Col { min: 0.0, max: 0.0, pct: None, fix: false }).collect();
+        for (k, (cb, gb)) in i.cols.iter().enumerate() {
+            for b in [cb, gb].into_iter().flatten() {
+                match sz(&b.st, v) {
+                    Size::Len(LP::Pct(p)) => c[k].pct = Some(*p),
+                    Size::Len(l) if !l.has_pct() => {
+                        let w = l.get(0.0);
+                        c[k].max = c[k].max.max(w);
+                        c[k].fix = true;
+                        if fixed {
+                            c[k].min = w
+                        }
+                    }
+                    _ => {}
+                }
+                let mw = if let Size::Len(l) = sz_min(&b.st, v) { if l.has_pct() { 0.0 } else { l.get(0.0) } } else { 0.0 };
+                c[k].min = c[k].min.max(mw);
+                c[k].max = c[k].max.max(mw);
+                break;
+            }
+        }
+        if fixed && i.cols.iter().any(|_| true) {
+            // Première rangée seulement
+            for x in i.cells.iter().filter(|x| x.r == 0) {
+                let s = sz(&x.b.st, v);
+                if (x.c..x.c + x.cs).any(|k| c[k].fix || c[k].pct.is_some()) {
+                    continue;
+                }
+                let n = x.cs as f32;
+                match s {
+                    Size::Len(LP::Pct(p)) => {
+                        for k in x.c..x.c + x.cs {
+                            c[k].pct = Some(p / n)
+                        }
+                    }
+                    Size::Len(l) if !l.has_pct() => {
+                        let (bo, pa) = (self.border(&x.b), self.padding(&x.b, 0.0));
+                        let a = Ax::of(&t.st);
+                        let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
+                        let w = if x.b.st.border_box { l.get(0.0).max(pb) } else { l.get(0.0) + pb };
+                        let w = ((w - sp * (n - 1.0)) / n).max(0.0);
+                        for k in x.c..x.c + x.cs {
+                            c[k].min = w;
+                            c[k].max = w;
+                            c[k].fix = true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return c;
+        }
+        let of = |x: &TCell| -> (f32, f32, Option<f32>, bool) {
+            let s = sz(&x.b.st, v);
+            let a = Ax::of(&t.st);
+            let (bo, pa) = (self.border(&x.b), self.padding(&x.b, 0.0));
+            let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
+            let m = if x.b.st.wm.vertical() == v {
+                let m = self.mm(&x.b);
+                (m.0 + pb, m.1 + pb)
+            } else {
+                self.mm_border(&x.b, &t.st)
+            };
+            let g = |s: &Size| if let Size::Len(l) = s { if l.has_pct() { None } else { Some(if x.b.st.border_box { l.get(0.0).max(pb) } else { l.get(0.0) + pb }) } } else { None };
+            let mut mn = m.0;
+            if let Some(w) = g(sz_min(&x.b.st, v)) {
+                mn = mn.max(w)
+            }
+            let mut mx = m.1.max(mn);
+            let mut fix = false;
+            let mut pct = None;
+            match s {
+                Size::Len(LP::Pct(p)) => pct = Some(*p),
+                _ => {
+                    if let Some(w) = g(s) {
+                        mx = w.max(mn);
+                        fix = w > 0.0
+                    }
+                }
+            }
+            if let Some(w) = g(sz_max(&x.b.st, v)) {
+                mx = mx.min(w).max(mn)
+            }
+            (mn, mx, pct, fix)
+        };
+        for x in i.cells.iter().filter(|x| x.cs == 1) {
+            let (mn, mx, p, f) = of(x);
+            let k = &mut c[x.c];
+            k.min = k.min.max(mn);
+            if f && !k.fix {
+                k.max = k.min.max(mx);
+                k.fix = true
+            } else if f || !k.fix {
+                k.max = k.max.max(mx)
+            }
+            k.max = k.max.max(k.min);
+            if let Some(p) = p {
+                k.pct = Some(k.pct.unwrap_or(0.0).max(p))
+            }
+        }
+        let mut sp_: Vec<&TCell> = i.cells.iter().filter(|x| x.cs > 1).collect();
+        sp_.sort_by_key(|x| x.cs);
+        for x in sp_ {
+            let (mn, mx, p, _) = of(x);
+            let r = x.c..x.c + x.cs;
+            let gaps = sp * (x.cs as f32 - 1.0);
+            if let Some(p) = p {
+                let have: f32 = r.clone().filter_map(|k| c[k].pct).sum();
+                let left = (p - have).max(0.0);
+                let non: Vec<usize> = r.clone().filter(|k| c[*k].pct.is_none()).collect();
+                let tot: f32 = non.iter().map(|k| c[*k].max).sum();
+                if left > 0.0 && !non.is_empty() {
+                    for k in &non {
+                        c[*k].pct = Some(if tot > 0.0 { left * c[*k].max / tot } else { left / non.len() as f32 })
+                    }
+                }
+            }
+            for min in [true, false] {
+                let want = (if min { mn } else { mx }) - gaps;
+                let get = |c: &Col| if min { c.min } else { c.max };
+                let have: f32 = r.clone().map(|k| get(&c[k])).sum();
+                if want <= have + 0.001 {
+                    continue;
+                }
+                let mut extra = want - have;
+                if min {
+                    // D'abord jusqu'au maximum de chaque colonne
+                    let room: f32 = r.clone().map(|k| c[k].max - c[k].min).sum();
+                    if room > 0.0 {
+                        let f = (extra / room).min(1.0);
+                        for k in r.clone() {
+                            let d = (c[k].max - c[k].min) * f;
+                            c[k].min += d;
+                            extra -= d
+                        }
+                    }
+                }
+                if extra > 0.001 {
+                    let mut g: Vec<usize> = r.clone().filter(|k| !c[*k].fix && c[*k].pct.is_none()).collect();
+                    if g.is_empty() {
+                        g = r.clone().filter(|k| c[*k].pct.is_none()).collect()
+                    }
+                    if g.is_empty() {
+                        g = r.clone().collect()
+                    }
+                    let tot: f32 = g.iter().map(|k| c[*k].max).sum();
+                    let m = g.len() as f32;
+                    let add: Vec<f32> = g.iter().map(|k| if tot > 0.0 { extra * c[*k].max / tot } else { extra / m }).collect();
+                    for (k, d) in g.iter().zip(add) {
+                        if min { c[*k].min += d } else { c[*k].max += d }
+                    }
+                }
+                for k in r.clone() {
+                    c[k].max = c[k].max.max(c[k].min)
+                }
+            }
+        }
+        // Le total des pourcentages ne dépasse pas 100
+        let mut left = 100.0;
+        for k in c.iter_mut() {
+            if let Some(p) = k.pct.as_mut() {
+                *p = p.min(left);
+                left -= *p
+            }
+        }
+        c
+    }
+    fn is_fixed(&self, t: &Bx) -> bool {
+        t.st.tfixed && !matches!(sz(&t.st, t.st.wm.vertical()), Size::Auto | Size::Max | Size::Fit | Size::Content)
+    }
+    pub fn mm_table(&self, t: &Bx) -> (f32, f32) {
+        let i = self.tinfo(t);
+        let c = self.cols(t, &i, self.is_fixed(t));
+        let sp = self.spacing(t).0;
+        let gaps = if i.n > 0 { sp * (i.n as f32 + 1.0) } else { 0.0 };
+        let min: f32 = c.iter().map(|c| c.min).sum::<f32>() + gaps;
+        let mut max: f32 = c.iter().map(|c| c.max).sum::<f32>();
+        // Pourcentages : la table s'élargit pour les respecter
+        let p: f32 = c.iter().filter_map(|c| c.pct).sum();
+        for c in &c {
+            if let Some(q) = c.pct {
+                if q > 0.0 {
+                    max = max.max(c.max * 100.0 / q)
+                }
+            }
+        }
+        let rest: f32 = c.iter().filter(|c| c.pct.is_none()).map(|c| c.max).sum();
+        if p > 0.0 && rest > 0.0 {
+            max = max.max(if p < 100.0 { rest * 100.0 / (100.0 - p) } else { 1e6 })
+        }
+        let max = max + gaps;
+        let mut cap = 0f32;
+        let a = Ax::of(&t.st);
+        let (bo, pa) = (self.border(t), self.padding(t, 0.0));
+        for k in &i.caps {
+            cap = cap.max(self.mm_outer(k, &t.st).0)
+        }
+        let cap = cap - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
+        (min.max(cap), max.max(min).max(cap))
+    }
+    /// Répartit la largeur entre les colonnes.
+    fn share(&self, c: &[Col], w: f32, fixed: bool) -> Vec<f32> {
+        let n = c.len();
+        if n == 0 {
+            return vec![];
+        }
+        let pc = |k: &Col| k.pct.map(|p| (w * p / 100.0).max(k.min));
+        if fixed {
+            let mut o: Vec<f32> = c.iter().map(|k| k.pct.map(|p| w * p / 100.0).unwrap_or(if k.fix { k.max } else { 0.0 })).collect();
+            let used: f32 = o.iter().sum();
+            let auto: Vec<usize> = (0..n).filter(|k| !c[*k].fix && c[*k].pct.is_none()).collect();
+            let left = w - used;
+            if !auto.is_empty() {
+                for k in &auto {
+                    o[*k] = (left / auto.len() as f32).max(0.0)
+                }
+            } else if left > 0.0 {
+                // Les colonnes fixes s'étirent, puis les pourcentages
+                let f: Vec<usize> = (0..n).filter(|k| c[*k].fix && c[*k].pct.is_none()).collect();
+                let g = if f.is_empty() { (0..n).collect() } else { f };
+                let t: f32 = g.iter().map(|k| o[*k]).sum();
+                for k in &g {
+                    o[*k] += if t > 0.0 { left * o[*k] / t } else { left / g.len() as f32 }
+                }
+            }
+            return o;
+        }
+        let g0: Vec<f32> = c.iter().map(|k| k.min).collect();
+        let g1: Vec<f32> = c.iter().map(|k| pc(k).unwrap_or(k.min)).collect();
+        let g2: Vec<f32> = c.iter().map(|k| pc(k).unwrap_or(if k.fix { k.max } else { k.min })).collect();
+        let g3: Vec<f32> = c.iter().map(|k| pc(k).unwrap_or(k.max)).collect();
+        let s = |v: &[f32]| v.iter().sum::<f32>();
+        if w <= s(&g0) {
+            return g0;
+        }
+        for (a, b) in [(&g0, &g1), (&g1, &g2), (&g2, &g3)] {
+            let (sa, sb) = (s(a), s(b));
+            if w <= sb && sb > sa {
+                let t = (w - sa) / (sb - sa);
+                return a.iter().zip(b).map(|(x, y)| x + (y - x) * t).collect();
+            }
+        }
+        let mut o = g3;
+        let extra = w - s(&o);
+        let auto: Vec<usize> = (0..n).filter(|k| !c[*k].fix && c[*k].pct.is_none()).collect();
+        let fix: Vec<usize> = (0..n).filter(|k| c[*k].fix && c[*k].pct.is_none()).collect();
+        let pct: Vec<usize> = (0..n).filter(|k| c[*k].pct.is_some_and(|p| p > 0.0)).collect();
+        let g = if !auto.is_empty() { auto } else if !fix.is_empty() { fix } else if !pct.is_empty() { pct } else { (0..n).collect() };
+        let usep = c[g[0]].pct.is_some();
+        let wt = |k: usize| if usep { c[k].pct.unwrap_or(0.0) } else { c[k].max };
+        let t: f32 = g.iter().map(|k| wt(*k)).sum();
+        for k in &g {
+            o[*k] += if t > 0.0 { extra * wt(*k) / t } else { extra / g.len() as f32 }
+        }
+        o
+    }
+
+    pub fn table(&self, b: &Bx, cs: &Cs) -> Frag {
+        let st = &b.st;
+        let wm = st.wm;
+        let v = wm.vertical();
+        let a = Ax::of(st);
+        let i = self.tinfo(b);
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let fixed = self.is_fixed(b);
+        let pbi = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
+        let w = self.isize(b, cs).max(self.mm(b).0 + pbi);
+        let (six, sbl) = self.spacing(b);
+        let n = i.n;
+        let mut cw = {
+            let c = self.cols(b, &i, fixed);
+            let inner = w - pbi - if n > 0 { six * (n as f32 + 1.0) } else { 0.0 };
+            self.share(&c, inner, fixed)
+        };
+        // Largeurs entières, le reste réparti de gauche à droite
+        {
+            let mut acc = 0f32;
+            let mut prev = 0f32;
+            for x in cw.iter_mut() {
+                acc += *x;
+                let e = q(acc + 0.002);
+                *x = e - prev;
+                prev = e
+            }
+        }
+        for (k, c) in i.cols.iter().enumerate() {
+            if [&c.0, &c.1].iter().any(|b| b.as_ref().is_some_and(|b| b.st.vis == Vis::Collapse)) {
+                cw[k] = 0.0
+            }
+        }
+        let (top, bot, start) = (bo[a.bs] + pa[a.bs], bo[a.be] + pa[a.be], bo[a.is] + pa[a.is]);
+        let mut cx = vec![start + six];
+        for x in &cw {
+            let l = *cx.last().unwrap();
+            cx.push(l + x + six)
+        }
+        let span_w = |c: usize, s: usize| cx[(c + s).min(n)] - six - cx[c.min(n)];
+        let nr = i.rows.len();
+        // Hauteurs naturelles
+        let tab_h = self.bsize_def(b, cs);
+        let mut rh = vec![0f32; nr];
+        let mut ra = vec![0f32; nr];
+        let mut hard = vec![false; nr];
+        let mut pcts: Vec<Option<f32>> = vec![None; nr];
+        for (r, x) in i.rows.iter().enumerate() {
+            match sz(&x.b.st, !v) {
+                Size::Len(l) if !l.has_pct() => {
+                    rh[r] = l.get(0.0).max(0.0);
+                    hard[r] = true
+                }
+                Size::Len(LP::Pct(p)) => pcts[r] = Some(*p),
+                _ => {}
+            }
+            if let Size::Len(l) = sz_min(&x.b.st, !v) {
+                if !l.has_pct() {
+                    rh[r] = rh[r].max(l.get(0.0))
+                }
+            }
+        }
+        let mut nat = vec![];
+        for c in &i.cells {
+            let k = &c.b;
+            let cwid = span_w(c.c, c.cs);
+            self.cell_asc.set(None);
+            let mut kc = self.child_cs(st, &k.st, cwid, None, None);
+            if k.st.wm.vertical() == v { kc.fw = Some(cwid) } else { kc.fh = Some(cwid) }
+            kc.mp = w;
+            let f = self.layout_new(k, &kc);
+            let h = f.bs(wm);
+            let base = matches!(k.st.valign, VAlign::Baseline | VAlign::Sub | VAlign::Super | VAlign::TextTop | VAlign::TextBottom | VAlign::Len(_));
+            let (kb, kp) = (self.border(k), self.padding(k, w));
+            let asc = f.base.map(|b| b.0).unwrap_or(h - kb[a.be] - kp[a.be]);
+            if base && c.rs >= 1 && k.st.wm.vertical() == v {
+                ra[c.r] = ra[c.r].max(asc)
+            }
+            if let Size::Len(LP::Pct(p)) = sz(&k.st, !v) {
+                if c.rs == 1 {
+                    pcts[c.r] = Some(pcts[c.r].unwrap_or(0.0).max(*p))
+                }
+            }
+            if c.rs == 1 && matches!(sz(&k.st, !v), Size::Len(l) if !l.has_pct() && l.get(0.0) > 0.0) {
+                hard[c.r] = true
+            }
+            nat.push((h, asc, base))
+        }
+        for (c, x) in i.cells.iter().zip(&nat) {
+            if c.rs == 1 {
+                rh[c.r] = rh[c.r].max(if x.2 { x.0 - x.1 + ra[c.r] } else { x.0 })
+            }
+        }
+        let empty_row = |r: usize| !i.cells.iter().any(|c| c.r == r && c.rs == 1);
+        let mut sp: Vec<(usize, usize)> = i.cells.iter().enumerate().filter(|x| x.1.rs > 1).map(|x| (x.1.rs, x.0)).collect();
+        sp.sort();
+        for (_, k) in sp {
+            let c = &i.cells[k];
+            let need = if nat[k].2 { nat[k].0 - nat[k].1 + ra[c.r] } else { nat[k].0 };
+            let r = c.r..c.r + c.rs;
+            let have: f32 = r.clone().map(|x| rh[x]).sum::<f32>() + sbl * (c.rs as f32 - 1.0);
+            let extra = need - have;
+            if extra > 0.0 {
+                let soft: Vec<usize> = r.clone().filter(|x| !hard[*x] && rh[*x] > 0.0).collect();
+                let all: Vec<usize> = r.clone().filter(|x| rh[*x] > 0.0).collect();
+                let g = if !soft.is_empty() { soft } else { all };
+                let t: f32 = g.iter().map(|x| rh[*x]).sum();
+                if t > 0.0 {
+                    for x in &g {
+                        rh[*x] += extra * rh[*x] / t
+                    }
+                } else {
+                    // Rangées toutes vides : la dernière prend tout
+                    let e: Vec<usize> = r.clone().filter(|x| empty_row(*x)).collect();
+                    let l = e.last().copied().unwrap_or(c.r + c.rs - 1);
+                    rh[l] += extra
+                }
+            }
+        }
+        for (r, x) in i.rows.iter().enumerate() {
+            if x.b.st.vis == Vis::Collapse || i.secs[x.sec].st.vis == Vis::Collapse {
+                rh[r] = 0.0
+            }
+        }
+        // Hauteur du tableau
+        let gaps = if nr > 0 { sbl * (nr as f32 + 1.0) } else { 0.0 };
+        // Légendes
+        let mut caps = vec![];
+        let mut cap_h = [0f32; 2];
+        for k in &i.caps {
+            let kc = self.child_cs(st, &k.st, w, None, None);
+            let f = self.layout_new(k, &Cs { stretch: true, ..kc });
+            let ma = self.margin(&k.st, w);
+            let bottom = k.st.caption_bottom;
+            let h = f.bs(wm) + ma[a.bs] + ma[a.be];
+            let free = w - f.is(wm) - ma[a.is] - ma[a.ie];
+            let x = match (k.st.margin[a.is].is_auto(), k.st.margin[a.ie].is_auto()) {
+                (true, true) => (free / 2.0).max(0.0),
+                (true, false) => free,
+                _ => ma[a.is],
+            };
+            caps.push((bottom, x, cap_h[bottom as usize] + ma[a.bs], f));
+            cap_h[bottom as usize] += h
+        }
+        let caph = cap_h[0] + cap_h[1];
+        let sumh: f32 = rh.iter().sum();
+        let want = tab_h.map(|h| if cs.fh.is_some() { h - caph } else { h }).unwrap_or_else(|| self.clamp_bs(b, 0.0, cs, None));
+        let mut extra = want - top - bot - gaps - sumh;
+        // Pourcentages de rangée sur une hauteur connue
+        if tab_h.is_some() && extra > 0.0 {
+            let inner = want - top - bot - gaps;
+            for r in 0..nr {
+                if let Some(p) = pcts[r] {
+                    let t = (inner * p / 100.0).max(rh[r]);
+                    let d = (t - rh[r]).min(extra.max(0.0));
+                    rh[r] += d;
+                    extra -= d
+                }
+            }
+        }
+        if extra > 0.0 && nr > 0 {
+            let live: Vec<usize> = (0..nr).filter(|r| i.rows[*r].b.st.vis != Vis::Collapse).collect();
+            // Sections du corps d'abord
+            let body: Vec<usize> = live.iter().copied().filter(|r| i.secs[i.rows[*r].sec].st.display == Disp::RowGroup).collect();
+            let live = if body.is_empty() { live } else { body };
+            let auto: Vec<usize> = live.iter().copied().filter(|r| !hard[*r] && pcts[*r].is_none() && rh[*r] > 0.0).collect();
+            let g: Vec<usize> = if !auto.is_empty() { auto } else {
+                let z: Vec<usize> = live.iter().copied().filter(|r| rh[*r] == 0.0 && !hard[*r]).collect();
+                if !z.is_empty() && live.iter().all(|r| rh[*r] == 0.0 || hard[*r]) { z } else { live }
+            };
+            let t: f32 = g.iter().map(|r| rh[*r]).sum();
+            for r in &g {
+                rh[*r] += if t > 0.0 { extra * rh[*r] / t } else { extra / g.len() as f32 }
+            }
+        }
+        let mut ry = vec![top + sbl];
+        for h in &rh {
+            let l = *ry.last().unwrap();
+            ry.push(q(l + h + sbl))
+        }
+        let grid_h = if nr > 0 { ry[nr] - sbl + sbl + bot } else { top + bot };
+        let grid_h = grid_h.max(want.max(top + bot));
+        // Fragments : sections, rangées, cellules
+        let rows_w = if n > 0 { cx[n] - six - cx[0] } else { (w - pbi).max(0.0) };
+        let mut asm = Asm::new(st);
+        let mut base = None;
+        let mut r = 0;
+        let cell_def = tab_h.is_some();
+        let physr = |i: f32, b: f32, wi: f32, wb: f32, is: f32, bs: f32| {
+            let (x, y) = Asm::phys(wm, st.dir, i, b, wi, wb, is, bs);
+            if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }
+        };
+        let has_bg = |s: &Style| !s.bgc.is_clear() || s.bg.iter().any(|l| l.image != Img::None);
+        let mut colbg: Vec<(Rect, Rect, Rc<Style>)> = vec![];
+        for which in [1, 0] {
+            for c in &i.cells {
+                for x in c.c..c.c + 1 {
+                    let b = if which == 0 { &i.cols[x].0 } else { &i.cols[x].1 };
+                    let Some(cb) = b else { continue };
+                    if !has_bg(&cb.st) {
+                        continue;
+                    }
+                    let same = |k: usize| if which == 0 { &i.cols[k].0 } else { &i.cols[k].1 }.as_ref().is_some_and(|o| o.id == cb.id);
+                    let s = (0..n).find(|k| same(*k)).unwrap();
+                    let e = (0..n).rev().find(|k| same(*k)).unwrap() + 1;
+                    let (s, e) = if which == 0 { (x, x + 1) } else { (s, e) };
+                    let pos = physr(cx[s], ry[0], cx[e] - six - cx[s], ry[nr] - sbl - ry[0], w, grid_h);
+                    let cell = physr(cx[c.c], ry[c.r], span_w(c.c, c.cs), ry[c.r + c.rs] - sbl - ry[c.r], w, grid_h);
+                    colbg.push((pos, cell, cb.st.clone()))
+                }
+            }
+        }
+        for (si, s) in i.secs.iter().enumerate() {
+            let r0 = r;
+            while r < nr && i.rows[r].sec == si {
+                r += 1
+            }
+            let r1 = r;
+            let sy = ry[r0];
+            let sh = if r1 > r0 { ry[r1] - sbl - sy } else { 0.0 };
+            let mut sa = Asm::new(st);
+            let mut sbg = vec![];
+            for x in r0..r1 {
+                let row = &i.rows[x].b;
+                let h = ry[x + 1] - sbl - ry[x];
+                let mut rasm = Asm::new(st);
+                let mut rbg = vec![];
+                let mut rbase: Option<f32> = None;
+                for (k, c) in i.cells.iter().enumerate().filter(|c| c.1.r == x) {
+                    let cb = &c.b;
+                    let cwid = span_w(c.c, c.cs);
+                    let ch = ry[c.r + c.rs] - sbl - ry[c.r];
+                    self.cell_asc.set(if nat[k].2 { Some(ra[c.r]) } else { None });
+                    let mut kc = self.child_cs(st, &cb.st, cwid, None, None);
+                    kc.mp = w;
+                    if cb.st.wm.vertical() == v {
+                        kc.fw = Some(cwid);
+                        kc.fh = Some(ch);
+                        kc.fdef = cell_def || !sz(&cb.st, !v).is_auto() || !sz(&row.st, !v).is_auto()
+                    } else {
+                        kc.fw = Some(ch);
+                        kc.fh = Some(cwid)
+                    }
+                    let f = self.layout_new(cb, &kc);
+                    self.cell_asc.set(None);
+                    let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
+                    if cb.st.empty_hide && st.bcollapse == BorderCollapse::Separate && cb.kids.iter().all(|k| blank(k)) {
+                        f.hide = true
+                    }
+                    if c.rs == 1 && nat[k].2 {
+                        rbase = Some(ra[c.r])
+                    } else if rbase.is_none() {
+                        if let Some(z) = f.base {
+                            rbase = Some(z.0)
+                        }
+                    }
+                    let cell_r = |oy: f32, oh: f32| physr(cx[c.c] - cx[0], ry[c.r] - oy, cwid, ch, rows_w, oh);
+                    if has_bg(&s.st) && !f.hide {
+                        sbg.push((physr(0.0, 0.0, rows_w, sh, rows_w, sh), cell_r(sy, sh), s.st.clone()))
+                    }
+                    if has_bg(&row.st) && !f.hide {
+                        rbg.push((physr(0.0, 0.0, rows_w, h, rows_w, h), cell_r(ry[x], h), row.st.clone()))
+                    }
+                    rasm.v.push((cx[c.c] - cx[0], 0.0, Rc::new(f)))
+                }
+                for o in row.kids.iter().filter(|k| k.oof()) {
+                    rasm.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
+                }
+                if base.is_none() && x == 0 {
+                    base = Some(ry[x] + rbase.unwrap_or(h))
+                }
+                let mut rf = self.make(row, FK::Box, rows_w, h, rasm, cs, rbase.map(|b| (b, b)));
+                rf.cellbg = rbg;
+                if row.st.vis == Vis::Collapse {
+                    rf.hide = true
+                }
+                sa.v.push((0.0, ry[x] - sy, Rc::new(rf)))
+            }
+            for o in s.kids.iter().filter(|k| k.oof()) {
+                sa.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
+            }
+            let mut sf = self.make(s, FK::Box, rows_w, sh, sa, cs, None);
+            sf.cellbg = sbg;
+            asm.v.push((cx[0], sy, Rc::new(sf)))
+        }
+        for o in b.kids.iter().filter(|k| k.oof()) {
+            asm.oof.push((start, top, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
+        }
+        let mut g = self.make(b, FK::Box, w, grid_h, asm, cs, base.map(|x| (x, x)));
+        g.cellbg = colbg;
+        if i.edge.is_some() && nr > 0 {
+            self.edges(&i, &cx, &ry, w, grid_h, st, &mut g)
+        }
+        if i.caps.is_empty() {
+            return g;
+        }
+        let mut wa = Asm::new(st);
+        for (bottom, x, y, f) in caps {
+            wa.v.push((x, if bottom { cap_h[0] + grid_h + y } else { y }, f))
+        }
+        wa.v.push((0.0, cap_h[0], Rc::new(g)));
+        let mut f = self.make(b, FK::Bare, w, grid_h + caph, wa, cs, base.map(|x| (x + cap_h[0], x + cap_h[0])));
+        f.bor = [0.0; 4];
+        f.pad = [0.0; 4];
+        f
+    }
+    /// Bordures fusionnées, segment par segment.
+    #[allow(clippy::too_many_arguments)]
+    fn edges(&self, i: &Info, cx: &[f32], ry: &[f32], w: f32, h: f32, st: &Style, g: &mut Frag) {
+        let wm = st.wm;
+        let (nr, n) = (i.rows.len(), i.n);
+        let mut out: Vec<(u8, f32, (f32, f32, f32, f32), Edge, bool)> = vec![];
+        let ok = |e: &Edge| e.0 > 0.0 && !matches!(e.1, BStyle::None | BStyle::Hidden);
+        // Aux croisements, la bordure la plus forte passe
+        let vert = |r: isize, x: usize| if r < 0 || r as usize >= nr { NONE } else { i.vb[r as usize][x] };
+        let hori = |r: usize, x: isize| if x < 0 || x as usize >= n { NONE } else { i.hb[r][x as usize] };
+        for r in 0..=nr {
+            let mut x = 0;
+            while x < n {
+                let e = i.hb[r][x];
+                if !ok(&e) {
+                    x += 1;
+                    continue;
+                }
+                let s = x;
+                while x < n && i.hb[r][x].0 == e.0 && i.hb[r][x].1 == e.1 && i.hb[r][x].2 == e.2 {
+                    // Une verticale plus forte coupe le trait
+                    if x > s && (better(&e, &Edge2(vert(r as isize - 1, x))) || better(&e, &Edge2(vert(r as isize, x)))) {
+                        break;
+                    }
+                    x += 1
+                }
+                let end = |c: usize, out_: bool| -> f32 {
+                    let (a, b) = (vert(r as isize - 1, c), vert(r as isize, c));
+                    let m = a.0.max(b.0) / 2.0;
+                    let o = if out_ { hori(r, c as isize) } else { hori(r, c as isize - 1) };
+                    let strong = better(&e, &Edge2(a)) || better(&e, &Edge2(b));
+                    if strong { -m } else if ok(&o) && o.0 >= e.0 { 0.0 } else { m }
+                };
+                let (a, b) = (end(s, false), end(x, true));
+                out.push((0, e.0, (cx[s] - a, ry[r] - e.0 / 2.0, cx[x] - cx[s] + a + b, e.0), e, true))
+            }
+        }
+        for x in 0..=n {
+            let mut r = 0;
+            while r < nr {
+                let e = i.vb[r][x];
+                if !ok(&e) {
+                    r += 1;
+                    continue;
+                }
+                let s = r;
+                while r < nr && i.vb[r][x].0 == e.0 && i.vb[r][x].1 == e.1 && i.vb[r][x].2 == e.2 {
+                    if r > s && (!better(&hori(r, x as isize - 1), &e) && ok(&hori(r, x as isize - 1)) || !better(&hori(r, x as isize), &e) && ok(&hori(r, x as isize))) {
+                        break;
+                    }
+                    r += 1
+                }
+                let end = |c: usize| -> f32 {
+                    let (a, b) = (hori(c, x as isize - 1), hori(c, x as isize));
+                    let m = a.0.max(b.0) / 2.0;
+                    // La verticale gagne seulement si elle est plus forte
+                    let win = (!ok(&a) || better(&a, &Edge2(e))) && (!ok(&b) || better(&b, &Edge2(e)));
+                    if win { m } else { -m }
+                };
+                let (a, b) = (end(s), end(r));
+                out.push((1, e.0, (cx[x] - e.0 / 2.0, ry[s] - a, e.0, ry[r] - ry[s] + a + b), e, false))
+            }
+        }
+        out.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        for (_, _, r, e, hz) in out {
+            let (px, py) = Asm::phys(wm, st.dir, r.0, r.1, r.2, r.3, w, h);
+            let rc = if wm.vertical() { Rect::new(px, py, r.3, r.2) } else { Rect::new(px, py, r.2, r.3) };
+            g.cborders.push((rc, Border { w: e.0, s: e.1, c: None }, e.2, hz != wm.vertical()))
+        }
+    }
+}
+/// Pour comparer sans la priorité de l'élément.
+#[allow(non_snake_case)]
+fn Edge2(e: Edge) -> Edge {
+    (e.0, e.1, e.2, 0)
+}

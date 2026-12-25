@@ -418,7 +418,7 @@ pub enum BgSize {
     Len(Option<LP>, Option<LP>),
 }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Layer {
+pub struct BgLayer {
     pub image: Img,
     pub pos: (LP, LP),
     pub size: BgSize,
@@ -432,9 +432,9 @@ pub struct Layer {
     pub lum: Option<bool>,
 }
 kw!(MaskComp { Add="add"|"source-over", Subtract="subtract"|"source-out", Intersect="intersect"|"source-in", Exclude="exclude"|"xor" });
-impl Default for Layer {
-    fn default() -> Layer {
-        Layer {
+impl Default for BgLayer {
+    fn default() -> BgLayer {
+        BgLayer {
             image: Img::None,
             pos: (LP::Pct(0.0), LP::Pct(0.0)),
             size: BgSize::Len(None, None),
@@ -523,7 +523,7 @@ pub enum Shape {
     Cmds(bool, Rc<Vec<(char, Vec<LP>, bool)>>),
 }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Clip {
+pub enum ClipPath {
     None,
     Url(Rc<str>),
     Shape(Shape, BoxRef),
@@ -809,11 +809,11 @@ pub struct Style {
     pub backdrop: Rc<Vec<Filter>>,
     pub blend: Blend,
     pub isolate: Isolation,
-    pub bg: Rc<Vec<Layer>>,
+    pub bg: Rc<Vec<BgLayer>>,
     pub bgc: Color,
-    pub mask: Rc<Vec<Layer>>,
+    pub mask: Rc<Vec<BgLayer>>,
     pub mask_border: Rc<BorderImage>,
-    pub clip_path: Rc<Clip>,
+    pub clip_path: Rc<ClipPath>,
     pub clip: Option<[Option<f32>; 4]>,
     pub bshadow: Rc<Vec<Shadow>>,
     pub outline: Border,
@@ -1054,11 +1054,11 @@ impl Default for Style {
             backdrop: Rc::default(),
             blend: Blend::Normal,
             isolate: Isolation::Auto,
-            bg: Rc::new(vec![Layer::default()]),
+            bg: Rc::new(vec![BgLayer::default()]),
             bgc: Color::CLEAR,
-            mask: Rc::new(vec![Layer { origin: BoxRef::Border, ..Layer::default() }]),
+            mask: Rc::new(vec![BgLayer { origin: BoxRef::Border, ..BgLayer::default() }]),
             mask_border: Rc::default(),
-            clip_path: Rc::new(Clip::None),
+            clip_path: Rc::new(ClipPath::None),
             clip: None,
             bshadow: Rc::default(),
             outline: b0(),

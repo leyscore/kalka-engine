@@ -1,0 +1,309 @@
+//! Dégradés et images répétées des fonds.
+use crate::color::{Color, Hue, Sp, mix};
+use crate::geom::*;
+use crate::raster::{Paint, Shader};
+use crate::res::Bitmap;
+use crate::style::*;
+use std::rc::Rc;
+
+pub enum GK {
+    /// t = (u·a + v·b + c)
+    Lin(f32, f32, f32),
+    /// centre et rayons
+    Rad(f32, f32, f32, f32),
+    /// centre, angle de départ (degrés)
+    Con(f32, f32, f32),
+}
+pub struct GradF {
+    pub k: GK,
+    /// Positions et couleurs prémultipliées
+    pub s: Vec<(f32, [f32; 4])>,
+    pub rep: bool,
+}
+fn pmf(c: &Color) -> [f32; 4] {
+    let v = c.srgb();
+    [v[0] * v[3], v[1] * v[3], v[2] * v[3], v[3]]
+}
+fn extent(e: (&Extent, &Extent), circle: bool, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
+    let (l, r, t, b) = (cx.abs(), (w - cx).abs(), cy.abs(), (h - cy).abs());
+    match e.0 {
+        Extent::Len(x) => {
+            let rx = x.get(w);
+            if circle {
+                return (rx, rx);
+            }
+            let ry = if let Extent::Len(y) = e.1 { y.get(h) } else { rx };
+            (rx, ry)
+        }
+        Extent::ClosestSide | Extent::ClosestCorner | Extent::FarthestSide | Extent::FarthestCorner => {
+            let close = matches!(e.0, Extent::ClosestSide | Extent::ClosestCorner);
+            let (sx, sy) = if close { (l.min(r), t.min(b)) } else { (l.max(r), t.max(b)) };
+            let corner = matches!(e.0, Extent::ClosestCorner | Extent::FarthestCorner);
+            if circle {
+                if corner {
+                    let d = (sx * sx + sy * sy).sqrt();
+                    return (d, d);
+                }
+                let d = if close { sx.min(sy) } else { sx.max(sy) };
+                return (d, d);
+            }
+            if corner { (sx * std::f32::consts::SQRT_2, sy * std::f32::consts::SQRT_2) } else { (sx, sy) }
+        }
+    }
+}
+pub fn radius(e: (&Extent, &Extent), circle: bool, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
+    extent(e, circle, cx, cy, w, h)
+}
+/// Suite de couleurs prête à lire : interpolation dans l'espace demandé.
+pub fn ramp(st: &[(f32, Color)], sp: Sp, hue: Hue) -> Vec<(f32, [f32; 4])> {
+    let mut o: Vec<(f32, [f32; 4])> = vec![];
+    for (i, s) in st.iter().enumerate() {
+        if i > 0 && s.0 > st[i - 1].0 {
+            let p = &st[i - 1];
+            let direct = matches!(sp, Sp::Srgb | Sp::Legacy) && [p.1, s.1].iter().all(|c| c.is_legacy() || (c.s == Sp::Srgb && c.c.iter().all(|x| !x.is_nan()))) && !p.1.a.is_nan() && !s.1.a.is_nan();
+            if !direct {
+                let n = 48;
+                // Les couleurs aux bornes suivent aussi l'espace (composantes « none »)
+                o.push((p.0, pmf(&mix(&p.1, &s.1, 0.0, sp, hue))));
+                for k in 1..n {
+                    let t = k as f32 / n as f32;
+                    o.push((p.0 + (s.0 - p.0) * t, pmf(&mix(&p.1, &s.1, t, sp, hue))))
+                }
+                o.push((s.0, pmf(&mix(&p.1, &s.1, 1.0, sp, hue))));
+                continue;
+            }
+        }
+        o.push((s.0, pmf(&s.1)))
+    }
+    o
+}
+impl GradF {
+    pub fn new(g: &Grad, w: f32, h: f32, cur: Color) -> GradF {
+        let (k, len) = match &g.kind {
+            GKind::Angle(a) => {
+                let a = a.rem_euclid(360.0);
+                let (s, c) = if a == 0.0 { (0.0, 1.0) } else if a == 90.0 { (1.0, 0.0) } else if a == 180.0 { (0.0, -1.0) } else if a == 270.0 { (-1.0, 0.0) } else { (a.to_radians().sin(), a.to_radians().cos()) };
+                let l = (w * s).abs() + (h * c).abs();
+                (lin(w, h, s, -c, l), l)
+            }
+            GKind::Corner(x, y) => {
+                let (dx, dy) = if *x == 0.0 { (0.0, *y) } else if *y == 0.0 { (*x, 0.0) } else {
+                    let (a, b) = (h * x, w * y);
+                    let l = (a * a + b * b).sqrt().max(1e-9);
+                    (a / l, b / l)
+                };
+                let l = (w * dx).abs() + (h * dy).abs();
+                (lin(w, h, dx, dy, l), l)
+            }
+            GKind::Radial(c, ex, ey, at) => {
+                let (cx, cy) = (at.0.raw(w), at.1.raw(h));
+                let (rx, ry) = extent((ex, ey), *c, cx, cy, w, h);
+                (GK::Rad(cx, cy, rx, ry), rx)
+            }
+            GKind::Conic(a, at) => (GK::Con(at.0.raw(w), at.1.raw(h), *a), 360.0),
+        };
+        // Positions
+        let mut v: Vec<(Option<f32>, Option<Color>)> = g.stops.iter().map(|s| (s.pos.as_ref().map(|p| if len > 0.0 { p.raw(len) / len } else { let r = p.raw(0.0); if r > 0.0 { 1.0 } else { p.raw(1.0) } }), s.color.map(|c| if is_cur(&c) { cur } else { c }))).collect();
+        let n = v.len();
+        if n == 0 {
+            return GradF { k, s: vec![], rep: false };
+        }
+        if v[0].0.is_none() {
+            v[0].0 = Some(0.0)
+        }
+        if v[n - 1].0.is_none() {
+            v[n - 1].0 = Some(1.0)
+        }
+        let mut m = f32::MIN;
+        for s in v.iter_mut() {
+            if let Some(p) = s.0.as_mut() {
+                *p = p.max(m);
+                m = *p
+            }
+        }
+        let mut i = 0;
+        while i < n {
+            if v[i].0.is_none() {
+                let j = (i..n).find(|j| v[*j].0.is_some()).unwrap();
+                let (a, b) = (v[i - 1].0.unwrap(), v[j].0.unwrap());
+                for q in i..j {
+                    v[q].0 = Some(a + (b - a) * (q - i + 1) as f32 / (j - i + 1) as f32)
+                }
+                i = j
+            }
+            i += 1
+        }
+        let mut st: Vec<(f32, Color)> = vec![];
+        for i in 0..n {
+            let p = v[i].0.unwrap();
+            match v[i].1 {
+                Some(c) => st.push((p, c)),
+                None => {
+                    // Indication de milieu
+                    let (Some(a), Some(b)) = (st.last().copied(), v.get(i + 1).and_then(|x| Some((x.0?, x.1?)))) else { continue };
+                    let d = b.0 - a.0;
+                    if d <= 0.0 {
+                        continue;
+                    }
+                    let h = (p - a.0) / d;
+                    if h <= 0.0 {
+                        st.push((a.0, b.1))
+                    } else if h >= 1.0 {
+                        st.push((b.0, a.1))
+                    } else if (h - 0.5).abs() > 1e-6 {
+                        let e = 0.5f32.ln() / h.ln();
+                        for k in 1..32 {
+                            let t = k as f32 / 32.0;
+                            st.push((a.0 + d * t, mix(&a.1, &b.1, t.powf(e), g.space, g.hue)))
+                        }
+                    }
+                }
+            }
+        }
+        GradF { k, s: ramp(&st, g.space, g.hue), rep: g.repeating }
+    }
+    pub fn color(&self, t: f32) -> [f32; 4] {
+        let s = &self.s;
+        let n = s.len();
+        let mut t = t;
+        if self.rep {
+            let (a, b) = (s[0].0, s[n - 1].0);
+            if b - a <= 1e-6 {
+                return s[n - 1].1;
+            }
+            t = a + (t - a).rem_euclid(b - a)
+        }
+        if t.is_nan() {
+            return s[n - 1].1;
+        }
+        if t < s[0].0 {
+            return s[0].1;
+        }
+        if t >= s[n - 1].0 {
+            return s[n - 1].1;
+        }
+        let i = s.partition_point(|x| x.0 <= t);
+        let (a, b) = (&s[i - 1], &s[i]);
+        let k = (t - a.0) / (b.0 - a.0);
+        std::array::from_fn(|j| a.1[j] + (b.1[j] - a.1[j]) * k)
+    }
+    pub fn at(&self, u: f32, v: f32) -> [f32; 4] {
+        if self.s.is_empty() {
+            return [0.0; 4];
+        }
+        let t = match self.k {
+            GK::Lin(a, b, c) => u * a + v * b + c,
+            GK::Rad(cx, cy, rx, ry) => {
+                if rx <= 0.0 || ry <= 0.0 {
+                    if rx <= 0.0 && ry <= 0.0 || self.rep { return self.s[self.s.len() - 1].1 }
+                    if ry <= 0.0 { return self.s[self.s.len() - 1].1 }
+                    ((v - cy) / ry).abs().max(1e9)
+                } else {
+                    let (x, y) = ((u - cx) / rx, (v - cy) / ry);
+                    (x * x + y * y).sqrt()
+                }
+            }
+            GK::Con(cx, cy, a) => ((u - cx).atan2(cy - v).to_degrees() - a).rem_euclid(360.0) / 360.0,
+        };
+        self.color(t)
+    }
+}
+fn lin(w: f32, h: f32, dx: f32, dy: f32, l: f32) -> GK {
+    if l <= 0.0 {
+        return GK::Lin(0.0, 0.0, 1.0);
+    }
+    GK::Lin(dx / l, dy / l, 0.5 - (w / 2.0 * dx + h / 2.0 * dy) / l)
+}
+pub fn is_cur(c: &Color) -> bool {
+    c.a.is_nan() && c.c.iter().all(|x| x.is_nan())
+}
+pub fn to8(c: [f32; 4]) -> [u8; 4] {
+    c.map(|x| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+}
+
+pub enum Src {
+    Grad(GradF),
+    Color([u8; 4]),
+    /// image, texels par unité
+    Bmp(Rc<Bitmap>, f32, f32, bool),
+}
+/// Carreau répété.
+pub struct Tile {
+    pub src: Src,
+    pub inv: H,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Pas de répétition ; None = une seule fois
+    pub sx: Option<f32>,
+    pub sy: Option<f32>,
+}
+impl Tile {
+    /// Image étirée sur un rectangle : choisit le niveau réduit qui convient.
+    pub fn bmp(b: &Rc<Bitmap>, w: f32, h: f32, m: &H, near: bool) -> Src {
+        let mut n = b.clone();
+        if !near {
+            let v = &m.0;
+            let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt() * w / b.w as f32, (v[1] * v[1] + v[4] * v[4]).sqrt() * h / b.h as f32);
+            let s = (sx * sy).sqrt();
+            if s < 0.7072 && s > 0.0 && s.is_finite() {
+                n = b.mip((-s.log2()).round().max(0.0) as usize)
+            }
+        }
+        let (kx, ky) = (n.w as f32 / w, n.h as f32 / h);
+        Src::Bmp(n, kx, ky, near)
+    }
+}
+impl Shader for Tile {
+    fn at(&self, x: f32, y: f32) -> [u8; 4] {
+        let (u, v) = self.inv.at(x, y);
+        let (mut u, mut v) = (u - self.x, v - self.y);
+        if let Some(s) = self.sx {
+            u = u.rem_euclid(s);
+            if u >= self.w {
+                return [0; 4];
+            }
+        }
+        if let Some(s) = self.sy {
+            v = v.rem_euclid(s);
+            if v >= self.h {
+                return [0; 4];
+            }
+        }
+        match &self.src {
+            Src::Color(c) => *c,
+            Src::Grad(g) => to8(g.at(u, v)),
+            Src::Bmp(b, kx, ky, near) => {
+                let (w, h) = (b.w as i64, b.h as i64);
+                let (wx, wy) = (self.sx == Some(self.w), self.sy == Some(self.h));
+                let px = |i: i64, j: i64| -> [u8; 4] {
+                    let i = if wx { i.rem_euclid(w) } else { i.clamp(0, w - 1) };
+                    let j = if wy { j.rem_euclid(h) } else { j.clamp(0, h - 1) };
+                    let k = ((j * w + i) * 4) as usize;
+                    [b.px[k], b.px[k + 1], b.px[k + 2], b.px[k + 3]]
+                };
+                let (s, t) = (u * kx, v * ky);
+                if *near {
+                    return px((s + 1e-3).floor() as i64, (t + 1e-3).floor() as i64);
+                }
+                let (s, t) = (s - 0.5, t - 0.5);
+                let (fs, ft) = ((s + 1e-3).floor(), (t + 1e-3).floor());
+                let (a, c) = ((s - fs).max(0.0), (t - ft).max(0.0));
+                let (i, j) = (fs as i64, ft as i64);
+                if a < 2e-3 && c < 2e-3 {
+                    return px(i, j);
+                }
+                let (p, q, r, z) = (px(i, j), px(i + 1, j), px(i, j + 1), px(i + 1, j + 1));
+                std::array::from_fn(|k| {
+                    let e = p[k] as f32 * (1.0 - a) + q[k] as f32 * a;
+                    let f = r[k] as f32 * (1.0 - a) + z[k] as f32 * a;
+                    (e * (1.0 - c) + f * c + 0.5) as u8
+                })
+            }
+        }
+    }
+}
+pub fn paint(t: &Tile) -> Paint<'_> {
+    Paint::Sh(t)
+}

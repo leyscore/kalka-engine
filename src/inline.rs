@@ -1,0 +1,2351 @@
+//! Lignes de texte : mise en forme, coupures, bidi, alignements verticaux.
+use crate::boxes::*;
+use crate::fonts::Glyph;
+use crate::geom::Rect;
+use crate::layout::*;
+use crate::style::*;
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum IK {
+    Text,
+    Tab,
+    Open,
+    Close,
+    Atom,
+    Float,
+    Oof,
+    Br,
+}
+pub struct It {
+    pub k: IK,
+    pub a: usize,
+    pub b: usize,
+    pub bx: B,
+    pub st: Rc<Style>,
+    pub lev: u8,
+    pub gl: Rc<Vec<Glyph>>,
+    /// Élément Open qui contient celui-ci
+    pub up: usize,
+}
+const NO: usize = usize::MAX;
+pub struct Ifc {
+    pub tx: Vec<char>,
+    pub rtx: Rc<Vec<char>>,
+    pub it: Vec<It>,
+    /// Coupure possible avant le caractère : 1 oui, 2 avec un trait d'union
+    pub brk: Vec<u8>,
+    /// Limites de graphèmes
+    gb: Vec<bool>,
+    /// Avances cumulées
+    px: Vec<f32>,
+    uns: Vec<bool>,
+    /// Niveau de base par paragraphe : (fin, niveau)
+    paras: Vec<(usize, u8)>,
+    bidi: bool,
+    empty: bool,
+}
+impl Ifc {
+    pub fn empty(&self) -> bool {
+        self.empty
+    }
+    fn base(&self, p: usize) -> u8 {
+        self.paras.iter().find(|x| p < x.0).or(self.paras.last()).map(|x| x.1).unwrap_or(0)
+    }
+}
+fn same_font(a: &Style, b: &Style) -> bool {
+    a.font_size == b.font_size
+        && a.weight == b.weight
+        && a.fstyle == b.fstyle
+        && a.family == b.family
+        && a.letter == b.letter
+        && a.word == b.word
+        && a.caps == b.caps
+        && a.font_pos == b.font_pos
+        && a.stretch == b.stretch
+        && a.features == b.features
+        && a.feat_low == b.feat_low
+        && a.variations == b.variations
+        && a.ligatures == b.ligatures
+        && a.numeric == b.numeric
+        && a.east_asian == b.east_asian
+        && a.alternates == b.alternates
+        && a.kerning == b.kerning
+        && a.size_adjust == b.size_adjust
+        && a.palette == b.palette
+        && a.lang == b.lang
+        && a.emoji_variant == b.emoji_variant
+        && a.orient == b.orient
+        && a.combine == b.combine
+}
+/// Paires de caractères ASCII entre lesquelles Chromium coupe.
+fn ascii_break(prev2: Option<char>, a: char, b: char) -> bool {
+    match a {
+        '-' => {
+            if b.is_ascii_digit() {
+                return prev2.is_some_and(|c| c.is_alphanumeric());
+            }
+            !matches!(b, '!' | '$' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}')
+        }
+        '?' => !matches!(b, '!' | '"' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}'),
+        '!' | '"' | '#' | '%' | '&' | ')' | '*' | '+' | ',' | '.' | ':' | ';' | '=' | '>' | '\\' | ']' | '|' | '}' | '~' => matches!(b, '(' | '<' | '[' | '{'),
+        _ => false,
+    }
+}
+fn wide(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x312F | 0x3190..=0xA4CF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
+}
+fn cjk(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x2FDF | 0x3005..=0x3007 | 0x3021..=0x3029 | 0x3031..=0x312F | 0x3190..=0xA4CF | 0xF900..=0xFAFF | 0x20000..=0x3FFFD)
+}
+fn rtl_char(c: char) -> bool {
+    matches!(c as u32, 0x590..=0x8FF | 0x200F | 0x202B | 0x202E | 0x2067 | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+}
+fn invisible(c: char) -> bool {
+    matches!(c as u32, 0xAD | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2069 | 0xFEFF)
+}
+/// Espace que la fin de ligne efface.
+fn soft(st: &Style, c: char) -> bool {
+    c == ' ' && matches!(st.ws, WsCollapse::Collapse | WsCollapse::PreserveBreaks)
+}
+fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
+    let (k, fw, kana) = st.ttransform;
+    let mut o: Vec<char> = Vec::with_capacity(t.len());
+    let tr = st.lang.starts_with("tr") || st.lang.starts_with("az") || st.lang.starts_with("lt") && false;
+    for (i, &c) in t.iter().enumerate() {
+        match k {
+            2 => match c {
+                'i' if tr => o.push('İ'),
+                c => o.extend(c.to_uppercase()),
+            },
+            3 => match c {
+                'I' if tr => o.push('ı'),
+                'İ' if tr => o.push('i'),
+                'Σ' => {
+                    let bef = i > 0 && t[i - 1].is_alphabetic();
+                    let aft = t.get(i + 1).is_some_and(|c| c.is_alphabetic());
+                    o.push(if bef && !aft { 'ς' } else { 'σ' })
+                }
+                c => o.extend(c.to_lowercase()),
+            },
+            1 => {
+                let l = c.is_alphanumeric();
+                if l && !*prev_word {
+                    // Digrammes : une seule majuscule
+                    match c {
+                        'ǆ' => o.push('ǅ'),
+                        'ǉ' => o.push('ǈ'),
+                        'ǌ' => o.push('ǋ'),
+                        'ß' => o.extend("Ss".chars()),
+                        'ŉ' => o.extend("ʼN".chars()),
+                        'i' if tr => o.push('İ'),
+                        c => o.extend(c.to_uppercase()),
+                    }
+                } else {
+                    o.push(c)
+                }
+                *prev_word = l || (*prev_word && (matches!(c, '\'' | '’' | '\u{ad}' | '_') || invisible(c) || unicode_normalization::char::is_combining_mark(c)))
+            }
+            _ => o.push(c),
+        }
+    }
+    if k == 2 && st.lang.starts_with("el") {
+        for c in o.iter_mut() {
+            *c = match *c {
+                'Ά' => 'Α',
+                'Έ' => 'Ε',
+                'Ή' => 'Η',
+                'Ί' | 'Ϊ' => 'Ι',
+                'Ό' => 'Ο',
+                'Ύ' | 'Ϋ' => 'Υ',
+                'Ώ' => 'Ω',
+                c => c,
+            }
+        }
+    }
+    if fw {
+        for c in o.iter_mut() {
+            *c = match *c as u32 {
+                0x20 => '\u{3000}',
+                v @ 0x21..=0x7E => char::from_u32(v + 0xFEE0).unwrap(),
+                _ => *c,
+            }
+        }
+    }
+    if kana {
+        const S: &str = "ぁぃぅぇぉゕゖっゃゅょゎァィゥェォヵヶッャュョヮ";
+        const L: &str = "あいうえおかけつやゆよわアイウエオカケツヤユヨワ";
+        for c in o.iter_mut() {
+            if let Some(i) = S.chars().position(|x| x == *c) {
+                *c = L.chars().nth(i).unwrap()
+            }
+        }
+    }
+    o
+}
+
+/// Côtés physiques d'une ligne : au-dessus, à droite, en dessous, à gauche.
+pub fn sides(wm: Wm) -> [usize; 4] {
+    match wm {
+        Wm::Htb => [0, 1, 2, 3],
+        Wm::Slr => [3, 0, 1, 2],
+        _ => [1, 2, 3, 0],
+    }
+}
+/// Position physique d'un morceau de ligne : x vers la droite de la ligne, y vers le dessous.
+pub fn line_phys(wm: Wm, x: f32, y: f32, w: f32, h: f32, lw: f32, lh: f32) -> (f32, f32) {
+    match wm {
+        Wm::Htb => (x, y),
+        Wm::Slr => (y, lw - x - w),
+        _ => (lh - y - h, x),
+    }
+}
+
+struct Bld<'a, 'b> {
+    l: &'a L<'b>,
+    fl: bool,
+    f: Ifc,
+    up: usize,
+    /// Le dernier caractère est un espace qui absorbe les suivants
+    sp: bool,
+    pend: bool,
+    ctl: Vec<(Vec<char>, Vec<char>)>,
+    word: bool,
+}
+impl Bld<'_, '_> {
+    fn st(&self, b: &B) -> Rc<Style> {
+        if self.fl { b.fl.clone().unwrap_or(b.st.clone()) } else { b.st.clone() }
+    }
+    fn push(&mut self, k: IK, a: usize, bx: &B, st: Rc<Style>) {
+        let b = self.f.tx.len();
+        self.f.it.push(It { k, a, b, bx: bx.clone(), st, lev: 0, gl: Rc::default(), up: self.up })
+    }
+    fn brk(&mut self, bx: &B, st: Rc<Style>) {
+        for c in self.ctl.iter().rev() {
+            self.f.tx.extend(&c.1)
+        }
+        let a = self.f.tx.len();
+        self.f.tx.push('\n');
+        self.push(IK::Br, a, bx, st);
+        for c in &self.ctl {
+            self.f.tx.extend(&c.0)
+        }
+        self.sp = true;
+        self.f.empty = false
+    }
+    fn go(&mut self, kids: &[B]) {
+        for k in kids {
+            if k.oof() {
+                let a = self.f.tx.len();
+                self.push(IK::Oof, a, k, k.st.clone());
+                continue;
+            }
+            if k.floating() {
+                let a = self.f.tx.len();
+                self.push(IK::Float, a, k, k.st.clone());
+                continue;
+            }
+            match &k.k {
+                K::Text(t) => {
+                    let st = self.st(k);
+                    let t2;
+                    let t: &[char] = if st.ttransform != (0, false, false) {
+                        t2 = transform(&st, t, &mut self.word);
+                        &t2
+                    } else {
+                        self.word = t.last().is_some_and(|c| c.is_alphanumeric());
+                        t
+                    };
+                    self.text(k, st, t)
+                }
+                K::Br => {
+                    let st = self.st(k);
+                    self.brk(k, st);
+                    self.word = false
+                }
+                K::Inline => {
+                    let st = self.st(k);
+                    let c = ctls(&st);
+                    let a = self.f.tx.len();
+                    self.push(IK::Open, a, k, st.clone());
+                    let me = self.f.it.len() - 1;
+                    if let Some(c) = &c {
+                        self.f.tx.extend(&c.0);
+                        self.f.it[me].b = self.f.tx.len();
+                        self.ctl.push(c.clone())
+                    }
+                    let save = std::mem::replace(&mut self.up, me);
+                    self.go(&k.kids);
+                    let a = self.f.tx.len();
+                    if let Some(c) = &c {
+                        self.f.tx.extend(&c.1);
+                        self.ctl.pop();
+                    }
+                    self.push(IK::Close, a, k, st.clone());
+                    self.up = save;
+                    let ax = Ax::of(&st);
+                    let nz = |i: usize| st.border[i].width() != 0.0 || !st.padding[i].is_zero() || !matches!(&st.margin[i], Size::Auto) && !matches!(&st.margin[i], Size::Len(l) if l.is_zero());
+                    if (k.edges.0 && nz(ax.is)) || (k.edges.1 && nz(ax.ie)) {
+                        self.f.empty = false
+                    }
+                }
+                _ => {
+                    let a = self.f.tx.len();
+                    self.f.tx.push('\u{fffc}');
+                    let st = self.st(k);
+                    self.push(IK::Atom, a, k, st);
+                    self.sp = false;
+                    self.word = false;
+                    self.f.empty = false
+                }
+            }
+        }
+    }
+    fn text(&mut self, k: &B, st: Rc<Style>, t: &[char]) {
+        use WsCollapse::*;
+        let mut a = self.f.tx.len();
+        let mut i = 0;
+        let n = t.len();
+        let flush = |s: &mut Self, a: &mut usize| {
+            if s.f.tx.len() > *a {
+                s.push(IK::Text, *a, k, st.clone());
+            }
+            *a = s.f.tx.len()
+        };
+        while i < n {
+            let c = t[i];
+            let c = if c == '\r' { if st.ws == Collapse { ' ' } else { '\r' } } else { c };
+            match st.ws {
+                Collapse | PreserveBreaks if matches!(c, ' ' | '\t' | '\n' | '\u{c}') => {
+                    let s = i;
+                    while i < n && matches!(t[i], ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+                        i += 1
+                    }
+                    let nl = t[s..i].iter().filter(|c| **c == '\n').count();
+                    if nl > 0 && st.ws == PreserveBreaks {
+                        // Les espaces autour du saut disparaissent
+                        if self.sp && self.f.tx.len() > a && self.f.tx.last() == Some(&' ') {
+                            self.f.tx.pop();
+                        }
+                        flush(self, &mut a);
+                        for _ in 0..nl {
+                            self.brk(k, st.clone());
+                        }
+                        a = self.f.tx.len();
+                        continue;
+                    }
+                    if nl > 0 {
+                        let p = self.f.tx.last().copied().unwrap_or(' ');
+                        let q = t.get(i).copied().unwrap_or(' ');
+                        if (wide(p) && wide(q)) || p == '\u{200b}' || q == '\u{200b}' {
+                            if !self.sp {
+                                continue;
+                            }
+                        }
+                    }
+                    if !self.sp {
+                        self.f.tx.push(' ');
+                        self.sp = true;
+                        self.word = false
+                    }
+                    continue;
+                }
+                PreserveSpaces if matches!(c, '\t' | '\n') => self.f.tx.push(' '),
+                Preserve | BreakSpaces if c == '\n' || (c == '\r' && false) => {
+                    flush(self, &mut a);
+                    self.brk(k, st.clone());
+                    a = self.f.tx.len();
+                    i += 1;
+                    continue;
+                }
+                Preserve | BreakSpaces if c == '\t' => {
+                    flush(self, &mut a);
+                    self.f.tx.push('\t');
+                    self.push(IK::Tab, a, k, st.clone());
+                    a = self.f.tx.len();
+                    self.f.empty = false;
+                    self.sp = false;
+                    i += 1;
+                    continue;
+                }
+                _ => self.f.tx.push(c),
+            }
+            self.sp = false;
+            self.f.empty = false;
+            i += 1
+        }
+        flush(self, &mut a)
+    }
+}
+fn ctls(st: &Style) -> Option<(Vec<char>, Vec<char>)> {
+    let r = st.rtl();
+    let (o, c): (&[char], &[char]) = match st.ubidi {
+        UBidi::Normal => return None,
+        UBidi::Embed => (if r { &['\u{202b}'] } else { &['\u{202a}'] }, &['\u{202c}']),
+        UBidi::Override => (if r { &['\u{202e}'] } else { &['\u{202d}'] }, &['\u{202c}']),
+        UBidi::Isolate => (if r { &['\u{2067}'] } else { &['\u{2066}'] }, &['\u{2069}']),
+        UBidi::IsolateOverride => (if r { &['\u{2068}', '\u{202e}'] } else { &['\u{2068}', '\u{202d}'] }, &['\u{202c}', '\u{2069}']),
+        UBidi::Plaintext => (&['\u{2068}'], &['\u{2069}']),
+    };
+    Some((o.to_vec(), c.to_vec()))
+}
+
+// ---------------------------------------------------------------- lignes
+#[derive(Clone)]
+enum LK {
+    Text(bool),
+    Tab,
+    Open,
+    Close,
+    Atom(Rc<Frag>, [f32; 4]),
+    Oof,
+    Br,
+}
+#[derive(Clone)]
+struct Li {
+    it: usize,
+    a: usize,
+    b: usize,
+    w: f32,
+    k: LK,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Pt {
+    it: usize,
+    off: usize,
+}
+#[derive(Clone)]
+struct Snap {
+    n: usize,
+    w: f32,
+    pt: Pt,
+    /// Le dernier morceau de texte s'arrête ici
+    cut: Option<(usize, usize, usize)>,
+    hy: bool,
+    fl: usize,
+    top: f32,
+    pend: usize,
+    placed: usize,
+}
+struct Broken {
+    li: Vec<Li>,
+    next: Option<Pt>,
+    forced: bool,
+    l: f32,
+    r: f32,
+    /// Flottants posés (position, fragment) et flottants repoussés sous la ligne
+    placed: Vec<(f32, f32, Rc<Frag>)>,
+    pend: Vec<usize>,
+    content: bool,
+}
+struct Node {
+    bx: Option<B>,
+    st: Rc<Style>,
+    up: usize,
+    tm: (f32, f32),
+    lm: (f32, f32),
+    by: f32,
+    text: bool,
+}
+
+fn cq(x: f32) -> f32 {
+    ((x as f64 * 64.0 - 1e-3).ceil() / 64.0) as f32
+}
+
+impl L<'_> {
+    /// Ascendante et descendante du texte, selon la ligne de base du sens d'écriture.
+    pub fn fmet(&self, st: &Style) -> (f32, f32) {
+        let f = self.f.primary(st);
+        base_of(st, f.asc, f.desc)
+    }
+    pub fn lh(&self, st: &Style) -> f32 {
+        match st.line_height {
+            Lh::Normal => {
+                let f = self.f.primary(st);
+                f.asc + f.desc + f.gap.round()
+            }
+            Lh::Num(n) => q(n * st.font_size),
+            Lh::Px(v) => q(v),
+        }
+    }
+    /// Avec l'interligne.
+    pub fn lead(&self, st: &Style) -> (f32, f32) {
+        let (a, d) = self.fmet(st);
+        leading(a, d, self.lh(st))
+    }
+    pub fn ifc(&self, b: &Bx) -> Rc<Ifc> {
+        b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false))).clone()
+    }
+    fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
+        let f = Ifc { tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true };
+        let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
+        let _ = (d.pend, d.l.quirks);
+        if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
+            let r = b.st.rtl();
+            let c = (vec![if r { '\u{202e}' } else { '\u{202d}' }], vec!['\u{202c}']);
+            d.f.tx.extend(&c.0);
+            d.ctl.push(c)
+        }
+        d.go(&b.kids);
+        let mut f = d.f;
+        self.levels(b, &mut f);
+        self.shape_all(&mut f);
+        self.breaks(&mut f);
+        f.rtx = Rc::new(f.tx.clone());
+        f
+    }
+    fn levels(&self, b: &Bx, f: &mut Ifc) {
+        let base = b.st.rtl() as u8;
+        let plain = b.st.ubidi == UBidi::Plaintext;
+        f.bidi = base == 1 || f.tx.iter().any(|c| rtl_char(*c)) || f.it.iter().any(|i| i.k == IK::Open && i.st.ubidi != UBidi::Normal) || matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride);
+        if !f.bidi {
+            f.paras = vec![(f.tx.len(), 0)];
+            return;
+        }
+        let s: String = f.tx.iter().collect();
+        let info = unicode_bidi::BidiInfo::new(&s, if plain { None } else { Some(unicode_bidi::Level::new(base).unwrap()) });
+        let mut lv = Vec::with_capacity(f.tx.len());
+        let mut o = 0;
+        let mut ends = vec![];
+        for (i, c) in f.tx.iter().enumerate() {
+            while ends.len() < info.paragraphs.len() && info.paragraphs[ends.len()].range.end <= o {
+                ends.push(i)
+            }
+            lv.push(info.levels[o].number());
+            o += c.len_utf8()
+        }
+        f.paras = info.paragraphs.iter().enumerate().map(|(i, p)| (ends.get(i).copied().unwrap_or(f.tx.len()), p.level.number())).collect();
+        if f.paras.is_empty() {
+            f.paras.push((0, base))
+        }
+        let mut out: Vec<It> = Vec::with_capacity(f.it.len());
+        let mut map = vec![0; f.it.len()];
+        for (i, it) in f.it.drain(..).enumerate() {
+            map[i] = out.len();
+            let up = if it.up == NO { NO } else { map[it.up] };
+            if it.k == IK::Text {
+                let mut a = it.a;
+                while a < it.b {
+                    let mut e = a + 1;
+                    while e < it.b && lv[e] == lv[a] {
+                        e += 1
+                    }
+                    out.push(It { a, b: e, lev: lv[a], bx: it.bx.clone(), st: it.st.clone(), gl: Rc::default(), up, k: IK::Text });
+                    a = e
+                }
+            } else {
+                let lev = lv.get(it.a).copied().unwrap_or(base);
+                out.push(It { lev, up, ..it })
+            }
+        }
+        f.it = out
+    }
+    fn shape_all(&self, f: &mut Ifc) {
+        let n = f.tx.len();
+        let mut adv = vec![0f32; n];
+        f.uns = vec![false; n + 1];
+        let mut i = 0;
+        while i < f.it.len() {
+            if f.it[i].k != IK::Text {
+                i += 1;
+                continue;
+            }
+            // Regroupe les morceaux voisins de même police
+            let mut run = vec![i];
+            let mut j = i + 1;
+            while j < f.it.len() {
+                let x = &f.it[j];
+                match x.k {
+                    IK::Text => {
+                        let p = &f.it[*run.last().unwrap()];
+                        if x.lev == p.lev && x.a == p.b && same_font(&x.st, &p.st) {
+                            run.push(j);
+                        } else {
+                            break;
+                        }
+                    }
+                    IK::Open | IK::Close if x.a == x.b => {
+                        let ax = Ax::of(&x.st);
+                        let s = if x.k == IK::Open { ax.is } else { ax.ie };
+                        let e = if x.k == IK::Open { x.bx.edges.0 } else { x.bx.edges.1 };
+                        if e && (x.st.border[s].width() != 0.0 || !x.st.padding[s].is_zero() || matches!(&x.st.margin[s], Size::Len(l) if !l.is_zero())) || !matches!(x.st.valign, VAlign::Baseline) {
+                            break;
+                        }
+                    }
+                    IK::Oof => {}
+                    _ => break,
+                }
+                j += 1
+            }
+            let (a, b) = (f.it[i].a, f.it[*run.last().unwrap()].b);
+            let g = self.glyphs(&f.tx, a, b, &f.it[i].st, f.it[i].lev % 2 == 1);
+            let mut start = vec![false; b - a];
+            for x in &g {
+                let c = x.cl as usize;
+                adv[c] += x.adv;
+                start[c - a] = true;
+                if x.unsafe_ {
+                    f.uns[c] = true
+                }
+            }
+            for c in a..b {
+                if !start[c - a] {
+                    f.uns[c] = true
+                }
+            }
+            if run.len() == 1 {
+                f.it[i].gl = Rc::new(g)
+            } else {
+                for r in &run {
+                    let it = &mut f.it[*r];
+                    it.gl = Rc::new(g.iter().filter(|x| (it.a..it.b).contains(&(x.cl as usize))).cloned().collect())
+                }
+            }
+            i = j.max(i + 1)
+        }
+        f.px = Vec::with_capacity(n + 1);
+        let mut s = 0f64;
+        f.px.push(0.0);
+        for a in adv {
+            s += a as f64;
+            f.px.push(s as f32)
+        }
+    }
+    /// Glyphes d'un morceau, avec l'espacement des lettres et des mots.
+    pub fn glyphs(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool) -> Vec<Glyph> {
+        let mut g = self.f.shape(tx, a, b, st, rtl);
+        let (ls, ws) = (st.letter.get(st.font_size), st.word.get(st.font_size));
+        if ls != 0.0 || ws != 0.0 {
+            let n = g.len();
+            for i in 0..n {
+                let c = tx[g[i].cl as usize];
+                let last = i + 1 == n || g[i + 1].cl != g[i].cl;
+                if last && ls != 0.0 && !invisible(c) {
+                    g[i].adv += ls
+                }
+                if last && ws != 0.0 && matches!(c, ' ' | '\u{a0}' | '\t') {
+                    g[i].adv += ws
+                }
+            }
+        }
+        if st.autospace {
+            for i in 1..g.len() {
+                let (p, c) = (tx[g[i - 1].cl as usize], tx[g[i].cl as usize]);
+                let l = |c: char| c.is_alphanumeric() && !wide(c);
+                if (cjk(p) && l(c)) || (l(p) && cjk(c)) {
+                    g[i - 1].adv += st.font_size / 8.0
+                }
+            }
+        }
+        g
+    }
+    fn breaks(&self, f: &mut Ifc) {
+        use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness as S, LineBreakWordOption as W};
+        let n = f.tx.len();
+        f.brk = vec![0; n + 1];
+        f.gb = vec![true; n + 1];
+        if n == 0 {
+            return;
+        }
+        let mut ci = vec![NO; n];
+        for (i, it) in f.it.iter().enumerate() {
+            for c in it.a..it.b {
+                ci[c] = i
+            }
+        }
+        // Style de l'élément qui contient chaque atome
+        let own = |i: usize| -> Option<&Rc<Style>> {
+            let it = &f.it[i];
+            match it.k {
+                IK::Text | IK::Tab | IK::Br => Some(&it.st),
+                IK::Open => Some(&it.st),
+                _ if it.up != NO => Some(&f.it[it.up].st),
+                _ => None,
+            }
+        };
+        let mut keys: Vec<(LineBreak, WordBreak, bool)> = vec![];
+        let key = |s: &Style| (s.line_break, if s.word_break == WordBreak::BreakWord || s.word_break == WordBreak::AutoPhrase { WordBreak::Normal } else { s.word_break }, s.lang.starts_with("ja") || s.lang.starts_with("zh"));
+        for it in &f.it {
+            if it.k == IK::Text && !keys.contains(&key(&it.st)) {
+                keys.push(key(&it.st))
+            }
+        }
+        if keys.is_empty() {
+            keys.push((LineBreak::Auto, WordBreak::Normal, false))
+        }
+        let s: String = f.tx.iter().collect();
+        let mut at = Vec::with_capacity(n + 1);
+        let mut o = 0;
+        for c in &f.tx {
+            at.push(o);
+            o += c.len_utf8()
+        }
+        at.push(o);
+        let ascii = f.tx.iter().all(|c| *c < '\u{80}');
+        let mut maps: Vec<Vec<bool>> = vec![];
+        for k in &keys {
+            let mut v = vec![false; n + 1];
+            if !(ascii && k.1 != WordBreak::BreakAll && k.0 != LineBreak::Anywhere) {
+                let loc: icu_locale_core::LanguageIdentifier = if k.2 { icu_locale_core::langid!("ja") } else { icu_locale_core::langid!("en") };
+                let mut op = LineBreakOptions::default();
+                op.strictness = Some(match k.0 {
+                    LineBreak::Loose => S::Loose,
+                    LineBreak::Strict => S::Strict,
+                    LineBreak::Anywhere => S::Anywhere,
+                    _ => S::Normal,
+                });
+                op.word_option = Some(match k.1 {
+                    WordBreak::BreakAll => W::BreakAll,
+                    WordBreak::KeepAll => W::KeepAll,
+                    _ => W::Normal,
+                });
+                op.content_locale = Some(&loc);
+                let sg = icu_segmenter::LineSegmenter::new_auto(op);
+                for p in sg.segment_str(&s) {
+                    if let Ok(i) = at.binary_search(&p) {
+                        v[i] = true
+                    }
+                }
+            }
+            maps.push(v)
+        }
+        if !ascii {
+            f.gb = vec![false; n + 1];
+            for p in icu_segmenter::GraphemeClusterSegmenter::new().segment_str(&s) {
+                if let Ok(i) = at.binary_search(&p) {
+                    f.gb[i] = true
+                }
+            }
+        }
+        for i in 1..n {
+            let (p, c) = (f.tx[i - 1], f.tx[i]);
+            let e = |i: usize| if ci[i] == NO { None } else { own(ci[i]) };
+            let st = match e(i - 1).or_else(|| e(i)) {
+                Some(s) => s,
+                None => {
+                    // Entre deux atomes du bloc lui-même
+                    let nw = f.it.first().is_some_and(|_| false);
+                    f.brk[i] = if nw { 0 } else { u8::from(true) };
+                    continue;
+                }
+            };
+            if st.nowrap {
+                continue;
+            }
+            let sp = |c: char| matches!(c, ' ' | '\t' | '\n');
+            let k = keys.iter().position(|k| *k == key(st)).unwrap_or(0);
+            let ok = if p == '\n' {
+                true
+            } else if sp(p) {
+                if sp(c) { st.ws == WsCollapse::BreakSpaces || (st.line_break == LineBreak::Anywhere && !soft(st, p)) } else { true }
+            } else if sp(c) {
+                st.ws == WsCollapse::BreakSpaces && st.line_break == LineBreak::Anywhere
+            } else if st.line_break != LineBreak::Anywhere && st.word_break != WordBreak::BreakAll && ('!'..='~').contains(&p) && ('!'..='~').contains(&c) {
+                ascii_break(i.checked_sub(2).map(|j| f.tx[j]), p, c)
+            } else if p == '\u{fffc}' && c == '\u{fffc}' {
+                true
+            } else {
+                maps[k][i]
+            };
+            if ok {
+                f.brk[i] = 1;
+                if p == '\u{ad}' {
+                    f.brk[i] = if st.hyphens == Hyphens::None { 0 } else { 2 }
+                }
+            }
+        }
+        f.brk[n] = 1
+    }
+
+    /// Glyphes et largeur d'un morceau de texte coupé en a et b.
+    fn piece(&self, f: &Ifc, it: &It, a: usize, b: usize) -> (Rc<Vec<Glyph>>, f32) {
+        if a >= b {
+            return (Rc::default(), 0.0);
+        }
+        if a == it.a && b == it.b {
+            return (it.gl.clone(), f.px[b] - f.px[a]);
+        }
+        let safe = (a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b]);
+        let g: Vec<Glyph> = if safe {
+            it.gl.iter().filter(|x| (a..b).contains(&(x.cl as usize))).cloned().collect()
+        } else {
+            self.glyphs(&f.tx, a, b, &it.st, it.lev % 2 == 1)
+        };
+        let w = g.iter().map(|x| x.adv).sum();
+        (Rc::new(g), w)
+    }
+    fn hyphen(&self, st: &Style) -> (Vec<char>, Vec<Glyph>, f32) {
+        let t: Vec<char> = match &st.hyphen_char {
+            Some(s) => s.chars().collect(),
+            None => vec![if self.f.primary(st).face.gid(0x2010).is_some() { '\u{2010}' } else { '-' }],
+        };
+        let g = self.glyphs(&t, 0, t.len(), st, false);
+        let w = g.iter().map(|x| x.adv).sum();
+        (t, g, w)
+    }
+    fn tab(&self, st: &Style, x: f32) -> f32 {
+        let f = self.f.primary(st);
+        let sp = f.face.gid(32).map(|g| f.face.adv(g) * f.size).unwrap_or(0.0) + st.letter.get(st.font_size) + st.word.get(st.font_size);
+        let t = match st.tab_size {
+            Ok(n) => n * sp,
+            Err(p) => p,
+        };
+        if t <= 0.0 {
+            return 0.0;
+        }
+        let mut d = t - x.rem_euclid(t);
+        if d < sp / 2.0 {
+            d += t
+        }
+        d
+    }
+    fn edge(&self, it: &It, cw: f32) -> f32 {
+        let st = &it.st;
+        let ax = Ax::of(st);
+        let (s, on) = if it.k == IK::Open { (ax.is, it.bx.edges.0) } else { (ax.ie, it.bx.edges.1) };
+        if !on {
+            return 0.0;
+        }
+        let m = if let Size::Len(l) = &st.margin[s] { l.get(cw) } else { 0.0 };
+        m + st.border[s].width() + st.padding[s].get(cw)
+    }
+    fn atom(&self, b: &Bx, it: &It, cw: f32, hdef: Option<f32>) -> (Rc<Frag>, [f32; 4], f32) {
+        let k = &it.bx;
+        let (f, ma) = if let K::Sym(s) = k.k {
+            (self.symbol(k, s), self.margin(&k.st, cw))
+        } else {
+            let cs = self.child_cs(&b.st, &k.st, cw, hdef, None);
+            (self.layout_new(k, &Cs { shrink: true, ..cs }), self.margin(&k.st, cw))
+        };
+        let s = sides(b.st.wm);
+        let w = f.is(b.st.wm) + ma[s[1]] + ma[s[3]];
+        (f, ma, w)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>) -> Broken {
+        let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
+        let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false };
+        let lim = |o: &Broken| limit.unwrap_or(o.r - o.l).min(o.r - o.l) - indent + 0.012;
+        let mut w = 0f32;
+        let mut i = start.it;
+        let mut off = start.off;
+        let mut best: Option<Snap> = None;
+        let mut over = false;
+        let mut opened = false;
+        macro_rules! snap {
+            ($pt:expr) => {
+                Snap { n: o.li.len(), w, pt: $pt, cut: None, hy: false, fl: bfc.fl.len(), top: bfc.top, pend: o.pend.len(), placed: o.placed.len() }
+            };
+        }
+        let mut cand = snap!(start);
+        let done = |mut o: Broken, s: Snap, bfc: &mut Bfc, me: &Self| -> Broken {
+            o.li.truncate(s.n);
+            if let Some((it, a, e)) = s.cut {
+                let (_, w) = me.piece(f, &f.it[it], a, e);
+                o.li.push(Li { it, a, b: e, w: cq(w), k: LK::Text(s.hy) })
+            } else if s.hy {
+                if let Some(x) = o.li.iter_mut().rev().find(|x| matches!(x.k, LK::Text(_))) {
+                    x.k = LK::Text(true)
+                }
+            }
+            bfc.fl.truncate(s.fl);
+            bfc.top = s.top;
+            o.pend.truncate(s.pend);
+            o.placed.truncate(s.placed);
+            o.next = Some(s.pt);
+            o
+        };
+        while i < f.it.len() {
+            let it = &f.it[i];
+            let from = if off > it.a { off } else { it.a };
+            match it.k {
+                IK::Open => {
+                    let e = self.edge(it, cw);
+                    o.li.push(Li { it: i, a: it.a, b: it.b, w: e, k: LK::Open });
+                    w += e;
+                    opened = true;
+                    if e != 0.0 {
+                        // Le bord d'une boîte vide compte comme du contenu
+                        o.content |= false
+                    }
+                }
+                IK::Close => {
+                    let e = self.edge(it, cw);
+                    o.li.push(Li { it: i, a: it.a, b: it.b, w: e, k: LK::Close });
+                    w += e;
+                    if e > 0.0 && w > lim(&o) {
+                        if let Some(s) = best.take() {
+                            return done(o, s, bfc, self);
+                        }
+                    }
+                    if !opened {
+                        cand = snap!(Pt { it: i + 1, off: 0 })
+                    }
+                }
+                IK::Oof => {
+                    o.li.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Oof });
+                    if !opened {
+                        cand = snap!(Pt { it: i + 1, off: 0 })
+                    }
+                }
+                IK::Float => {
+                    let k = &it.bx;
+                    let mut c = self.child_cs(&b.st, &k.st, cw, hdef, None);
+                    c.shrink = true;
+                    let ma = self.margin(&k.st, cw);
+                    let s = sides(b.st.wm);
+                    let fw = self.layout_new(k, &c).is(b.st.wm) + ma[s[1]] + ma[s[3]];
+                    let empty = !o.content && w == 0.0;
+                    if o.pend.is_empty() && (empty || w + fw <= lim(&o)) {
+                        let (x, fy, fr) = self.float(k, &b.st, cw, hdef, bfc, x0, y, None);
+                        o.placed.push((x, fy, fr));
+                        let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
+                        o.l = l;
+                        o.r = r
+                    } else {
+                        o.pend.push(i)
+                    }
+                    if !opened {
+                        cand = Snap { pt: Pt { it: i + 1, off: 0 }, ..snap!(start) }
+                    }
+                }
+                IK::Br => {
+                    o.li.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Br });
+                    o.content = true;
+                    o.forced = true;
+                    i += 1;
+                    while i < f.it.len() && f.it[i].k == IK::Close {
+                        let e = self.edge(&f.it[i], cw);
+                        o.li.push(Li { it: i, a: f.it[i].a, b: f.it[i].b, w: e, k: LK::Close });
+                        i += 1
+                    }
+                    if i < f.it.len() {
+                        o.next = Some(Pt { it: i, off: 0 })
+                    }
+                    return o;
+                }
+                IK::Atom => {
+                    if o.content && f.brk[it.a] > 0 {
+                        best = Some(cand.clone());
+                        if over {
+                            return done(o, best.unwrap(), bfc, self);
+                        }
+                    }
+                    let (fr, ma, aw) = self.atom(b, it, cw, hdef);
+                    if w + aw > lim(&o) {
+                        if let Some(s) = best.take() {
+                            return done(o, s, bfc, self);
+                        }
+                        over = true
+                    }
+                    o.li.push(Li { it: i, a: it.a, b: it.b, w: aw, k: LK::Atom(fr, ma) });
+                    w += aw;
+                    o.content = true;
+                    opened = false;
+                    cand = snap!(Pt { it: i + 1, off: 0 })
+                }
+                IK::Tab => {
+                    if o.content && f.brk[it.a] > 0 {
+                        best = Some(cand.clone());
+                        if over {
+                            return done(o, best.unwrap(), bfc, self);
+                        }
+                    }
+                    let tw = self.tab(&it.st, w + indent);
+                    if w + tw > lim(&o) && it.st.ws == WsCollapse::BreakSpaces {
+                        if let Some(s) = best.take() {
+                            return done(o, s, bfc, self);
+                        }
+                    }
+                    o.li.push(Li { it: i, a: it.a, b: it.b, w: tw, k: LK::Tab });
+                    w += tw;
+                    o.content = true;
+                    opened = false;
+                    cand = snap!(Pt { it: i + 1, off: 0 })
+                }
+                IK::Text => {
+                    let st = &it.st;
+                    let mut a = from;
+                    if !o.content {
+                        while a < it.b && soft(st, f.tx[a]) {
+                            a += 1
+                        }
+                        if a == it.b {
+                            if !opened {
+                                cand = snap!(Pt { it: i + 1, off: 0 })
+                            }
+                            i += 1;
+                            off = 0;
+                            continue;
+                        }
+                    }
+                    if o.content && f.brk[a] > 0 {
+                        let mut s = cand.clone();
+                        s.hy = f.brk[a] == 2;
+                        if !s.hy || s.w + self.hyphen(st).2 <= lim(&o) || best.is_none() {
+                            best = Some(s)
+                        }
+                        if over && best.is_some() {
+                            return done(o, best.unwrap(), bfc, self);
+                        }
+                    }
+                    let hang = !matches!(st.ws, WsCollapse::BreakSpaces);
+                    let mut cur = a;
+                    loop {
+                        let mut e = cur + 1;
+                        while e < it.b && f.brk[e] == 0 {
+                            e += 1
+                        }
+                        let mut te = e;
+                        if hang {
+                            while te > cur && matches!(f.tx[te - 1], ' ' | '\u{1680}' | '\u{3000}') && (te > cur + 1 || f.tx[te - 1] == ' ') && !(f.tx[te - 1] != ' ' && st.ws != WsCollapse::Collapse && false) {
+                                te -= 1
+                            }
+                            // Fin d'élément : l'espace pend seulement si la ligne peut couper après
+                        }
+                        let tw = cq(f.px[te] - f.px[a]);
+                        let av = lim(&o);
+                        if w + tw > av && !over {
+                            if let Some(s) = best.take() {
+                                return done(o, s, bfc, self);
+                            }
+                            let any = !st.nowrap && (st.ov_wrap != OvWrap::Normal || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
+                            if any {
+                                // Coupe dans le mot
+                                let mut c = cur;
+                                let mut g = cur;
+                                for p in cur + 1..te.max(cur + 1) {
+                                    if !f.gb[p] {
+                                        continue;
+                                    }
+                                    let pw = if f.uns[p] { self.piece(f, it, a, p).1 } else { f.px[p] - f.px[a] };
+                                    if w + cq(pw) > av {
+                                        break;
+                                    }
+                                    c = p;
+                                    let _ = g;
+                                    g = p
+                                }
+                                if c == cur {
+                                    if o.content && cur == a {
+                                        return done(o, cand, bfc, self);
+                                    }
+                                    // Au moins un caractère par ligne
+                                    c = (cur + 1..=it.b).find(|p| f.gb[*p]).unwrap_or(it.b)
+                                }
+                                if c < it.b {
+                                    let s = Snap { cut: Some((i, a, c)), pt: Pt { it: i, off: c }, ..snap!(start) };
+                                    return done(o, s, bfc, self);
+                                }
+                            }
+                            over = true
+                        }
+                        cur = e;
+                        if e >= it.b {
+                            break;
+                        }
+                        let hy = f.brk[e] == 2;
+                        let sw = w + cq(f.px[e] - f.px[a]);
+                        if !hy || sw + self.hyphen(st).2 <= av || best.is_none() {
+                            best = Some(Snap { cut: Some((i, a, e)), w: sw, hy, pt: Pt { it: i, off: e }, ..snap!(start) })
+                        }
+                        if over {
+                            return done(o, best.unwrap(), bfc, self);
+                        }
+                    }
+                    let tw = cq(if a == it.a { f.px[it.b] - f.px[a] } else { self.piece(f, it, a, it.b).1 });
+                    o.li.push(Li { it: i, a, b: it.b, w: tw, k: LK::Text(false) });
+                    w += tw;
+                    o.content = true;
+                    opened = false;
+                    cand = snap!(Pt { it: i + 1, off: 0 })
+                }
+            }
+            i += 1;
+            off = 0
+        }
+        o
+    }
+
+    /// Met en page toutes les lignes d'un bloc. Rend (hauteur, lignes de base).
+    #[allow(clippy::too_many_arguments)]
+    pub fn lines(&self, b: &Bx, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y0: f32, frag: Option<(f32, f32)>, start: f32, top: f32, asm: &mut Asm) -> (f32, Option<(f32, f32)>) {
+        let f0 = self.ifc(b);
+        let f1 = b.fl.as_ref().map(|_| Rc::new(self.build_ifc(b, true)));
+        let st = &b.st;
+        let wm = st.wm;
+        let mut y = 0f32;
+        let mut base: Option<(f32, f32)> = None;
+        let mut pt = Pt { it: 0, off: 0 };
+        let mut first = true;
+        let mut after_forced = true;
+        let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
+        let mut oofs: Vec<(f32, f32, Oof)> = vec![];
+        let v0 = asm.v.len();
+        // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
+        let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap && bfc.fl.iter().all(|f| f.y1 <= y0) { self.balance(b, &f0, cw, hdef) } else { None };
+        let mut last_trim = 0.0;
+        let mut lines = 0;
+        loop {
+            let f: &Rc<Ifc> = if first { f1.as_ref().unwrap_or(&f0) } else { &f0 };
+            let lst: Rc<Style> = if first { b.fl.clone().unwrap_or(st.clone()) } else { st.clone() };
+            let ind = {
+                let (l, hanging, each) = &st.indent;
+                let on = if *each { after_forced } else { first };
+                if on != *hanging { l.get(cw) } else { 0.0 }
+            };
+            let mut ly = y0 + y;
+            let mut h = 0f32;
+            let mut tries = 0;
+            let save = bfc.clone();
+            let (br, line) = loop {
+                *bfc = save.clone();
+                let br = self.brkline(b, f, pt, ind, cw, hdef, bfc, x0, ly, h, limit);
+                let line = self.build(b, f, &br, &lst, ind, cw, x0, first && base.is_none(), hdef);
+                tries += 1;
+                if tries > 40 {
+                    break (br, line);
+                }
+                let narrow = br.l > x0 + 0.01 || br.r < x0 + cw - 0.01;
+                if narrow && br.content && line.w + ind > br.r - br.l + 0.02 {
+                    // Rien ne tient à côté des flottants : descendre
+                    if let Some(n) = bfc.next(ly) {
+                        if br.placed.iter().all(|p| p.1 < n) || tries > 3 {
+                            ly = n;
+                            h = 0.0;
+                            continue;
+                        }
+                    }
+                }
+                if br.content && line.h > h {
+                    let (l, r) = bfc.bounds(ly, line.h, x0, x0 + cw);
+                    if l > br.l + 0.01 || r < br.r - 0.01 {
+                        if line.w + ind > r - l + 0.02 || true {
+                            h = line.h;
+                            continue;
+                        }
+                    }
+                }
+                break (br, line);
+            };
+            let mut lh = line.h;
+            if br.content || line.h > 0.0 {
+                y = ly - y0
+            }
+            if let Some(fr) = frag {
+                if lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh) && lh <= fr.0 + 0.02 {
+                    y = Self::next_col(fr, y)
+                }
+            }
+            for (x, fy, fr) in &br.placed {
+                let i = if rtl { cw - (x - x0) - fr.is(wm) } else { x - x0 };
+                asm.v.push((start + i, top + fy - y0, fr.clone()))
+            }
+            // Rognage du haut de la première ligne
+            let mut shift = 0.0;
+            if st.box_trim.0 && base.is_none() && lh > 0.0 {
+                shift = line.asc - self.trim_edge(st, true);
+                lh -= shift
+            }
+            if st.box_trim.1 {
+                last_trim = (line.h - line.asc) - self.trim_edge(st, false)
+            }
+            for (x, blk, bx, inl) in line.oof {
+                let p = if blk {
+                    let e = if line.before && lh > 0.0 { y + lh } else { y };
+                    (start, top + e)
+                } else {
+                    (start + if rtl { cw - x } else { x }, top + y - shift)
+                };
+                oofs.push((p.0, p.1, Oof { bx, x: 0.0, y: 0.0, ax: 0, ay: 0, inl, wm, dir: st.dir, area: None }))
+            }
+            if lh > 0.0 || br.content {
+                let bl = top + y - shift + line.asc;
+                base = Some((base.map(|b| b.0).unwrap_or(bl), bl));
+                asm.v.push((start, top + y - shift, Rc::new(line.f)));
+                lines += 1
+            } else if !line.f.kids.is_empty() {
+                asm.v.push((start, top + y, Rc::new(line.f)))
+            }
+            y += lh;
+            // Flottants qui ne tenaient pas sur la ligne
+            for p in &br.pend {
+                let k = &f.it[*p].bx;
+                let (x, fy, fr) = self.float(k, st, cw, hdef, bfc, x0, y0 + y, frag.map(|f| (f.0, f.1 - y0)));
+                let i = if rtl { cw - (x - x0) - fr.is(wm) } else { x - x0 };
+                asm.v.push((start + i, top + fy - y0, fr))
+            }
+            if br.forced {
+                if let Some(l) = br.li.iter().find(|l| matches!(l.k, LK::Br)) {
+                    let c = self.clear_bits(f.it[l.it].bx.st.clear, st);
+                    if matches!(f.it[l.it].bx.k, K::Br) {
+                        if let Some(c) = bfc.clear(c) {
+                            y = y.max(c - y0)
+                        }
+                    }
+                }
+            }
+            if br.content {
+                first = false
+            }
+            after_forced = br.forced;
+            if let Some(c) = self.clamp.get() {
+                if br.content {
+                    let c = c - 1;
+                    self.clamp.set(Some(c));
+                    if c == 0 {
+                        if br.next.is_some() {
+                            // Dernière ligne visible : points de suspension
+                            if let Some(l) = asm.v.pop() {
+                                let mut fr = Rc::try_unwrap(l.2).ok().unwrap();
+                                self.ellipsis(b, &mut fr, cw, "\u{2026}", true);
+                                asm.v.push((l.0, l.1, Rc::new(fr)))
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            match br.next {
+                Some(n) if n != pt || br.content => pt = n,
+                _ => break,
+            }
+        }
+        if st.box_trim.1 && base.is_some() {
+            y -= last_trim
+        }
+        if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible) {
+            for x in asm.v.iter_mut().skip(v0) {
+                if matches!(x.2.k, FK::Line) {
+                    if let Some(f) = Rc::get_mut(&mut x.2) {
+                        self.ellipsis(b, f, cw, t, false)
+                    }
+                }
+            }
+        }
+        let _ = lines;
+        for (i, bb, o) in oofs {
+            // Un positionné dans une boîte en ligne positionnée se cale sur elle
+            let own = o.inl.iter().rev().copied().find(|_| o.bx.st.pos == Pos::Absolute);
+            if let Some(id) = own {
+                if let Some((rect, ist, rel)) = self.inline_rect(asm, v0, id, wm, st.dir, cw, hdef) {
+                    let (x, y) = Asm::phys(wm, st.dir, i, bb, 0.0, 0.0, 0.0, 0.0);
+                    let mut o2 = o.clone();
+                    o2.x = x;
+                    o2.y = y;
+                    if rtl {
+                        if wm.vertical() { o2.ay = 2 } else { o2.ax = 2 }
+                    }
+                    if wm.flipped() {
+                        o2.ax = 2
+                    }
+                    let (x, y, k) = self.absolute(&o2, rect, &ist);
+                    let (x, y) = (x + rel.0, y + rel.1);
+                    // Retour en coordonnées logiques (la conversion est son propre inverse)
+                    let (wi, wb) = (k.is(wm), k.bs(wm));
+                    let (pi, pb) = if wm.vertical() { (y, x) } else { (x, y) };
+                    let li = if rtl { -pi - wi } else { pi };
+                    let lb = if wm.flipped() { -pb - wb } else { pb };
+                    asm.v.push((li, lb, k));
+                    continue;
+                }
+            }
+            asm.oof.push((i, bb, o))
+        }
+        (y, base)
+    }
+    fn trim_edge(&self, st: &Style, over: bool) -> f32 {
+        let f = self.f.primary(st);
+        let k = if over { st.text_box_edge.0 } else { st.text_box_edge.1 };
+        match (over, k) {
+            (true, 1) => (f.face.m[4] * f.size).round(),
+            (true, 2) => f.xh().round(),
+            (false, 1 | 2 | 3) => 0.0,
+            (true, _) => f.asc,
+            _ => f.desc,
+        }
+    }
+    /// Rectangle (bord de retrait) couvert par une boîte en ligne, son style et son décalage relatif.
+    #[allow(clippy::too_many_arguments)]
+    fn inline_rect(&self, asm: &Asm, v0: usize, id: usize, wm: Wm, dir: Dir, cw: f32, hdef: Option<f32>) -> Option<(Rect, Rc<Style>, (f32, f32))> {
+        fn find(f: &Frag, id: usize, x: f32, y: f32, out: &mut Vec<(Rect, Rc<Style>, [f32; 4])>) {
+            for k in &f.kids {
+                if matches!(k.f.k, FK::Inline(..)) {
+                    if k.f.bx.as_ref().is_some_and(|b| b.id == id) {
+                        out.push((Rect::new(x + k.x, y + k.y, k.f.w, k.f.h), k.f.st.clone(), k.f.bor))
+                    } else {
+                        find(&k.f, id, x + k.x, y + k.y, out)
+                    }
+                }
+            }
+        }
+        let mut v = vec![];
+        for (i, b, f) in asm.v.iter().skip(v0) {
+            if matches!(f.k, FK::Line) {
+                let (x, y) = Asm::phys(wm, dir, *i, *b, f.is(wm), f.bs(wm), 0.0, 0.0);
+                find(f, id, x, y, &mut v)
+            }
+        }
+        let first = v.first()?;
+        let last = v.last()?;
+        let (st, bo) = (first.1.clone(), first.2);
+        let mut r = if v.len() == 1 {
+            first.0
+        } else {
+            // Du début de la première boîte à la fin de la dernière
+            let (a, z) = (first.0, last.0);
+            let (x0, y0) = (a.x, a.y);
+            Rect::new(x0, y0, (z.r() - x0).max(0.0), (z.b() - y0).max(0.0))
+        };
+        r = r.inset(bo);
+        let rel = self.rel_offset(&st, if wm.vertical() { hdef.unwrap_or(0.0) } else { cw }, if wm.vertical() { Some(cw) } else { hdef }, dir);
+        Some((r, st, rel))
+    }
+    /// Décalage d'une boîte en position relative.
+    pub fn rel_offset(&self, st: &Style, w: f32, h: Option<f32>, dir: Dir) -> (f32, f32) {
+        if st.pos != Pos::Relative {
+            return (0.0, 0.0);
+        }
+        let g = |s: &Size, b: Option<f32>| match s {
+            Size::Len(l) => l.opt(b),
+            _ => None,
+        };
+        let (l, r) = (g(&st.inset[3], Some(w)), g(&st.inset[1], Some(w)));
+        let (t, b) = (g(&st.inset[0], h), g(&st.inset[2], h));
+        let x = match (l, r) {
+            (Some(l), Some(r)) => if dir == Dir::Rtl && !st.wm.vertical() { -r } else { l },
+            (Some(l), _) => l,
+            (_, Some(r)) => -r,
+            _ => 0.0,
+        };
+        (x, t.or(b.map(|b| -b)).unwrap_or(0.0))
+    }
+    fn balance(&self, b: &Bx, f: &Ifc, cw: f32, hdef: Option<f32>) -> Option<f32> {
+        let count = |w: f32| -> usize {
+            let mut n = 0;
+            let mut p = Pt { it: 0, off: 0 };
+            loop {
+                let r = self.brkline(b, f, p, 0.0, cw, hdef, &mut Bfc::default(), 0.0, 0.0, 0.0, Some(w));
+                n += 1;
+                if n > 7 {
+                    return n;
+                }
+                match r.next {
+                    Some(x) if x != p => p = x,
+                    _ => return n,
+                }
+            }
+        };
+        let n = count(cw);
+        if n < 2 || n > 6 || f.it.iter().any(|i| i.k == IK::Br) {
+            return None;
+        }
+        let (mut lo, mut hi) = (cw / 2.0 / n as f32, cw);
+        lo = lo.max(self.mm(b).0.min(cw));
+        while hi - lo > 0.5 {
+            let m = (lo + hi) / 2.0;
+            if count(m) > n { lo = m } else { hi = m }
+        }
+        Some(hi.ceil().min(cw))
+    }
+    pub fn mm_inline(&self, b: &Bx) -> (f32, f32) {
+        let f = self.ifc(b);
+        let (mut min, mut max) = (0f32, 0f32);
+        // cur : mot en cours, line : ligne en cours ; t* : espaces de fin qui s'effacent
+        let (mut cur, mut line, mut tc, mut tl) = (0f32, 0f32, 0f32, 0f32);
+        let mut content = false;
+        let (mut fl, mut fr) = (0f32, 0f32);
+        let ind = if b.st.indent.1 { 0.0 } else { b.st.indent.0.get(0.0) };
+        cur += ind;
+        line += ind;
+        for it in &f.it {
+            macro_rules! brk {
+                () => {{
+                    min = min.max(cur - tc);
+                    cur = 0.0;
+                    tc = 0.0
+                }};
+            }
+            match it.k {
+                IK::Open | IK::Close => {
+                    let e = self.edge(it, 0.0);
+                    cur += e;
+                    line += e;
+                    if e != 0.0 && it.k == IK::Close {
+                        tc = 0.0;
+                        tl = 0.0
+                    }
+                }
+                IK::Oof => {}
+                IK::Float => {
+                    let c = self.mm_outer(&it.bx, &b.st);
+                    min = min.max(c.0);
+                    let cl = self.clear_bits(it.bx.st.clear, &b.st);
+                    if cl != 0 {
+                        max = max.max(fl + fr + if content { 0.0 } else { line });
+                        if cl & 1 != 0 {
+                            fl = 0.0
+                        }
+                        if cl & 2 != 0 {
+                            fr = 0.0
+                        }
+                    }
+                    if self.float_left(it.bx.st.float, &b.st) { fl += c.1 } else { fr += c.1 }
+                }
+                IK::Br => {
+                    brk!();
+                    max = max.max(line - tl + fl + fr);
+                    line = 0.0;
+                    tl = 0.0;
+                    content = false;
+                    if self.clear_bits(it.bx.st.clear, &b.st) != 0 {
+                        fl = 0.0;
+                        fr = 0.0
+                    }
+                }
+                IK::Atom => {
+                    if content && f.brk[it.a] > 0 {
+                        brk!()
+                    }
+                    let c = if let K::Sym(s) = it.bx.k {
+                        let w = self.symbol(&it.bx, s).is(b.st.wm);
+                        let ma = self.margin(&it.bx.st, 0.0);
+                        let ax = Ax::of(&b.st);
+                        let w = w + ma[ax.is] + ma[ax.ie];
+                        (w, w)
+                    } else {
+                        self.mm_outer(&it.bx, &b.st)
+                    };
+                    cur += c.0;
+                    line += c.1;
+                    tc = 0.0;
+                    tl = 0.0;
+                    content = true
+                }
+                IK::Tab => {
+                    let w = self.tab(&it.st, line);
+                    line += w;
+                    cur += w;
+                    tl = 0.0;
+                    tc = 0.0;
+                    if !it.st.nowrap {
+                        tl = 0.0
+                    }
+                    content = true
+                }
+                IK::Text => {
+                    let st = &it.st;
+                    let mut a = it.a;
+                    if !content {
+                        while a < it.b && soft(st, f.tx[a]) {
+                            a += 1
+                        }
+                    }
+                    if a >= it.b {
+                        continue;
+                    }
+                    if content && f.brk[a] > 0 {
+                        if f.brk[a] == 2 {
+                            cur += self.hyphen(st).2
+                        }
+                        brk!()
+                    }
+                    let any = !st.nowrap && (st.ov_wrap == OvWrap::Anywhere || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
+                    let mut c = a;
+                    while c < it.b {
+                        let mut e = c + 1;
+                        while e < it.b && f.brk[e] == 0 && !(any && f.gb[e]) {
+                            e += 1
+                        }
+                        let mut t = e;
+                        while t > c && f.tx[t - 1] == ' ' && !matches!(st.ws, WsCollapse::BreakSpaces) && !(st.nowrap && !soft(st, ' ')) {
+                            t -= 1
+                        }
+                        let (full, sp) = (f.px[e] - f.px[c], f.px[e] - f.px[t]);
+                        cur += cq(full);
+                        if t > c { tc = sp } else { tc += sp }
+                        line += full;
+                        if t > c { tl = 0.0 }
+                        if soft(st, ' ') { tl += sp } else { tl = 0.0 }
+                        if e < it.b {
+                            if f.brk[e] == 2 {
+                                cur += self.hyphen(st).2
+                            }
+                            brk!()
+                        }
+                        c = e
+                    }
+                    content = true
+                }
+            }
+        }
+        min = min.max(cur - tc);
+        max = max.max(line - tl + fl + fr);
+        (cq(min), cq(max.max(min)))
+    }
+
+    // ------------------------------------------------------------ construction d'une ligne
+    #[allow(clippy::too_many_arguments)]
+    fn build(&self, b: &Bx, f: &Ifc, br: &Broken, root: &Rc<Style>, ind: f32, cw: f32, x0: f32, _first: bool, hdef: Option<f32>) -> Line {
+        let wm = b.st.wm;
+        let mut li: Vec<Li> = br.li.clone();
+        let _ = hdef;
+        // Espaces de fin
+        let mut hang = 0f32;
+        for x in li.iter_mut().rev() {
+            match x.k {
+                LK::Text(_) => {
+                    let it = &f.it[x.it];
+                    let mut e = x.b;
+                    while e > x.a && soft(&it.st, f.tx[e - 1]) {
+                        e -= 1
+                    }
+                    if e < x.b {
+                        x.b = e;
+                        x.w = cq(self.piece(f, it, x.a, e).1)
+                    }
+                    if e > x.a {
+                        break;
+                    }
+                }
+                LK::Atom(..) | LK::Tab => break,
+                _ => {}
+            }
+        }
+        for x in li.iter().rev() {
+            match x.k {
+                LK::Text(_) if x.b > x.a => {
+                    let it = &f.it[x.it];
+                    if it.st.ws != WsCollapse::Preserve || it.st.nowrap {
+                        break;
+                    }
+                    let mut e = x.b;
+                    while e > x.a && f.tx[e - 1] == ' ' {
+                        e -= 1
+                    }
+                    hang += f.px[x.b] - f.px[e];
+                    if e > x.a {
+                        break;
+                    }
+                }
+                LK::Atom(..) => break,
+                LK::Tab if f.it[x.it].st.ws == WsCollapse::Preserve && !f.it[x.it].st.nowrap => hang += x.w,
+                LK::Tab => break,
+                _ => {}
+            }
+        }
+        // Trait d'union
+        let mut hyph = None;
+        for (n, x) in li.iter_mut().enumerate() {
+            if let LK::Text(true) = x.k {
+                let h = self.hyphen(&f.it[x.it].st);
+                x.w += cq(h.2);
+                hyph = Some((n, h))
+            }
+        }
+        let total: f32 = li.iter().map(|x| x.w).sum();
+        let avail = br.r - br.l;
+        let last = br.next.is_none() || br.forced;
+        if last {
+            // Les espaces de fin ne pendent que s'ils dépassent
+            hang = hang.min((total + ind - avail).max(0.0))
+        }
+        let base = f.base(br.li.first().map(|x| x.a).unwrap_or(0));
+        let plain = b.st.ubidi == UBidi::Plaintext;
+        let ltr = if plain { base % 2 == 0 } else { !b.st.rtl() };
+        let mut al = b.st.talign;
+        if last {
+            al = match (b.st.talign_last, al) {
+                (TAlign::Auto, TAlign::Justify) => TAlign::Start,
+                (TAlign::Auto, a) => a,
+                (l, _) => l,
+            }
+        } else if al == TAlign::Justify && b.st.talign_last == TAlign::Auto {
+            al = TAlign::Justify
+        }
+        let free = avail - ind - (total - hang);
+        // Justification
+        let mut extra: Vec<(char, f32)> = vec![];
+        let mut each = 0f32;
+        let mut widths_extra = vec![0f32; li.len()];
+        if matches!(al, TAlign::Justify | TAlign::JustifyAll) && free > 0.0 && root.tjustify != TJustify::None {
+            let inter = root.tjustify == TJustify::InterChar;
+            let mut ops: Vec<(usize, usize)> = vec![];
+            let mut end = li.iter().rposition(|x| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..))).map(|p| p + 1).unwrap_or(0);
+            // Après une tabulation seulement
+            let s = li.iter().rposition(|x| matches!(x.k, LK::Tab)).map(|p| p + 1).unwrap_or(0);
+            if s > end {
+                end = s
+            }
+            for (n, x) in li.iter().enumerate().take(end).skip(s) {
+                if let LK::Text(_) = x.k {
+                    let st = &f.it[x.it].st;
+                    if st.combine {
+                        continue;
+                    }
+                    for c in x.a..x.b {
+                        let ch = f.tx[c];
+                        let nx = (c + 1..x.b).find(|i| !invisible(f.tx[*i])).map(|i| f.tx[i]);
+                        if matches!(ch, ' ' | '\u{a0}') {
+                            ops.push((n, c))
+                        } else if !invisible(ch) && f.gb[c + 1] {
+                            let far = nx.is_some() || n + 1 < end;
+                            if far && (inter || cjk(ch) || nx.is_some_and(cjk)) && nx != Some(' ') {
+                                ops.push((n, c))
+                            }
+                        }
+                    }
+                }
+            }
+            // Les espaces pendants ne s'étirent pas
+            if hang > 0.0 {
+                while let Some(o) = ops.last() {
+                    if f.tx[o.1] == ' ' && (o.1 + 1..li[o.0].b).all(|c| f.tx[c] == ' ') && li.iter().skip(o.0 + 1).all(|x| x.b <= x.a || matches!(x.k, LK::Close | LK::Br)) { ops.pop(); } else { break }
+                }
+            }
+            if !ops.is_empty() {
+                each = free / ops.len() as f32;
+                for o in &ops {
+                    widths_extra[o.0] += each
+                }
+                extra = ops.iter().map(|o| (f.tx[o.1], o.1 as f32)).collect()
+            }
+        }
+        let ops: std::collections::HashSet<usize> = extra.iter().map(|e| e.1 as usize).collect();
+        for (n, x) in li.iter_mut().enumerate() {
+            x.w += widths_extra[n]
+        }
+        let free = if ops.is_empty() { free } else { 0.0 };
+        let shift = match al {
+            TAlign::Left | TAlign::WLeft => if ltr || free >= 0.0 { 0.0 } else { free },
+            TAlign::Right | TAlign::WRight => if ltr { free.max(0.0) } else { free },
+            TAlign::Center | TAlign::WCenter => if ltr { q(free / 2.0).max(0.0) } else if free > 0.0 { q(free / 2.0) } else { free },
+            TAlign::End => if ltr { free.max(0.0) } else if free >= 0.0 { 0.0 } else { free },
+            _ => if ltr { 0.0 } else { free },
+        };
+        let mut x = br.l - x0 + shift + if ltr { ind } else { 0.0 };
+        if !ltr {
+            x -= hang
+        }
+        // Ordre visuel
+        let mut lev: Vec<u8> = vec![0; li.len()];
+        let mut order: Vec<usize> = (0..li.len()).collect();
+        if f.bidi {
+            let mut nxt = None;
+            for (n, x) in li.iter().enumerate().rev() {
+                match x.k {
+                    LK::Text(_) | LK::Atom(..) | LK::Tab | LK::Oof => {
+                        lev[n] = f.it[x.it].lev;
+                        if !matches!(x.k, LK::Oof) {
+                            nxt = Some(lev[n])
+                        }
+                    }
+                    LK::Open => lev[n] = nxt.unwrap_or(base),
+                    _ => {}
+                }
+            }
+            let mut prev = None;
+            for (n, x) in li.iter().enumerate() {
+                match x.k {
+                    LK::Text(_) | LK::Atom(..) | LK::Tab => prev = Some(lev[n]),
+                    LK::Close => lev[n] = prev.unwrap_or(base),
+                    LK::Br => lev[n] = base,
+                    LK::Open => prev = Some(lev[n]),
+                    _ => {}
+                }
+            }
+            // Espaces et tabulations de fin : niveau du paragraphe
+            for n in (0..li.len()).rev() {
+                match li[n].k {
+                    LK::Text(_) if (li[n].a..li[n].b).all(|c| f.tx[c] == ' ') => lev[n] = base,
+                    LK::Tab => lev[n] = base,
+                    LK::Close | LK::Br | LK::Oof => {}
+                    _ => break,
+                }
+            }
+            for n in 0..li.len() {
+                if matches!(li[n].k, LK::Tab) {
+                    lev[n] = base
+                }
+            }
+            order = reorder(&lev)
+        }
+        let mut xs = vec![0f32; li.len()];
+        for n in &order {
+            xs[*n] = x;
+            x += li[*n].w
+        }
+        // Boîtes de la ligne
+        let mut nodes: Vec<Node> = vec![];
+        let mk = |it: usize, st: Rc<Style>, up: usize| Node { bx: f.it.get(it).map(|i| i.bx.clone()), tm: self.fmet(&st), lm: self.lead(&st), st, up, by: 0.0, text: false };
+        nodes.push(mk(NO, root.clone(), NO));
+        let mut chain = vec![];
+        let mut u = li.first().map(|x| if matches!(x.k, LK::Close) { x.it } else { NO }).unwrap_or(NO);
+        // Boîtes déjà ouvertes au début de la ligne
+        if let Some(x) = li.first() {
+            u = f.it[x.it].up;
+        }
+        while u != NO {
+            chain.push(u);
+            u = f.it[u].up
+        }
+        let mut cur = 0;
+        for c in chain.into_iter().rev() {
+            nodes.push(mk(c, f.it[c].st.clone(), cur));
+            cur = nodes.len() - 1
+        }
+        let mut par = vec![0usize; li.len()];
+        let mut placed: Vec<(usize, (f32, f32), VAlign, Rc<Style>)> = vec![];
+        for (n, x) in li.iter().enumerate() {
+            match &x.k {
+                LK::Open => {
+                    nodes.push(mk(x.it, f.it[x.it].st.clone(), cur));
+                    cur = nodes.len() - 1;
+                    par[n] = cur;
+                    if x.w != 0.0 {
+                        nodes[cur].text = true
+                    }
+                }
+                LK::Close => {
+                    par[n] = cur;
+                    if x.w != 0.0 {
+                        nodes[cur].text = true
+                    }
+                    if nodes[cur].up != NO {
+                        cur = nodes[cur].up
+                    }
+                }
+                LK::Text(_) => {
+                    par[n] = cur;
+                    if x.b > x.a {
+                        nodes[cur].text = true
+                    }
+                }
+                LK::Br => {
+                    par[n] = cur;
+                    nodes[cur].text = true;
+                    if matches!(f.it[x.it].bx.k, K::Br) && !matches!(f.it[x.it].st.valign, VAlign::Baseline) && false {
+                        placed.push((n, (0.0, 0.0), VAlign::Baseline, f.it[x.it].st.clone()))
+                    }
+                }
+                LK::Tab => {
+                    par[n] = cur;
+                    nodes[cur].text = true
+                }
+                LK::Atom(fr, ma) => {
+                    par[n] = cur;
+                    let bx = &f.it[x.it].bx;
+                    let s = sides(wm);
+                    let (o, u) = (ma[s[0]], ma[s[2]]);
+                    let h = fr.bs(wm);
+                    let asc = if let K::Sym(_) = bx.k {
+                        self.fmet(&bx.st).0
+                    } else if wm.vertical() && matches!(b.st.orient, TextOrient::Mixed | TextOrient::Upright) && !matches!(wm, Wm::Srl | Wm::Slr) {
+                        let t = h + o + u;
+                        t - (t / 2.0) - o
+                    } else {
+                        let ortho = bx.st.wm.vertical() != wm.vertical();
+                        match fr.base {
+                            Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && bx.ctl.is_none()) && bx.st.contain & 2 == 0 => {
+                                let v = if matches!(bx.st.display, Disp::InlineBlock | Disp::InlineListItem) { z.1 } else { z.0 };
+                                if wm == Wm::Vlr { h - v } else { v }
+                            }
+                            _ => h + u,
+                        }
+                    };
+                    let e = if let K::Sym(_) = bx.k { self.lead(&bx.st) } else { (asc + o, h - asc + u) };
+                    placed.push((n, e, bx.st.valign.clone(), bx.st.clone()));
+                }
+                LK::Oof => par[n] = cur,
+            }
+        }
+        // Extensions verticales, des feuilles vers la racine
+        let quirk = self.quirks || self.c.dom.limited_quirks;
+        let nn = nodes.len();
+        let mut ext: Vec<Option<(f32, f32)>> = (0..nn)
+            .map(|i| {
+                let n = &nodes[i];
+                if quirk && !n.text { None } else { Some(n.lm) }
+            })
+            .collect();
+        fn join(e: &mut Option<(f32, f32)>, a: f32, d: f32) {
+            *e = Some(match *e {
+                Some(x) => (x.0.max(a), x.1.max(d)),
+                None => (a, d),
+            })
+        }
+        for (n, x) in li.iter().enumerate() {
+            if let LK::Text(_) = x.k {
+                let it = &f.it[x.it];
+                let nd = par[n];
+                if it.st.line_height == Lh::Normal && x.b > x.a {
+                    // Polices de secours : leur interligne compte
+                    let pk = self.f.primary(&it.st).face.id;
+                    let mut seen = pk;
+                    for g in it.gl.iter() {
+                        if g.font.face.id != seen && g.font.face.id != pk && (x.a..x.b).contains(&(g.cl as usize)) {
+                            seen = g.font.face.id;
+                            let z = &g.font;
+                            let (a, d) = base_of(&it.st, z.asc, z.desc);
+                            let (a, d) = leading(a, d, z.asc + z.desc + z.gap.round());
+                            join(&mut ext[nd], a, d)
+                        }
+                    }
+                }
+                if let Some(em) = &it.st.emphasis {
+                    if em.mark.is_some() {
+                        let mut s = (*it.st).clone();
+                        s.font_size *= 0.5;
+                        let (a, d) = self.fmet(&s);
+                        let t = self.fmet(&it.st);
+                        if it.st.emph_under { join(&mut ext[nd], 0.0, t.1 + a + d) } else { join(&mut ext[nd], t.0 + a + d, 0.0) }
+                    }
+                }
+            }
+        }
+        let shift_of = |v: &VAlign, p: &Node, e: (f32, f32), own: &Style| -> f32 {
+            let ps = &p.st;
+            match v {
+                VAlign::Sub => (ps.font_size / 5.0 + 1.0).trunc(),
+                VAlign::Super => -(ps.font_size / 3.0 + 1.0).trunc(),
+                VAlign::TextTop => e.0 - p.tm.0,
+                VAlign::TextBottom => p.tm.1 - e.1,
+                VAlign::Middle => {
+                    let xh = self.f.primary(ps).xh();
+                    (e.0 - e.1) / 2.0 - if central(ps) { 0.0 } else { q(xh / 2.0) }
+                }
+                VAlign::Len(l) => -l.get(self.lh(own)),
+                _ => 0.0,
+            }
+        };
+        // Alignés en haut ou en bas de la ligne : (noeud ou atome, extension)
+        let mut top: Vec<(bool, usize, (f32, f32), bool)> = vec![];
+        let mut rel = vec![0f32; nn];
+        let mut arel = vec![0f32; li.len()];
+        for i in (0..nn).rev() {
+            for (n, e, va, ast) in &placed {
+                if par[*n] == i {
+                    match va {
+                        VAlign::Top => top.push((true, *n, *e, true)),
+                        VAlign::Bottom => top.push((true, *n, *e, false)),
+                        v => {
+                            let s = shift_of(v, &nodes[i], *e, ast);
+                            arel[*n] = s;
+                            join(&mut ext[i], e.0 - s, e.1 + s)
+                        }
+                    }
+                }
+            }
+            if i > 0 {
+                let e = ext[i];
+                let p = nodes[i].up;
+                match &nodes[i].st.valign {
+                    VAlign::Top => top.push((false, i, e.unwrap_or((0.0, 0.0)), true)),
+                    VAlign::Bottom => top.push((false, i, e.unwrap_or((0.0, 0.0)), false)),
+                    v => {
+                        let s = shift_of(v, &nodes[p], nodes[i].lm, &nodes[i].st);
+                        rel[i] = s;
+                        if let Some(e) = e {
+                            join(&mut ext[p], e.0 - s, e.1 + s)
+                        }
+                    }
+                }
+            }
+        }
+        let content = br.content || li.iter().any(|x| matches!(x.k, LK::Open | LK::Close) && x.w != 0.0) || li.iter().any(|x| matches!(x.k, LK::Open | LK::Close) && { let s = &f.it[x.it].st; let ax = Ax::of(s); (0..4).any(|i| (i == ax.is && f.it[x.it].bx.edges.0 && matches!(x.k, LK::Open) || i == ax.ie && f.it[x.it].bx.edges.1 && matches!(x.k, LK::Close)) && (s.border[i].width() != 0.0 || !s.padding[i].is_zero() || matches!(&s.margin[i], Size::Len(l) if !l.is_zero()))) });
+        let none = ext[0].is_none();
+        let (mut a, mut d) = ext[0].unwrap_or((0.0, 0.0));
+        for t in &top {
+            let h = t.2.0 + t.2.1;
+            if none && a + d == 0.0 {
+                (a, d) = t.2
+            }
+            if h > a + d {
+                if t.3 { d = h - a } else { a = h - d }
+            }
+        }
+        for t in &top {
+            let by = if t.3 { -a + t.2.0 } else { d - t.2.1 };
+            if t.0 { arel[t.1] = by } else { rel[t.1] = by }
+        }
+        let topn: Vec<usize> = top.iter().filter(|t| !t.0).map(|t| t.1).collect();
+        let topa: Vec<usize> = top.iter().filter(|t| t.0).map(|t| t.1).collect();
+        for i in 1..nn {
+            nodes[i].by = rel[i] + if topn.contains(&i) { 0.0 } else { nodes[nodes[i].up].by }
+        }
+        if !content {
+            (a, d) = (0.0, 0.0)
+        }
+        let h = a + d;
+        // Fragments
+        let mut leaves: Vec<Leaf> = vec![];
+        let mut oof = vec![];
+        let mut before = false;
+        for n in &order {
+            let x = &li[*n];
+            let it = &f.it[x.it];
+            let nd = par[*n];
+            let s = sides(wm);
+            let (y, hh, fr, dx, fw) = match &x.k {
+                LK::Text(hy) => {
+                    if x.b <= x.a && !*hy {
+                        continue;
+                    }
+                    let (mut gl, _) = self.piece(f, it, x.a, x.b);
+                    if !ops.is_empty() {
+                        let mut g = (*gl).clone();
+                        let m = g.len();
+                        for i in 0..m {
+                            let lastg = if it.lev % 2 == 1 { i == 0 || g[i - 1].cl != g[i].cl } else { i + 1 == m || g[i + 1].cl != g[i].cl };
+                            if lastg {
+                                // Un groupe peut couvrir plusieurs caractères
+                                let c = g[i].cl as usize;
+                                if ops.contains(&c) {
+                                    g[i].adv += each
+                                }
+                            }
+                        }
+                        gl = Rc::new(g)
+                    }
+                    let mut tx: Option<Vec<char>> = None;
+                    if *hy {
+                        if let Some((k, hh)) = &hyph {
+                            if k == n {
+                                let mut g = (*gl).clone();
+                                let mut t = f.tx.clone();
+                                let o = t.len() as u32;
+                                t.extend(&hh.0);
+                                let hg = hh.1.iter().cloned().map(|mut z| {
+                                    z.cl += o;
+                                    z
+                                });
+                                if it.lev % 2 == 1 {
+                                    g.splice(0..0, hg);
+                                } else {
+                                    g.extend(hg)
+                                }
+                                gl = Rc::new(g);
+                                tx = Some(t)
+                            }
+                        }
+                    }
+                    let mut pos = Vec::with_capacity(gl.len() + 1);
+                    let mut p = 0f32;
+                    for g in gl.iter() {
+                        pos.push(p);
+                        p += g.adv
+                    }
+                    pos.push(p);
+                    let tm = self.fmet(&it.st);
+                    let t = Txt { gl, pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: tx.map(Rc::new).unwrap_or_else(|| f.rtx.clone()), rtl: it.lev % 2 == 1, sym: None };
+                    let fr = Frag::new(Some(it.bx.clone()), it.st.clone(), FK::Text(t));
+                    (nodes[nd].by - tm.0, tm.0 + tm.1, Some(Rc::new(fr)), 0.0, x.w)
+                }
+                LK::Atom(fr, ma) => {
+                    let e = placed.iter().find(|p| p.0 == *n).unwrap().1;
+                    let by = arel[*n] + if topa.contains(n) { 0.0 } else { nodes[nd].by };
+                    let hh = fr.bs(wm);
+                    let y = if let K::Sym(_) = it.bx.k { by - self.fmet(&it.bx.st).0 } else { by - e.0 + ma[s[0]] };
+                    (y, hh, Some(dup(fr)), ma[s[3]], fr.is(wm))
+                }
+                LK::Oof => {
+                    let mut inl = vec![];
+                    let mut u = it.up;
+                    while u != NO {
+                        if L::abs_cb(&f.it[u].st, &FK::Inline(true, true), false) {
+                            inl.push(f.it[u].bx.id)
+                        }
+                        u = f.it[u].up
+                    }
+                    inl.reverse();
+                    let blk = !it.st.orig_inline;
+                    let i = (0..*n).any(|m| matches!(li[m].k, LK::Text(_)) && li[m].b > li[m].a || matches!(li[m].k, LK::Atom(..) | LK::Tab));
+                    if blk && i {
+                        before = true
+                    }
+                    oof.push((xs[*n], blk && i, blk, it.bx.clone(), inl));
+                    continue;
+                }
+                LK::Open | LK::Close => {
+                    // Bord d'une boîte : sans fragment, mais compte dans son étendue
+                    let ax = Ax::of(&it.st);
+                    let sd = if matches!(x.k, LK::Open) { ax.is } else { ax.ie };
+                    let on = if matches!(x.k, LK::Open) { it.bx.edges.0 } else { it.bx.edges.1 };
+                    let m = if on { if let Size::Len(l) = &it.st.margin[sd] { l.get(cw) } else { 0.0 } } else { 0.0 };
+                    let left = sd == s[3];
+                    (0.0, 0.0, None, if left { m } else { 0.0 }, x.w - m)
+                }
+                _ => continue,
+            };
+            let mut path = vec![];
+            let mut u = nd;
+            while u != 0 && u != NO {
+                path.push(u);
+                u = nodes[u].up
+            }
+            path.reverse();
+            leaves.push(Leaf { x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: matches!(x.k, LK::Open), close: matches!(x.k, LK::Close) })
+        }
+        let (kids, _) = self.nest(&leaves, 0, &nodes, a, cw, h, wm, 0.0, 0.0);
+        let mut fr = Frag::new(None, root.clone(), FK::Line);
+        (fr.w, fr.h) = if wm.vertical() { (h, cw) } else { (cw, h) };
+        // Positionnés trouvés dans les atomes : ils remontent avec la ligne
+        for k in &kids {
+            collect(&k.f, k.x, k.y, &fr)
+        }
+        fr.kids = kids;
+        let oof = oof.into_iter().map(|(x, below, blk, bx, inl)| (if blk { 0.0 } else { x }, blk && (below || true) && blk, bx, inl)).collect();
+        Line { f: fr, h, asc: if wm == Wm::Vlr { d } else { a }, w: total - hang, oof, before }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn nest(&self, v: &[Leaf], d: usize, nodes: &[Node], a: f32, lw: f32, lh: f32, wm: Wm, ox: f32, oy: f32) -> (Vec<Kid>, ()) {
+        let mut out = vec![];
+        let mut i = 0;
+        while i < v.len() {
+            let l = &v[i];
+            if l.path.len() <= d {
+                if let Some(f) = &l.f {
+                    let mut g = Rc::try_unwrap(dup(f)).ok().unwrap();
+                    if matches!(g.k, FK::Text(_)) {
+                        (g.w, g.h) = if wm.vertical() { (l.h, l.w) } else { (l.w, l.h) }
+                    }
+                    let (x, y) = line_phys(wm, l.x - ox, l.y - oy, l.w, l.h, lw, lh);
+                    out.push(Kid { x, y, f: Rc::new(g) })
+                }
+                i += 1;
+                continue;
+            }
+            let nd = l.path[d];
+            let mut j = i;
+            while j < v.len() && v[j].path.get(d) == Some(&nd) {
+                j += 1
+            }
+            let g = &v[i..j];
+            let n = &nodes[nd];
+            let st = &n.st;
+            let mine = |x: &&Leaf| x.path.len() == d + 1;
+            let (open, close) = (g.iter().filter(mine).any(|x| x.open), g.iter().filter(mine).any(|x| x.close));
+            let x0 = g.iter().map(|x| x.x).fold(f32::MAX, f32::min);
+            let x1 = g.iter().map(|x| x.x + x.w).fold(f32::MIN, f32::max);
+            let s = sides(wm);
+            let cbw = if wm.vertical() { self.vh } else { lw };
+            let pad: [f32; 4] = std::array::from_fn(|k| st.padding[k].get(cbw).max(0.0));
+            let bor: [f32; 4] = std::array::from_fn(|k| st.border[k].width());
+            let y = a + n.by - n.tm.0 - pad[s[0]] - bor[s[0]];
+            let h = n.tm.0 + n.tm.1 + pad[s[0]] + bor[s[0]] + pad[s[2]] + bor[s[2]];
+            let w = (x1 - x0).max(0.0);
+            let (kids, _) = self.nest(g, d + 1, nodes, a, w, h, wm, x0, y);
+            // Bx d'origine
+            let bx = n.bx.clone();
+            let mut f = Frag::new(bx, st.clone(), FK::Inline(open, close));
+            (f.w, f.h) = if wm.vertical() { (h, w) } else { (w, h) };
+            let ax = Ax::of(st);
+            f.bor = bor;
+            f.pad = pad;
+            if !open {
+                f.bor[ax.is] = 0.0;
+                f.pad[ax.is] = 0.0
+            }
+            if !close {
+                f.bor[ax.ie] = 0.0;
+                f.pad[ax.ie] = 0.0
+            }
+            f.kids = kids;
+            let (x, y) = line_phys(wm, x0 - ox, y - oy, w, h, lw, lh);
+            out.push(Kid { x, y, f: Rc::new(f) });
+            i = j
+        }
+        (out, ())
+    }
+    /// Coupe une ligne trop large et pose les points de suspension.
+    fn ellipsis(&self, b: &Bx, line: &mut Frag, cw: f32, t: &str, force: bool) {
+        let wm = b.st.wm;
+        if wm.vertical() {
+            return;
+        }
+        let ltr = !b.st.rtl();
+        let ext = line.kids.iter().fold((f32::MAX, f32::MIN), |m, k| (m.0.min(k.x), m.1.max(k.x + k.f.w)));
+        if line.kids.is_empty() || (!force && ext.1 <= cw + 0.02 && ext.0 >= -0.02) {
+            return;
+        }
+        let st = line.st.clone();
+        let tx: Vec<char> = t.chars().collect();
+        let g = self.glyphs(&tx, 0, tx.len(), &st, false);
+        let ew: f32 = g.iter().map(|g| g.adv).sum();
+        let mut end = 0f32;
+        let mut started = false;
+        // Garde ce qui tient dans [0, cw - ew] (ou l'inverse de droite à gauche)
+        fn cut(kids: &mut Vec<Kid>, ox: f32, lo: f32, hi: f32, ltr: bool, end: &mut f32, started: &mut bool) {
+            let mut out = vec![];
+            let mut stop = false;
+            let mut v: Vec<Kid> = kids.drain(..).collect();
+            if !ltr {
+                v.reverse()
+            }
+            for mut k in v {
+                let (a, z) = (ox + k.x, ox + k.x + k.f.w);
+                let fits = if ltr { z <= hi + 0.02 } else { a >= lo - 0.02 };
+                if stop {
+                    continue;
+                }
+                if fits {
+                    *end = if ltr { z } else { a };
+                    *started = true;
+                    out.push(k);
+                    continue;
+                }
+                stop = true;
+                let mut f = Rc::try_unwrap(dup(&k.f)).ok().unwrap();
+                match &mut f.k {
+                    FK::Text(t) => {
+                        let n = t.gl.len();
+                        if ltr {
+                            let mut m = (0..n).take_while(|i| a + t.pos[i + 1] <= hi + 0.02).count();
+                            if m == 0 && !*started {
+                                m = 1.min(n)
+                            }
+                            if m > 0 {
+                                t.gl = Rc::new(t.gl[..m].to_vec());
+                                t.pos = Rc::new(t.pos[..=m].to_vec());
+                                f.w = t.pos[m];
+                                *end = a + f.w;
+                                *started = true;
+                                k.f = Rc::new(f);
+                                out.push(k)
+                            }
+                        } else {
+                            let s = (0..n).find(|i| a + t.pos[*i] >= lo - 0.02).unwrap_or(n);
+                            if s < n {
+                                let p0 = t.pos[s];
+                                t.gl = Rc::new(t.gl[s..].to_vec());
+                                t.pos = Rc::new(t.pos[s..].iter().map(|p| p - p0).collect());
+                                f.w -= p0;
+                                k.x += p0;
+                                *end = a + p0;
+                                *started = true;
+                                k.f = Rc::new(f);
+                                out.push(k)
+                            }
+                        }
+                    }
+                    FK::Inline(..) => {
+                        cut(&mut f.kids, a, lo, hi, ltr, end, started);
+                        if ltr {
+                            f.w = (*end - a).max(0.0)
+                        }
+                        k.f = Rc::new(f);
+                        out.push(k)
+                    }
+                    _ => {
+                        if !*started {
+                            *started = true;
+                            *end = if ltr { z } else { a };
+                            out.push(k)
+                        }
+                    }
+                }
+            }
+            *kids = out
+        }
+        let (lo, hi) = if ltr { (0.0, cw - ew) } else { (ew, cw) };
+        if !(force && ext.1 <= cw - ew) {
+            cut(&mut line.kids, 0.0, lo, hi, ltr, &mut end, &mut started)
+        } else {
+            end = ext.1
+        }
+        let tm = self.fmet(&st);
+        // Même ligne de base que la ligne
+        let by = line.base.map(|b| b.0).unwrap_or(tm.0);
+        let mut pos = vec![];
+        let mut p = 0.0;
+        for x in &g {
+            pos.push(p);
+            p += x.adv
+        }
+        pos.push(p);
+        let tb = Txt { gl: Rc::new(g), pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: Rc::new(tx), rtl: false, sym: None };
+        let mut f = Frag::new(None, st, FK::Text(tb));
+        f.w = ew;
+        f.h = tm.0 + tm.1;
+        line.kids.push(Kid { x: if ltr { end } else { end - ew }, y: by - tm.0, f: Rc::new(f) })
+    }
+
+    // ------------------------------------------------------------ ruby
+    fn ruby_parts(&self, b: &Bx) -> Vec<(Option<B>, Vec<B>)> {
+        let mut v: Vec<(Vec<B>, Vec<B>)> = vec![(vec![], vec![])];
+        for k in &b.kids {
+            if k.st.display == Disp::RubyText {
+                v.last_mut().unwrap().1.push(k.clone())
+            } else {
+                if !v.last().unwrap().1.is_empty() {
+                    v.push((vec![], vec![]))
+                }
+                v.last_mut().unwrap().0.push(k.clone())
+            }
+        }
+        let n = v.len();
+        v.into_iter()
+            .enumerate()
+            .filter(|(_, x)| !x.0.is_empty() || !x.1.is_empty())
+            .map(|(i, (base, rt))| {
+                let bs = if base.is_empty() {
+                    None
+                } else {
+                    let mut x = crate::boxes::clone(&share(b));
+                    x.id = (b.id | 1 << 44) + (i << 46) % (1 << 62);
+                    let mut s = Style::child_of(&b.st, &self.c.init);
+                    s.display = Disp::FlowRoot;
+                    s.indent = (LP::ZERO, false, false);
+                    s.nowrap = s.nowrap || n > 0;
+                    x.st = Rc::new(s);
+                    x.kids = base;
+                    x.marker = None;
+                    x.node = None;
+                    Some(Rc::new(x))
+                };
+                (bs, rt)
+            })
+            .collect()
+    }
+    pub fn mm_ruby(&self, b: &Bx) -> (f32, f32) {
+        let mut r = (0f32, 0f32);
+        for (bs, rt) in self.ruby_parts(b) {
+            let mut w = bs.map(|x| self.mm(&x).1).unwrap_or(0.0);
+            for t in rt {
+                w = w.max(self.mm(&t).1)
+            }
+            r.0 += w;
+            r.1 += w
+        }
+        r
+    }
+    pub fn ruby(&self, b: &Bx, cs: &Cs) -> Frag {
+        let st = &b.st;
+        let wm = st.wm;
+        let mut asm = Asm::new(st);
+        let mut x = 0f32;
+        let (a, d) = self.lead(st);
+        let tm = self.fmet(st);
+        let mut h = a + d;
+        let mut base = a;
+        let mut parts = vec![];
+        for (bs, rt) in self.ruby_parts(b) {
+            let bf = bs.map(|k| self.layout_new(&k, &Cs { shrink: true, ..Cs::new(1e6, None) }));
+            if let Some(f) = &bf {
+                if let Some(z) = f.base {
+                    base = base.max(z.0);
+                    h = h.max(f.bs(wm))
+                }
+            }
+            let rf: Vec<_> = rt.iter().map(|k| (k.clone(), self.mm(k).1)).collect();
+            parts.push((bf, rf))
+        }
+        let mut over = 0f32;
+        for (bf, rf) in parts {
+            let bw = bf.as_ref().map(|f| f.is(wm)).unwrap_or(0.0);
+            let w = rf.iter().fold(bw, |m, r| m.max(r.1));
+            let mut up = 0f32;
+            let mut dn = 0f32;
+            for (k, rw) in rf {
+                // Annotation : occupe toute la largeur, texte réparti
+                let f = self.layout_new(&k, &Cs { fw: Some(rw), ..Cs::new(rw, None) });
+                let fh = f.bs(wm);
+                let i = x + (w - rw) / 2.0;
+                let y = if k.st.ruby_under {
+                    let y = base + tm.1 + dn;
+                    dn += fh;
+                    y
+                } else {
+                    up += fh;
+                    base - tm.0 - up
+                };
+                over = over.max(-y);
+                asm.v.push((i, y, f))
+            }
+            if let Some(f) = bf {
+                let z = f.base.map(|z| z.0).unwrap_or(base);
+                asm.v.push((x + (w - bw) / 2.0, base - z, bare(f)))
+            }
+            x += w
+        }
+        // L'annotation qui dépasse agrandit la ligne
+        if over > 0.0 {
+            for k in asm.v.iter_mut() {
+                k.1 += over
+            }
+            h += over;
+            base += over
+        }
+        self.make(b, FK::Box, cs.fw.unwrap_or(x), h, asm, cs, Some((base, base)))
+    }
+}
+struct Leaf {
+    x: f32,
+    w: f32,
+    y: f32,
+    h: f32,
+    f: Option<Rc<Frag>>,
+    path: Vec<usize>,
+    open: bool,
+    close: bool,
+}
+pub struct Line {
+    f: Frag,
+    h: f32,
+    asc: f32,
+    w: f32,
+    /// (position, de niveau bloc, boîte, boîtes en ligne autour)
+    oof: Vec<(f32, bool, B, Vec<usize>)>,
+    before: bool,
+}
+
+fn collect(f: &Frag, x: f32, y: f32, to: &Frag) {
+    for o in f.oof.borrow_mut().drain(..) {
+        to.oof.borrow_mut().push(Oof { x: o.x + x, y: o.y + y, ..o })
+    }
+    if matches!(f.k, FK::Inline(..)) {
+        for k in &f.kids {
+            collect(&k.f, x + k.x, y + k.y, to)
+        }
+    }
+}
+pub fn central(st: &Style) -> bool {
+    matches!(st.wm, Wm::Vrl | Wm::Vlr) && st.orient != TextOrient::Sideways
+}
+fn base_of(st: &Style, a: f32, d: f32) -> (f32, f32) {
+    if central(st) {
+        let t = a + d;
+        let h = (t / 2.0).floor();
+        (t - h, h)
+    } else {
+        (a, d)
+    }
+}
+fn leading(a: f32, d: f32, lh: f32) -> (f32, f32) {
+    let up = ((lh - a - d) / 2.0).floor();
+    (a + up, lh - a - up)
+}
+/// Ordre visuel d'après les niveaux (règle L2).
+fn reorder(lev: &[u8]) -> Vec<usize> {
+    let mut o: Vec<usize> = (0..lev.len()).collect();
+    let hi = lev.iter().copied().max().unwrap_or(0);
+    let lo = lev.iter().copied().filter(|l| l % 2 == 1).min().unwrap_or(hi + 1);
+    let mut l = hi;
+    while l >= lo && l > 0 {
+        let mut i = 0;
+        while i < o.len() {
+            if lev[o[i]] >= l {
+                let s = i;
+                while i < o.len() && lev[o[i]] >= l {
+                    i += 1
+                }
+                o[s..i].reverse()
+            } else {
+                i += 1
+            }
+        }
+        l -= 1
+    }
+    o
+}

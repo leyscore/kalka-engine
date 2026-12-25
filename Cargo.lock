@@ -342,6 +342,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "harfrust",
+ "icu_locale_core",
  "icu_segmenter",
  "image",
  "memmap2",

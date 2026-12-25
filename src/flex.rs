@@ -1,0 +1,649 @@
+//! Boîtes flexibles.
+use crate::boxes::*;
+use crate::layout::*;
+use crate::style::*;
+use std::rc::Rc;
+
+struct It {
+    b: B,
+    /// Marges : début et fin de l'axe principal, puis de l'autre
+    m: [f32; 4],
+    auto: [bool; 4],
+    base: f32,
+    hypo: f32,
+    min: f32,
+    max: f32,
+    main: f32,
+    cross: f32,
+    pb: f32,
+    grow: f32,
+    shrink: f32,
+    al: Align,
+    f: Option<Rc<Frag>>,
+    frozen: bool,
+    asc: f32,
+}
+struct Dirs {
+    row: bool,
+    rev: bool,
+    wrap: FlexWrap,
+    jc: Align,
+    ai: Align,
+}
+impl L<'_> {
+    fn flex_dirs(&self, st: &Style) -> Dirs {
+        if matches!(st.display, Disp::WebkitBox | Disp::WebkitInlineBox) {
+            return Dirs {
+                row: !st.box_orient_v,
+                rev: st.box_reverse,
+                wrap: FlexWrap::No,
+                jc: al([Al::Start, Al::Center, Al::End, Al::Between][st.box_pack as usize & 3]),
+                ai: al([Al::Stretch, Al::Start, Al::Center, Al::End, Al::Baseline][st.box_align.min(4) as usize]),
+            };
+        }
+        Dirs { row: matches!(st.fdir, FlexDir::Row | FlexDir::RowRev), rev: matches!(st.fdir, FlexDir::RowRev | FlexDir::ColRev), wrap: st.fwrap, jc: st.jc, ai: st.ai }
+    }
+    /// Enfants dans l'ordre d'affichage.
+    pub fn ordered(&self, b: &Bx) -> Vec<B> {
+        let mut v: Vec<B> = b.kids.iter().filter(|k| !k.oof()).cloned().collect();
+        v.sort_by_key(|k| k.st.order);
+        v
+    }
+    pub fn mm_flex(&self, b: &Bx) -> (f32, f32) {
+        let st = &b.st;
+        let d = self.flex_dirs(st);
+        let mut r = (0f32, 0f32);
+        let v: Vec<_> = self.ordered(b);
+        let gap = st.gap.1.as_ref().map(|g| g.get(0.0)).unwrap_or(0.0);
+        for (i, k) in v.iter().enumerate() {
+            let c = self.mm_outer(k, st);
+            if d.row {
+                let g = if i > 0 { gap } else { 0.0 };
+                r.1 += c.1 + g;
+                if d.wrap == FlexWrap::No { r.0 += c.0 + g } else { r.0 = r.0.max(c.0) }
+            } else {
+                r = (r.0.max(c.0), r.1.max(c.1))
+            }
+        }
+        r
+    }
+    /// Met en page un enfant avec des tailles données sur les axes du conteneur.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lay_item(&self, p: &Style, k: &B, w: f32, h: Option<f32>, fi: Option<f32>, fb: Option<f32>, fdef: bool, stretch: bool) -> Rc<Frag> {
+        let mut c = self.child_cs(p, &k.st, w, h, None);
+        c.fdef = fdef;
+        if p.wm.vertical() == k.st.wm.vertical() {
+            c.fw = fi;
+            c.fh = fb;
+            c.shrink = !stretch;
+            c.stretch = stretch
+        } else {
+            c.fw = fb;
+            c.fh = fi;
+            c.fdef = true;
+            c.shrink = true;
+            c.hstretch = stretch && fi.is_none()
+        }
+        self.layout_new(k, &c)
+    }
+    /// Taille écrite d'un enfant sur l'axe en ligne (true) ou de bloc du conteneur, en boîte de bordure.
+    pub fn item_size(&self, p: &Style, k: &Bx, s: &Size, inline: bool, base: Option<f32>, w: f32, avail: Option<f32>) -> Option<f32> {
+        let a = Ax::of(p);
+        let (bo, pa) = (self.border(k), self.padding(k, w));
+        let pb = if inline { sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie) } else { sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) };
+        let bx = |v: f32| if k.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
+        let same = p.wm.vertical() == k.st.wm.vertical();
+        match s {
+            Size::Len(l) => l.opt(base).map(bx),
+            Size::Min if same && inline => Some(self.mm(k).0 + pb),
+            Size::Max | Size::Content if same && inline => Some(self.mm(k).1 + pb),
+            Size::Fit if same && inline => {
+                let m = self.mm(k);
+                let ma = self.margin(&k.st, w);
+                Some((avail.unwrap_or(w) - sum(&ma, a.is, a.ie)).max(m.0 + pb).min(m.1 + pb))
+            }
+            Size::FitLen(l) if same && inline => {
+                let m = self.mm(k);
+                Some(bx(l.get(w)).max(m.0 + pb).min(m.1 + pb))
+            }
+            Size::Stretch => {
+                let ma = self.margin(&k.st, w);
+                avail.or(base).map(|v| (v - if inline { sum(&ma, a.is, a.ie) } else { sum(&ma, a.bs, a.be) }).max(pb))
+            }
+            _ => None,
+        }
+    }
+    pub fn flex(&self, b: &Bx, cs: &Cs) -> Frag {
+        let st = &b.st;
+        let a = Ax::of(st);
+        let wm = st.wm;
+        let v = wm.vertical();
+        let d = self.flex_dirs(st);
+        let old = matches!(st.display, Disp::WebkitBox | Disp::WebkitInlineBox);
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let w = self.isize(b, cs);
+        let cw = (w - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie)).max(0.0);
+        let (top, bot, start) = (bo[a.bs] + pa[a.bs], bo[a.be] + pa[a.be], bo[a.is] + pa[a.is]);
+        let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0));
+        let ratio_h = if hdef.is_none() { self.ratio(b).map(|(r, bb)| (self.ratio_bs(b, w, r, bb, &bo, &pa) - top - bot).max(0.0)) } else { None };
+        let hd = hdef.or(ratio_h);
+        // Bornes de hauteur du conteneur
+        let hmax = {
+            let m = self.clamp_bs(b, 1e7, cs, None);
+            if m < 1e6 { Some((m - top - bot).max(0.0)) } else { None }
+        };
+        let hmin = (self.clamp_bs(b, 0.0, cs, None) - top - bot).max(0.0);
+        let (gm, gc) = {
+            let g = |g: &Option<LP>, b: f32| g.as_ref().map(|g| g.get(b)).unwrap_or(0.0);
+            let (r, c) = (g(&st.gap.0, hd.unwrap_or(0.0)), g(&st.gap.1, cw));
+            if d.row { (c, r) } else { (r, c) }
+        };
+        // Bords : début et fin de l'axe principal, puis de l'autre, avant inversion
+        let e = if d.row { [a.is, a.ie, a.bs, a.be] } else { [a.bs, a.be, a.is, a.ie] };
+        let main_avail = if d.row { Some(cw) } else { hd };
+        let cross_def = if d.row { hd } else { Some(cw) };
+        let mut items: Vec<It> = vec![];
+        for k in self.ordered(b) {
+            let ks = &k.st;
+            let ma = self.margin(ks, cw);
+            let (kb, kp) = (self.border(&k), self.padding(&k, cw));
+            let pb = kb[e[0]] + kb[e[1]] + kp[e[0]] + kp[e[1]];
+            let cpb = kb[e[2]] + kb[e[3]] + kp[e[2]] + kp[e[3]];
+            let m = [ma[e[0]], ma[e[1]], ma[e[2]], ma[e[3]]];
+            let auto = [ks.margin[e[0]].is_auto(), ks.margin[e[1]].is_auto(), ks.margin[e[2]].is_auto(), ks.margin[e[3]].is_auto()];
+            let same = ks.wm.vertical() == v;
+            let mut alg = if ks.as_.k == Al::Auto { d.ai } else { ks.as_ };
+            if alg.k == Al::Normal {
+                alg.k = Al::Stretch
+            }
+            // Propriétés de taille sur chaque axe du conteneur
+            let mv = d.row == v; // axe principal vertical ?
+            let (ms, mn, mx) = (sz(ks, mv), sz_min(ks, mv), sz_max(ks, mv));
+            let (cz, cn, cx) = (sz(ks, !mv), sz_min(ks, !mv), sz_max(ks, !mv));
+            let msize = |s: &Size| self.item_size(st, &k, s, d.row, main_avail, cw, main_avail);
+            let csize = |s: &Size| self.item_size(st, &k, s, !d.row, cross_def, cw, cross_def);
+            let single = d.wrap == FlexWrap::No;
+            let cclamp = |c: f32| {
+                let c = csize(cx).map(|x| c.min(x)).unwrap_or(c);
+                csize(cn).map(|x| c.max(x)).unwrap_or(c).max(cpb)
+            };
+            // Taille transversale définie : écrite, ou étirée dans un conteneur à une ligne
+            let cdef = csize(cz).map(cclamp).or_else(|| {
+                if alg.k == Al::Stretch && single && cz.is_auto() && !auto[2] && !auto[3] {
+                    cross_def.map(|c| cclamp(c - m[2] - m[3]))
+                } else {
+                    None
+                }
+            });
+            let basis = if matches!(ks.basis, Size::Auto) || old { ms.clone() } else { ks.basis.clone() };
+            let ratio = self.ratio(&k);
+            // Longueur principale tirée du rapport de forme
+            let via = |c: f32| -> Option<f32> {
+                let (r, bb) = ratio?;
+                // r = largeur/hauteur physiques
+                let r = if mv { 1.0 / r } else { r };
+                Some(if bb { (c * r).max(pb) } else { (c - cpb).max(0.0) * r + pb })
+            };
+            let content = |min: bool| -> f32 {
+                // Taille du contenu sur l'axe principal
+                if k.is_repl() {
+                    let c = self.child_cs(st, ks, cw, None, None);
+                    let mut x = crate::boxes::clone(&k);
+                    let mut z = (*k.st).clone();
+                    if mv { z.height = Size::Auto } else { z.width = Size::Auto }
+                    if mv { z.min_h = Size::Auto; z.max_h = Size::None } else { z.min_w = Size::Auto; z.max_w = Size::None }
+                    x.st = Rc::new(z);
+                    let r = self.repl_size(&x, &c);
+                    let r = if same { r } else { (r.1, r.0) };
+                    return if d.row { r.0 } else { r.1 };
+                }
+                if d.row {
+                    if same {
+                        let r = self.mm(&k);
+                        return if min { r.0 } else { r.1 } + pb;
+                    }
+                    let f = self.lay_item(st, &k, cw, hd, None, cdef, true, false);
+                    return f.is(wm);
+                }
+                // Colonne : hauteur du contenu à la largeur transversale
+                let mut x = crate::boxes::clone(&k);
+                let need = !matches!(ms, Size::Auto) || !matches!(mn, Size::Auto) || !matches!(mx, Size::None);
+                let kk = if need {
+                    let mut z = (*k.st).clone();
+                    if mv {
+                        z.height = Size::Auto;
+                        z.min_h = Size::Auto;
+                        z.max_h = Size::None
+                    } else {
+                        z.width = Size::Auto;
+                        z.min_w = Size::Auto;
+                        z.max_w = Size::None
+                    }
+                    x.st = Rc::new(z);
+                    x.id |= 1 << 39;
+                    Rc::new(x)
+                } else {
+                    k.clone()
+                };
+                if !same {
+                    let r = self.mm(&kk);
+                    return if min { r.0 } else { r.1 } + pb;
+                }
+                self.lay_item(st, &kk, cw, hd, cdef, None, false, false).bs(wm)
+            };
+            let base = match &basis {
+                Size::Len(l) if l.has_pct() && main_avail.is_none() => None,
+                Size::Auto | Size::Content => None,
+                s => msize(s),
+            };
+            let base = base.unwrap_or_else(|| {
+                if let (Some(c), Some(_)) = (cdef, ratio) {
+                    if let Some(x) = via(c) {
+                        return x;
+                    }
+                }
+                content(matches!(basis, Size::Min))
+            });
+            let mut max = msize(mx).unwrap_or(f32::MAX);
+            let mut min = match mn {
+                Size::Auto => {
+                    let scroll = ks.scrolls();
+                    if scroll || (old && false) {
+                        0.0
+                    } else {
+                        let spec = msize(ms).filter(|_| !matches!(ms, Size::Auto));
+                        let trans = if ratio.is_some() { cdef.filter(|_| csize(cz).is_some() || k.is_repl()).and_then(via) } else { None };
+                        let mut c = content(true);
+                        if ratio.is_some() {
+                            // Bornes transversales reportées
+                            if let Some(x) = csize(cx).and_then(via) {
+                                c = c.min(x)
+                            }
+                            if let Some(x) = csize(cn).and_then(via) {
+                                c = c.max(x)
+                            }
+                        }
+                        let c = c.min(max);
+                        match (spec, trans) {
+                            (Some(s), _) => s.min(c),
+                            (None, Some(t)) if k.is_repl() => t.min(c),
+                            _ => c,
+                        }
+                    }
+                }
+                s => msize(s).unwrap_or(0.0),
+            }
+            .max(pb);
+            if matches!(ks.display, Disp::Table) && d.row {
+                min = min.max(self.mm(&k).0 + pb)
+            }
+            max = max.max(min);
+            let (grow, shrink) = if old { (ks.box_flex, if ks.box_flex > 0.0 { 1.0 } else { 0.0 }) } else { (ks.grow, ks.shrink) };
+            items.push(It { b: k.clone(), m, auto, base: base.max(pb), hypo: base.max(min).min(max).max(min), min, max, main: 0.0, cross: 0.0, pb, grow, shrink, al: alg, f: None, frozen: false, asc: 0.0 })
+        }
+        // Lignes
+        let limit = if d.row { cw } else { hd.or(hmax).unwrap_or(f32::MAX) };
+        let mut lines: Vec<std::ops::Range<usize>> = vec![];
+        if d.wrap == FlexWrap::No {
+            if !items.is_empty() {
+                lines.push(0..items.len())
+            }
+        } else {
+            let mut s = 0;
+            let mut x = 0f32;
+            for (i, t) in items.iter().enumerate() {
+                let o = t.hypo + t.m[0] + t.m[1];
+                if i > s && x + gm + o > limit + 0.01 {
+                    lines.push(s..i);
+                    s = i;
+                    x = 0.0
+                }
+                x += o + if i > s { gm } else { 0.0 }
+            }
+            if s < items.len() {
+                lines.push(s..items.len())
+            }
+        }
+        // Taille principale du conteneur
+        let mut inner = match main_avail {
+            Some(m) => m,
+            None => {
+                let mut m = 0f32;
+                for l in &lines {
+                    let t: f32 = items[l.clone()].iter().map(|t| t.hypo + t.m[0] + t.m[1]).sum::<f32>() + gm * (l.len() as f32 - 1.0).max(0.0);
+                    m = m.max(t)
+                }
+                let m = m.max(hmin);
+                hmax.map(|x| m.min(x)).unwrap_or(m).max(hmin)
+            }
+        };
+        if !d.row && hdef.is_none() && ratio_h.is_some() {
+            inner = inner.max(0.0)
+        }
+        for l in &lines {
+            resolve(&mut items[l.clone()], inner, gm)
+        }
+        // Tailles transversales
+        let col_def = !d.row && hd.is_some();
+        for t in items.iter_mut() {
+            let k = &t.b;
+            let mv = d.row == v;
+            let cz = sz(&k.st, !mv);
+            let f = if d.row {
+                self.lay_item(st, k, cw, hd, Some(t.main), None, true, false)
+            } else {
+                // Largeur : ajustée au contenu (l'étirement vient ensuite)
+                let str_ = t.al.k == Al::Stretch && cz.is_auto() && !t.auto[2] && !t.auto[3] && d.wrap == FlexWrap::No;
+                self.lay_item(st, k, cw, hd, None, Some(t.main), col_def || true, str_)
+            };
+            t.cross = if d.row { f.bs(wm) } else { f.is(wm) };
+            t.asc = self.item_base(&f, k, st, d.row, false);
+            t.f = Some(f)
+        }
+        // Hauteur de chaque ligne
+        let mut lc: Vec<f32> = vec![];
+        for l in &lines {
+            let (mut c, mut up, mut dn) = (0f32, 0f32, 0f32);
+            for t in &items[l.clone()] {
+                let o = t.cross + t.m[2] + t.m[3];
+                if t.al.k == Al::Baseline && d.row && !t.auto[2] && !t.auto[3] {
+                    up = up.max(t.asc + t.m[2]);
+                    dn = dn.max(o - t.asc - t.m[2])
+                } else if t.al.k == Al::LastBaseline && d.row && !t.auto[2] && !t.auto[3] {
+                    c = c.max(o)
+                } else {
+                    c = c.max(o)
+                }
+            }
+            lc.push(c.max(up + dn).max(0.0))
+        }
+        let single = d.wrap == FlexWrap::No;
+        if single && lines.len() == 1 {
+            if let Some(c) = cross_def {
+                lc[0] = c
+            } else if d.row {
+                lc[0] = lc[0].max(hmin).min(hmax.unwrap_or(f32::MAX)).max(hmin)
+            }
+        }
+        let sumc: f32 = lc.iter().sum::<f32>() + gc * (lc.len() as f32 - 1.0).max(0.0);
+        let content_h = if d.row { sumc } else { inner };
+        let h = self.bsize(b, cs, w, content_h + top + bot);
+        let ih = (h - top - bot).max(0.0);
+        let total_c = if d.row { ih } else { cw };
+        if !d.row {
+            // La hauteur finale peut dépasser le contenu
+            if hd.is_none() && (ih - inner).abs() > 0.01 {
+                inner = ih
+            }
+        }
+        // Lignes entre elles
+        let mut ac = st.ac;
+        if ac.k == Al::Normal {
+            ac.k = Al::Stretch
+        }
+        let mut free = total_c - sumc;
+        let nl = lines.len() as f32;
+        if ac.k == Al::Stretch && !single && free > 0.0 {
+            for c in lc.iter_mut() {
+                *c += free / nl
+            }
+            free = 0.0
+        }
+        let rev_c = d.wrap == FlexWrap::Rev;
+        let (mut y, gapx) = if single { (0.0, 0.0) } else { spread(ac, free, lines.len(), rev_c, false) };
+        let mut asm = Asm::new(st);
+        let mut base = None;
+        let mut lastb = None;
+        let mut order: Vec<usize> = (0..lines.len()).collect();
+        let _ = &mut order;
+        for (li, l) in lines.iter().enumerate() {
+            let c = lc[li];
+            // Étirement
+            for t in items[l.clone()].iter_mut() {
+                let k = &t.b;
+                let mv = d.row == v;
+                if t.al.k == Al::Stretch && sz(&k.st, !mv).is_auto() && !t.auto[2] && !t.auto[3] {
+                    let cz = |s: &Size| self.item_size(st, k, s, !d.row, cross_def, cw, cross_def);
+                    let (kb, kp) = (self.border(k), self.padding(k, cw));
+                    let cpb = kb[e[2]] + kb[e[3]] + kp[e[2]] + kp[e[3]];
+                    let mut x = (c - t.m[2] - t.m[3]).max(0.0);
+                    x = cz(sz_max(&k.st, !mv)).map(|m| x.min(m)).unwrap_or(x);
+                    x = cz(sz_min(&k.st, !mv)).map(|m| x.max(m)).unwrap_or(x).max(cpb);
+                    let same_h = (x - t.cross).abs() < 0.005;
+                    if !same_h || d.row {
+                        // Même à taille égale, la hauteur devient définie pour les pourcentages
+                        let f = if d.row { self.lay_item(st, k, cw, hd, Some(t.main), Some(x), true, false) } else { self.lay_item(st, k, cw, hd, Some(x), Some(t.main), true, false) };
+                        t.f = Some(f);
+                        t.cross = x
+                    }
+                }
+            }
+            // Marges automatiques et répartition
+            let its = &mut items[l.clone()];
+            let used: f32 = its.iter().map(|t| t.main + t.m[0] + t.m[1]).sum::<f32>() + gm * (its.len() as f32 - 1.0);
+            let mut free = inner - used;
+            let autos = its.iter().map(|t| t.auto[0] as u32 + t.auto[1] as u32).sum::<u32>();
+            if autos > 0 && free > 0.0 {
+                let e = free / autos as f32;
+                for t in its.iter_mut() {
+                    if t.auto[0] {
+                        t.m[0] = e
+                    }
+                    if t.auto[1] {
+                        t.m[1] = e
+                    }
+                }
+                free = 0.0
+            }
+            let mut jc = d.jc;
+            if d.row {
+                let r = st.rtl();
+                jc.k = match jc.k {
+                    Al::Left => if r != false { Al::End } else { Al::Start },
+                    Al::Right => if r { Al::Start } else { Al::End },
+                    x => x,
+                }
+            } else if matches!(jc.k, Al::Left | Al::Right) {
+                jc.k = Al::Start
+            }
+            let (mut x, gx) = spread(jc, free, its.len(), d.rev, true);
+            let up = its.iter().filter(|t| t.al.k == Al::Baseline).map(|t| t.asc + t.m[2]).fold(0f32, f32::max);
+            let dnl = its.iter().filter(|t| t.al.k == Al::LastBaseline).map(|t| t.cross + t.m[3] - self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true)).fold(0f32, f32::max);
+            let mut first_b: Option<f32> = None;
+            let mut any_b: Option<f32> = None;
+            let mut last_b: Option<f32> = None;
+            for t in its.iter_mut() {
+                let room = c - t.cross - t.m[2] - t.m[3];
+                let mut cy = if (t.auto[2] || t.auto[3]) && room > 0.0 {
+                    match (t.auto[2], t.auto[3]) {
+                        (true, true) => room / 2.0,
+                        (true, false) => room,
+                        _ => 0.0,
+                    }
+                } else if t.auto[2] || t.auto[3] {
+                    0.0
+                } else {
+                    let ks = &t.b.st;
+                    let mut k = t.al.k;
+                    if t.al.safe && room < 0.0 {
+                        k = Al::Start
+                    }
+                    match k {
+                        Al::Center => room / 2.0,
+                        Al::FlexEnd => if rev_c { 0.0 } else { room },
+                        Al::End => room,
+                        Al::FlexStart | Al::Stretch => if rev_c { room } else { 0.0 },
+                        Al::SelfStart | Al::SelfEnd => {
+                            // Bord de début propre à l'enfant
+                            let ka = Ax::of(ks);
+                            let s0 = if ka.is == e[2] || ka.bs == e[2] { 0.0 } else { room };
+                            if k == Al::SelfStart { s0 } else { room - s0 }
+                        }
+                        Al::Baseline if d.row => {
+                            let y = up - t.asc - t.m[2];
+                            if rev_c { c - (its_h(up, t) + 0.0) + y - y + 0.0 * y } else { y }
+                        }
+                        Al::LastBaseline if d.row => {
+                            let bl = self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true);
+                            c - dnl - bl - t.m[2]
+                        }
+                        Al::LastBaseline => room,
+                        Al::Baseline => if rev_c { room } else { 0.0 },
+                        _ => 0.0,
+                    }
+                };
+                if t.al.k == Al::Baseline && d.row && rev_c {
+                    cy = up - t.asc - t.m[2] + (c - (up + 0.0)).min(0.0).max(0.0)
+                }
+                let mpos = x + t.m[0];
+                x += t.main + t.m[0] + t.m[1] + gm + gx;
+                let mpos = if d.rev { inner - mpos - t.main - (t.m[1] - t.m[0]) * 0.0 } else { mpos };
+                let cpos = if rev_c { total_c - y - c + cy + t.m[2] } else { y + cy + t.m[2] };
+                let (mpos, cpos) = (q(mpos), q(cpos));
+                let (i, bb) = if d.row { (mpos, cpos) } else { (cpos, mpos) };
+                let f = t.f.clone().unwrap();
+                let asc = self.item_base(&f, &t.b, st, true, false);
+                let abl = top + bb + asc;
+                if t.al.k == Al::Baseline && first_b.is_none() && d.row {
+                    first_b = Some(abl)
+                }
+                if any_b.is_none() {
+                    any_b = Some(abl)
+                }
+                last_b = Some(top + bb + self.item_base(&f, &t.b, st, true, true));
+                asm.v.push((start + i, top + bb, dup(&f)))
+            }
+            if base.is_none() {
+                base = first_b.or(any_b)
+            }
+            lastb = if d.row { first_b.or(any_b).or(lastb) } else { last_b.or(lastb) };
+            y += c + gc + gapx
+        }
+        // Positionnés : place statique selon les alignements
+        for k in b.kids.iter().filter(|k| k.oof()) {
+            let ks = &k.st;
+            let mut jc = d.jc.k;
+            if d.row {
+                jc = match jc {
+                    Al::Left => if st.rtl() { Al::End } else { Al::Start },
+                    Al::Right => if st.rtl() { Al::Start } else { Al::End },
+                    x => x,
+                }
+            }
+            let mut m = match jc {
+                Al::Center | Al::Around | Al::Evenly => 1,
+                Al::FlexEnd => 2,
+                Al::End => if d.rev { 0 } else { 2 },
+                Al::Start => if d.rev { 2 } else { 0 },
+                _ => 0,
+            };
+            if d.rev {
+                m = 2 - m
+            }
+            let alk = if ks.as_.k == Al::Auto { d.ai.k } else { ks.as_.k };
+            let mut c = match alk {
+                Al::Center => 1,
+                Al::FlexEnd | Al::LastBaseline => 2,
+                Al::End | Al::SelfEnd => if rev_c { 0 } else { 2 },
+                Al::Start | Al::SelfStart => if rev_c { 2 } else { 0 },
+                _ => 0,
+            };
+            if rev_c {
+                c = 2 - c
+            }
+            let at = |k: u8, s: f32| [0.0, s / 2.0, s][k as usize];
+            let ((ai, ab), (i, bb)) = if d.row { ((m, c), (at(m, cw), at(c, ih))) } else { ((c, m), (at(c, cw), at(m, ih))) };
+            asm.oof.push((start + i, top + bb, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ai, ay: ab, inl: vec![], wm, dir: st.dir, area: None }))
+        }
+        if let Some(m) = &b.marker {
+            let mut bs = base.map(|b| (b, b));
+            let mut hh = h;
+            self.put_marker(b, m, &mut asm, start, top, &mut bs, &mut hh, cs)
+        }
+        self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))))
+    }
+    /// Ligne de base d'un enfant sur l'axe des blocs du conteneur, depuis son bord de bordure.
+    pub fn item_base(&self, f: &Frag, k: &Bx, p: &Style, _row: bool, last: bool) -> f32 {
+        let h = f.bs(p.wm);
+        if k.st.wm.vertical() != p.wm.vertical() || k.is_repl() {
+            return h;
+        }
+        match f.base {
+            Some(b) => if last { b.1 } else { b.0 },
+            None => h,
+        }
+    }
+}
+fn its_h(up: f32, t: &It) -> f32 {
+    up + t.cross - t.asc
+}
+/// Répartit la place libre : (décalage de départ, écart ajouté).
+pub fn spread(a: Align, free: f32, n: usize, rev: bool, _main: bool) -> (f32, f32) {
+    let n = n as f32;
+    let k = if a.safe && free < 0.0 { Al::Start } else { a.k };
+    match k {
+        Al::Center => (free / 2.0, 0.0),
+        Al::FlexEnd => (free, 0.0),
+        Al::End | Al::LastBaseline => (if rev { 0.0 } else { free }, 0.0),
+        Al::Start => (if rev { free } else { 0.0 }, 0.0),
+        Al::Between if n > 1.0 && free > 0.0 => (0.0, free / (n - 1.0)),
+        Al::Around if free > 0.0 => (free / n / 2.0, free / n),
+        Al::Evenly if free > 0.0 => (free / (n + 1.0), free / (n + 1.0)),
+        Al::Around | Al::Evenly if free < 0.0 => (if rev { free } else { 0.0 }, 0.0),
+        _ => (0.0, 0.0),
+    }
+}
+/// Longueurs flexibles (§ 9.7).
+fn resolve(v: &mut [It], inner: f32, gap: f32) {
+    let gaps = gap * (v.len() as f32 - 1.0).max(0.0);
+    let sum: f32 = v.iter().map(|t| t.hypo + t.m[0] + t.m[1]).sum::<f32>() + gaps;
+    let growing = sum < inner;
+    for t in v.iter_mut() {
+        t.main = t.base;
+        t.frozen = false;
+        let k = if growing { t.grow } else { t.shrink };
+        if k == 0.0 || (growing && t.base > t.hypo) || (!growing && t.base < t.hypo) {
+            t.main = t.hypo;
+            t.frozen = true
+        }
+    }
+    let free = |v: &[It]| inner - gaps - v.iter().map(|t| if t.frozen { t.main } else { t.base } + t.m[0] + t.m[1]).sum::<f32>();
+    let init = free(v);
+    while v.iter().any(|t| !t.frozen) {
+        let mut f = free(v);
+        let ks: f32 = v.iter().filter(|t| !t.frozen).map(|t| if growing { t.grow } else { t.shrink }).sum();
+        if ks < 1.0 && (init * ks).abs() < f.abs() {
+            f = init * ks
+        }
+        let sc: f32 = v.iter().filter(|t| !t.frozen).map(|t| t.shrink * (t.base - t.pb)).sum();
+        let mut viol = 0f32;
+        let mut set = vec![];
+        for (i, t) in v.iter_mut().enumerate() {
+            if t.frozen {
+                continue;
+            }
+            let x = if f == 0.0 {
+                t.base
+            } else if growing {
+                t.base + if ks > 0.0 { f * t.grow / ks } else { 0.0 }
+            } else if sc > 0.0 {
+                t.base + f * (t.shrink * (t.base - t.pb)) / sc
+            } else {
+                t.base
+            };
+            let c = x.min(t.max).max(t.min);
+            viol += c - x;
+            set.push((i, (c - x).partial_cmp(&0.0).unwrap()));
+            t.main = c
+        }
+        for (i, o) in set {
+            use std::cmp::Ordering::*;
+            if viol.abs() < 1e-4 || (viol > 0.0 && o == Greater) || (viol < 0.0 && o == Less) {
+                v[i].frozen = true
+            }
+        }
+    }
+    for t in v.iter_mut() {
+        t.main = q(t.main + 0.0005)
+    }
+}

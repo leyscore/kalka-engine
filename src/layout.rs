@@ -110,6 +110,11 @@ pub enum FK {
     /// Colonne : décalage dans la bande et hauteur ; première et dernière
     Col(f32, bool, bool),
 }
+impl Frag {
+    pub fn new(bx: Option<B>, st: Rc<Style>, k: FK) -> Frag {
+        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false }
+    }
+}
 pub struct Kid {
     pub x: f32,
     pub y: f32,
@@ -324,8 +329,12 @@ pub struct L<'a> {
     pub grid_sub: RefCell<HashMap<usize, crate::grid::Sub>>,
     pub anchors: RefCell<Vec<(Rc<str>, Rect)>>,
     pub sizes: RefCell<Vec<(usize, f32, f32)>>,
-    /// Coupures imposées avant une ligne (veuves et orphelines)
-    pub line_break: RefCell<HashMap<usize, usize>>,
+    /// Lignes encore visibles (line-clamp)
+    pub clamp: std::cell::Cell<Option<u32>>,
+    pub tables: RefCell<HashMap<usize, Rc<crate::table::Info>>>,
+    pub cbor: RefCell<HashMap<usize, [f32; 4]>>,
+    /// Ligne de base de la rangée, pour la cellule en cours
+    pub cell_asc: std::cell::Cell<Option<f32>>,
 }
 
 pub fn sz(st: &Style, v: bool) -> &Size {
@@ -340,7 +349,7 @@ pub fn sz_max(st: &Style, v: bool) -> &Size {
 pub fn bfc_root(b: &Bx) -> bool {
     use Disp::*;
     let s = &b.st;
-    s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
+    b.root || s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
         || s.col_span || s.line_clamp.is_some() || is_fieldset(b) || s.ctype != 0
 }
 pub fn is_fieldset(b: &Bx) -> bool {
@@ -367,17 +376,34 @@ impl<'a> L<'a> {
             grid_sub: RefCell::default(),
             anchors: RefCell::default(),
             sizes: RefCell::default(),
-            line_break: RefCell::default(),
+            clamp: Default::default(),
+            tables: Default::default(),
+            cbor: Default::default(),
+            cell_asc: Default::default(),
         }
     }
     pub fn border(&self, b: &Bx) -> [f32; 4] {
         if matches!(b.st.display, Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup) && matches!(b.k, K::Box) {
             return [0.0; 4];
         }
+        if b.st.bcollapse == BorderCollapse::Collapse && matches!(b.k, K::Box) {
+            if b.st.display == Disp::Cell {
+                if let Some(e) = self.cbor.borrow().get(&b.id) {
+                    return *e;
+                }
+            } else if matches!(b.st.display, Disp::Table | Disp::InlineTable) {
+                if let Some(e) = self.tinfo(b).edge {
+                    return e;
+                }
+            }
+        }
         std::array::from_fn(|i| b.st.border[i].width())
     }
     pub fn padding(&self, b: &Bx, mp: f32) -> [f32; 4] {
         if matches!(b.st.display, Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup) && matches!(b.k, K::Box) {
+            return [0.0; 4];
+        }
+        if b.st.bcollapse == BorderCollapse::Collapse && matches!(b.st.display, Disp::Table | Disp::InlineTable) && matches!(b.k, K::Box) {
             return [0.0; 4];
         }
         std::array::from_fn(|i| b.st.padding[i].get(mp).max(0.0))
@@ -574,6 +600,9 @@ impl<'a> L<'a> {
         let mut h = self.bs_of(b, s, cs, c);
         if h.is_none() && cs.hstretch && s.is_auto() {
             h = self.bs_of(b, &Size::Stretch, cs, None)
+        }
+        if b.st.display == Disp::Cell {
+            h = h.map(|h| h.max(content))
         }
         let h = h.unwrap_or_else(|| {
             if let Some((r, bb)) = self.ratio(b) {
@@ -968,7 +997,7 @@ impl<'a> L<'a> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
         let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4;
-        let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_some() { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() } else { 0 }, 0, 0]);
+        let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_some() { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() } else { 0 }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }]);
         if let Some(f) = self.cache.borrow().get(&key) {
             return dup(f);
         }
@@ -982,10 +1011,16 @@ impl<'a> L<'a> {
         let st = &b.st;
         if let K::Repl(_) = &b.k {
             let (w, h) = self.repl_size(b, cs);
-            return self.make(b, FK::Repl, w, h, Asm::new(st), cs, None);
+            return self.make(b, FK::Repl, w, h, Asm::new(st), cs, Option::None);
         }
         use Disp::*;
         match st.display {
+            WebkitBox | WebkitInlineBox if st.line_clamp.is_some() && st.box_orient_v => {
+                let o = self.clamp.replace(st.line_clamp);
+                let f = self.block(b, cs, bfc, bx, by);
+                self.clamp.set(o);
+                f
+            }
             _ if st.display.is_flex() => self.flex(b, cs),
             _ if st.display.is_grid() => self.grid(b, cs),
             Table | InlineTable => self.table(b, cs),
@@ -1115,6 +1150,21 @@ impl<'a> L<'a> {
         }
         // Alignement du contenu dans un bloc plus haut que lui
         let free = h - top - bot - content;
+        if st.display == Disp::Cell && cs.fh.is_some() {
+            let d = match (self.cell_asc.get(), &st.valign) {
+                (Some(x), _) => (x - base.map(|b| b.0).unwrap_or(top + content)).max(0.0),
+                (_, VAlign::Middle) => q(free / 2.0).max(0.0),
+                (_, VAlign::Bottom) => free.max(0.0),
+                _ => 0.0,
+            };
+            for x in asm.v.iter_mut() {
+                x.1 += d
+            }
+            for x in asm.oof.iter_mut() {
+                x.1 += d
+            }
+            base = base.map(|(p, q)| (p + d, q + d))
+        }
         let k = match b.ctl {
             Some((Ctl::Button | Ctl::Text | Ctl::Select | Ctl::File, ..)) => Al::Center,
             _ => match st.ac.k {
@@ -1236,7 +1286,6 @@ impl<'a> L<'a> {
         let mut brk_after = false;
         let fr = frag.map(|f| (f.0, f.1 + top));
         let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
-        let mut clamp_left = st.line_clamp;
         let mut after_clr = false;
         for k in &b.kids {
             if k.oof() {
@@ -1250,7 +1299,7 @@ impl<'a> L<'a> {
                 asm.v.push((start + if rtl { cw - (i - x0) - f.is(wm) } else { i - x0 }, top + bb - y0, f));
                 continue;
             }
-            if clamp_left == Some(0) {
+            if self.clamp.get() == Some(0) {
                 break;
             }
             let ks = &k.st;
@@ -1433,9 +1482,6 @@ impl<'a> L<'a> {
                 y = pos + h;
                 s = fend;
                 s.add(ma[kax.be])
-            }
-            if let Some(n) = clamp_left.as_mut() {
-                *n = n.saturating_sub(1)
             }
         }
         let _ = after_clr;
@@ -1847,6 +1893,40 @@ impl<'a> L<'a> {
     pub fn fixed_cb(st: &Style) -> bool {
         st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_sc && false
     }
+    /// Page entière : la racine dans une boîte de la taille de la fenêtre.
+    pub fn root(&self, r: &B, _aw: f32, _ah: f32) -> (f32, f32, Rc<Frag>) {
+        let mut b = crate::boxes::clone(r);
+        let mut s = Style::default();
+        s.display = Disp::FlowRoot;
+        s.wm = r.st.wm;
+        s.dir = r.st.dir;
+        b.st = Rc::new(s);
+        b.id = usize::MAX >> 1;
+        b.node = None;
+        b.anon = true;
+        b.k = K::Box;
+        b.kids = vec![r.clone()];
+        b.marker = None;
+        b.ctl = None;
+        b.root = false;
+        b.legend = false;
+        let v = r.st.wm.vertical();
+        let (iw, ih) = if v { (self.vh, self.vw) } else { (self.vw, self.vh) };
+        let cs = Cs { fw: Some(iw), fh: Some(ih), ..Cs::new(iw, Some(ih)) };
+        let f = self.layout_new(&b, &cs);
+        let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
+        let cb = Rect::new(0.0, 0.0, self.vw, self.vh);
+        for _ in 0..50 {
+            let l: Vec<Oof> = std::mem::take(&mut *f.oof.borrow_mut());
+            if l.is_empty() {
+                break;
+            }
+            for o in l {
+                self.put_oof(&mut f, &o, cb, &b.st)
+            }
+        }
+        (0.0, 0.0, Rc::new(f))
+    }
     fn place_oof(&self, f: &mut Frag) {
         let st = f.st.clone();
         let inl = st.display == Disp::Inline && !matches!(f.k, FK::Repl | FK::Box);
@@ -2042,6 +2122,7 @@ pub fn share(b: &Bx) -> B {
         marker: None,
         legend: b.legend,
         letter: b.letter,
+        root: b.root,
         ifc: Default::default(),
     };
     c.kids = b.kids.clone();

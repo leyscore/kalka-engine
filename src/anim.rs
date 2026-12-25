@@ -278,10 +278,10 @@ pub fn lerp(d: &mut Style, a: &Style, b: &Style, k: &str, t: f32) {
             }
         }
         "clip-path" => {
-            if let (Clip::Shape(x, m), Clip::Shape(y, o)) = (&*a.clip_path, &*b.clip_path) {
+            if let (ClipPath::Shape(x, m), ClipPath::Shape(y, o)) = (&*a.clip_path, &*b.clip_path) {
                 if m == o {
                     if let Some(s) = shape(x, y, t) {
-                        d.clip_path = Rc::new(Clip::Shape(s, *m))
+                        d.clip_path = Rc::new(ClipPath::Shape(s, *m))
                     }
                 }
             }

@@ -1519,7 +1519,7 @@ impl<'a> Cx<'a> {
         }
     }
     /// Raccourci background ou mask.
-    fn bg_short(&self, st: &Style, t: &[T], mask: bool) -> Option<(Vec<Layer>, Color)> {
+    fn bg_short(&self, st: &Style, t: &[T], mask: bool) -> Option<(Vec<BgLayer>, Color)> {
         let parts = split_comma(t);
         let mut out = vec![];
         let mut col = Color::CLEAR;
@@ -1528,7 +1528,7 @@ impl<'a> Cx<'a> {
             if nw.is_empty() {
                 return None;
             }
-            let mut l = if mask { Layer { origin: BoxRef::Border, ..Default::default() } } else { Layer::default() };
+            let mut l = if mask { BgLayer { origin: BoxRef::Border, ..Default::default() } } else { BgLayer::default() };
             let mut boxes = vec![];
             let mut k = 0;
             let (mut hi, mut hp, mut hr) = (false, false, false);
@@ -3089,7 +3089,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 return set!(mask_lum = ids? == "luminance");
             }
             let parts = split_comma(v);
-            let mut fs: Vec<Box<dyn Fn(&mut Layer)>> = vec![];
+            let mut fs: Vec<Box<dyn Fn(&mut BgLayer)>> = vec![];
             for p in &parts {
                 let p = no_ws(p);
                 let t = p.first()?.clone();
@@ -3197,11 +3197,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         }
         "clip-path" | "-webkit-clip-path" => {
             let r = match nw.as_slice() {
-                [t] if t.is("none") => Clip::None,
-                [T::Url(u)] => Clip::Url(u.clone()),
-                [t @ T::Ident(_)] => Clip::Box(BoxRef::parse(t).filter(|b| shape_box(*b))?),
-                [t @ T::Func(..)] => Clip::Shape(cx.shape(s, t)?, BoxRef::Border),
-                [t @ T::Func(..), b] | [b, t @ T::Func(..)] => Clip::Shape(cx.shape(s, t)?, BoxRef::parse(b).filter(|b| shape_box(*b))?),
+                [t] if t.is("none") => ClipPath::None,
+                [T::Url(u)] => ClipPath::Url(u.clone()),
+                [t @ T::Ident(_)] => ClipPath::Box(BoxRef::parse(t).filter(|b| shape_box(*b))?),
+                [t @ T::Func(..)] => ClipPath::Shape(cx.shape(s, t)?, BoxRef::Border),
+                [t @ T::Func(..), b] | [b, t @ T::Func(..)] => ClipPath::Shape(cx.shape(s, t)?, BoxRef::parse(b).filter(|b| shape_box(*b))?),
                 _ => return None,
             };
             set!(clip_path = Rc::new(r))
