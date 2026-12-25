@@ -77,6 +77,8 @@ pub struct Bx {
     pub root: bool,
     /// Élément qui porte ce pseudo-élément
     pub of: Option<NodeId>,
+    /// Morceau d'une boîte en ligne coupée par un bloc : numéro de la boîte entière
+    pub shell: Option<usize>,
     pub ifc: OnceCell<Rc<crate::inline::Ifc>>,
 }
 impl Bx {
@@ -134,7 +136,7 @@ impl<'a> Builder<'a> {
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
         *n += 1;
-        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, ifc: OnceCell::new() }
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, ifc: OnceCell::new() }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
         let mut s = Style::child_of(p, &self.c.init);
@@ -577,6 +579,7 @@ impl<'a> Builder<'a> {
                 *n += 1;
                 *n
             };
+            x.shell = Some(shell.id);
             x.kids = std::mem::take(cur);
             x.edges = (*first, last);
             *first = false;
@@ -1410,7 +1413,7 @@ pub fn clone(b: &B) -> Bx {
         marker: b.marker.clone(),
         legend: b.legend,
         letter: b.letter,
-        root: b.root, of: b.of,
+        root: b.root, of: b.of, shell: b.shell,
         ifc: OnceCell::new(),
     }
 }

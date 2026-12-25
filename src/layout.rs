@@ -168,12 +168,18 @@ pub struct Oof {
     /// Bord posé sur le point statique : 0 début physique, 1 milieu, 2 fin
     pub ax: u8,
     pub ay: u8,
-    /// Boîtes en ligne qui le contiennent
-    pub inl: Vec<usize>,
+    /// Boîtes en ligne qui le contiennent (et si elles valent pour un fixe), du dehors au dedans
+    pub inl: Vec<(usize, bool)>,
     pub wm: Wm,
     pub dir: Dir,
     /// Place statique disponible (grille, flex)
     pub area: Option<Rect>,
+}
+impl Oof {
+    /// La boîte en ligne qui sert de bloc conteneur.
+    pub fn owner(&self) -> Option<usize> {
+        self.inl.iter().rev().find(|i| i.1 || self.bx.st.pos == Pos::Absolute).map(|i| i.0)
+    }
 }
 
 /// Un flottant, en coordonnées du contexte de blocs (x depuis le bord gauche de ligne).
@@ -295,7 +301,10 @@ impl Asm {
         let mut oof = vec![];
         for (i, b, f) in self.v {
             let (x, y) = Asm::phys(self.wm, self.dir, i, b, f.is(self.wm), f.bs(self.wm), is, bs);
-            for o in f.oof.borrow_mut().drain(..) {
+            for mut o in f.oof.borrow_mut().drain(..) {
+                for w in f.bx.iter().flat_map(|b| &b.wrap).filter(|w| L::abs_cb(&w.st, &FK::Inline(true, true), false)) {
+                    o.inl.insert(0, (w.id, !w.st.filter.is_empty()))
+                }
                 oof.push(Oof { x: o.x + x, y: o.y + y, area: o.area.map(|a| a.off(x, y)), ..o })
             }
             kids.push(Kid { x, y, f })
@@ -2162,7 +2171,7 @@ impl<'a> L<'a> {
         st.pos != Pos::Static || !st.filter.is_empty() || (Self::fixed_cb(st) && !(matches!(k, FK::Inline(..)) || (st.display == Disp::Inline && !repl)))
     }
     pub fn fixed_cb(st: &Style) -> bool {
-        st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_sc && false
+        st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_cb
     }
     /// Page entière : la racine dans une boîte de la taille de la fenêtre.
     pub fn root(&self, r: &B, _aw: f32, _ah: f32) -> (f32, f32, Rc<Frag>) {
@@ -2203,29 +2212,102 @@ impl<'a> L<'a> {
         let inl = st.display == Disp::Inline && !matches!(f.k, FK::Repl | FK::Box);
         let abs = Self::abs_cb(&st, &f.k, matches!(f.k, FK::Repl));
         let fixed = Self::fixed_cb(&st) && !inl;
-        if !abs {
-            return;
+        for _ in 0..20 {
+            // Boîtes en ligne coupées par des blocs : leur place se lit ici, entre les morceaux
+            let list: Vec<Oof> = std::mem::take(&mut *f.oof.borrow_mut());
+            if list.is_empty() {
+                return;
+            }
+            let mut left = vec![];
+            for o in list {
+                let own = o.owner().and_then(|id| self.shell_rect(f, id));
+                if let Some((r, w)) = own {
+                    let mut b = crate::boxes::clone(&o.bx);
+                    b.wrap = w.clone();
+                    self.oof_frag.set(frag);
+                    self.put_oof(f, &Oof { bx: Rc::new(b), inl: vec![], ..o }, r, &w[0].st);
+                    self.oof_frag.set(None)
+                } else {
+                    left.push(o)
+                }
+            }
+            if !abs {
+                f.oof.borrow_mut().extend(left);
+                return;
+            }
+            let (mine, rest): (Vec<Oof>, Vec<Oof>) = left.into_iter().partition(|o| o.bx.st.pos != Pos::Fixed || fixed);
+            f.oof.borrow_mut().extend(rest);
+            if mine.is_empty() {
+                return;
+            }
+            let cb = Rect::new(f.bor[3], f.bor[0], f.w - f.bor[1] - f.bor[3], f.h - f.bor[0] - f.bor[2]);
+            for o in mine {
+                let cb = o.area.filter(|_| st.display.is_grid() && o.inl.is_empty()).unwrap_or(cb);
+                self.oof_frag.set(frag);
+                self.put_oof(f, &o, cb, &st);
+                self.oof_frag.set(None)
+            }
         }
-        let list: Vec<Oof> = std::mem::take(&mut *f.oof.borrow_mut());
-        let (mine, rest): (Vec<Oof>, Vec<Oof>) = list.into_iter().partition(|o| o.bx.st.pos != Pos::Fixed || fixed);
-        *f.oof.borrow_mut() = rest;
-        let cb = Rect::new(f.bor[3], f.bor[0], f.w - f.bor[1] - f.bor[3], f.h - f.bor[0] - f.bor[2]);
-        for o in mine {
-            let cb = o.area.filter(|_| st.display.is_grid() && o.inl.is_empty()).unwrap_or(cb);
-            self.oof_frag.set(frag);
-            self.put_oof(f, &o, cb, &st);
-            self.oof_frag.set(None)
+    }
+    /// Zone d'une boîte en ligne coupée par des blocs, et ses boîtes en ligne du dedans au dehors.
+    fn shell_rect(&self, f: &Frag, id: usize) -> Option<(Rect, Vec<B>)> {
+        fn go(f: &Frag, id: usize, x: f32, y: f32, line: Option<(f32, f32)>, v: &mut Vec<(Rect, [f32; 4])>, w: &mut Vec<B>) {
+            for k in &f.kids {
+                let (x, y) = (x + k.x, y + k.y);
+                let Some(b) = &k.f.bx else {
+                    let l = if matches!(k.f.k, FK::Line) { Some(if k.f.st.wm.vertical() { (x, k.f.w) } else { (y, k.f.h) }) } else { line };
+                    go(&k.f, id, x, y, l, v, w);
+                    continue;
+                };
+                if b.oof() {
+                    continue;
+                }
+                if let Some(i) = b.wrap.iter().position(|w| w.id == id) {
+                    v.push((Rect::new(x, y, k.f.w, k.f.h), [0.0; 4]));
+                    if w.is_empty() {
+                        *w = b.wrap[i..].to_vec()
+                    }
+                } else if matches!(k.f.k, FK::Inline(..)) && b.shell == Some(id) {
+                    let mut r = Rect::new(x, y, k.f.w, k.f.h);
+                    if let Some((p, e)) = line.filter(|l| l.1 == 0.0) {
+                        if k.f.st.wm.vertical() { (r.x, r.w) = (p, e) } else { (r.y, r.h) = (p, e) }
+                    }
+                    v.push((r, k.f.bor))
+                } else if matches!(k.f.k, FK::Inline(..)) || b.anon {
+                    go(&k.f, id, x, y, line, v, w)
+                }
+            }
         }
+        let (mut v, mut w) = (vec![], vec![]);
+        go(f, id, 0.0, 0.0, None, &mut v, &mut w);
+        if w.is_empty() {
+            return None;
+        }
+        let (a, z) = (v.first()?, v.last()?);
+        let r = if w[0].st.wm.flipped() {
+            Rect::new(z.0.x, a.0.y, (a.0.r() - z.0.x).max(0.0), (z.0.b() - a.0.y).max(0.0))
+        } else {
+            Rect::new(a.0.x, a.0.y, (z.0.r() - a.0.x).max(0.0), (z.0.b() - a.0.y).max(0.0))
+        };
+        Some((Rect::new(r.x + a.1[3], r.y + a.1[0], (r.w - a.1[3]).max(0.0), (r.h - a.1[0]).max(0.0)), w))
     }
     /// Met en page un positionné dans le rectangle donné et l'ajoute au fragment.
     pub fn put_oof(&self, f: &mut Frag, o: &Oof, cb: Rect, cst: &Style) {
         let frag = self.oof_frag.take();
         let r = self.absolute(o, cb, cst, &|| f.kids.iter().map(|k| (k.x, k.y, k.f.clone())).collect());
-        let Some((mut x, mut y, mut k)) = r else { return };
-        if let Some(fr) = frag.filter(|_| o.bx.st.wm.vertical() == cst.wm.vertical()) {
+        let Some(r) = r else { return };
+        let (x, y, k) = self.oof_brk(o, cb, cst.wm, f.w, frag, r);
+        for z in k.oof.borrow_mut().drain(..) {
+            f.oof.borrow_mut().push(Oof { x: z.x + x, y: z.y + y, ..z })
+        }
+        f.kids.push(Kid { x, y, f: k })
+    }
+    /// Coupe un positionné entre les colonnes. `fw` : largeur du repère, pour les sens inversés.
+    pub fn oof_brk(&self, o: &Oof, cb: Rect, wm: Wm, fw: f32, frag: Option<(f32, f32)>, r: (f32, f32, Rc<Frag>)) -> (f32, f32, Rc<Frag>) {
+        let (mut x, mut y, mut k) = r;
+        if let Some(fr) = frag.filter(|_| o.bx.st.wm.vertical() == wm.vertical()) {
             // Dans des colonnes : le positionné se coupe aussi
-            let wm = cst.wm;
-            let p = if !wm.vertical() { y } else if wm.flipped() { f.w - x - k.w } else { x };
+            let p = if !wm.vertical() { y } else if wm.flipped() { fw - x - k.w } else { x };
             let st = &o.bx.st;
             let v = wm.vertical();
             let h = k.bs(wm);
@@ -2239,10 +2321,7 @@ impl<'a> L<'a> {
             if !v { y += p2 - p } else if wm.flipped() { x -= p2 - p + n.w - k.w } else { x += p2 - p }
             k = n
         }
-        for z in k.oof.borrow_mut().drain(..) {
-            f.oof.borrow_mut().push(Oof { x: z.x + x, y: z.y + y, ..z })
-        }
-        f.kids.push(Kid { x, y, f: k })
+        (x, y, k)
     }
     /// Filets des espaces, ramenés aux coordonnées physiques du fragment.
     pub fn put_bars(&self, f: &mut Frag, st: &Style, l: Vec<crate::gaps::Bar>, start: f32, top: f32) {
@@ -2480,7 +2559,7 @@ pub fn share(b: &Bx) -> B {
         marker: None,
         legend: b.legend,
         letter: b.letter,
-        root: b.root, of: b.of,
+        root: b.root, of: b.of, shell: b.shell,
         ifc: Default::default(),
     };
     c.kids = b.kids.clone();

@@ -279,7 +279,7 @@ impl<'a> Painter<'a> {
         let mut env = env.clone();
         let inline = matches!(f.k, FK::Inline(..));
         let (mut x, mut y) = (x, y);
-        if !b.wrap.is_empty() && !b.oof() && !(p.bx.is_none() && matches!(p.k, FK::Bare)) {
+        if !b.wrap.is_empty() && !(p.bx.is_none() && matches!(p.k, FK::Bare)) {
             // Bloc sorti d'une boîte en ligne : il garde le décalage et les effets de cette boîte
             for w in b.wrap.iter().filter(|w| w.st.pos == Pos::Relative) {
                 let o = self.l.rel_offset(&w.st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cdir);
@@ -287,7 +287,7 @@ impl<'a> Painter<'a> {
                 y += o.1;
                 env.shift(&self.cur_m(), o)
             }
-            if let Some(w) = b.wrap.iter().rev().find(|w| is_ctx(&w.st, false, true) || w.st.pos == Pos::Relative) {
+            if let Some(w) = b.wrap.iter().rev().find(|w| !b.oof() && (is_ctx(&w.st, false, true) || w.st.pos == Pos::Relative)) {
                 let mut g = Frag::new(None, w.st.clone(), FK::Bare);
                 g.w = f.w;
                 g.h = f.h;

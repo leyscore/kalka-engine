@@ -860,6 +860,8 @@ pub struct Style {
     pub shape_margin: LP,
     pub shape_thresh: f32,
     pub will_sc: bool,
+    /// will-change qui fait un bloc conteneur, même pour les fixes
+    pub will_cb: bool,
     pub line_clamp: Option<u32>,
     pub text_overflow: Option<Rc<str>>,
     pub box_trim: (bool, bool),
@@ -1120,6 +1122,7 @@ impl Default for Style {
             shape_margin: LP::ZERO,
             shape_thresh: 0.0,
             will_sc: false,
+            will_cb: false,
             line_clamp: None,
             text_overflow: None,
             box_trim: (false, false),
@@ -1186,7 +1189,7 @@ impl Style {
             preserve3d, backface_hidden, filter, backdrop, blend, isolate, bg, bgc, mask, mask_border, clip_path, clip, bshadow, outline, outline_off,
             outline_auto, deco, valign, content, c_reset, c_inc, c_set, tfixed, col_count, col_width, col_height, col_wrap, col_rule, row_rule, gaps, col_fill_auto, col_span,
             br_before, br_after, br_inside, fit, opos, contain, ctype, cname, ci_size, content_vis, ubidi, anims, shape, shape_margin, shape_thresh,
-            will_sc, line_clamp, text_overflow, box_trim, mtrim, resize, gutter, sb_width, appearance, themed, field_content, initial_letter, anchor_name, pos_anchor, pos_area, anchor_scope, pos_try, pos_vis,
+            will_sc, will_cb, line_clamp, text_overflow, box_trim, mtrim, resize, gutter, sb_width, appearance, themed, field_content, initial_letter, anchor_name, pos_anchor, pos_area, anchor_scope, pos_try, pos_vis,
             anchored, box_orient_v, box_flex, box_pack, box_align, box_reverse, box_deco_clone, stop_color, stop_op, flood, flood_op, taint, lighting, x, y, cx, cy, r,
             rx, ry, d, mask_lum, vec_effect, alt_base, offset_path, offset_dist, offset_rot, offset_anchor, rule_break);
     }

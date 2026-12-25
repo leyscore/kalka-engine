@@ -1258,7 +1258,7 @@ impl L<'_> {
         let _ = lines;
         for (i, bb, o) in oofs {
             // Un positionné dans une boîte en ligne positionnée se cale sur elle
-            let own = o.inl.iter().rev().copied().find(|_| o.bx.st.pos == Pos::Absolute);
+            let own = o.owner();
             if let Some(id) = own {
                 if let Some((rect, ist, rel)) = self.inline_rect(asm, v0, id, wm, st.dir, cw, hdef) {
                     let (x, y) = Asm::phys(wm, st.dir, i, bb, 0.0, 0.0, 0.0, 0.0);
@@ -1277,7 +1277,8 @@ impl L<'_> {
                             (x, y, f.clone())
                         }).collect::<Vec<_>>()
                     };
-                    let Some((x, y, k)) = self.absolute(&o2, rect, &ist, &seen) else { continue };
+                    let Some(r) = self.absolute(&o2, rect, &ist, &seen) else { continue };
+                    let (x, y, k) = self.oof_brk(&o2, rect, wm, 0.0, frag.map(|f| (f.0, f.1 - top)), r);
                     let (x, y) = (x + rel.0, y + rel.1);
                     // Retour en coordonnées logiques (la conversion est son propre inverse)
                     let (wi, wb) = (k.is(wm), k.bs(wm));
@@ -2021,7 +2022,7 @@ impl L<'_> {
                     let mut u = it.up;
                     while u != NO {
                         if L::abs_cb(&f.it[u].st, &FK::Inline(true, true), false) {
-                            inl.push(f.it[u].bx.id)
+                            inl.push((f.it[u].bx.shell.unwrap_or(f.it[u].bx.id), !f.it[u].st.filter.is_empty()))
                         }
                         u = f.it[u].up
                     }
@@ -2403,7 +2404,7 @@ pub struct Line {
     asc: f32,
     w: f32,
     /// (position, de niveau bloc, boîte, boîtes en ligne autour)
-    oof: Vec<(f32, bool, B, Vec<usize>)>,
+    oof: Vec<(f32, bool, B, Vec<(usize, bool)>)>,
     before: bool,
 }
 

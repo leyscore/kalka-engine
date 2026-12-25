@@ -3250,6 +3250,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     matches!(i, "transform" | "opacity" | "filter" | "backdrop-filter" | "mix-blend-mode" | "clip-path" | "mask" | "isolation" | "z-index" | "perspective" | "translate" | "rotate" | "scale" | "position" | "-webkit-transform" | "mask-image" | "contain")
                 })
             });
+            let cb = split_comma(v).iter().any(|x| x.first().and_then(|t| t.ident()).is_some_and(|i| matches!(i, "transform" | "-webkit-transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "contain")));
+            st.will_cb = cb;
             set!(will_sc = sc)
         }
 

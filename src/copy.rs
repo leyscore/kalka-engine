@@ -601,6 +601,7 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         }
         "will-change" => {
             d.will_sc = s.will_sc.clone();
+            d.will_cb = s.will_cb;
         }
         "-webkit-line-clamp" => {
             d.line_clamp = s.line_clamp.clone();
