@@ -1089,6 +1089,7 @@ impl<'a> Cascade<'a> {
         out.into_iter()
             .map(|(k, mut v)| {
                 v.sort_by(|a, b| a.key.cmp(&b.key));
+                v.shrink_to_fit();
                 (k, Rc::new(v))
             })
             .collect()

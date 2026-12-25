@@ -602,7 +602,7 @@ impl L<'_> {
         leading(a, d, self.lh(st))
     }
     pub fn ifc(&self, b: &Bx) -> Rc<Ifc> {
-        b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false))).clone()
+        b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
         let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, asp: vec![] };
@@ -809,6 +809,7 @@ impl L<'_> {
                 }
             }
         }
+        g.shrink_to_fit();
         g
     }
     fn breaks(&self, f: &mut Ifc, root: &Style) {
@@ -1015,6 +1016,7 @@ impl L<'_> {
             }
         }
         let w = g.iter().map(|x| x.adv).sum();
+        g.shrink_to_fit();
         (Rc::new(g), w)
     }
     fn hyphen(&self, st: &Style) -> (Vec<char>, Vec<Glyph>, f32) {
@@ -2757,7 +2759,7 @@ pub struct Line {
 }
 
 fn collect(f: &Frag, x: f32, y: f32, to: &Frag) {
-    for o in f.oof.borrow_mut().drain(..) {
+    for o in f.oof.take().into_iter() {
         to.oof.borrow_mut().push(Oof { x: o.x + x, y: o.y + y, ..o })
     }
     if matches!(f.k, FK::Inline(..)) {

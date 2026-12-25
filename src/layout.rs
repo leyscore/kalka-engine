@@ -4,6 +4,7 @@ use crate::cascade::Cascade;
 use crate::fonts::Fonts;
 use crate::geom::Rect;
 use crate::style::*;
+use crate::thin::Thin;
 use std::cell::{Cell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
@@ -153,7 +154,7 @@ pub enum FK {
 }
 impl Frag {
     pub fn new(bx: Option<B>, st: Rc<Style>, k: FK) -> Frag {
-        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), void: None }
+        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), void: None }
     }
 }
 pub struct Kid {
@@ -172,15 +173,15 @@ pub struct Frag {
     pub pad: [f32; 4],
     /// Première et dernière lignes de base, depuis le début du bloc
     pub base: Option<(f32, f32)>,
-    pub oof: RefCell<Vec<Oof>>,
+    pub oof: RefCell<Thin<Oof>>,
     /// Filets entre colonnes : (rectangle, vertical ?)
-    pub rules: Vec<(Rect, bool)>,
+    pub rules: Thin<(Rect, bool)>,
     /// Filets des espaces : rectangle, trait, vertical
-    pub bars: Vec<(Rect, Border, bool)>,
+    pub bars: Thin<(Rect, Border, bool)>,
     /// Bordures fusionnées d'un tableau : (rectangle, bordure, couleur, horizontal)
-    pub cborders: Vec<(Rect, Border, crate::color::Color, bool)>,
+    pub cborders: Thin<(Rect, Border, crate::color::Color, bool)>,
     /// Bandes de fond des rangées et colonnes d'un tableau : (rectangle du fond, zone peinte, style)
-    pub cellbg: Vec<(Rect, Rect, Rc<Style>)>,
+    pub cellbg: Thin<(Rect, Rect, Rc<Style>)>,
     /// Marge de fin qui dépasse
     pub end: Strut,
     /// Défilement initial (rtl, sens inversé) : zone qui déborde
@@ -341,7 +342,7 @@ impl Asm {
         let mut oof = vec![];
         for (i, b, f) in self.v {
             let (x, y) = Asm::phys(self.wm, self.dir, i, b, f.is(self.wm), f.bs(self.wm), is, bs);
-            for mut o in f.oof.borrow_mut().drain(..) {
+            for mut o in f.oof.take().into_iter() {
                 for w in f.bx.iter().flat_map(|b| &b.wrap).filter(|w| L::abs_cb(&w.st, &FK::Inline(true, true), false)) {
                     o.inl.insert(0, (w.id, !w.st.filter.is_empty()))
                 }
@@ -373,12 +374,14 @@ impl Asm {
     }
 }
 
-type BKey = (usize, [u32; 12]);
+type BKey = [u32; 12];
+/// Mises en page de chaque boîte, une par jeu de contraintes.
+type Laid = HashMap<usize, Vec<(BKey, Rc<Frag>)>>;
 /// Mises en page gardées d'une version à l'autre de la page.
 #[derive(Default)]
 pub struct Kept {
     known: Vec<Option<B>>,
-    cache: HashMap<BKey, Rc<Frag>>,
+    cache: Laid,
     mmc: HashMap<usize, (f32, f32)>,
     tmc: HashMap<(usize, u32), (Strut, bool)>,
     tables: HashMap<usize, Rc<crate::table::Info>>,
@@ -394,7 +397,7 @@ pub struct L<'a> {
     pub quirks: bool,
     pub mmc: RefCell<HashMap<usize, (f32, f32)>>,
     pub tmc: RefCell<HashMap<(usize, u32), (Strut, bool)>>,
-    pub cache: RefCell<HashMap<BKey, Rc<Frag>>>,
+    pub cache: RefCell<Laid>,
     pub grid_sub: RefCell<HashMap<usize, crate::grid::Sub>>,
     pub anchors: RefCell<Vec<(Rc<str>, Rect)>>,
     pub sizes: RefCell<Vec<(usize, f32, f32)>>,
@@ -546,7 +549,10 @@ impl<'a> L<'a> {
         let ok: Vec<bool> = known.iter().enumerate().map(|(i, b)| matches!((b, o.known.get(i)), (Some(b), Some(Some(a))) if alike(a, b, &mut seen))).collect();
         let ok = |i: usize| ok.get(i).is_some_and(|x| *x);
         // Une cellule aux bordures fusionnées dépend de ses voisines
-        o.cache.retain(|k, _| ok(k.0) && k.1[7] & 16 == 0 && !o.cbor.contains_key(&k.0));
+        o.cache.retain(|k, l| {
+            l.retain(|x| x.0[7] & 16 == 0);
+            !l.is_empty() && ok(*k) && !o.cbor.contains_key(k)
+        });
         o.mmc.retain(|k, _| ok(*k) && !o.cbor.contains_key(k));
         o.tmc.retain(|k, _| ok(k.0) && !o.cbor.contains_key(&k.0));
         o.tables.retain(|k, _| ok(*k));
@@ -558,7 +564,13 @@ impl<'a> L<'a> {
         *self.cbor.borrow_mut() = o.cbor
     }
     /// Oublie tout ce qui ne servait qu'à la mise en page.
-    pub fn forget(&self) {
+    pub fn forget(&self, root: &Bx) {
+        // Les lignes gardent leurs propres lettres
+        fn clear(b: &Bx) {
+            b.ifc.clear();
+            b.kids.iter().chain(&b.marker).for_each(|k| clear(k))
+        }
+        clear(root);
         *self.known.borrow_mut() = vec![];
         *self.cache.borrow_mut() = HashMap::default();
         *self.mmc.borrow_mut() = HashMap::default();
@@ -1234,15 +1246,26 @@ impl<'a> L<'a> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
         let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7;
-        let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }]);
-        if let Some(f) = self.cache.borrow().get(&key) {
-            return reuse(f);
+        let key: BKey = [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }];
+        if let Some(f) = self.cache.borrow().get(&b.id).and_then(|l| l.iter().find(|x| x.0 == key)) {
+            return reuse(&f.1);
         }
         let mut bfc = Bfc::default();
         let clamp = self.clamp.replace(None);
-        let f = Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut bfc, 0.0, 0.0));
+        let mut f = Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut bfc, 0.0, 0.0));
         self.clamp.set(clamp);
-        self.cache.borrow_mut().insert(key, reuse(&f));
+        let mut c = self.cache.borrow_mut();
+        let l = c.entry(b.id).or_insert_with(|| Vec::with_capacity(1));
+        // Deux places différentes donnent souvent le même dessin : on n'en garde qu'un
+        if cs.frag.is_none() {
+            for (k, o) in l.iter().rev().take(4) {
+                if k[7] & 16 == 0 && twin(&mut f, o) {
+                    f = o.clone();
+                    break;
+                }
+            }
+        }
+        l.push((key, reuse(&f)));
         f
     }
     /// Met en page une boîte. (bx, by) : coin de sa boîte de bordure dans le contexte de blocs.
@@ -1294,10 +1317,10 @@ impl<'a> L<'a> {
             bor: self.border(b),
             pad: self.padding(b, cs.mp),
             base,
-            oof: RefCell::new(oof),
-            rules: vec![], bars: vec![],
-            cborders: vec![],
-            cellbg: vec![],
+            oof: RefCell::new(oof.into()),
+            rules: Default::default(), bars: Default::default(),
+            cborders: Default::default(),
+            cellbg: Default::default(),
             end: Strut::default(),
             base_syn: false,
             hide: false,
@@ -1571,9 +1594,9 @@ impl<'a> L<'a> {
             pad: [0.0; 4],
             base: None,
             oof: RefCell::default(),
-            rules: vec![], bars: vec![],
-            cborders: vec![],
-            cellbg: vec![],
+            rules: Default::default(), bars: Default::default(),
+            cborders: Default::default(),
+            cellbg: Default::default(),
             end: Strut::default(),
             base_syn: false,
             hide: false,
@@ -2035,7 +2058,7 @@ impl<'a> L<'a> {
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
         // Trou de la bordure derrière la légende : gardé dans rules
         let k = &f.kids[0];
-        f.rules = vec![(Rect::new(k.x, k.y, k.f.w, k.f.h), over > 0.0)];
+        f.rules = vec![(Rect::new(k.x, k.y, k.f.w, k.f.h), over > 0.0)].into();
         f
     }
     fn legend_align(&self, l: &B) -> bool {
@@ -2418,14 +2441,14 @@ impl<'a> L<'a> {
                     };
                     base = f.base.map(|x| (p(x.0), p(x.1)))
                 }
-                let oofs: Vec<Oof> = f.oof.borrow_mut().drain(..).collect();
+                let oofs: Vec<Oof> = f.oof.take().into_iter().collect();
                 for i in 0..used {
                     let (c0, ch) = col(i);
                     let mut ka = Asm::new(st);
                     ka.v.push((0.0, -c0, bare(dup(&f))));
                     let (kk, _) = ka.finish(colw, ch);
                     let (pw, ph) = if wm.vertical() { (ch, colw) } else { (colw, ch) };
-                    let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())) };
+                    let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())) };
                     // Chaque positionné part de la colonne où tombe sa place
                     let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
                     for o in &oofs {
@@ -2716,7 +2739,7 @@ impl<'a> L<'a> {
         let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
         let cb = Rect::new(0.0, 0.0, self.vw, self.vh);
         for _ in 0..50 {
-            let l: Vec<Oof> = std::mem::take(&mut *f.oof.borrow_mut());
+            let l: Vec<Oof> = f.oof.take().into_vec();
             if l.is_empty() {
                 break;
             }
@@ -2733,7 +2756,7 @@ impl<'a> L<'a> {
         let fixed = Self::fixed_cb(&st) && !inl;
         for _ in 0..20 {
             // Boîtes en ligne coupées par des blocs : leur place se lit ici, entre les morceaux
-            let list: Vec<Oof> = std::mem::take(&mut *f.oof.borrow_mut());
+            let list: Vec<Oof> = f.oof.take().into_vec();
             if list.is_empty() {
                 return;
             }
@@ -2742,7 +2765,7 @@ impl<'a> L<'a> {
                 let own = o.owner().and_then(|id| self.shell_rect(f, id));
                 if let Some((r, w)) = own {
                     let mut b = crate::boxes::clone(&o.bx);
-                    b.wrap = w.clone();
+                    b.wrap = w.clone().into();
                     self.oof_frag.set(frag);
                     self.put_oof(f, &Oof { bx: Rc::new(b), inl: vec![], ..o }, r, &w[0].st);
                     self.oof_frag.set(None)
@@ -2816,7 +2839,7 @@ impl<'a> L<'a> {
         let r = self.absolute(o, cb, cst, &|| f.kids.iter().map(|k| (k.x, k.y, k.f.clone())).collect());
         let Some(r) = r else { return };
         let (x, y, k) = self.oof_brk(o, cb, cst.wm, f.w, frag, r);
-        for z in k.oof.borrow_mut().drain(..) {
+        for z in k.oof.take().into_iter() {
             f.oof.borrow_mut().push(Oof { x: z.x + x, y: z.y + y, ..z })
         }
         f.kids.push(Kid { x, y, f: k })
@@ -3067,6 +3090,48 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
 /// Le même fragment s'il ne porte plus rien à placer, sinon une copie : ses positionnés vont à qui le reçoit.
 pub fn reuse(f: &Rc<Frag>) -> Rc<Frag> {
     if f.oof.borrow().is_empty() { f.clone() } else { dup(f) }
+}
+/// `a` est-il le même dessin que `b` ? Ses enfants identiques à ceux de `b` les remplacent au passage.
+fn twin(a: &mut Rc<Frag>, b: &Rc<Frag>) -> bool {
+    if Rc::ptr_eq(a, b) {
+        return true;
+    }
+    // Gardé ailleurs : déjà comparé quand il a été fait
+    let Some(a) = Rc::get_mut(a) else { return false };
+    let mut same = a.kids.len() == b.kids.len();
+    for (x, y) in a.kids.iter_mut().zip(&b.kids) {
+        if twin(&mut x.f, &y.f) {
+            x.f = y.f.clone();
+            same &= x.x.to_bits() == y.x.to_bits() && x.y.to_bits() == y.y.to_bits()
+        } else {
+            same = false
+        }
+    }
+    same && a.w.to_bits() == b.w.to_bits()
+        && a.h.to_bits() == b.h.to_bits()
+        && match (&a.bx, &b.bx) {
+            (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+            (x, y) => x.is_none() && y.is_none(),
+        }
+        && Rc::ptr_eq(&a.st, &b.st)
+        && match (&a.k, &b.k) {
+            (FK::Box, FK::Box) | (FK::Bare, FK::Bare) | (FK::Line, FK::Line) | (FK::Repl, FK::Repl) => true,
+            (FK::Inline(p, q), FK::Inline(r, s)) => p == r && q == s,
+            (FK::Text(x), FK::Text(y)) => {
+                let same = |g: &crate::fonts::Glyph, h: &crate::fonts::Glyph| g.id == h.id && g.cl == h.cl && g.adv == h.adv && g.xo == h.xo && g.yo == h.yo && g.up == h.up && g.unsafe_ == h.unsafe_ && Rc::ptr_eq(&g.font, &h.font);
+                Rc::ptr_eq(&x.text, &y.text) && x.at == y.at && x.asc == y.asc && x.desc == y.desc && x.rtl == y.rtl && x.sym == y.sym && x.pos == y.pos && (Rc::ptr_eq(&x.gl, &y.gl) || x.gl.len() == y.gl.len() && x.gl.iter().zip(y.gl.iter()).all(|(g, h)| same(g, h)))
+            }
+            _ => false,
+        }
+        && a.bor == b.bor
+        && a.pad == b.pad
+        && a.base == b.base
+        && a.end == b.end
+        && a.base_syn == b.base_syn
+        && a.hide == b.hide
+        && a.void.is_none()
+        && b.void.is_none()
+        && [a, &**b].iter().all(|f| f.oof.borrow().is_empty() && f.rules.is_empty() && f.bars.is_empty() && f.cborders.is_empty() && f.cellbg.is_empty())
 }
 /// Même fragment, sans décor.
 pub fn bare(f: Rc<Frag>) -> Rc<Frag> {

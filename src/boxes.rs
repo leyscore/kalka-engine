@@ -67,7 +67,7 @@ pub struct Bx {
     /// Bords de début et de fin présents (boîte en ligne coupée par un bloc)
     pub edges: (bool, bool),
     /// Boîtes en ligne qui contenaient ce bloc
-    pub wrap: Vec<B>,
+    pub wrap: crate::thin::Thin<B>,
     pub ctl: Option<(Ctl, f32, Option<f32>)>,
     pub marker: Option<B>,
     pub legend: bool,
@@ -81,7 +81,7 @@ pub struct Bx {
     pub shell: Option<usize>,
     /// Puce d'un élément de liste
     pub mark: bool,
-    pub ifc: OnceCell<Rc<crate::inline::Ifc>>,
+    pub ifc: crate::thin::Slot<crate::inline::Ifc>,
     /// Nœud texte du document et premier caractère pris, u32::MAX sinon
     pub src: (u32, u32),
 }
@@ -135,7 +135,7 @@ pub struct Builder<'a> {
     /// Emplois des compteurs et des guillemets : `list-item`, puis les autres
     used: std::cell::Cell<(u32, u32)>,
 }
-type Anons = HashMap<(*const Style, Disp), (Rc<Style>, Rc<Style>)>;
+type Anons = HashMap<(*const Style, Disp, bool), (Rc<Style>, Rc<Style>)>;
 /// Boîtes d'un élément qui ne dépendent que de lui et de ses descendants.
 struct Made {
     b: Vec<B>,
@@ -178,12 +178,12 @@ impl<'a> Builder<'a> {
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
         *n += 1;
-        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, mark: false, ifc: OnceCell::new(), src: (u32::MAX, 0) }
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: Default::default(), ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, mark: false, ifc: Default::default(), src: (u32::MAX, 0) }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
         self.anons
             .borrow_mut()
-            .entry((Rc::as_ptr(p), d))
+            .entry((Rc::as_ptr(p), d, false))
             .or_insert_with(|| {
                 let mut s = Style::child_of(p, &self.c.init);
                 s.display = d;
@@ -196,6 +196,18 @@ impl<'a> Builder<'a> {
             })
             .1
             .clone()
+    }
+    /// Le style d'un champ : un bloc en ligne au moins.
+    fn control_style(&self, st: &Rc<Style>) -> Rc<Style> {
+        if st.display != Disp::Inline {
+            return st.clone();
+        }
+        let make = || {
+            let mut s = (**st).clone();
+            s.display = Disp::InlineBlock;
+            (st.clone(), Rc::new(s))
+        };
+        self.anons.borrow_mut().entry((Rc::as_ptr(st), Disp::InlineBlock, true)).or_insert_with(make).1.clone()
     }
     fn anon(&self, p: &Rc<Style>, d: Disp, kids: Vec<B>) -> B {
         let st = self.anon_style(p, d);
@@ -1420,11 +1432,7 @@ impl<'a> Builder<'a> {
             Rc::new(s)
         };
         let make = |ctl: Ctl, w: f32, h: Option<f32>, kids: Vec<B>| {
-            let mut s = (**st).clone();
-            if s.display == Disp::Inline {
-                s.display = Disp::InlineBlock
-            }
-            let mut b = self.bx(Some(n), Rc::new(s), K::Box, kids);
+            let mut b = self.bx(Some(n), self.control_style(st), K::Box, kids);
             b.ctl = Some((ctl, w, h));
             Some(vec![Rc::new(b)])
         };
@@ -1438,11 +1446,7 @@ impl<'a> Builder<'a> {
                 let mut kids = self.pseudo(n, "before", &None);
                 kids.extend(self.children(n, st, &None));
                 kids.extend(self.pseudo(n, "after", &None));
-                let mut s = (**st).clone();
-                if s.display == Disp::Inline {
-                    s.display = Disp::InlineBlock
-                }
-                let mut v = self.wrap(Some(n), n, Rc::new(s), kids, None);
+                let mut v = self.wrap(Some(n), n, self.control_style(st), kids, None);
                 let b = v.pop()?;
                 let mut b = clone(&b);
                 b.ctl = Some((Ctl::Button, 0.0, None));
@@ -1629,7 +1633,7 @@ pub fn clone(b: &B) -> Bx {
         legend: b.legend,
         letter: b.letter,
         root: b.root, of: b.of, shell: b.shell, mark: b.mark,
-        ifc: OnceCell::new(),
+        ifc: Default::default(),
         src: b.src,
     }
 }

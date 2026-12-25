@@ -924,7 +924,7 @@ impl L<'_> {
                     base = if rbase.is_some() || st.display == Disp::InlineTable { Some(ry[x] + rbase.unwrap_or(h)) } else { None }
                 }
                 let mut rf = self.make(row, FK::Box, rows_w, h, rasm, &Cs { frag: frag.map(|f| (f.0, f.1 + ry[x])), ..*cs }, rbase.map(|b| (b, b)));
-                rf.cellbg = rbg;
+                rf.cellbg = rbg.into();
                 if row.st.vis == Vis::Collapse {
                     rf.hide = true
                 }
@@ -934,14 +934,14 @@ impl L<'_> {
                 sa.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
             }
             let mut sf = self.make(s, FK::Box, rows_w, sh, sa, &Cs { frag: frag.map(|f| (f.0, f.1 + sy)), ..*cs }, None);
-            sf.cellbg = sbg;
+            sf.cellbg = sbg.into();
             asm.v.push((cx[0], sy, Rc::new(sf)))
         }
         for o in b.kids.iter().filter(|k| k.oof()) {
             asm.oof.push((start, top, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
         }
         let mut g = self.make(b, FK::Box, w, grid_h, asm, &Cs { frag, ..*cs }, base.map(|x| (x, x)));
-        g.cellbg = colbg;
+        g.cellbg = colbg.into();
         if i.edge.is_some() && nr > 0 {
             self.edges(&i, &cx, &ry, w, grid_h, st, &mut g)
         }

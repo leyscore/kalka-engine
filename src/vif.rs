@@ -123,7 +123,7 @@ impl View {
         }
         let (_, _, frag) = crate::page::root_frag(rl, &root);
         if !keep {
-            l.forget()
+            l.forget(&root)
         }
         let painter = Painter::new(rl, &k.res, &k.glyphs, &root, 0);
         Some(View { painter, frag, carry, _root: root, _l: l, _c: c, _fonts: fonts, _kit: kit.clone(), _dom: dom.clone() })
