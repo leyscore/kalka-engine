@@ -3545,7 +3545,17 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "column-width" | "-webkit-column-width" => set!(col_width = if ids == Some("auto") { None } else { Some(cx.px(s, one?).filter(|x| *x >= 0.0)?) }),
         "columns" | "-webkit-columns" => {
             let (mut c, mut w) = (None, None);
-            for x in &nw {
+            let mut ch = None;
+            let cut = nw.iter().position(|x| matches!(x, T::Delim('/')));
+            if let Some(k) = cut {
+                if nw.len() != k + 2 {
+                    return None;
+                }
+                if !nw[k + 1].is("auto") {
+                    ch = Some(cx.px(s, &nw[k + 1]).filter(|x| *x >= 0.0)?)
+                }
+            }
+            for x in &nw[..cut.unwrap_or(nw.len())] {
                 if x.is("auto") {
                 } else if let T::Num(..) = x {
                     c = Some(cx.int(s, x).filter(|x| *x > 0)? as u32)
@@ -3554,6 +3564,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 }
             }
             st.col_count = c;
+            st.col_height = ch;
             st.col_width = w;
             Some(())
         }
@@ -3567,6 +3578,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         }
         "-webkit-column-rule" => cx.gap_rule(st, "column-rule", v),
         _ if name.starts_with("column-rule") || name.starts_with("row-rule") || name.starts_with("rule") => cx.gap_rule(st, name, v),
+        "column-height" => set!(col_height = if ids == Some("auto") { None } else { Some(cx.px(s, one?).filter(|x| *x >= 0.0)?) }),
+        "column-wrap" => set!(col_wrap = match ids? { "auto" => 0, "wrap" => 1, "nowrap" => 2, _ => return None }),
         "column-fill" => set!(col_fill_auto = ids? == "auto"),
         "column-span" | "-webkit-column-span" => set!(col_span = ids? == "all"),
         "break-before" | "page-break-before" | "-webkit-column-break-before" => set!(br_before = brk(name, one?)?),

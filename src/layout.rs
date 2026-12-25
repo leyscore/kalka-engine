@@ -1638,6 +1638,22 @@ impl<'a> L<'a> {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        // Hauteur imposée des colonnes, et rangées de colonnes
+        let mut rowh = st.col_height;
+        let mut wrap = st.col_wrap == 1 || (st.col_wrap == 0 && rowh.is_some());
+        let mut rgap = st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size);
+        let mut nested = false;
+        if let Some((fh, at)) = cs.frag {
+            // Dans des colonnes : une rangée par colonne du dehors
+            let p = (at + top).rem_euclid(fh.max(1.0));
+            if rowh.is_none() && (p < 0.01 || fh - p < 0.01) && limit.is_none_or(|l| l > fh) {
+                rowh = Some(fh);
+                wrap = true;
+                rgap = 0.0;
+                nested = true
+            }
+        }
+        let wrap = wrap && rowh.is_some();
         // Le contenu est coupé en morceaux par les éléments qui traversent les colonnes
         let mut segs: Vec<(Vec<B>, Option<B>)> = vec![];
         fn split(l: &L, kids: &[B], out: &mut Vec<(Vec<B>, Option<B>)>) {
@@ -1690,7 +1706,7 @@ impl<'a> L<'a> {
         let mut asm = Asm::new(st);
         let mut y = 0f32;
         let mut base = None;
-        let mut rules = vec![];
+        let mut bars = vec![];
         let ns = segs.len();
         let mut s = Strut::default();
         for (si, (kids, span)) in segs.into_iter().enumerate() {
@@ -1708,16 +1724,19 @@ impl<'a> L<'a> {
                 inner.node = None;
                 inner.marker = None;
                 inner.ctl = None;
-                let avail = limit.map(|l| (l - y).max(0.0));
+                let avail = match (limit.map(|l| (l - y).max(0.0)), rowh) {
+                    (Some(a), Some(b)) => Some(if wrap { b } else { a.min(b) }),
+                    (a, b) => a.or(b),
+                };
                 let run = |h: Option<f32>| -> Rc<Frag> {
-                    let c = Cs { fw: Some(colw), frag: h.map(|h| (h.max(1.0), 0.0)), ..Cs::new(colw, if hdef.is_some() { avail } else { None }) };
+                    let c = Cs { fw: Some(colw), frag: h.map(|h| (h.max(1.0), 0.0)), ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y).max(0.0)) } else { None }) };
                     self.layout_new(&inner, &c)
                 };
                 let count = |f: &Frag, h: f32| -> u32 {
                     let e = self.extent(f, wm);
                     ((e / h - 1e-3).ceil().max(1.0)) as u32
                 };
-                let balance = !st.col_fill_auto || limit.is_none() || (si + 1 < ns);
+                let balance = !st.col_fill_auto || limit.is_none() && rowh.is_none() || (si + 1 < ns);
                 let mut h;
                 let mut f;
                 if balance {
@@ -1746,8 +1765,11 @@ impl<'a> L<'a> {
                     f = run(Some(h))
                 }
                 let used = count(&f, h);
+                let nr = if wrap { used.div_ceil(n) } else { 1 };
+                let rest = |f: &Frag| (self.extent(f, wm) - ((nr - 1) * n) as f32 * h).max(0.0).min(h);
                 let real = if used == 1 && limit.is_none() { self.extent(&f, wm) } else { h };
                 let seg_h = if balance && limit.is_none() { real } else if !balance && hdef.is_none() { self.extent(&f, wm).min(h) } else if balance { real.min(h) } else { h };
+                let seg_h = if rowh.is_some() && !nested && !balance { h } else if nr > 1 { (nr - 1) as f32 * (h + rgap) + if nested && limit.is_none() { rest(&f) } else { h } } else { seg_h };
                 if base.is_none() {
                     base = f.base.map(|x| (x.0 + top + y, x.1 + top + y))
                 }
@@ -1762,11 +1784,26 @@ impl<'a> L<'a> {
                         // Les positionnés gardent leur place dans la première colonne
                         *cf.oof.borrow_mut() = oofs.clone()
                     }
-                    asm.v.push((start + i as f32 * (colw + gap), top + y, Rc::new(cf)));
-                    if i > 0 && st.col_rule.width() > 0.0 {
-                        let rw = st.col_rule.width();
-                        rules.push((start + i as f32 * (colw + gap) - gap / 2.0 - rw / 2.0, top + y, rw, seg_h))
+                    let (ci, ri) = if wrap { (i % n, i / n) } else { (i, 0) };
+                    asm.v.push((start + ci as f32 * (colw + gap), top + y + ri as f32 * (h + rgap), Rc::new(cf)));
+                }
+                if crate::gaps::any(st) {
+                    let nc = if wrap { n } else { used.max(n) } as usize;
+                    let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
+                    let rows: Vec<(f32, f32)> = (0..nr as usize).map(|i| (y + i as f32 * (h + rgap), if nr > 1 { h } else { seg_h })).collect();
+                    let it: Vec<_> = (0..used as usize).map(|i| (i % nc, 1, i / nc, 1)).collect();
+                    let mut gs = (**st).clone();
+                    let g = Rc::make_mut(&mut gs.gaps);
+                    if g.ax[0].brk == 0 {
+                        g.ax[0].brk = 2
                     }
+                    if g.ax[1].brk == 0 {
+                        g.ax[1].brk = 1
+                    }
+                    if g.ax[0].vis == 0 {
+                        g.ax[0].vis = 3
+                    }
+                    bars.extend(crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it))
                 }
                 y += seg_h
             }
@@ -1801,13 +1838,7 @@ impl<'a> L<'a> {
             self.put_marker(b, m, &mut asm, start, top, &mut base, &mut hh, cs)
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
-        f.rules = rules
-            .into_iter()
-            .map(|(i, bb, rw, rh)| {
-                let (x, y) = Asm::phys(wm, st.dir, i, bb, rw, rh, w, h);
-                (if wm.vertical() { Rect::new(x, y, rh, rw) } else { Rect::new(x, y, rw, rh) }, !wm.vertical())
-            })
-            .collect();
+        self.put_bars(&mut f, st, bars, start, top);
         f
     }
     /// Étendue du contenu dans le sens des blocs (déborde compris).
@@ -1817,7 +1848,7 @@ impl<'a> L<'a> {
             if !matches!(f.k, FK::Bare | FK::Line) || depth == 0 {
                 *m = m.max(e)
             }
-            if (f.st.clips() && depth > 0 && matches!(f.k, FK::Box)) || depth > 40 {
+            if (f.st.clips() && depth > 0 && matches!(f.k, FK::Box)) || matches!(f.k, FK::Col(..)) || depth > 40 {
                 return;
             }
             for k in &f.kids {
@@ -1861,6 +1892,10 @@ impl<'a> L<'a> {
         fn go(l: &L, f: &Frag, wm: Wm, o: f32, h: f32, prev: &mut f32, best: &mut f32) {
             for k in &f.kids {
                 let b = o + if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
+                if matches!(k.f.k, FK::Col(..)) {
+                    *prev = prev.max(b + k.f.bs(wm));
+                    continue;
+                }
                 let leaf = matches!(k.f.k, FK::Line | FK::Repl) || k.f.bx.as_ref().is_some_and(|b| l.solid(b)) || k.f.kids.is_empty();
                 if leaf {
                     let e = b + k.f.bs(wm);
