@@ -1,6 +1,7 @@
 //! Moteur d'affichage HTML et CSS.
 #![allow(dead_code)]
 mod thin;
+mod tree;
 mod anchor;
 mod anim;
 mod border;

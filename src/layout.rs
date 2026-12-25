@@ -5,6 +5,7 @@ use crate::fonts::Fonts;
 use crate::geom::Rect;
 use crate::style::*;
 use crate::thin::Thin;
+use crate::tree::Tree;
 use std::cell::{Cell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
@@ -382,10 +383,15 @@ type Laid = HashMap<usize, Vec<(BKey, Rc<Frag>)>>;
 /// Mises en page gardées d'une version à l'autre de la page.
 #[derive(Default)]
 pub struct Kept {
+    root: Option<B>,
+    tree: Option<Tree>,
+    /// Boîtes calculées pour une place dans des colonnes, et calculs de boîtes provisoires
+    cut: Vec<usize>,
+    odd: Vec<usize>,
     known: Vec<Option<B>>,
     cache: Laid,
     mmc: HashMap<usize, (f32, f32)>,
-    tmc: HashMap<(usize, u32), (Strut, bool)>,
+    tmc: HashMap<usize, Vec<(u32, (Strut, bool))>>,
     tables: HashMap<usize, Rc<crate::table::Info>>,
     cbor: HashMap<usize, [f32; 4]>,
 }
@@ -398,7 +404,7 @@ pub struct L<'a> {
     pub vh: f32,
     pub quirks: bool,
     pub mmc: RefCell<HashMap<usize, (f32, f32)>>,
-    pub tmc: RefCell<HashMap<(usize, u32), (Strut, bool)>>,
+    pub tmc: RefCell<HashMap<usize, Vec<(u32, (Strut, bool))>>>,
     pub cache: RefCell<Laid>,
     pub grid_sub: RefCell<HashMap<usize, crate::grid::Sub>>,
     pub anchors: RefCell<Vec<(Rc<str>, Rect)>>,
@@ -430,6 +436,10 @@ pub struct L<'a> {
     oof_frag: std::cell::Cell<Option<(f32, f32)>>,
     /// Boîtes de l'arbre par numéro
     known: RefCell<Vec<Option<B>>>,
+    root_b: RefCell<Option<B>>,
+    tree: RefCell<Option<Rc<Tree>>>,
+    cut: RefCell<Vec<usize>>,
+    odd: RefCell<Vec<usize>>,
 }
 
 pub fn sz(st: &Style, v: bool) -> &Size {
@@ -488,35 +498,43 @@ impl<'a> L<'a> {
             viol: Default::default(),
             oof_frag: Default::default(),
             known: Default::default(),
+            root_b: Default::default(),
+            tree: Default::default(),
+            cut: Default::default(),
+            odd: Default::default(),
         }
-    }
-    /// Note les boîtes d'un arbre, pour les retrouver depuis une simple référence.
-    fn know(&self, b: &B) {
-        let mut k = self.known.borrow_mut();
-        fn go(b: &B, k: &mut Vec<Option<B>>) {
-            if b.id < 1 << 28 {
-                if k.len() <= b.id {
-                    k.resize(b.id + 1, None)
-                }
-                k[b.id] = Some(b.clone())
-            }
-            for c in b.kids.iter().chain(&b.marker) {
-                go(c, k)
-            }
-        }
-        go(b, &mut k)
     }
     /// Met de côté les calculs, pour la version suivante de la page.
     pub fn kept(&self) -> Kept {
         if !self.grid_sub.borrow().is_empty() {
             return Kept::default();
         }
-        Kept { known: self.known.take(), cache: self.cache.take(), mmc: self.mmc.take(), tmc: self.tmc.take(), tables: self.tables.take(), cbor: self.cbor.take() }
+        Kept { root: self.root_b.take(), tree: self.tree.take().and_then(|t| Rc::try_unwrap(t).ok()), known: self.known.take(), cache: self.cache.take(), mmc: self.mmc.take(), tmc: self.tmc.take(), tables: self.tables.take(), cbor: self.cbor.take(), cut: self.cut.take(), odd: self.odd.take() }
     }
     /// Reprend les calculs des boîtes restées les mêmes sous `root`.
     pub fn resume(&self, mut o: Kept, root: &B) {
-        self.know(root);
-        let known = self.known.borrow();
+        // Une boîte ne change plus une fois faite : la même à la même adresse a les mêmes descendants
+        fn news(b: &B, known: &[Option<B>], live: &mut [bool], v: &mut Vec<B>) {
+            if known.get(b.id).is_some_and(|k| k.as_ref().is_some_and(|k| Rc::ptr_eq(k, b))) {
+                live[b.id] = true;
+                return;
+            }
+            v.push(b.clone());
+            b.kids.iter().chain(&b.marker).for_each(|k| news(k, known, live, v))
+        }
+        fn gone(b: &B, known: &[Option<B>], live: &[bool], v: &mut Vec<usize>) {
+            if live.get(b.id) == Some(&true) && known[b.id].as_ref().is_some_and(|k| Rc::ptr_eq(k, b)) {
+                return;
+            }
+            v.push(b.id);
+            b.kids.iter().chain(&b.marker).for_each(|k| gone(k, known, live, v))
+        }
+        let mut live = vec![false; o.known.len()];
+        let (mut fresh, mut old) = (vec![], vec![]);
+        news(root, &o.known, &mut live, &mut fresh);
+        if let Some(r) = &o.root {
+            gone(r, &o.known, &live, &mut old)
+        }
         // Même contenu sous une autre adresse : le parent l'avait recopiée
         fn alike(a: &B, b: &B, m: &mut HashMap<usize, bool>) -> bool {
             if Rc::ptr_eq(a, b) {
@@ -548,22 +566,55 @@ impl<'a> L<'a> {
             r
         }
         let mut seen = HashMap::default();
-        let ok: Vec<bool> = known.iter().enumerate().map(|(i, b)| matches!((b, o.known.get(i)), (Some(b), Some(Some(a))) if alike(a, b, &mut seen))).collect();
-        let ok = |i: usize| ok.get(i).is_some_and(|x| *x);
+        let mut same = std::collections::HashSet::new();
+        for b in &fresh {
+            if o.known.get(b.id).is_some_and(|a| a.as_ref().is_some_and(|a| alike(a, b, &mut seen))) {
+                same.insert(b.id);
+            }
+        }
         // Une cellule aux bordures fusionnées dépend de ses voisines
-        o.cache.retain(|k, l| {
-            l.retain(|x| x.0[7] & 16 == 0);
-            !l.is_empty() && ok(*k) && !o.cbor.contains_key(k)
-        });
-        o.mmc.retain(|k, _| ok(*k) && !o.cbor.contains_key(k));
-        o.tmc.retain(|k, _| ok(k.0) && !o.cbor.contains_key(&k.0));
-        o.tables.retain(|k, _| ok(*k));
-        o.cbor.retain(|k, _| ok(*k));
+        for id in o.cbor.keys().chain(old.iter().filter(|i| !same.contains(i))).chain(&o.odd) {
+            o.cache.remove(id);
+            o.mmc.remove(id);
+            o.tmc.remove(id);
+        }
+        for id in o.cut.drain(..) {
+            if let Some(l) = o.cache.get_mut(&id) {
+                l.retain(|x| x.0[7] & 16 == 0)
+            }
+        }
+        for id in old.iter().filter(|i| !same.contains(i)) {
+            o.tables.remove(id);
+            o.cbor.remove(id);
+        }
+        for id in old {
+            if let Some(k) = o.known.get_mut(id) {
+                *k = None
+            }
+        }
+        for b in &fresh {
+            if o.known.len() <= b.id {
+                o.known.resize(b.id + 1, None)
+            }
+            o.known[b.id] = Some(b.clone())
+        }
+        *self.tree.borrow_mut() = Some(Rc::new(Tree::new(root, o.tree.map(|t| (t, &fresh[..])))));
+        *self.root_b.borrow_mut() = Some(root.clone());
+        *self.known.borrow_mut() = o.known;
         *self.cache.borrow_mut() = o.cache;
         *self.mmc.borrow_mut() = o.mmc;
         *self.tmc.borrow_mut() = o.tmc;
         *self.tables.borrow_mut() = o.tables;
         *self.cbor.borrow_mut() = o.cbor
+    }
+    /// Note le calcul d'une boîte provisoire, dont le numéro resservira pour une autre.
+    fn strange(&self, id: usize) {
+        if id >= 1 << 28 {
+            self.odd.borrow_mut().push(id)
+        }
+    }
+    pub fn tree(&self, root: &B) -> Rc<Tree> {
+        self.tree.borrow_mut().get_or_insert_with(|| Rc::new(Tree::new(root, None))).clone()
     }
     /// Oublie tout ce qui ne servait qu'à la mise en page.
     pub fn forget(&self, root: &Bx) {
@@ -574,6 +625,9 @@ impl<'a> L<'a> {
         }
         clear(root);
         *self.known.borrow_mut() = vec![];
+        *self.root_b.borrow_mut() = None;
+        *self.cut.borrow_mut() = vec![];
+        *self.odd.borrow_mut() = vec![];
         *self.cache.borrow_mut() = HashMap::default();
         *self.mmc.borrow_mut() = HashMap::default();
         *self.tmc.borrow_mut() = HashMap::default();
@@ -922,6 +976,7 @@ impl<'a> L<'a> {
         let r = self.mm_calc(b);
         let r = (r.0.max(0.0), r.1.max(r.0).max(0.0));
         self.mmc.borrow_mut().insert(b.id, r);
+        self.strange(b.id);
         r
     }
     fn mm_calc(&self, b: &Bx) -> (f32, f32) {
@@ -1161,11 +1216,12 @@ impl<'a> L<'a> {
         if bfc_root(b) || b.st.wm != wm {
             return (s, false);
         }
-        if let Some(r) = self.tmc.borrow().get(&(b.id, cbw.to_bits())) {
-            return *r;
+        if let Some(r) = self.tmc.borrow().get(&b.id).and_then(|v| v.iter().find(|x| x.0 == cbw.to_bits())) {
+            return r.1;
         }
         let r = self.top_strut2(b, cbw, wm, s, m(a.be));
-        self.tmc.borrow_mut().insert((b.id, cbw.to_bits()), r);
+        self.tmc.borrow_mut().entry(b.id).or_default().push((cbw.to_bits(), r));
+        self.strange(b.id);
         r
     }
     fn top_strut2(&self, b: &Bx, cbw: f32, wm: Wm, mut s: Strut, mb: f32) -> (Strut, bool) {
@@ -1268,6 +1324,11 @@ impl<'a> L<'a> {
             }
         }
         l.push((key, reuse(&f)));
+        drop(c);
+        if cs.frag.is_some() {
+            self.cut.borrow_mut().push(b.id)
+        }
+        self.strange(b.id);
         f
     }
     /// Met en page une boîte. (bx, by) : coin de sa boîte de bordure dans le contexte de blocs.
@@ -2718,7 +2779,20 @@ impl<'a> L<'a> {
     }
     /// Page entière : la racine dans une boîte de la taille de la fenêtre.
     pub fn root(&self, r: &B, _aw: f32, _ah: f32) -> (f32, f32, Rc<Frag>) {
-        self.know(r);
+        // Déjà notées par `resume` ; sinon, tout l'arbre
+        if !self.root_b.borrow().as_ref().is_some_and(|o| Rc::ptr_eq(o, r)) {
+            fn know(b: &B, k: &mut Vec<Option<B>>) {
+                if b.id < 1 << 28 {
+                    if k.len() <= b.id {
+                        k.resize(b.id + 1, None)
+                    }
+                    k[b.id] = Some(b.clone())
+                }
+                b.kids.iter().chain(&b.marker).for_each(|c| know(c, k))
+            }
+            know(r, &mut self.known.borrow_mut());
+            *self.root_b.borrow_mut() = Some(r.clone())
+        }
         let mut b = crate::boxes::clone(r);
         let mut s = Style::default();
         s.display = Disp::FlowRoot;

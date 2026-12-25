@@ -137,8 +137,11 @@ impl View {
         Some((Past { c: Rc::try_unwrap(_c).ok()?, kept, boxes: carry?, dirty: vec![], fonts: _fonts }, frag))
     }
     /// Parcours à blanc : ordre de peinture, places et étendues.
-    fn probe(&mut self, looks: bool, before: Option<Before>) -> Probe {
+    fn probe(&mut self, looks: bool, before: Option<Before>, spare: Option<Before>) -> Probe {
         let mut b = Probe::new(looks);
+        if let Some(o) = spare {
+            b.reuse(o)
+        }
         if let Some(o) = &before {
             b.reserve(o)
         }
@@ -179,6 +182,7 @@ pub struct Page {
     /// Polices données par `text_runs`
     given_fonts: RefCell<Vec<Rc<SFont>>>,
     ink: Option<Rect>,
+    reach: (f32, f32),
     dom: Rc<Dom>,
     kit: Rc<Kit>,
     url: String,
@@ -188,6 +192,8 @@ pub struct Page {
     edits: Edits,
     looks: Vec<Look>,
     looks_before: Vec<Look>,
+    /// Listes d'avant, pour en reprendre la place à la prochaine modification
+    spare: Option<Before>,
     /// Souvenirs du dernier parcours, et ce qui en a été repris. Le fond de la page n'y compte pas :
     /// `html` et `body` sont refaits à chaque modification.
     recs: Vec<Rec>,
@@ -207,7 +213,7 @@ impl Page {
         Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
     }
     fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
-        let mut p = Page { view: None, placed: vec![], parts: RefCell::default(), texts: vec![], given_fonts: RefCell::default(), ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], recs: vec![], same: vec![], fled: (false, false), keep: false, tangled: false, given: 0 };
+        let mut p = Page { view: None, placed: vec![], parts: RefCell::default(), texts: vec![], given_fonts: RefCell::default(), ink: None, reach: (0.0, 0.0), dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], spare: None, recs: vec![], same: vec![], fled: (false, false), keep: false, tangled: false, given: 0 };
         p.rebuild();
         p
     }
@@ -220,6 +226,7 @@ impl Page {
     }
     fn rebuild(&mut self) {
         self.parts.take();
+        self.spare = None;
         self.view = None;
         self.kit.res.missing.borrow_mut().clear();
         self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, self.keep, None);
@@ -233,16 +240,22 @@ impl Page {
         self.edits = Edits::default();
         (self.placed, self.texts, self.ink, self.looks) = match &mut self.view {
             Some(v) => {
-                let mut p = v.probe(self.keep, before);
+                let mut p = v.probe(self.keep, before, self.spare.take());
                 let l = p.looks();
+                self.reach = p.reach.get();
                 self.fled = (self.fled.1, v.painter.fled.get());
                 self.recs = if v.painter.fled.get() { vec![] } else { p.recs.take() };
                 self.same = p.same.take();
-                self.looks_before = p.before.take().map(|b| b.looks).unwrap_or(std::mem::take(&mut self.looks_before));
+                if let Some(mut b) = p.before.take() {
+                    self.looks_before = std::mem::take(&mut b.looks);
+                    b.texts.clear();
+                    self.spare = Some(b)
+                }
                 (p.placed.into_inner(), p.texts.into_inner(), p.ink.get(), l)
             }
             None => {
                 self.recs = vec![];
+                self.reach = (0.0, 0.0);
                 (vec![], vec![], None, vec![])
             }
         };
@@ -327,6 +340,13 @@ impl Page {
     fn zones(&mut self, before: Rect) -> Vec<[f32; 4]> {
         let e = std::mem::take(&mut self.edits);
         let old = std::mem::take(&mut self.looks_before);
+        let z = self.differences(e, before, &old);
+        if let Some(s) = &mut self.spare {
+            s.looks = old
+        }
+        z
+    }
+    fn differences(&mut self, e: Edits, before: Rect, old: &[Look]) -> Vec<[f32; 4]> {
         let all = before.union(&self.extent());
         if e.whole {
             return vec![all.arr()];
@@ -526,10 +546,7 @@ impl Page {
     }
     /// Largeur et hauteur du contenu, débordement compris.
     pub fn content_size(&self) -> (f32, f32) {
-        self.placed.iter().fold((0.0, 0.0), |a, p| {
-            let r = p.rect.map(&p.m).inter(&p.clip);
-            if r.empty() { a } else { (r.r().max(a.0), r.b().max(a.1)) }
-        })
+        self.reach
     }
     /// Élément le plus haut sous un point de la page.
     pub fn hit(&self, x: f32, y: f32) -> Option<Node> {

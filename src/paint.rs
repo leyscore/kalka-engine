@@ -140,6 +140,7 @@ pub struct Rec {
     first: u32,
     ink: Rect,
     seen: Option<Rect>,
+    reach: (f32, f32),
 }
 /// Le parcours précédent d'une page à peine modifiée.
 #[derive(Default)]
@@ -211,6 +212,8 @@ pub struct Probe {
     out: RefCell<std::collections::HashSet<(usize, u32, u32)>>,
     /// Étendue dessinée, sans la marge de sécurité du texte
     pub ink: std::cell::Cell<Option<Rect>>,
+    /// Bords droit et bas les plus lointains de ce qui est posé et visible
+    pub reach: std::cell::Cell<(f32, f32)>,
     /// Numéro de ce parcours
     run: u32,
     more: RefCell<HashMap<*const Frag, Vec<*const Frag>>>,
@@ -218,7 +221,7 @@ pub struct Probe {
     /// Débordement des flous en cours, en pixels de la page
     grow: std::cell::Cell<f32>,
     /// Aspect de chaque dessin, pour savoir quoi repeindre après une modification
-    looks: Option<RefCell<Vec<(Look, *const Frag)>>>,
+    looks: Option<RefCell<Vec<Look>>>,
     /// Ne rien noter sur les fragments
     pub still: bool,
     /// Garder aussi le fragment de chaque morceau de `placed`
@@ -240,6 +243,8 @@ pub struct Look {
     pub all: Rect,
     /// 1 : agit sur ses descendants (effet, découpe, ordre) ; 2 : relit ou étale ce qu'il y a dessous
     pub deep: u8,
+    /// Fragment dont l'étendue reste à lire à la fin du parcours
+    from: *const Frag,
 }
 impl Probe {
     /// `looks` : noter aussi l'aspect de chaque dessin.
@@ -249,8 +254,26 @@ impl Probe {
         Probe { run: RUN.get(), looks: looks.then(RefCell::default), ..Probe::default() }
     }
     pub fn looks(&self) -> Vec<Look> {
-        // Les fragments vivent encore : l'arbre parcouru et `made` les tiennent
-        self.looks.iter().flat_map(|l| l.take()).map(|(l, f)| if f.is_null() { l } else { Look { all: unsafe { (*f).ink.get() }, ..l } }).collect()
+        let mut v = self.looks.as_ref().map(|l| l.take()).unwrap_or_default();
+        for l in v.iter_mut().filter(|l| !l.from.is_null()) {
+            // Les fragments vivent encore : l'arbre parcouru et `made` les tiennent
+            l.all = unsafe { (*l.from).ink.get() };
+            l.from = std::ptr::null()
+        }
+        v
+    }
+    /// Reprend la place en mémoire de listes devenues inutiles.
+    pub fn reuse(&mut self, mut o: Before) {
+        o.placed.clear();
+        o.texts.clear();
+        o.looks.clear();
+        o.recs.clear();
+        self.placed = RefCell::new(o.placed);
+        self.texts = RefCell::new(o.texts);
+        self.recs = RefCell::new(o.recs);
+        if let Some(l) = &mut self.looks {
+            *l = RefCell::new(o.looks)
+        }
     }
     pub fn reserve(&self, o: &Before) {
         self.placed.borrow_mut().reserve(o.placed.len() + 64);
@@ -282,7 +305,7 @@ impl Probe {
         placed.extend_from_slice(&o.placed[slice(r.placed)]);
         texts.extend(o.texts[slice(r.texts)].iter().map(|t| Written { after: (t.after as i64 + dp) as usize, ..t.clone() }));
         self.same.borrow_mut().push((r.looks.0, r.looks.1, looks.len() as u32));
-        looks.extend(o.looks[slice(r.looks)].iter().map(|l| (*l, std::ptr::null())));
+        looks.extend_from_slice(&o.looks[slice(r.looks)]);
         let d = recs.len() as i64 - r.first as i64;
         for q in &o.recs[r.first as usize..=i] {
             // Contenu dans `f`, qui vit encore
@@ -292,11 +315,16 @@ impl Probe {
         if let Some(s) = r.seen {
             self.ink.set(Some(self.ink.get().map_or(s, |i| i.union(&s))))
         }
+        self.far(r.reach);
         if f.up.get().0 == self.run {
             f.ink.set(Rect::NONE);
             self.add(Rc::as_ptr(f), r.ink)
         }
         true
+    }
+    fn far(&self, (r, b): (f32, f32)) {
+        let o = self.reach.get();
+        self.reach.set((o.0.max(r), o.1.max(b)))
     }
     /// Note un fragment et retient ce qu'il a donné.
     fn record(&self, f: &Rc<Frag>, x: f32, y: f32, m: &H, key: &Key, go: impl FnOnce()) {
@@ -304,9 +332,10 @@ impl Probe {
         let len = || (n(self.placed.borrow().len()), n(self.texts.borrow().len()), n(self.looks.as_ref().map_or(0, |l| l.borrow().len())));
         let (p, t, l) = len();
         let first = n(self.recs.borrow().len());
-        let ink = self.ink.take();
+        let (ink, far) = (self.ink.take(), self.reach.take());
         go();
-        let seen = self.ink.get();
+        let (seen, reach) = (self.ink.get(), self.reach.get());
+        self.far(far);
         self.ink.set(match (ink, seen) {
             (Some(a), Some(b)) => Some(a.union(&b)),
             (a, b) => a.or(b),
@@ -318,7 +347,7 @@ impl Probe {
             return;
         }
         f.memo.set(n(recs.len()));
-        recs.push(Rec { f: Rc::as_ptr(f), at: [x, y], m: *m, key: *key, grow: self.grow.get(), placed: (p, p1), texts: (t, t1), looks: (l, l1), first, ink: f.ink.get(), seen })
+        recs.push(Rec { f: Rc::as_ptr(f), at: [x, y], m: *m, key: *key, grow: self.grow.get(), placed: (p, p1), texts: (t, t1), looks: (l, l1), first, ink: f.ink.get(), seen, reach })
     }
     /// Un groupe (opacité, filtre, transformation, rang) agit même s'il ne dessine rien lui-même.
     fn group(&self, f: &Rc<Frag>, r: &Rect, m: &H) {
@@ -329,7 +358,7 @@ impl Probe {
         r.arr().iter().chain(&m.0).for_each(|v| v.to_bits().hash(&mut h));
         let reads = !f.st.backdrop.is_empty() || !f.st.filter.is_empty() || has_mask(&f.st);
         let node = f.bx.as_ref().and_then(|b| b.node.or(b.of)).unwrap_or(usize::MAX);
-        l.borrow_mut().push((Look { sig: h.finish(), skin: None, node, own: Rect::NONE, all: Rect::NONE, deep: 1 | (reads as u8) << 1 }, Rc::as_ptr(f)))
+        l.borrow_mut().push(Look { sig: h.finish(), skin: None, node, own: Rect::NONE, all: Rect::NONE, deep: 1 | (reads as u8) << 1, from: Rc::as_ptr(f) })
     }
     fn look(&self, o: &Op, f: &Rc<Frag>, r: &Rect, m: &H, c: &Clip, own: Rect) {
         let Some(l) = &self.looks else { return };
@@ -375,7 +404,7 @@ impl Probe {
         let reads = !st.backdrop.is_empty() || !st.filter.is_empty() || !st.mask.is_empty() && has_mask(st);
         let deep = reads || is_ctx(st, false, true) || st.z != ZIndex::Auto || st.clips() || st.order != 0 || *st.clip_path != ClipPath::None;
         let node = f.bx.as_ref().and_then(|b| b.node.or(b.of)).unwrap_or(usize::MAX);
-        l.borrow_mut().push((Look { sig: h.finish(), skin, node, own, all: own, deep: deep as u8 | (reads as u8) << 1 }, Rc::as_ptr(f)))
+        l.borrow_mut().push(Look { sig: h.finish(), skin, node, own, all: own, deep: deep as u8 | (reads as u8) << 1, from: Rc::as_ptr(f) })
     }
     fn link(&self, f: &Rc<Frag>, p: &Rc<Frag>) {
         if self.still {
@@ -429,18 +458,11 @@ impl Probe {
     }
 }
 
-/// Place d'une boîte dans l'arbre : parent (numéro, son propre style, enfant de flex ou de grille), premier et dernier rangs.
-#[derive(Default)]
-struct Rank {
-    up: Option<(usize, Rc<Style>, bool)>,
-    start: u32,
-    end: u32,
-}
 pub struct Painter<'a> {
     pub l: &'a L<'a>,
     pub res: &'a Res,
     pub g: &'a Glyphs,
-    tree: Vec<Rank>,
+    tree: Rc<crate::tree::Tree>,
     /// Rangs des positionnés dont le bloc conteneur est plus haut que leur parent
     jumps: RefCell<Vec<u32>>,
     escaped: RefCell<HashMap<usize, Vec<ZItem>>>,
@@ -534,48 +556,7 @@ pub fn symbol(st: &Style, a: f32, asc: f32, k: u8) -> Path {
 
 impl<'a> Painter<'a> {
     pub fn new(l: &'a L<'a>, res: &'a Res, g: &'a Glyphs, root: &B, depth: u32) -> Painter<'a> {
-        // Parent et rang de chaque boîte, par numéro
-        fn at(t: &mut Vec<Rank>, id: usize) -> &mut Rank {
-            if t.len() <= id {
-                t.resize_with(id + 1, Rank::default)
-            }
-            &mut t[id]
-        }
-        fn go(b: &B, t: &mut Vec<Rank>) {
-            let item = b.st.display.is_flex() || b.st.display.is_grid();
-            for k in b.kids.iter().chain(b.marker.iter()) {
-                at(t, k.id).up = Some((b.id, k.st.clone(), item && !matches!(k.k, K::Text(_))));
-                for w in &k.wrap {
-                    at(t, w.id).up.get_or_insert_with(|| (b.id, w.st.clone(), false));
-                }
-                if let Some(w) = k.wrap.last() {
-                    at(t, k.id).up = Some((w.id, k.st.clone(), false))
-                }
-                go(k, t)
-            }
-        }
-        fn rank(b: &B, t: &mut Vec<Rank>, n: &mut u32) {
-            for id in b.wrap.iter().map(|w| w.id).chain([b.id]) {
-                let r = at(t, id);
-                if r.start == 0 {
-                    *n += 1;
-                    r.start = *n
-                }
-            }
-            if (b.st.display.is_flex() || b.st.display.is_grid()) && b.kids.iter().any(|k| k.st.order != 0) {
-                let mut v: Vec<&B> = b.marker.iter().chain(b.kids.iter()).collect();
-                v.sort_by_key(|k| if k.oof() { 0 } else { k.st.order });
-                v.into_iter().for_each(|k| rank(k, t, n))
-            } else {
-                b.marker.iter().chain(b.kids.iter()).for_each(|k| rank(k, t, n))
-            }
-            t[b.id].end = *n
-        }
-        let mut tree: Vec<Rank> = vec![];
-        go(root, &mut tree);
-        rank(root, &mut tree, &mut 0);
-        // La fenêtre est le parent de la racine
-        tree[root.id].up = Some((usize::MAX >> 1, root.st.clone(), false));
+        let tree = l.tree(root);
         let dom = l.c.dom;
         // Fond et débordement passent de la racine (ou de body) à la page
         let mut canvas = None;
@@ -588,7 +569,7 @@ impl<'a> Painter<'a> {
             }
             b.kids.iter().find_map(|k| by_node(k, n))
         }
-        let bid = body.and_then(|n| by_node(root, n)).and_then(|id| tree[id].up.as_ref().map(|p| (id, p.1.clone())));
+        let bid = body.and_then(|n| by_node(root, n)).and_then(|id| tree.up(id).map(|p| (id, p.1.clone())));
         if has_bg(&root.st) {
             canvas = Some(root.id)
         } else if let Some((id, s)) = &bid {
@@ -623,10 +604,10 @@ impl<'a> Painter<'a> {
     }
 
     fn up(&self, id: usize) -> Option<&(usize, Rc<Style>, bool)> {
-        self.tree.get(id)?.up.as_ref()
+        self.tree.up(id)
     }
     fn rank(&self, f: &Frag) -> (u32, u32) {
-        f.bx.as_ref().and_then(|b| self.tree.get(b.id)).map_or((0, 0), |r| (r.start, r.end))
+        f.bx.as_ref().map_or((0, 0), |b| self.tree.rank(b.id))
     }
     /// Efface les restes du dessin précédent.
     pub fn reset(&self) {
@@ -1238,7 +1219,12 @@ impl<'a> Painter<'a> {
             if let Some(p) = &b.parts {
                 p.borrow_mut().push(f.clone())
             }
-            b.placed.borrow_mut().push(Placed { node, kind, rect: Rect::new(x, y, f.w, f.h), m: *m, clip: k, no_hit: f.st.pointer_none })
+            let rect = Rect::new(x, y, f.w, f.h);
+            let r = rect.map(m).inter(&k);
+            if !r.empty() {
+                b.far((r.r(), r.b()))
+            }
+            b.placed.borrow_mut().push(Placed { node, kind, rect, m: *m, clip: k, no_hit: f.st.pointer_none })
         }
     }
     /// Peint un morceau seul : ombres, fond, bordure, contour, image. Ni son texte, ni ses enfants.
