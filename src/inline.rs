@@ -1088,6 +1088,22 @@ impl L<'_> {
         let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap && bfc.fl.iter().all(|f| f.y1 <= y0) { self.balance(b, &f0, cw, hdef) } else { None };
         let mut last_trim = 0.0;
         let mut lines = 0;
+        // Lettrine qui dépasse au-dessus de la première ligne : le texte descend
+        fn raise(b: &Bx) -> f32 {
+            for k in &b.kids {
+                if k.letter {
+                    return k.st.initial_letter.map(|l| l.0).unwrap_or(0.0);
+                }
+                if matches!(k.k, K::Inline) {
+                    return raise(k);
+                }
+                if !matches!(k.k, K::Text(_)) || !crate::boxes::blank(k) {
+                    return 0.0;
+                }
+            }
+            0.0
+        }
+        let lift = raise(b);
         loop {
             let f: &Rc<Ifc> = if first { f1.as_ref().unwrap_or(&f0) } else { &f0 };
             let lst: Rc<Style> = if first { b.fl.clone().unwrap_or(st.clone()) } else { st.clone() };
@@ -1132,7 +1148,7 @@ impl L<'_> {
             };
             let mut lh = line.h;
             if br.content || line.h > 0.0 {
-                y = ly - y0
+                y = ly - y0 + if first && br.content { lift } else { 0.0 }
             }
             if let Some(fr) = frag {
                 if lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh) && lh <= fr.0 + 0.02 {
@@ -1161,13 +1177,19 @@ impl L<'_> {
                 };
                 oofs.push((p.0, p.1, Oof { bx, x: 0.0, y: 0.0, ax: 0, ay: 0, inl, wm, dir: st.dir, area: None }))
             }
+            let mut line_f = line.f;
+            if let (true, Some(fs)) = (first && br.content, &b.fl) {
+                if fs.bgc.a > 0.0 || fs.bg.iter().any(|l| !matches!(l.image, Img::None)) {
+                    self.first_line_bg(&mut line_f, b, fs, line.asc, wm)
+                }
+            }
             if lh > 0.0 || br.content {
                 let bl = top + y - shift + line.asc;
                 base = Some((base.map(|b| b.0).unwrap_or(bl), bl));
-                asm.v.push((start, top + y - shift, Rc::new(line.f)));
+                asm.v.push((start, top + y - shift, Rc::new(line_f)));
                 lines += 1
-            } else if !line.f.kids.is_empty() {
-                asm.v.push((start, top + y, Rc::new(line.f)))
+            } else if !line_f.kids.is_empty() {
+                asm.v.push((start, top + y, Rc::new(line_f)))
             }
             y += lh;
             // Flottants qui ne tenaient pas sur la ligne
@@ -1261,6 +1283,36 @@ impl L<'_> {
             asm.oof.push((i, bb, o))
         }
         (y, base)
+    }
+    /// Fond de ::first-line : une boîte en ligne autour du contenu de la ligne.
+    fn first_line_bg(&self, f: &mut Frag, b: &Bx, fs: &Rc<Style>, asc: f32, wm: Wm) {
+        if f.kids.is_empty() {
+            return;
+        }
+        let p = self.f.primary(fs);
+        let v = wm.vertical();
+        let (mut a, mut z) = (f32::MAX, f32::MIN);
+        for k in &f.kids {
+            let (s, w) = if v { (k.y, k.f.h) } else { (k.x, k.f.w) };
+            a = a.min(s);
+            z = z.max(s + w)
+        }
+        let (top, h) = (asc - p.asc, p.asc + p.desc);
+        let mut o = crate::boxes::clone(&share(b));
+        o.st = fs.clone();
+        o.id |= 1 << 44;
+        o.k = K::Inline;
+        o.kids = vec![];
+        o.node = None;
+        let mut g = Frag::new(Some(Rc::new(o)), fs.clone(), FK::Inline(true, true));
+        let (x, y) = if v { (if wm.flipped() { f.w - top - h } else { top }, a) } else { (a, top) };
+        (g.w, g.h) = if v { (h, z - a) } else { (z - a, h) };
+        g.kids = std::mem::take(&mut f.kids);
+        for k in g.kids.iter_mut() {
+            k.x -= x;
+            k.y -= y
+        }
+        f.kids.push(Kid { x, y, f: Rc::new(g) })
     }
     fn trim_edge(&self, st: &Style, over: bool) -> f32 {
         let f = self.f.primary(st);

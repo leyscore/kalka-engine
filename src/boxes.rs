@@ -680,14 +680,44 @@ impl<'a> Builder<'a> {
                         return true;
                     }
                     let st = if f.float != FloatK::None { f.clone() } else { f.clone() };
-                    let ist = self.anon_style(&st, Disp::Inline);
-                    let tb = Rc::new(self.bx(None, ist, K::Text(Rc::new(t[a..b].to_vec())), vec![]));
                     let mut s = (*st).clone();
-                    if s.float == FloatK::None && s.initial_letter.is_none() {
+                    if s.float != FloatK::None {
+                        s.initial_letter = None
+                    }
+                    if let Some((size, sink)) = s.initial_letter {
+                        // Lettrine : un flottant dont la capitale couvre « size » lignes
+                        let fonts = &self.c.fonts;
+                        let ps = &k.st;
+                        let pf = fonts.primary(ps);
+                        let lh = match ps.line_height {
+                            Lh::Normal => pf.asc + pf.desc + pf.gap.round(),
+                            Lh::Num(n) => n * ps.font_size,
+                            Lh::Px(v) => v,
+                        };
+                        let cap = pf.face.m[4] * pf.size;
+                        let lf = fonts.primary(&s);
+                        let high = (size - 1.0) * lh + cap;
+                        s.font_size = high / lf.face.m[4].max(0.1);
+                        s.size_adjust = None;
+                        let lf = fonts.primary(&s);
+                        s.line_height = Lh::Px(lf.asc + lf.desc);
+                        let b1 = pf.asc + ((lh - pf.asc - pf.desc) / 2.0).floor();
+                        let push = (size - sink).max(0.0) * lh;
+                        let ax = crate::layout::Ax::of(&s);
+                        let m = if let Size::Len(l) = &s.margin[ax.bs] { l.raw(0.0) } else { 0.0 };
+                        s.margin[ax.bs] = Size::Len(LP::Px(m + b1 + (sink - 1.0) * lh + push - lf.asc));
+                        s.initial_letter = Some((push, sink));
+                        s.float = FloatK::InlineStart;
+                        s.clear = ClearK::None;
+                        s.display = Disp::Block
+                    } else if s.float == FloatK::None {
                         s.display = Disp::Inline
                     }
                     let inl = s.display == Disp::Inline;
-                    let mut l = self.bx(None, Rc::new(s), if inl { K::Inline } else { K::Box }, vec![tb]);
+                    let st = Rc::new(s);
+                    let ist = self.anon_style(&st, Disp::Inline);
+                    let tb = Rc::new(self.bx(None, ist, K::Text(Rc::new(t[a..b].to_vec())), vec![]));
+                    let mut l = self.bx(None, st, if inl { K::Inline } else { K::Box }, vec![tb]);
                     l.letter = true;
                     let mut rep = vec![];
                     if a > 0 {
