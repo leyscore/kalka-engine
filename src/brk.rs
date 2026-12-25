@@ -9,9 +9,65 @@ pub fn forced(b: BreakK) -> bool {
 }
 /// Position dans sa colonne : 0 = tout en haut.
 pub fn within(fr: (f32, f32), y: f32) -> f32 {
-    let p = fr.1 + y;
-    let r = p - (p / fr.0 + 1e-4).floor() * fr.0;
+    let r = fr.1 + y - col_at(fr, y).1;
     if r < 0.02 { 0.0 } else { r }
+}
+thread_local! {
+    /// Bandes de colonnes de hauteurs différentes : débuts, puis hauteur de toutes les suivantes.
+    static BANDS: std::cell::RefCell<Vec<Rc<(Vec<f32>, f32)>>> = const { std::cell::RefCell::new(vec![]) };
+}
+/// Bande faite de colonnes de ces hauteurs, la dernière se répétant sans fin.
+/// Rend la hauteur commune, ou un numéro négatif de bande.
+pub fn band(hs: &[f32]) -> f32 {
+    let l = *hs.last().unwrap();
+    if hs.iter().all(|h| *h == l) {
+        return l.max(1.0);
+    }
+    let mut v = vec![];
+    let mut x = 0.0;
+    for h in &hs[..hs.len() - 1] {
+        v.push(x);
+        x += h.max(1.0)
+    }
+    v.push(x);
+    BANDS.with(|b| {
+        let mut b = b.borrow_mut();
+        let i = b.iter().rposition(|o| o.0 == v && o.1 == l.max(1.0)).unwrap_or_else(|| {
+            b.push(Rc::new((v, l.max(1.0))));
+            b.len() - 1
+        });
+        -(i as f32 + 1.0)
+    })
+}
+/// Colonne où tombe la place y : (rang, début dans la bande, hauteur).
+pub fn col_at(fr: (f32, f32), y: f32) -> (usize, f32, f32) {
+    let p = (fr.1 + y).max(0.0);
+    if fr.0 > 0.0 {
+        let i = ((p + 0.01) / fr.0).floor();
+        return (i as usize, i * fr.0, fr.0);
+    }
+    BANDS.with(|b| {
+        let b = b.borrow()[(-fr.0) as usize - 1].clone();
+        let n = b.0.len() - 1;
+        let l = b.0[n];
+        if p >= l - 0.02 {
+            let i = ((p - l + 0.01) / b.1).floor().max(0.0);
+            return (n + i as usize, l + i * b.1, b.1);
+        }
+        let i = b.0.partition_point(|s| *s <= p + 0.02) - 1;
+        (i, b.0[i], b.0[i + 1] - b.0[i])
+    })
+}
+/// Début et hauteur de la colonne de rang i.
+pub fn col_n(h: f32, i: usize) -> (f32, f32) {
+    if h > 0.0 {
+        return (i as f32 * h, h);
+    }
+    BANDS.with(|b| {
+        let b = b.borrow()[(-h) as usize - 1].clone();
+        let n = b.0.len() - 1;
+        if i >= n { (b.0[n] + (i - n) as f32 * b.1, b.1) } else { (b.0[i], b.0[i + 1] - b.0[i]) }
+    })
 }
 /// Enfants au bord d'un flex à plusieurs lignes, d'après les tailles écrites.
 fn rim(k: &Bx, before: bool) -> Vec<B> {
@@ -160,7 +216,7 @@ impl L<'_> {
         if r == 0.0 || f.st.is_abs() {
             return false;
         }
-        let room = fr.0 - r;
+        let room = col_at(fr, y).2 - r;
         let a = Ax::new(wm, Dir::Ltr);
         let (mut f, mut o, mut edge) = (f, 0f32, 0f32);
         for _ in 0..60 {

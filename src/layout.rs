@@ -1025,7 +1025,7 @@ impl<'a> L<'a> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
         let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7;
-        let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_some() { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() } else { 0 }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }]);
+        let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }]);
         if let Some(f) = self.cache.borrow().get(&key) {
             return dup(f);
         }
@@ -1338,14 +1338,14 @@ impl<'a> L<'a> {
     }
     /// Pousse une position au début de la colonne suivante.
     pub fn next_col(f: (f32, f32), y: f32) -> f32 {
-        let p = f.1 + y;
-        ((p / f.0 + 1e-4).floor() + 1.0) * f.0 - f.1
+        let c = crate::brk::col_at(f, y);
+        c.1 + c.2 - f.1
     }
     /// Un morceau de hauteur h posé en y traverse-t-il une limite de colonne ?
     pub fn crosses(f: (f32, f32), y: f32, h: f32) -> bool {
-        let p = f.1 + y;
-        let r = p - (p / f.0 + 1e-4).floor() * f.0;
-        r > 0.02 && r + h > f.0 + 0.02
+        let c = crate::brk::col_at(f, y);
+        let r = f.1 + y - c.1;
+        r > 0.02 && r + h > c.2 + 0.02
     }
     /// Enfants de niveau bloc. Rend (hauteur du contenu, lignes de base, marge de fin).
     #[allow(clippy::too_many_arguments)]
@@ -1640,7 +1640,7 @@ impl<'a> L<'a> {
         }
         let (tw, th) = ((w + ml + mr).max(0.0), (h + ma[ax.bs] + ma[ax.be]).max(0.0));
         if let Some(fr) = frag {
-            if Self::crosses(fr, y, th) && (self.solid(k) || th <= fr.0) {
+            if Self::crosses(fr, y, th) && (self.solid(k) || th <= crate::brk::col_at(fr, y).2) {
                 y = Self::next_col(fr, y)
             }
         }
@@ -1768,21 +1768,30 @@ impl<'a> L<'a> {
             (a, b) => a.or(b),
         };
         // Hauteur imposée des colonnes, et rangées de colonnes
-        let mut rowh = st.col_height;
-        let mut wrap = st.col_wrap == 1 || (st.col_wrap == 0 && rowh.is_some());
-        let mut rgap = st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size);
-        let mut nested = false;
-        if let Some((fh, at)) = cs.frag {
-            // Dans des colonnes : une rangée par colonne du dehors
-            let p = (at + top).rem_euclid(fh.max(1.0));
-            if rowh.is_none() && (p < 0.01 || fh - p < 0.01) && limit.is_none_or(|l| l > fh) {
-                rowh = Some(fh);
-                wrap = true;
-                rgap = 0.0;
-                nested = true
+        let rowh = st.col_height;
+        let wrap = (st.col_wrap == 1 || (st.col_wrap == 0 && rowh.is_some())) && rowh.is_some();
+        let rgap = if wrap { st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size) } else { 0.0 };
+        // Dans des colonnes : une rangée par colonne du dehors
+        let ofr = cs.frag.filter(|_| rowh.is_none() && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + top));
+        // Rangée r d'un morceau posé en y0 : place, hauteur, et la dernière possible ?
+        let row_at = |y0: f32, r: usize| -> (f32, f32, bool) {
+            const INF: f32 = 1e7;
+            let left = limit.map(|l| (l - y0).max(0.0));
+            if let Some(h) = rowh {
+                return if wrap { (y0 + r as f32 * (h + rgap), h, false) } else { (y0, left.map(|l| l.min(h)).unwrap_or(h), true) };
             }
-        }
-        let wrap = wrap && rowh.is_some();
+            let Some(fr) = ofr else { return (y0, left.unwrap_or(INF), true) };
+            let mut y = y0;
+            for _ in 0..r {
+                y = Self::next_col(fr, y)
+            }
+            let c = crate::brk::col_at(fr, y);
+            let h = c.1 + c.2 - fr.1 - y;
+            match left {
+                Some(l) if y0 + l <= y + h + 0.01 => (y, (y0 + l - y).max(1.0), true),
+                _ => (y, h, false),
+            }
+        };
         // Le contenu est coupé en morceaux par les éléments qui traversent les colonnes
         let mut segs: Vec<(Vec<B>, Option<B>)> = vec![];
         fn split(l: &L, kids: &[B], out: &mut Vec<(Vec<B>, Option<B>)>) {
@@ -1853,65 +1862,123 @@ impl<'a> L<'a> {
                 inner.node = None;
                 inner.marker = None;
                 inner.ctl = None;
-                let avail = match (limit.map(|l| (l - y).max(0.0)), rowh) {
-                    (Some(a), Some(b)) => Some(if wrap { b } else { a.min(b) }),
-                    (a, b) => a.or(b),
-                };
+                let nn = n as usize;
+                let y1 = y;
                 let run = |h: Option<f32>| -> Rc<Frag> {
-                    let c = Cs { trim: ((st.box_trim.0 || cs.trim.0) && si == 0, (st.box_trim.1 || cs.trim.1) && si + 1 == ns), fw: Some(colw), frag: h.map(|h| (h.max(1.0), 0.0)), ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y).max(0.0)) } else { None }) };
+                    let c = Cs { trim: ((st.box_trim.0 || cs.trim.0) && si == 0, (st.box_trim.1 || cs.trim.1) && si + 1 == ns), fw: Some(colw), frag: h.map(|h| (h, 0.0)), ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y1).max(0.0)) } else { None }) };
                     self.layout_new(&inner, &c)
                 };
-                let count = |f: &Frag, h: f32, abs: bool| -> u32 {
+                let count = |f: &Frag, h: f32, abs: bool| -> usize {
                     let e = self.extent(f, wm, abs);
-                    ((e / h - 1e-3).ceil().max(1.0)) as u32
+                    let c = crate::brk::col_at((h, 0.0), (e - 0.03).max(0.0));
+                    c.0 + 1
                 };
-                let balance = !st.col_fill_auto || limit.is_none() && rowh.is_none() || (si + 1 < ns);
-                let mut h;
+                let balance = !st.col_fill_auto || limit.is_none() && rowh.is_none() && ofr.is_none() || (si + 1 < ns);
+                let bounded = row_at(y, 0).1 < 1e6;
+                let mut k = 0usize;
                 let mut f;
+                let mut hb;
+                if bounded {
+                    // Toutes les rangées pleines : combien en faut-il ?
+                    let fill = |y: f32| -> (usize, f32, Rc<Frag>) {
+                        let mut k = 0;
+                        loop {
+                            let r = row_at(y, k);
+                            let mut v = vec![];
+                            for r in 0..k {
+                                v.resize(v.len() + nn, row_at(y, r).1)
+                            }
+                            v.push(r.1);
+                            let hb = crate::brk::band(&v);
+                            let f = run(Some(hb));
+                            let u = count(&f, hb, false);
+                            if r.2 || u <= (k + 1) * nn || k > 400 {
+                                return (k, hb, f);
+                            }
+                            // Rangées de même hauteur : aller tout droit à la bonne
+                            k = if wrap { ((u - 1) / nn).max(k + 1) } else { k + 1 }
+                        }
+                    };
+                    (k, hb, f) = fill(y);
+                    if let Some(fr) = ofr {
+                        // Rien n'a tenu dans la première rangée : tout part à la colonne suivante
+                        let r0 = row_at(y, 0);
+                        if !r0.2 && crate::brk::within(fr, y) > 0.0 && self.head_at(&f, wm).is_some_and(|l| l >= r0.1 - 0.02) {
+                            y = r0.0 + r0.1;
+                            (k, hb, f) = fill(y)
+                        }
+                    }
+                } else {
+                    f = run(None);
+                    hb = 0.0
+                }
+                let bands = |k: usize, h: f32| -> f32 {
+                    let mut v = vec![];
+                    for r in 0..k {
+                        v.resize(v.len() + nn, row_at(y, r).1)
+                    }
+                    v.push(h);
+                    crate::brk::band(&v)
+                };
+                let lastr = row_at(y, k);
+                let avail = bounded.then_some(lastr.1);
+                let mut h = lastr.1;
                 if balance {
-                    let whole = run(None);
-                    let tot = self.extent(&whole, wm, false);
-                    // Coupures imposées : les colonnes manquent peut-être
-                    let mut lo = (tot / n as f32).max(self.tallest(&whole, wm).min(tot));
-                    lo = lo.ceil().max(1.0);
+                    let done = if k > 0 { crate::brk::col_n(hb, k * nn).0 } else { 0.0 };
+                    let (tot, tall) = if k > 0 {
+                        ((self.extent(&f, wm, false) - done).max(0.0), 0.0)
+                    } else {
+                        let whole = run(None);
+                        let t = self.extent(&whole, wm, false);
+                        (t, self.tallest(&whole, wm).min(t))
+                    };
+                    let mut lo = (tot / n as f32).max(tall).ceil().max(1.0);
                     if let Some(m) = avail {
                         lo = lo.min(m.max(1.0))
                     }
                     h = lo;
                     self.short.set(f32::MAX);
-                    f = run(Some(h));
+                    hb = bands(k, h);
+                    f = run(Some(hb));
                     let mut tries = 0;
-                    while count(&f, h, false) > n && avail.is_none_or(|m| h < m) && tries < 400 {
-                        let step = self.shortage(&f, wm, h).unwrap_or(f32::MAX).min(self.short.replace(f32::MAX));
+                    if std::env::var_os("DBG").is_some() { eprintln!("col {} k {} tot {} tall {} avail {:?} h {} n {} short {}", b.id, k, tot, tall, avail, h, count(&f, hb, false), self.short.get()) }
+                    while count(&f, hb, false) > (k + 1) * nn && avail.is_none_or(|m| h < m) && tries < 400 {
+                        let step = self.shortage(&f, wm, hb, k * nn).unwrap_or(f32::MAX).min(self.short.replace(f32::MAX));
                         let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
                         let mut next = (h + step).ceil();
                         if let Some(m) = avail {
                             next = next.min(m.max(1.0))
                         }
                         h = next;
-                        f = run(Some(h));
+                        hb = bands(k, h);
+                        f = run(Some(hb));
                         tries += 1
                     }
-                } else {
-                    h = avail.unwrap_or(1e6).max(1.0);
-                    f = run(Some(h))
                 }
-                let used = count(&f, h, true);
-                let nr = if wrap { used.div_ceil(n) } else { 1 };
-                let rest = |f: &Frag| (self.extent(f, wm, true) - ((nr - 1) * n) as f32 * h).max(0.0).min(h);
-                let real = if used == 1 && limit.is_none() { self.extent(&f, wm, false) } else { h };
-                let seg_h = if balance && limit.is_none() { real } else if !balance && hdef.is_none() { self.extent(&f, wm, false).min(h) } else if balance { real.min(h) } else { h };
-                let seg_h = if rowh.is_some() && !nested && !balance { h } else if nr > 1 { (nr - 1) as f32 * (h + rgap) + if nested && limit.is_none() { rest(&f) } else { h } } else { seg_h };
+                let used = count(&f, hb, true);
+                let col = |i: usize| crate::brk::col_n(hb, i);
+                // Rangée d'une colonne : ce qui dépasse la dernière rangée s'y ajoute
+                let place = |i: usize| -> (usize, f32) {
+                    let r = i / nn;
+                    if r <= k { (i % nn, row_at(y, r).0) } else if lastr.2 || !wrap { (i - k * nn, lastr.0) } else { (i % nn, row_at(y, r).0) }
+                };
+                let kr = if wrap { ((used - 1) / nn).max(k) } else { k };
+                let endc = used.max(kr * nn + 1);
+                let rest = (self.extent(&f, wm, true) - col(kr * nn).0).max(0.0).min(h);
+                let one = endc <= kr * nn + 1;
+                let last_h = if rowh.is_some() && (wrap || !balance) { lastr.1 } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
+                let seg_h = row_at(y, kr).0 - y + last_h;
                 if base.is_none() {
                     base = f.base.map(|x| (x.0 + top + y, x.1 + top + y))
                 }
                 let oofs: Vec<Oof> = f.oof.borrow_mut().drain(..).collect();
                 for i in 0..used {
+                    let (c0, ch) = col(i);
                     let mut ka = Asm::new(st);
-                    ka.v.push((0.0, -(i as f32) * h, bare(dup(&f))));
-                    let (kk, _) = ka.finish(colw, h);
-                    let (pw, ph) = if wm.vertical() { (h, colw) } else { (colw, h) };
-                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(i as f32 * h, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false };
+                    ka.v.push((0.0, -c0, bare(dup(&f))));
+                    let (kk, _) = ka.finish(colw, ch);
+                    let (pw, ph) = if wm.vertical() { (ch, colw) } else { (colw, ch) };
+                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false };
                     // Chaque positionné part de la colonne où tombe sa place
                     let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
                     for o in &oofs {
@@ -1923,19 +1990,20 @@ impl<'a> L<'a> {
                             let b = self.layout_new(&o.bx, &Cs { shrink: true, ..c }).bs(wm);
                             if al == 2 { b } else { b / 2.0 }
                         };
-                        let c = (((p - lead) / h + 1e-4).floor().max(0.0) as u32).min(used - 1);
+                        let c = crate::brk::col_at((hb, 0.0), p - lead).0.min(used - 1);
                         if c == i {
                             cf.oof.borrow_mut().push(Oof { x: o.x + kx, y: o.y + ky, ..o.clone() })
                         }
                     }
-                    let (ci, ri) = if wrap { (i % n, i / n) } else { (i, 0) };
-                    asm.v.push((start + ci as f32 * (colw + gap), top + y + ri as f32 * (h + rgap), Rc::new(cf)));
+                    let (ci, ry) = place(i);
+                    asm.v.push((start + ci as f32 * (colw + gap), top + ry, Rc::new(cf)));
                 }
                 if crate::gaps::any(st) {
-                    let nc = if wrap { n } else { used.max(n) } as usize;
+                    let nr = kr + 1;
+                    let nc = if nr > 1 && (wrap || !lastr.2) { nn } else { used.max(nn) };
                     let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
-                    let rows: Vec<(f32, f32)> = (0..nr as usize).map(|i| (y + i as f32 * (h + rgap), if nr > 1 { h } else { seg_h })).collect();
-                    let it: Vec<_> = (0..used as usize).map(|i| (i % nc, 1, i / nc, 1)).collect();
+                    let rows: Vec<(f32, f32)> = (0..nr).map(|r| { let a = row_at(y, r); (a.0, if r < kr { a.1 } else { last_h }) }).collect();
+                    let it: Vec<_> = (0..used).map(|i| (i % nc, 1, i / nc, 1)).collect();
                     let mut gs = (**st).clone();
                     let g = Rc::make_mut(&mut gs.gaps);
                     if g.ax[0].brk == 0 {
@@ -1955,8 +2023,15 @@ impl<'a> L<'a> {
                 let ma = self.margin(&sp.st, cw);
                 s.add(ma[a.bs]);
                 y += s.sum();
-                let c = self.child_cs(st, &sp.st, cw, None, None);
-                let f = self.layout_new(&sp, &Cs { stretch: true, ..c });
+                let c = Cs { stretch: true, ..self.child_cs(st, &sp.st, cw, None, None) };
+                let mut f = self.layout_new(&sp, &c);
+                if let Some(fr) = ofr {
+                    let h = f.bs(wm);
+                    let auto = sz(&sp.st, !wm.vertical()).is_auto();
+                    let (y2, g) = self.lay_brk(&sp, wm, fr, y, h, auto, false, &f, &|b, at| self.layout_new(&sp, &Cs { frag: at, fh: if auto { b } else { None }, ..c }));
+                    y = y2;
+                    f = g
+                }
                 let wsp = f.is(wm);
                 let (sa, ea) = (sp.st.margin[a.is].is_auto(), sp.st.margin[a.ie].is_auto());
                 let free = cw - wsp - ma[a.is] - ma[a.ie];
@@ -2031,9 +2106,9 @@ impl<'a> L<'a> {
         m
     }
     /// De combien agrandir les colonnes pour que quelque chose change.
-    fn shortage(&self, f: &Frag, wm: Wm, h: f32) -> Option<f32> {
+    fn shortage(&self, f: &Frag, wm: Wm, h: f32, from: usize) -> Option<f32> {
         // Pour chaque morceau posé en haut d'une colonne, ce qui manquait dans la précédente
-        fn go(l: &L, f: &Frag, wm: Wm, o: f32, h: f32, prev: &mut f32, best: &mut f32) {
+        fn go(l: &L, f: &Frag, wm: Wm, o: f32, h: f32, from: usize, prev: &mut f32, best: &mut f32) {
             for k in &f.kids {
                 let b = o + if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
                 if matches!(k.f.k, FK::Col(..)) {
@@ -2043,26 +2118,41 @@ impl<'a> L<'a> {
                 let leaf = matches!(k.f.k, FK::Line | FK::Repl) || k.f.bx.as_ref().is_some_and(|b| l.solid(b)) || k.f.kids.is_empty();
                 if leaf {
                     let e = b + k.f.bs(wm);
-                    let col = (b / h + 1e-4).floor();
-                    let pc = ((*prev / h) - 1e-4).floor().max(0.0);
-                    if col > pc && b - col * h < 0.02 {
-                        let left = (pc + 1.0) * h - *prev;
+                    let c = crate::brk::col_at((h, 0.0), b);
+                    let p = crate::brk::col_at((h, 0.0), (*prev - 0.03).max(0.0));
+                    if c.0 > p.0 && b - c.1 < 0.02 {
+                        let left = p.1 + p.2 - *prev;
                         let need = k.f.bs(wm) - left;
-                        if need > 0.0 {
+                        if need > 0.0 && p.0 >= from {
                             *best = best.min(need)
                         }
-                    } else if e > (col + 1.0) * h {
-                        *best = best.min(1f32.max((e - (col + 1.0) * h) / 16.0))
+                    } else if e > c.1 + c.2 && c.0 >= from {
+                        *best = best.min(1f32.max((e - c.1 - c.2) / 16.0))
                     }
                     *prev = prev.max(e)
                 } else {
-                    go(l, &k.f, wm, b, h, prev, best)
+                    go(l, &k.f, wm, b, h, from, prev, best)
                 }
             }
         }
         let (mut p, mut b) = (0.0, f32::MAX);
-        go(self, f, wm, 0.0, h, &mut p, &mut b);
+        go(self, f, wm, 0.0, h, from, &mut p, &mut b);
         (b < f32::MAX).then_some(b)
+    }
+    /// Place du tout premier contenu insécable.
+    fn head_at(&self, f: &Frag, wm: Wm) -> Option<f32> {
+        let mut best = None;
+        for k in &f.kids {
+            if k.f.st.is_abs() || matches!(k.f.k, FK::Text(_)) {
+                continue;
+            }
+            let b = if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
+            let p = if matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) || k.f.kids.is_empty() { Some(0.0) } else { self.head_at(&k.f, wm) };
+            if let Some(p) = p {
+                best = Some(best.unwrap_or(f32::MAX).min(b + p))
+            }
+        }
+        best
     }
 
     // ------------------------------------------------------------ positionnés
