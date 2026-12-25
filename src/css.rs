@@ -509,6 +509,8 @@ pub enum Item {
     CounterStyle { name: Rc<str>, decls: Vec<Decl> },
     Property { name: Rc<str>, decls: Vec<Decl> },
     LayerOrder(Vec<Rc<str>>),
+    /// Valeurs nommées d'une police : (genre, nom, nombres)
+    FontFeature { fams: Vec<String>, vals: Vec<(Rc<str>, Rc<str>, Vec<u32>)>, layer: Vec<Rc<str>> },
     FontPalette { name: Rc<str>, decls: Vec<Decl> },
     PositionTry { name: Rc<str>, decls: Vec<Decl> },
     Import { url: Rc<str>, layer: Option<Vec<Rc<str>>>, cond: Vec<Cond> },
@@ -737,6 +739,25 @@ impl<'a> Parser<'a> {
                 if let Some(T::Ident(i)) = pre.first() {
                     self.out.push(Item::FontPalette { name: i.clone(), decls: decls(&b) })
                 }
+            }
+            ("font-feature-values", Some(b)) => {
+                let fams = crate::props::parse_family(pre).unwrap_or_default().into_iter().filter_map(|x| if let crate::style::Family::Name(n) = x { Some(n.to_lowercase()) } else { None }).collect();
+                let mut vals = vec![];
+                let nw = no_ws(&b);
+                for w in nw.windows(2) {
+                    if let [T::At(k), T::Block('{', d)] = w {
+                        let k: Rc<str> = k.to_ascii_lowercase().into();
+                        for d in d.split(|x| matches!(x, T::Semi)) {
+                            if let [T::Ident(n), T::Colon, r @ ..] = &no_ws(d)[..] {
+                                let v: Option<Vec<u32>> = r.iter().map(|t| if let T::Num(v, true) = t { (*v >= 0.0).then_some(*v as u32) } else { None }).collect();
+                                if let Some(v) = v.filter(|v| !v.is_empty()) {
+                                    vals.push((k.clone(), n.clone(), v))
+                                }
+                            }
+                        }
+                    }
+                }
+                self.out.push(Item::FontFeature { fams, vals, layer: cx.layer.clone() })
             }
             ("position-try", Some(b)) => {
                 if let Some(T::Ident(i)) = pre.first() {

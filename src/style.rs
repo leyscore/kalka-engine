@@ -675,6 +675,9 @@ pub struct Style {
     pub numeric: Rc<Vec<([u8; 4], u32)>>,
     pub east_asian: Rc<Vec<([u8; 4], u32)>>,
     pub alternates: Rc<Vec<([u8; 4], u32)>>,
+    /// font-variant-alternates par noms : (genre, nom)
+    pub alt_names: Rc<Vec<(Rc<str>, Rc<str>)>>,
+    pub lang_ov: Rc<str>,
     pub emoji_variant: u8,
     pub kerning: bool,
     pub optical: bool,
@@ -942,6 +945,8 @@ impl Default for Style {
             numeric: Rc::default(),
             east_asian: Rc::default(),
             alternates: Rc::default(),
+            alt_names: Rc::default(),
+            lang_ov: "".into(),
             emoji_variant: 0,
             kerning: true,
             optical: true,

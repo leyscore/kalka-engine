@@ -85,6 +85,10 @@ enum Ty {
     Res,
 }
 
+thread_local! {
+    /// Mesures de la police de la racine : x, 0, capitale, idéogramme
+    pub static ROOT_M: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([8.0, 8.0, 12.0, 16.0]) };
+}
 impl<'a> Cx<'a> {
     fn unit(&self, st: &Style, v: f32, u: &str) -> Option<(f32, Ty)> {
         let z = st.zoom;
@@ -100,8 +104,10 @@ impl<'a> Cx<'a> {
             "ic" => Some((v * fm(3, st), Ty::Len)),
             "lh" => Some((v * self.lh(st), Ty::Len)),
             "rlh" => Some((v * self.root_lh, Ty::Len)),
-            "rex" | "rch" | "rcap" => Some((v * self.root_fs * 0.5 * z, Ty::Len)),
-            "ric" => Some((v * self.root_fs * z, Ty::Len)),
+            "rex" => Some((v * ROOT_M.get()[0] * z, Ty::Len)),
+            "rch" => Some((v * ROOT_M.get()[1] * z, Ty::Len)),
+            "rcap" => Some((v * ROOT_M.get()[2] * z, Ty::Len)),
+            "ric" => Some((v * ROOT_M.get()[3] * z, Ty::Len)),
             "vw" | "svw" | "lvw" | "dvw" => abs(v * self.vw / 100.0),
             "vh" | "svh" | "lvh" | "dvh" => abs(v * self.vh / 100.0),
             "vi" | "svi" | "lvi" | "dvi" => abs(v * if st.wm.vertical() { self.vh } else { self.vw } / 100.0),
@@ -2177,7 +2183,17 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             }
             if ids != Some("normal") {
                 for x in &nw {
-                    if let T::Func(..) = x {
+                    if let T::Func(f, a) = x {
+                        let k: Rc<str> = f.to_ascii_lowercase().into();
+                        let many = matches!(&*k, "styleset" | "character-variant");
+                        if !many && !matches!(&*k, "stylistic" | "swash" | "ornaments" | "annotation") {
+                            return None;
+                        }
+                        let l = split_comma(a).iter().map(|p| if let [T::Ident(n)] = trim(p) { Some((k.clone(), n.clone())) } else { None }).collect::<Option<Vec<_>>>()?;
+                        if l.is_empty() || (l.len() > 1 && !many) {
+                            return None;
+                        }
+                        Rc::make_mut(&mut t.alt_names).extend(l);
                         continue;
                     }
                     let k = x.ident()?.to_ascii_lowercase();
@@ -2263,6 +2279,14 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             };
             let v = if t.is("from-font") { -1.0 } else { cx.num(s, t).filter(|x| *x >= 0.0)? };
             set!(size_adjust = Some((k, v)))
+        }
+        "font-language-override" => {
+            let v: Rc<str> = match one? {
+                T::Str(s) if s.len() <= 4 && s.is_ascii() => s.clone(),
+                t if t.is("normal") => "".into(),
+                _ => return None,
+            };
+            set!(lang_ov = v)
         }
         "font-palette" => set!(palette = one?.ident()?.into()),
         "letter-spacing" => {
@@ -4104,7 +4128,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "cursor" | "user-select" | "-webkit-user-select" | "scroll-behavior" | "touch-action" | "-webkit-font-smoothing" | "text-rendering" | "caret-color"
         | "scroll-snap-type" | "scroll-snap-align" | "scroll-margin" | "scroll-padding" | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "view-transition-name" | "timeline-scope"
-        | "interpolate-size" | "animation-timeline" | "font-language-override" | "math-depth" | "math-style" | "math-shift" | "color-adjust" | "speak" | "size" | "page"
+        | "interpolate-size" | "animation-timeline" | "math-depth" | "math-style" | "math-shift" | "color-adjust" | "speak" | "size" | "page"
         | "hyphenate-limit-chars" | "overlay" | "offset-position" => Some(()),
         _ => None,
     }

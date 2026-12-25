@@ -397,6 +397,7 @@ impl<'a> Cascade<'a> {
         src
     }
     fn load(&mut self) {
+        props::ROOT_M.set([8.0, 8.0, 12.0, 16.0]);
         let mut anon = 0;
         let mut ua = vec![];
         self.parse_sheet(include_str!("ua.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
@@ -408,6 +409,8 @@ impl<'a> Cascade<'a> {
         roots.sort();
         let mut faces: Vec<Vec<Decl>> = vec![];
         let mut pals = vec![];
+        let mut feats = vec![];
+        let mut flay = Layers::default();
         for r in roots {
             let mut items = vec![];
             for (css, u) in self.sheets(r) {
@@ -416,6 +419,13 @@ impl<'a> Cascade<'a> {
             for i in &items {
                 match i {
                     Item::FontFace(d) => faces.push(d.clone()),
+                    Item::LayerOrder(l) => {
+                        flay.key(l);
+                    }
+                    Item::FontFeature { fams, vals, layer } => {
+                        flay.key(layer);
+                        feats.push((layer.clone(), fams.clone(), vals.clone()))
+                    }
                     Item::FontPalette { name, decls } => pals.push((name.clone(), decls.clone())),
                     Item::Property { name, decls } => {
                         let f = |n: &str| decls.iter().rev().find(|d| &*d.name == n).map(|d| d.value.clone());
@@ -437,6 +447,14 @@ impl<'a> Cascade<'a> {
         let get = |u: &str| crate::res::fetch(u).map(|x| x.0);
         for f in &faces {
             self.fonts.add_face(f, &get)
+        }
+        feats.sort_by_cached_key(|f| flay.key(&f.0));
+        for (_, fams, vals) in feats {
+            for f in fams {
+                for (k, n, v) in &vals {
+                    self.fonts.named.borrow_mut().insert((f.clone(), k.to_string(), n.to_string()), v.clone());
+                }
+            }
         }
         for (n, d) in pals {
             self.palette(&n, &d)
@@ -1576,6 +1594,8 @@ impl<'a> Cascade<'a> {
                 Lh::Num(k) => k * st.font_size,
                 Lh::Px(v) => v,
             } / st.zoom;
+            let m = self.fonts.metrics(&st);
+            props::ROOT_M.set([m[0] / st.zoom, m[1] / st.zoom, m[2] / st.zoom, m[3] / st.zoom])
         }
         self.styles[n] = Some(st.clone());
         for (k, m) in ms.iter() {

@@ -863,11 +863,16 @@ impl<'a> L<'a> {
     }
     /// Contribution d'un enfant : boîte de bordure et marges, dans le sens du parent.
     pub fn mm_outer(&self, k: &Bx, p: &Style) -> (f32, f32) {
+        let r = self.mm_signed(k, p);
+        (r.0.max(0.0), r.1.max(0.0))
+    }
+    /// Avec les marges négatives.
+    pub fn mm_signed(&self, k: &Bx, p: &Style) -> (f32, f32) {
         let (a, z) = self.mm_border(k, p);
         let ma = self.margin(&k.st, 0.0);
         let x = Ax::of(p);
         let m = sum(&ma, x.is, x.ie);
-        ((a + m).max(0.0), (z + m).max(0.0))
+        (a + m, z + m)
     }
     pub fn mm_border(&self, k: &Bx, p: &Style) -> (f32, f32) {
         let st = &k.st;
@@ -1414,13 +1419,27 @@ impl<'a> L<'a> {
                 kcs.trim = (trim.0 && tf == Some(k.id) && e(a.bs), trim.1 && tl == Some(k.id) && e(a.be))
             }
             let ma = self.margin(ks, cw);
-            let (mt, through) = self.top_strut(k, cw, wm);
+            let (mut mt, mut through) = self.top_strut(k, cw, wm);
+            // Une hauteur en pourcentage connue empêche les marges de se rejoindre à travers le bloc
+            if through && hdef.is_some_and(|h| [sz(ks, !wm.vertical()), sz_min(ks, !wm.vertical())].iter().any(|s| matches!(s, Size::Len(l) if l.has_pct() && l.get(h) > 0.0))) {
+                through = false;
+                mt = Strut::default();
+                mt.add(ma[kax.bs])
+            }
+            // Position d'un bloc traversé : comme s'il avait un bord bas
+            let own = if through && !bfc_root(k) {
+                let mut t = Strut::default();
+                t.add(ma[kax.bs]);
+                self.top_strut2(k, cw, wm, t, 0.0).0
+            } else {
+                mt
+            };
             let new = bfc_root(k) || ks.wm != wm;
             let mut pos = if at_top {
                 y
             } else {
                 let mut t = s;
-                t.join(mt);
+                t.join(own);
                 y + t.sum()
             };
             // Coupure imposée

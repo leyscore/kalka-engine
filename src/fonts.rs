@@ -244,6 +244,8 @@ type FaceKey = (usize, u32, Vec<([u8; 4], u32)>);
 pub struct Fonts {
     sys: RefCell<Option<HashMap<String, Vec<Entry>>>>,
     web: RefCell<HashMap<String, Vec<Entry>>>,
+    /// @font-feature-values : (police, genre, nom)
+    pub named: RefCell<HashMap<(String, String, String), Vec<u32>>>,
     palettes: RefCell<HashMap<(String, String), (u16, Vec<(u16, [f32; 4])>)>>,
     faces: RefCell<HashMap<FaceKey, Rc<Face>>>,
     lists: RefCell<HashMap<String, Rc<Vec<Pick>>>>,
@@ -386,6 +388,7 @@ impl Fonts {
         Fonts {
             sys: RefCell::default(),
             web: RefCell::default(),
+            named: RefCell::default(),
             palettes: RefCell::default(),
             faces: RefCell::default(),
             lists: RefCell::default(),
@@ -595,7 +598,13 @@ impl Fonts {
             if has(b"wdth").is_some() {
                 set(b"wdth", st.stretch.clamp(e.stretch.0, e.stretch.1))
             }
-            if let FontStyle::Oblique(a) = st.fstyle {
+            // Sans axe « ital », l'italique est une oblique de 14 degrés
+            let lean = match st.fstyle {
+                FontStyle::Oblique(a) => Some(a),
+                FontStyle::Italic if has(b"ital").is_none() && e.oblique.is_some() => Some(14.0),
+                _ => None,
+            };
+            if let Some(a) = lean {
                 if has(b"slnt").is_some() {
                     let o = e.oblique.unwrap_or((0.0, 0.0));
                     set(b"slnt", -a.clamp(o.0.min(o.1), o.0.max(o.1)))
@@ -620,15 +629,18 @@ impl Fonts {
                 _ => 0.25,
             }
         }
-        let bold = st.weight >= 600.0 && e.weight.1 < 600.0 && st.synth_weight && (e.web || e.weight.1 < 600.0);
+        let bold = st.weight >= 600.0 && e.weight.1 < 600.0 && st.synth_weight && !(e.web && (has(b"wght").is_some() || fr.attributes().weight.value() >= 600.0));
         let pal = if &*st.palette == "normal" {
             None
         } else {
             let base = |b: u16| Some((b, vec![]));
+            let kind = |want: u32| {
+                let cp = fr.color_palettes();
+                (0..cp.len()).find(|i| cp.get(*i).and_then(|p| p.palette_type()).is_some_and(|t| t.bits() & want != 0))
+            };
             match &*st.palette {
                 "light" | "dark" => {
-                    let want = if &*st.palette == "light" { 1 } else { 2 };
-                    { let cp = fr.color_palettes(); (0..cp.len()).filter_map(|i| cp.get(i).map(|p| (i, p.palette_type()))).collect::<Vec<_>>() }.into_iter().find(|p| p.1.is_some_and(|t| t.bits() & want != 0)).and_then(|p| base(p.0))
+                    kind(if &*st.palette == "light" { 1 } else { 2 }).and_then(base)
                 }
                 n => {
                     let p = self.palettes.borrow();
@@ -636,6 +648,7 @@ impl Fonts {
                         Family::Name(x) => p.get(&(n.to_string(), x.to_lowercase())).cloned(),
                         _ => None,
                     })
+                    .map(|(b, o)| (if b >= 0x8000 { kind(b as u32 & 3).unwrap_or(0) } else { b }, o))
                 }
             }
         };
@@ -782,7 +795,7 @@ impl Fonts {
         let f = self.primary(st);
         let a = |c: u32| f.face.gid(c).map(|g| f.face.adv(g) * f.size);
         let v = st.wm.vertical() && st.orient == TextOrient::Upright;
-        [f.xh(), a(0x30).map(|x| if v { f.size } else { x }).unwrap_or(f.size * 0.5), f.face.m[4] * f.size, a(0x6c34).unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
+        [f.xh(), if v { f.size } else { a(0x30).unwrap_or(f.size * 0.5) }, f.face.m[4] * f.size, a(0x6c34).unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
     }
     fn fallback(&self, c: u32, st: &Style, emoji: bool) -> Option<Rc<SFont>> {
         let k = (c, st.font_size.to_bits(), emoji, st.weight as u32 * 2 + (st.fstyle != FontStyle::Normal) as u32);
@@ -971,7 +984,30 @@ impl Fonts {
         if rtl {
             runs.reverse()
         }
-        let lang = harfrust::Language::new(st.lang.as_bytes());
+        let lang = harfrust::Language::new(match &*st.lang_ov {
+            "" => st.lang.to_string(),
+            t => format!("x-hbot-{}", format!("{t:<4}").bytes().map(|b| format!("{b:02x}")).collect::<String>()),
+        }
+        .as_bytes());
+        // Variantes nommées par @font-feature-values
+        let mut alts: Vec<([u8; 4], u32)> = vec![];
+        if !st.alt_names.is_empty() {
+            let m = self.named.borrow();
+            for (k, n) in st.alt_names.iter() {
+                let v = st.family.iter().find_map(|f| if let Family::Name(x) = f { m.get(&(x.to_lowercase(), k.to_string(), n.to_string())) } else { None });
+                let Some(v) = v else { continue };
+                let num = |p: &str, i: u32| -> Option<[u8; 4]> { format!("{p}{i:02}").as_bytes().try_into().ok() };
+                match &**k {
+                    "stylistic" => alts.push((*b"salt", v[0])),
+                    "styleset" => alts.extend(v.iter().filter(|i| (1..=20).contains(*i)).filter_map(|i| Some((num("ss", *i)?, 1)))),
+                    "character-variant" => alts.extend(num("cv", v[0]).filter(|_| (1..=99).contains(&v[0])).map(|t| (t, v.get(1).copied().unwrap_or(1)))),
+                    "swash" => alts.extend([(*b"swsh", v[0]), (*b"cswh", v[0])]),
+                    "ornaments" => alts.push((*b"ornm", v[0])),
+                    "annotation" => alts.push((*b"nalt", v[0])),
+                    _ => {}
+                }
+            }
+        }
         for r in runs {
             let mut f = r.f.clone();
             let mut buf = Buffer::new();
@@ -1003,7 +1039,7 @@ impl Fonts {
             buf.set_script(Script::from_iso15924_tag(if r.sc == Us::Common { Tag::new(b"Latn") } else { tag }));
             buf.set_language(lang.clone());
             let mut fl: Vec<Feature> = feats.iter().map(|x| Feature::new(Tag::new(&x.0), x.1, ..)).collect();
-            for x in r.fe.iter().chain(st.ligatures.iter()).chain(st.numeric.iter()).chain(st.east_asian.iter()).chain(st.alternates.iter()).chain(st.feat_low.iter()).chain(st.features.iter()) {
+            for x in r.fe.iter().chain(st.ligatures.iter()).chain(st.numeric.iter()).chain(st.east_asian.iter()).chain(st.alternates.iter()).chain(alts.iter()).chain(st.feat_low.iter()).chain(st.features.iter()) {
                 fl.push(Feature::new(Tag::new(&x.0), x.1, ..))
             }
             let sf = ShaperFont::new(&f.face.font);

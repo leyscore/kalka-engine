@@ -70,6 +70,8 @@ fn same_font(a: &Style, b: &Style) -> bool {
         && a.numeric == b.numeric
         && a.east_asian == b.east_asian
         && a.alternates == b.alternates
+        && a.alt_names == b.alt_names
+        && a.lang_ov == b.lang_ov
         && a.kerning == b.kerning
         && a.size_adjust == b.size_adjust
         && a.palette == b.palette
@@ -490,7 +492,7 @@ impl L<'_> {
         let mut f = d.f;
         self.levels(b, &mut f);
         self.shape_all(&mut f);
-        self.breaks(&mut f);
+        self.breaks(&mut f, &b.st);
         f.rtx = Rc::new(f.tx.clone());
         f
     }
@@ -639,7 +641,7 @@ impl L<'_> {
         }
         g
     }
-    fn breaks(&self, f: &mut Ifc) {
+    fn breaks(&self, f: &mut Ifc, root: &Style) {
         use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness as S, LineBreakWordOption as W};
         let n = f.tx.len();
         f.brk = vec![0; n + 1];
@@ -724,8 +726,7 @@ impl L<'_> {
                 Some(s) => s,
                 None => {
                     // Entre deux atomes du bloc lui-même
-                    let nw = f.it.first().is_some_and(|_| false);
-                    f.brk[i] = if nw { 0 } else { u8::from(true) };
+                    f.brk[i] = u8::from(!root.nowrap);
                     continue;
                 }
             };
@@ -1520,7 +1521,7 @@ impl L<'_> {
                         brk!()
                     }
                     let any = !st.nowrap && (st.ov_wrap == OvWrap::Anywhere || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
-                    let mut c = a;
+                    let (mut c, l0) = (a, line);
                     while c < it.b {
                         let mut e = c + 1;
                         while e < it.b && f.brk[e] == 0 && !(any && f.gb[e]) {
@@ -1533,7 +1534,7 @@ impl L<'_> {
                         let (full, sp) = (f.px[e] - f.px[c], f.px[e] - f.px[t]);
                         cur += cq(full);
                         if t > c { tc = sp } else { tc += sp }
-                        line += full;
+                        line = l0 + cq(f.px[e] - f.px[a]);
                         if t > c { tl = 0.0 }
                         if soft(st, ' ') { tl += sp } else { tl = 0.0 }
                         if e < it.b {

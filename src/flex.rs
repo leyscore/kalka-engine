@@ -57,7 +57,7 @@ impl L<'_> {
         let v: Vec<_> = self.ordered(b);
         let gap = st.gap.1.as_ref().map(|g| g.get(0.0)).unwrap_or(0.0);
         for (i, k) in v.iter().enumerate() {
-            let c = self.mm_outer(k, st);
+            let c = self.mm_signed(k, st);
             if d.row {
                 let g = if i > 0 { gap } else { 0.0 };
                 r.1 += c.1 + g;
@@ -66,7 +66,7 @@ impl L<'_> {
                 r = (r.0.max(c.0), r.1.max(c.1))
             }
         }
-        r
+        (r.0.max(0.0), r.1.max(0.0))
     }
     /// Met en page un enfant avec des tailles données sur les axes du conteneur.
     #[allow(clippy::too_many_arguments)]
@@ -502,9 +502,9 @@ impl L<'_> {
                 if t.al.k == Al::Baseline && d.row && rev_c {
                     cy = up - t.asc - t.m[2] + (c - (up + 0.0)).min(0.0).max(0.0)
                 }
-                let mpos = x + t.m[0];
+                let mpos = x + t.m[d.rev as usize];
                 x += t.main + t.m[0] + t.m[1] + gm + gx;
-                let mpos = if d.rev { inner - mpos - t.main - (t.m[1] - t.m[0]) * 0.0 } else { mpos };
+                let mpos = if d.rev { inner - mpos - t.main } else { mpos };
                 marks[li].2.push((mpos - t.m[0], mpos + t.main + t.m[1]));
                 let cpos = if rev_c { total_c - y - c + cy + t.m[2] } else { y + cy + t.m[2] };
                 let (mpos, cpos) = (q(mpos), q(cpos));
