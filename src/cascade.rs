@@ -317,7 +317,6 @@ impl<'a> Cascade<'a> {
     }
     /// Oublie ce qui ne sert qu'à recalculer les styles.
     pub fn forget(&mut self) {
-        self.matched = vec![];
         self.shared = RefCell::default();
         self.inline = RefCell::default();
         self.has_cache = RefCell::default();
