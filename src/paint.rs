@@ -899,8 +899,10 @@ impl<'a> Painter<'a> {
     /// Note ce que chaque dessin couvrirait.
     fn note(&self, b: &Probe, v: &[Op], m: &H) {
         for o in v {
+            let mut shown = true;
             if let Op::Text(f, x, y, c, ds, ..) = o {
-                if b.out.borrow().is_empty() || !b.out.borrow().contains(&(Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits())) {
+                shown = b.out.borrow().is_empty() || !b.out.borrow().contains(&(Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits()));
+                if shown {
                     let mut deco = [None; 3];
                     for d in ds.iter() {
                         let k = d.st.deco.color.unwrap_or(d.st.color);
@@ -994,6 +996,7 @@ impl<'a> Painter<'a> {
             let (node, kind) = match (bx.node, bx.of) {
                 (Some(n), _) => (n, if text { Kind::Text } else { Kind::Element }),
                 (_, Some(n)) => (n, Kind::Pseudo),
+                _ if text && shown && bx.src.0 != u32::MAX => (bx.src.0 as usize, Kind::Text),
                 _ => continue,
             };
             b.placed.borrow_mut().push(Placed { node, kind, rect: Rect::new(x, y, f.w, f.h), m: *m, clip: k, no_hit: f.st.pointer_none })

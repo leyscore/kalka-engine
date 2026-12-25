@@ -921,3 +921,31 @@ impl Shader for ImgSh {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Une bande étirée puis coupée n'importe où donne les mêmes pixels que la bande entière étirée.
+    #[test]
+    fn stretched_mask_matches_the_whole_one() {
+        let (w, h) = (9, 7);
+        let m = Mask { x: -3, y: 2, w, h, a: (0..w * h).map(|i| (i * 37 % 251) as u8).collect() };
+        for more in [(0, 0), (1, 5), (20, 0), (13, 30)] {
+            let cut = (4, 3);
+            let big = |x: i32, y: i32| {
+                let f = |v: i32, c: i32, e: i32| if v <= c { v } else if v <= c + e { c } else { v - e };
+                m.a[(f(y, cut.1, more.1) * w + f(x, cut.0, more.0)) as usize]
+            };
+            for x0 in -12..45 {
+                for (x1, y0, y1) in [(x0 + 1, -5, 50), (x0 + 6, 4, 9), (x0 + 40, 20, 30), (x0, 0, 9)] {
+                    let o = stretch(&m, cut, more, (5, 1), [x0, y0, x1, y1]);
+                    for y in o.y..o.y + o.h {
+                        for x in o.x..o.x + o.w {
+                            assert_eq!(o.a[((y - o.y) * o.w + x - o.x) as usize], big(x - 2, y - 3), "{more:?} {x} {y}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

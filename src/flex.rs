@@ -17,6 +17,8 @@ struct It {
     main: f32,
     cross: f32,
     pb: f32,
+    /// Base connue sans mesurer le contenu : la taille finale compte comme définie
+    known: bool,
     grow: f32,
     shrink: f32,
     al: Align,
@@ -53,18 +55,79 @@ impl L<'_> {
     pub fn mm_flex(&self, b: &Bx) -> (f32, f32) {
         let st = &b.st;
         let d = self.flex_dirs(st);
-        let mut r = (0f32, 0f32);
         let v: Vec<_> = self.ordered(b);
         let gap = st.gap.1.as_ref().map(|g| g.get(0.0)).unwrap_or(0.0);
-        for (i, k) in v.iter().enumerate() {
-            let c = self.mm_signed(k, st);
-            if d.row {
-                let g = if i > 0 { gap } else { 0.0 };
-                r.1 += c.1 + g;
-                if d.wrap == FlexWrap::No { r.0 += c.0 + g } else { r.0 = r.0.max(c.0) }
-            } else {
+        let ax = Ax::of(st);
+        let mut r = (0f32, 0f32);
+        if !d.row {
+            for k in &v {
+                let c = self.mm_signed(k, st);
                 r = (r.0.max(c.0), r.1.max(c.1))
             }
+            if d.wrap != FlexWrap::No && v.len() > 1 {
+                // Plusieurs colonnes : on les forme à la largeur du plus grand enfant
+                let (bo, pa) = (self.border(b), self.padding(b, 0.0));
+                let w = r.1 + sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie);
+                self.flex(b, &Cs { fw: Some(w), ph: None, ..Cs::new(w, None) });
+                r.1 = r.1.max(self.lines_w.get())
+            }
+            return (r.0.max(0.0), r.1.max(0.0));
+        }
+        // Hauteur connue du conteneur : un enfant étiré en tire sa largeur par son rapport de forme
+        let hint = self.given_h.get().filter(|g| g.0 == b.id).map(|g| g.1);
+        let cross = hint.or_else(|| self.bsize_def(b, &Cs { ph: None, ..Cs::new(0.0, None) })).filter(|_| d.wrap == FlexWrap::No).map(|h| {
+            let (bo, pa) = (self.border(b), self.padding(b, 0.0));
+            (h - sum(&bo, ax.bs, ax.be) - sum(&pa, ax.bs, ax.be)).max(0.0)
+        });
+        let old = matches!(st.display, Disp::WebkitBox | Disp::WebkitInlineBox);
+        for (i, k) in v.iter().enumerate() {
+            let ks = &k.st;
+            let pv = st.wm.vertical();
+            let mut c = self.mm_signed(k, st);
+            let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
+            let pb = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie);
+            let m = sum(&ma, ax.is, ax.ie);
+            let (s, mn, mx) = (sz(ks, pv), sz_min(ks, pv), sz_max(ks, pv));
+            let mut tied = false;
+            if let (Some(h), Some((r, bb)), true) = (cross, self.ratio(k), s.is_auto() && sz(ks, !pv).is_auto()) {
+                let al = if ks.as_.k == Al::Auto { d.ai.k } else { ks.as_.k };
+                if matches!(al, Al::Stretch | Al::Normal) && !ks.margin[ax.bs].is_auto() && !ks.margin[ax.be].is_auto() && ks.wm.vertical() == pv {
+                    let h = self.clamp_bs(k, (h - sum(&ma, ax.bs, ax.be)).max(0.0), &Cs { ph: None, ..Cs::new(0.0, None) }, None);
+                    let w = self.ratio_is(k, h, r, bb, &bo, &pa);
+                    let lim = |s: &Size| self.item_size(st, k, s, true, None, 0.0, None);
+                    let w = lim(mx).map_or(w, |x| w.min(x));
+                    let w = lim(mn).map_or(w, |x| w.max(x));
+                    c = if k.is_repl() { (w + m, w + m) } else { ((c.0).max(w + m), (c.1).max(w + m)) };
+                    tied = true
+                }
+            }
+            if !old && !tied {
+                // La base flexible borne l'apport d'un enfant qui ne grandit pas, ou qui ne rétrécit pas
+                let basis = if ks.basis.is_auto() { s } else { &ks.basis };
+                let base = match basis {
+                    Size::Len(l) if !l.has_pct() => Some(self.item_size(st, k, basis, true, None, 0.0, None).unwrap_or(pb)),
+                    _ => None,
+                };
+                if let Some(x) = base.map(|x| x + m) {
+                    if ks.shrink == 0.0 {
+                        c = (c.0.max(x), c.1.max(x))
+                    }
+                    if ks.grow == 0.0 {
+                        let lo = if mn.is_auto() && !ks.scrolls() && ks.wm.vertical() == pv { (self.mm(k).0 + pb).min(self.item_size(st, k, s, true, None, 0.0, None).unwrap_or(f32::MAX)) + m } else { 0.0 };
+                        c = (c.0.min(x).max(lo), c.1.min(x).max(lo))
+                    }
+                    let lim = |s: &Size| if matches!(s, Size::Len(l) if l.has_pct()) { None } else { self.item_size(st, k, s, true, None, 0.0, None) };
+                    if let Some(x) = lim(mx) {
+                        c = (c.0.min(x + m), c.1.min(x + m))
+                    }
+                    if let Some(x) = lim(mn) {
+                        c = (c.0.max(x + m), c.1.max(x + m))
+                    }
+                }
+            }
+            let g = if i > 0 { gap } else { 0.0 };
+            r.1 += c.1 + g;
+            if d.wrap == FlexWrap::No { r.0 += c.0 + g } else { r.0 = r.0.max(c.0) }
         }
         (r.0.max(0.0), r.1.max(0.0))
     }
@@ -239,6 +302,7 @@ impl L<'_> {
                 Size::Auto | Size::Content => None,
                 s => msize(s),
             };
+            let known = base.is_some() && !matches!(basis, Size::Min | Size::Max | Size::Fit) || cdef.is_some() && ratio.is_some();
             let base = base.unwrap_or_else(|| {
                 if let (Some(c), Some(_)) = (cdef, ratio) {
                     if let Some(x) = via(c) {
@@ -247,6 +311,9 @@ impl L<'_> {
                 }
                 content(matches!(basis, Size::Min))
             });
+            // Un mot-clé sur l'axe de bloc de l'enfant : la hauteur de son contenu
+            let block = d.row != same;
+            let msize = |s: &Size| msize(s).or_else(|| (block && matches!(s, Size::Min | Size::Max | Size::Fit | Size::FitLen(_) | Size::Content)).then(|| content(false)));
             let mut max = msize(mx).unwrap_or(f32::MAX);
             let mut min = match mn {
                 Size::Auto => {
@@ -256,7 +323,10 @@ impl L<'_> {
                     } else {
                         let spec = msize(ms).filter(|_| !matches!(ms, Size::Auto));
                         let trans = if ratio.is_some() { cdef.filter(|_| csize(cz).is_some() || k.is_repl()).and_then(via) } else { None };
-                        let mut c = content(true);
+                        let mut c = match cdef.filter(|_| k.is_repl() && ratio.is_some()).and_then(via) {
+                            Some(c) => c,
+                            _ => content(true),
+                        };
                         if ratio.is_some() {
                             // Bornes transversales reportées
                             if let Some(x) = csize(cx).and_then(via) {
@@ -282,7 +352,7 @@ impl L<'_> {
             }
             max = max.max(min);
             let (grow, shrink) = if old { (ks.box_flex, if ks.box_flex > 0.0 { 1.0 } else { 0.0 }) } else { (ks.grow, ks.shrink) };
-            items.push(It { b: k.clone(), m, auto, base: base.max(pb), hypo: base.max(min).min(max).max(min), min, max, main: 0.0, cross: 0.0, pb, grow, shrink, al: alg, f: None, frozen: false, asc: 0.0 })
+            items.push(It { b: k.clone(), m, auto, base: base.max(pb), hypo: base.max(min).min(max).max(min), min, max, main: 0.0, cross: 0.0, pb, known, grow, shrink, al: alg, f: None, frozen: false, asc: 0.0 })
         }
         // Lignes
         let limit = if d.row { cw } else { hd.or(hmax).unwrap_or(f32::MAX) };
@@ -308,7 +378,7 @@ impl L<'_> {
             }
         }
         // Taille principale du conteneur
-        let mut inner = match main_avail {
+        let mut inner = match main_avail.or(cs.fh.map(|h| (h - top - bot).max(0.0))) {
             Some(m) => m,
             None => {
                 let mut m = 0f32;
@@ -337,7 +407,7 @@ impl L<'_> {
             } else {
                 // Largeur : ajustée au contenu (l'étirement vient ensuite)
                 let str_ = t.al.k == Al::Stretch && cz.is_auto() && !t.auto[2] && !t.auto[3] && d.wrap == FlexWrap::No;
-                self.lay_item(st, k, cw, hd, None, Some(t.main), col_def || true, str_)
+                self.lay_item(st, k, cw, hd, None, Some(t.main), col_def || t.known, str_)
             };
             t.cross = if d.row { f.bs(wm) } else { f.is(wm) };
             t.asc = self.item_base(&f, k, st, d.row, false);
@@ -362,12 +432,13 @@ impl L<'_> {
         }
         let single = d.wrap == FlexWrap::No;
         if single && lines.len() == 1 {
-            if let Some(c) = cross_def {
+            if let Some(c) = cross_def.or(cs.fh.filter(|_| d.row).map(|h| (h - top - bot).max(0.0))) {
                 lc[0] = c
             } else if d.row {
                 lc[0] = lc[0].max(hmin).min(hmax.unwrap_or(f32::MAX)).max(hmin)
             }
         }
+        self.lines_w.set(lc.iter().sum::<f32>() + gc * (lc.len() as f32 - 1.0).max(0.0));
         let sumc: f32 = lc.iter().sum::<f32>() + gc * (lc.len() as f32 - 1.0).max(0.0);
         let content_h = if d.row { sumc } else { inner };
         let h = self.bsize(b, cs, w, content_h + top + bot);

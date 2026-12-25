@@ -409,6 +409,9 @@ pub struct L<'a> {
     pub cell_asc: std::cell::Cell<Option<f32>>,
     /// Place dans les colonnes du prochain enfant posé par `lay_item`
     pub item_frag: std::cell::Cell<Option<(f32, f32)>>,
+    /// Largeur des colonnes du dernier conteneur flexible, et hauteur connue d'une boîte positionnée
+    pub lines_w: std::cell::Cell<f32>,
+    pub given_h: std::cell::Cell<Option<(usize, f32)>>,
     /// Enfant avant lequel couper plus tôt, trouvé par `kids`
     redo: std::cell::Cell<Option<(usize, bool)>>,
     pub item_tail: std::cell::Cell<bool>,
@@ -471,6 +474,8 @@ impl<'a> L<'a> {
             cbor: Default::default(),
             cell_asc: Default::default(),
             item_frag: Default::default(),
+            lines_w: Default::default(),
+            given_h: Default::default(),
             redo: Default::default(),
             item_tail: Default::default(),
             line_brk: Default::default(),
@@ -703,7 +708,7 @@ impl<'a> L<'a> {
         w.max(pb)
     }
     /// Largeur tirée de la hauteur par le rapport.
-    fn ratio_is(&self, b: &Bx, h: f32, r: f32, bb: bool, bo: &[f32; 4], pa: &[f32; 4]) -> f32 {
+    pub fn ratio_is(&self, b: &Bx, h: f32, r: f32, bb: bool, bo: &[f32; 4], pa: &[f32; 4]) -> f32 {
         let a = Ax::of(&b.st);
         let r = if b.st.wm.vertical() { 1.0 / r } else { r };
         if bb {
@@ -2898,6 +2903,12 @@ impl<'a> L<'a> {
         }
         if cs.hstretch && self.ratio(b).is_some() && sti && sz(st, v).is_auto() {
             cs.hstretch = false
+        }
+        if cs.hstretch && st.display.is_flex() && cs.shrink {
+            // Sa largeur peut dépendre de la hauteur que ses bords lui donnent
+            let a = Ax::of(st);
+            self.given_h.set(Some((b.id, (ab - sum(&ma, a.bs, a.be)).max(0.0))));
+            self.mmc.borrow_mut().remove(&b.id);
         }
         let f = self.layout_new(b, &cs);
         let pos = |a: Option<f32>, z: Option<f32>, s: f32, al: u8, size: f32, w: f32, i0: usize, i1: usize, start_first: bool, ali: Align, cb_end_first: bool| -> f32 {
