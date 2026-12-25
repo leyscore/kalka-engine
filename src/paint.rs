@@ -1047,8 +1047,10 @@ impl<'a> Painter<'a> {
             out.fill(m, &stroke(&q.path(), &s, 0.05), false, clip, &solid(&c), Blend::Normal);
             return;
         }
-        let o = st.outline_off.max(-(r.w.min(r.h)) / 2.0 - w);
-        let q = rrect(st, &r).outset(w + o);
+        // Le contour extérieur garde au moins deux fois l'épaisseur du trait
+        let (ox, oy) = (st.outline_off.max(-r.w / 2.0) + w, st.outline_off.max(-r.h / 2.0) + w);
+        let mut q = rrect(st, &r).outset(ox.max(oy));
+        q.r = Rect { x: r.x - ox, y: r.y - oy, w: r.w + 2.0 * ox, h: r.h + 2.0 * oy };
         border::border(out, m, &q, [w; 4], [st.outline.s; 4], [c; 4], clip, Blend::Normal)
     }
 

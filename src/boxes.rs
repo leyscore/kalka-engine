@@ -534,7 +534,22 @@ impl<'a> Builder<'a> {
         } else if matches!(st.display, Column | ColumnGroup) {
             kids.into_iter().filter(|k| k.st.display == Column).collect()
         } else {
-            self.block_kids(&st, kids)
+            let mut kids = self.block_kids(&st, kids);
+            if st.mtrim != [false; 4] {
+                let a = crate::layout::Ax::of(&st);
+                if st.mtrim[0] {
+                    trim_edge(&mut kids, a.bs, a.be, false)
+                }
+                if st.mtrim[2] {
+                    trim_edge(&mut kids, a.be, a.bs, true)
+                }
+                for (on, s) in [(st.mtrim[3], a.is), (st.mtrim[1], a.ie)] {
+                    for k in kids.iter_mut().filter(|k| on && !k.inline_level() && !k.oof() && !k.floating()) {
+                        *k = no_margin(k, &[s])
+                    }
+                }
+            }
+            kids
         };
         let mut b = self.bx(node, st, K::Box, kids);
         b.marker = marker;
@@ -1457,5 +1472,59 @@ fn dates(t: &str, v: &str) -> (Vec<(String, bool)>, Vec<String>, f32) {
             hour(&mut out, d.map(|d| d.1));
             (out, s(&["mm/00/000000, 00:00\u{202f}AM", "mm/00/000000, 00:00\u{202f}PM"]), 6.0)
         }
+    }
+}
+
+fn no_margin(k: &B, s: &[usize]) -> B {
+    let mut b = clone(k);
+    let mut st = (*b.st).clone();
+    for i in s {
+        st.margin[*i] = Size::Len(LP::ZERO)
+    }
+    b.st = Rc::new(st);
+    Rc::new(b)
+}
+fn flat(st: &Style, s: usize) -> bool {
+    st.border[s].width() == 0.0 && matches!(st.padding[s], LP::Px(v) if v == 0.0)
+}
+/// Bloc vide que les marges traversent.
+fn hollow(k: &B, a: usize, z: usize) -> bool {
+    let st = &k.st;
+    match &k.k {
+        K::Inline => k.kids.iter().all(|x| x.oof() || x.floating() || blank(x) || hollow(x, a, z)),
+        K::Box => {
+            let v = a % 2 == 1;
+            let h = if v { &st.width } else { &st.height };
+            let m = if v { &st.min_w } else { &st.min_h };
+            let none = |s: &Size| s.is_auto() || matches!(s, Size::Len(LP::Px(v)) if *v == 0.0);
+            matches!(st.display, Disp::Block | Disp::ListItem) && k.ctl.is_none() && !st.scrolls() && st.contain == 0 && none(h) && none(m) && flat(st, a) && flat(st, z) && k.kids.iter().all(|x| x.oof() || x.floating() || blank(x) || hollow(x, a, z))
+        }
+        _ => false,
+    }
+}
+/// Retire les marges collées à un bord du conteneur (`a` : ce côté, `z` : l'opposé).
+fn trim_edge(kids: &mut [B], a: usize, z: usize, back: bool) {
+    let n = kids.len();
+    for i in 0..n {
+        let i = if back { n - 1 - i } else { i };
+        let k = &kids[i];
+        if k.oof() || k.floating() {
+            continue;
+        }
+        if k.inline_level() {
+            return;
+        }
+        if hollow(k, a, z) {
+            kids[i] = no_margin(k, &[a, z]);
+            continue;
+        }
+        let mut b = clone(&no_margin(k, &[a]));
+        let st = b.st.clone();
+        let auto = !back || if a % 2 == 1 { st.width.is_auto() } else { st.height.is_auto() };
+        if matches!(st.display, Disp::Block | Disp::ListItem) && matches!(b.k, K::Box) && flat(&st, a) && auto && !st.scrolls() && b.ctl.is_none() {
+            trim_edge(&mut b.kids, a, z, back)
+        }
+        kids[i] = Rc::new(b);
+        return;
     }
 }

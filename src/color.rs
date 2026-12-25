@@ -435,7 +435,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                     if matches!(n.as_str(), "buttonface" | "threedface" | "buttonshadow" | "buttonhighlight") { (0xefefef, 0x6b6b6b) } else { (0x767676, 0x858585) }
                 }
                 "buttontext" => (0, 0xffffff),
-                "buttonborder" => (0x767676, 0x858585),
+                "buttonborder" => (0x000000, 0x858585),
                 "field" => (0xffffff, 0x3b3b3b),
                 "fieldtext" => (0, 0xffffff),
                 "highlight" | "selecteditem" => (0x0078d7, 0x0078d7),

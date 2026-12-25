@@ -2566,6 +2566,27 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             _ => return None,
         }),
         "text-box-edge" => set!(text_box_edge = box_edge(&nw)?),
+        "margin-trim" => {
+            let mut v = [false; 4];
+            for x in &nw {
+                if x.is("block") {
+                    (v[0], v[2]) = (true, true)
+                } else if x.is("inline") {
+                    (v[1], v[3]) = (true, true)
+                } else if x.is("block-start") {
+                    v[0] = true
+                } else if x.is("inline-end") {
+                    v[1] = true
+                } else if x.is("block-end") {
+                    v[2] = true
+                } else if x.is("inline-start") {
+                    v[3] = true
+                } else if !x.is("none") {
+                    return None;
+                }
+            }
+            set!(mtrim = v)
+        }
         "text-box-trim" => set!(box_trim = match ids? {
             "none" => (false, false),
             "trim-start" => (true, false),
