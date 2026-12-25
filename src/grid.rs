@@ -786,7 +786,7 @@ impl L<'_> {
             let y = place(ah - fh - sum(&ma, a.bs, a.be), aa, a.bs, a.be, &mut ma, false) + shims[i];
             let (x, y) = (q(start + ax + x), q(top + ay + y));
             fb.push((g.s[0], g.s[1], y + self.item_base(&f, k, st, true, false), aa.k == Al::Baseline));
-            asm.v.push((x, y, dup(&f)))
+            asm.v.push((x, y, crate::layout::reuse(&f)))
         }
         // Dans des colonnes : rangées poussées ou agrandies
         let mut h = h;
@@ -1018,7 +1018,7 @@ impl L<'_> {
             if base.is_none() {
                 base = Some(top + y + ma[a.bs] + self.item_base(&f, k, st, true, false))
             }
-            asm.v.push((start + cp.get(best).map(|c| c.0).unwrap_or(0.0) + ma[a.is], top + y + ma[a.bs], dup(&f)));
+            asm.v.push((start + cp.get(best).map(|c| c.0).unwrap_or(0.0) + ma[a.is], top + y + ma[a.bs], crate::layout::reuse(&f)));
             for x in &mut hs[best..best + sp] {
                 *x = y + h + gap
             }

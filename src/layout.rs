@@ -154,7 +154,7 @@ pub enum FK {
 }
 impl Frag {
     pub fn new(bx: Option<B>, st: Rc<Style>, k: FK) -> Frag {
-        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), void: None }
+        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX), void: None }
     }
 }
 pub struct Kid {
@@ -191,6 +191,8 @@ pub struct Frag {
     pub ink: Cell<Rect>,
     /// Parent dans le parcours à blanc dont voici le numéro
     pub up: Cell<(u32, *const Frag)>,
+    /// Sa place dans les souvenirs du dernier parcours
+    pub memo: Cell<u32>,
     pub void: Option<Box<Void>>,
 }
 impl Frag {
@@ -1324,7 +1326,7 @@ impl<'a> L<'a> {
             end: Strut::default(),
             base_syn: false,
             hide: false,
-            ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())),
+            ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX),
         void: None,
         };
         self.sizes_note(b, &f);
@@ -1600,7 +1602,7 @@ impl<'a> L<'a> {
             end: Strut::default(),
             base_syn: false,
             hide: false,
-            ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())),
+            ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX),
         void: None,
         })
     }
@@ -2448,7 +2450,7 @@ impl<'a> L<'a> {
                     ka.v.push((0.0, -c0, bare(dup(&f))));
                     let (kk, _) = ka.finish(colw, ch);
                     let (pw, ph) = if wm.vertical() { (ch, colw) } else { (colw, ch) };
-                    let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())) };
+                    let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX) };
                     // Chaque positionné part de la colonne où tombe sa place
                     let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
                     for o in &oofs {
@@ -3083,7 +3085,7 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
         end: f.end,
         base_syn: f.base_syn,
         hide: f.hide,
-        ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())),
+        ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX),
         void: f.void.clone(),
     })
 }

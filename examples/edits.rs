@@ -163,6 +163,17 @@ fn run() {
                         diff(&was, &now, i) && !z.iter().any(|z| x + 1.0 > z[0] && y + 1.0 > z[1] && x < z[0] + z[2] && y < z[1] + z[3])
                     })
                     .count();
+                // Morceaux et textes : même ordre, mêmes places que relus de zéro (les numéros de nœuds sont gardés)
+                let list = |p: &moteur::Page| -> Vec<String> {
+                    let b = p.boxes().map(|b| format!("{b:?}"));
+                    b.chain(p.text_runs().iter().map(|t| format!("{} {:?} {} {:?}", t.node, t.rect, t.after, t.clip))).collect()
+                };
+                let (a, b) = (list(&p), list(&f));
+                if a != b {
+                    let i = a.iter().zip(&b).position(|(a, b)| a != b).unwrap_or(a.len().min(b.len()));
+                    log.push(format!("LISTE {} {} au {i} : {:?} / {:?}", a.len(), b.len(), a.get(i), b.get(i)));
+                    return (bad, miss.max(1));
+                }
                 if bad + miss > 0 {
                     return (bad, miss);
                 }

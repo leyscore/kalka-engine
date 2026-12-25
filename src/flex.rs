@@ -591,7 +591,7 @@ impl L<'_> {
                 }
                 last_b = Some(top + bb + self.item_base(&f, &t.b, st, true, true));
                 put.push((li, l.start + ti, bb));
-                asm.v.push((start + i, top + bb, dup(&f)))
+                asm.v.push((start + i, top + bb, crate::layout::reuse(&f)))
             }
             if base.is_none() {
                 base = first_b.or(any_b)

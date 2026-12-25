@@ -11,7 +11,7 @@ use crate::html::{parse_html, parse_xml};
 use crate::layout::{Ax, Frag, FK, Kept, L};
 use crate::read::{self, Forme, Ligne, Trait};
 use crate::style::{TAlign, WsCollapse};
-use crate::paint::{Kind, Look, Painter, Placed, Probe, Solo, Written};
+use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Written};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
 use crate::text::Glyphs;
@@ -137,8 +137,13 @@ impl View {
         Some((Past { c: Rc::try_unwrap(_c).ok()?, kept, boxes: carry?, dirty: vec![], fonts: _fonts }, frag))
     }
     /// Parcours à blanc : ordre de peinture, places et étendues.
-    fn probe(&mut self, looks: bool) -> Probe {
-        self.painter.probe = Some(Probe::new(looks));
+    fn probe(&mut self, looks: bool, before: Option<Before>) -> Probe {
+        let mut b = Probe::new(looks);
+        if let Some(o) = &before {
+            b.reserve(o)
+        }
+        b.before = before;
+        self.painter.probe = Some(b);
         let all = 1 << 28;
         let clip = Clip { r: [-all, -all, all, all], m: None };
         let mut none = Layer::new([0; 4]);
@@ -183,6 +188,12 @@ pub struct Page {
     edits: Edits,
     looks: Vec<Look>,
     looks_before: Vec<Look>,
+    /// Souvenirs du dernier parcours, et ce qui en a été repris. Le fond de la page n'y compte pas :
+    /// `html` et `body` sont refaits à chaque modification.
+    recs: Vec<Rec>,
+    same: Vec<(u32, u32, u32)>,
+    /// Un positionné se peint dans un contexte qui n'est pas son bloc conteneur, avant puis maintenant
+    fled: (bool, bool),
     keep: bool,
     /// Toujours refaire la page entière
     tangled: bool,
@@ -196,7 +207,7 @@ impl Page {
         Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
     }
     fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
-        let mut p = Page { view: None, placed: vec![], parts: RefCell::default(), texts: vec![], given_fonts: RefCell::default(), ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
+        let mut p = Page { view: None, placed: vec![], parts: RefCell::default(), texts: vec![], given_fonts: RefCell::default(), ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], recs: vec![], same: vec![], fled: (false, false), keep: false, tangled: false, given: 0 };
         p.rebuild();
         p
     }
@@ -214,19 +225,26 @@ impl Page {
         self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, self.keep, None);
         // Un ancrage ou une taille de conteneur relie des éléments éloignés
         self.tangled = self.view.as_ref().is_some_and(|v| v._c.has_container || v._c.styles.iter().flatten().any(|s| !s.anchor_name.is_empty()));
-        self.measure();
+        self.measure(None);
         self.missing = std::mem::take(&mut *self.kit.res.missing.borrow_mut())
     }
-    fn measure(&mut self) {
+    fn measure(&mut self, before: Option<Before>) {
         self.given = self.kit.res.version.get();
         self.edits = Edits::default();
         (self.placed, self.texts, self.ink, self.looks) = match &mut self.view {
             Some(v) => {
-                let p = v.probe(self.keep);
+                let mut p = v.probe(self.keep, before);
                 let l = p.looks();
+                self.fled = (self.fled.1, v.painter.fled.get());
+                self.recs = if v.painter.fled.get() { vec![] } else { p.recs.take() };
+                self.same = p.same.take();
+                self.looks_before = p.before.take().map(|b| b.looks).unwrap_or(std::mem::take(&mut self.looks_before));
                 (p.placed.into_inner(), p.texts.into_inner(), p.ink.get(), l)
             }
-            None => (vec![], vec![], None, vec![]),
+            None => {
+                self.recs = vec![];
+                (vec![], vec![], None, vec![])
+            }
         };
     }
     /// Prépare la page à être modifiée souvent : la première modification va alors aussi vite que les suivantes.
@@ -286,8 +304,15 @@ impl Page {
         self.kit.res.missing.borrow_mut().clear();
         let e = std::mem::take(&mut self.edits);
         self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, true, Some(p));
-        let was = std::mem::take(&mut self.looks);
-        self.measure();
+        let take = |r: &mut Vec<Rec>| std::mem::take(r);
+        let (looks, recs) = (std::mem::take(&mut self.looks), take(&mut self.recs));
+        self.looks_before = looks;
+        if !recs.is_empty() {
+            let b = Before { placed: std::mem::take(&mut self.placed), texts: std::mem::take(&mut self.texts), looks: std::mem::take(&mut self.looks_before), recs };
+            self.measure(Some(b))
+        } else {
+            self.measure(None)
+        }
         drop(old);
         for m in self.kit.res.missing.borrow_mut().drain(..) {
             if !self.missing.contains(&m) {
@@ -296,7 +321,6 @@ impl Page {
         }
         let body = root.and_then(|r| self.dom.nodes[r].children.iter().copied().find(|&c| self.dom.is_html(c, "body")));
         self.edits = Edits { whole: e.whole || changed.iter().any(|n| Some(*n) == body || Some(*n) == root), seen: e.seen, ..Edits::default() };
-        self.looks_before = was;
         true
     }
     /// Zones où l'aspect diffère entre deux versions.
@@ -308,22 +332,43 @@ impl Page {
             return vec![all.arr()];
         }
         let mut z = Zones(vec![]);
+        // Les tranches reprises telles quelles n'ont pas changé
+        let rest = |n: usize, mut v: Vec<(u32, u32)>| {
+            v.sort_unstable();
+            let mut o = vec![];
+            let mut a = 0;
+            for (b, e) in v {
+                if b as usize > a {
+                    o.push(a..b as usize)
+                }
+                a = a.max(e as usize)
+            }
+            o.push(a.min(n)..n);
+            o
+        };
+        let same = if e.seen.is_empty() { std::mem::take(&mut self.same) } else { vec![] };
+        let was: Vec<&Look> = rest(old.len(), same.iter().map(|s| (s.0, s.1)).collect()).into_iter().flat_map(|r| &old[r]).collect();
+        let now: Vec<&Look> = rest(self.looks.len(), same.iter().map(|s| (s.2, s.2 + s.1 - s.0)).collect()).into_iter().flat_map(|r| &self.looks[r]).collect();
         let mut count: HashMap<u64, i32> = HashMap::default();
-        for l in &old {
+        for l in &was {
             *count.entry(l.sig).or_default() += 1
         }
-        for l in &self.looks {
+        for l in &now {
             *count.entry(l.sig).or_default() -= 1
         }
         let mut sizes: HashMap<(Node, u64), Rect> = HashMap::default();
         let seen: std::collections::HashSet<Node> = e.seen.iter().copied().collect();
-        for (new, l) in old.iter().map(|l| (false, l)).chain(self.looks.iter().map(|l| (true, l))) {
+        for (new, l) in was.iter().map(|l| (false, *l)).chain(now.iter().map(|l| (true, *l))) {
             if seen.contains(&l.node) {
                 z.add(l.all);
                 continue;
             }
             if count[&l.sig] == 0 {
                 continue;
+            }
+            // Un effet touche aussi le positionné peint avec lui, où qu'il soit
+            if l.deep > 0 && (self.fled.0 || self.fled.1) {
+                return vec![all.arr()];
             }
             // Ni fond, ni trait : rien ne se voit
             if l.deep == 0 && l.skin.is_some_and(|s| !s.1) {
