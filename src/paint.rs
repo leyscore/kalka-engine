@@ -1589,7 +1589,7 @@ impl<'a> Painter<'a> {
                 }
             }
             RK::Svg(n) => crate::svg::inline(self, out, *n, st, &c, m, &clip),
-            RK::Frame(p) => p.draw(out, m, &clip, &snap(&c)),
+            RK::Frame(p) => p.draw(self, out, m, &clip, &snap(&c)),
             RK::Paint(i) => self.draw_img(out, m, i, &snap(&c), &clip, st),
             RK::Empty => {}
         }

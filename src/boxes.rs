@@ -15,7 +15,7 @@ pub enum RK {
     Img(Rc<Image>),
     /// Élément <svg> du document
     Svg(NodeId),
-    Frame(Rc<crate::page::Page>),
+    Frame(Rc<crate::page::Inner>),
     Empty,
     /// Image de couleur ou dégradé dans content
     Paint(Img),
@@ -1110,10 +1110,10 @@ impl<'a> Builder<'a> {
                             return rep(repl(i));
                         }
                     }
-                    match crate::res::fetch(&u) {
+                    match self.res.fetch(&u) {
                         Some((d, m)) if self.depth < 4 && !m.starts_with("image/") => {
                             let s = crate::cascade::css_text(d);
-                            r.k = RK::Frame(Rc::new(crate::page::Page::lazy(s, u, m.contains("xml") || m.contains("xhtml"), self.depth + 1)))
+                            r.k = RK::Frame(Rc::new(crate::page::Inner::lazy(s, u, m.contains("xml") || m.contains("xhtml"), self.depth + 1)))
                         }
                         Some(_) => {
                             if let Some(i) = self.res.image(&u) {
@@ -1132,7 +1132,7 @@ impl<'a> Builder<'a> {
                 }
                 if let Some(s) = doc {
                     if self.depth < 4 {
-                        r.k = RK::Frame(Rc::new(crate::page::Page::lazy(s, self.c.url.clone(), false, self.depth + 1)))
+                        r.k = RK::Frame(Rc::new(crate::page::Inner::lazy(s, self.c.url.clone(), false, self.depth + 1)))
                     }
                 }
                 rep(r)

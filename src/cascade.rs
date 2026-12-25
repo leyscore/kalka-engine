@@ -84,11 +84,12 @@ pub struct Prop {
 pub struct Cascade<'a> {
     pub dom: &'a Dom,
     pub fonts: &'a Fonts,
+    pub res: &'a crate::res::Res,
     pub vw: f32,
     pub vh: f32,
     pub url: String,
     trees: HashMap<NodeId, Tree>,
-    ua: Tree,
+    ua: Rc<Tree>,
     pub props: HashMap<Rc<str>, Prop>,
     pub init: Rc<Style>,
     pub styles: Vec<Option<Rc<Style>>>,
@@ -270,7 +271,7 @@ const NO_METRICS: &dyn Fn(&Style) -> [f32; 5] = &|_| [8.0, 8.0, 12.0, 16.0, 18.0
 const WIDE: [&str; 5] = ["inherit", "initial", "unset", "revert", "revert-layer"];
 
 impl<'a> Cascade<'a> {
-    pub fn new(dom: &'a Dom, fonts: &'a Fonts, url: &str, vw: f32, vh: f32) -> Cascade<'a> {
+    pub fn new(dom: &'a Dom, fonts: &'a Fonts, res: &'a crate::res::Res, url: &str, vw: f32, vh: f32) -> Cascade<'a> {
         let classes = dom
             .nodes
             .iter()
@@ -283,11 +284,12 @@ impl<'a> Cascade<'a> {
         let mut c = Cascade {
             dom,
             fonts,
+            res,
             vw,
             vh,
             url: base,
             trees: HashMap::default(),
-            ua: Tree::default(),
+            ua: Rc::default(),
             props: HashMap::default(),
             init: Rc::new(Style::default()),
             styles: vec![],
@@ -364,7 +366,7 @@ impl<'a> Cascade<'a> {
                     nc.extend(c);
                     let u = crate::res::join(base, &url);
                     if depth < 8 {
-                        if let Some((d, _)) = crate::res::fetch(&u) {
+                        if let Some((d, _)) = self.res.fetch(&u) {
                             self.parse_sheet(&css_text(d), &u, anon, nl, nc, depth + 1, out)
                         }
                     }
@@ -397,7 +399,7 @@ impl<'a> Cascade<'a> {
                         }
                     }
                     None => {
-                        if let Some((d, _)) = crate::res::fetch(&u) {
+                        if let Some((d, _)) = self.res.fetch(&u) {
                             src.push((css_text(d), u))
                         }
                     }
@@ -416,7 +418,7 @@ impl<'a> Cascade<'a> {
                 if has("stylesheet") && !has("alternate") && e.attr("disabled").is_none() {
                     if let Some(h) = e.attr("href").filter(|h| !h.is_empty()) {
                         let u = crate::res::join(&self.url, h);
-                        if let Some((d, m)) = crate::res::fetch(&u) {
+                        if let Some((d, m)) = self.res.fetch(&u) {
                             if m.is_empty() || m.contains("css") || dom.quirks {
                                 src.push((wrap(e, css_text_as(d, e.attr("charset"))), u))
                             }
@@ -430,11 +432,21 @@ impl<'a> Cascade<'a> {
     fn load(&mut self) {
         props::ROOT_M.set([8.0, 8.0, 12.0, 16.0]);
         let mut anon = 0;
-        let mut ua = vec![];
-        self.parse_sheet(include_str!("ua.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
-        self.parse_sheet(include_str!("ua-svg.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
         let mut order = 0;
-        self.ua = Self::install(ua, 0, &mut order);
+        // La feuille du navigateur ne dépend pas de la page : lue une fois par fil d'exécution
+        thread_local! {
+            static UA: RefCell<Option<(Rc<Tree>, u32, u32)>> = const { RefCell::new(None) };
+        }
+        let kept = UA.with(|u| u.borrow().clone());
+        if let Some((t, a, o)) = kept {
+            (self.ua, anon, order) = (t, a, o)
+        } else {
+            let mut ua = vec![];
+            self.parse_sheet(include_str!("ua.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
+            self.parse_sheet(include_str!("ua-svg.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
+            self.ua = Rc::new(Self::install(ua, 0, &mut order));
+            UA.with(|u| *u.borrow_mut() = Some((self.ua.clone(), anon, order)))
+        }
         let mut roots: Vec<NodeId> = vec![0];
         roots.extend(self.dom.shadow.values().copied());
         roots.sort();
@@ -475,7 +487,7 @@ impl<'a> Cascade<'a> {
             let t = Self::install(items, 2, &mut order);
             self.trees.insert(r, t);
         }
-        let get = |u: &str| crate::res::fetch(u).map(|x| x.0);
+        let get = |u: &str| self.res.fetch(u).map(|x| x.0);
         for f in &faces {
             self.fonts.add_face(f, &get)
         }

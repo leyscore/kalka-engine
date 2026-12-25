@@ -1,5 +1,4 @@
 //! Polices : recherche, choix, mesures et mise en forme du texte.
-use crate::css::T;
 use crate::style::*;
 use harfrust::{Buffer, Direction, Feature, Font, Script, ShapeOptions, ShaperFont, Tag};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size as FSize};
@@ -7,12 +6,15 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::string::StringId;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Un fichier de police à une position de variation donnée.
 pub struct Face {
+    /// Octets d'une police de page, gardés tant que la police sert
+    own: Own,
     pub id: usize,
     pub fref: FontRef<'static>,
     pub font: Font,
@@ -65,7 +67,7 @@ impl OutlinePen for Pen {
 }
 
 impl Face {
-    fn new(id: usize, data: &'static [u8], index: u32, vars: &[([u8; 4], f32)]) -> Option<Face> {
+    fn new(id: usize, data: &'static [u8], own: Own, index: u32, vars: &[([u8; 4], f32)]) -> Option<Face> {
         let fref = FontRef::from_index(data, index).ok()?;
         let base = Font::new(data, index)?;
         let font = if vars.is_empty() || fref.axes().is_empty() {
@@ -98,6 +100,7 @@ impl Face {
         let color = fref.colr().is_ok();
         let xm = fref.head().ok().map(|h| (h.x_max() as f32 - h.x_min() as f32) / upem);
         let mut f = Face {
+            own,
             id,
             fref,
             font,
@@ -210,26 +213,27 @@ impl SFont {
 #[derive(Clone)]
 struct Entry {
     data: &'static [u8],
+    own: Own,
     index: u32,
     weight: (f32, f32),
     stretch: (f32, f32),
     italic: bool,
     oblique: Option<(f32, f32)>,
-    ranges: Rc<Vec<(u32, u32)>>,
+    ranges: Arc<Vec<(u32, u32)>>,
     over: [Option<f32>; 3],
     size_adj: f32,
     web: bool,
     /// Régions demandées par @font-face
-    vars: Rc<Vec<([u8; 4], f32)>>,
-    feats: Rc<Vec<([u8; 4], u32)>>,
+    vars: Arc<Vec<([u8; 4], f32)>>,
+    feats: Arc<Vec<([u8; 4], u32)>>,
 }
 
 /// Une police de la liste, avec sa couverture.
 #[derive(Clone)]
 pub struct Pick {
     pub f: Rc<SFont>,
-    ranges: Rc<Vec<(u32, u32)>>,
-    pub feats: Rc<Vec<([u8; 4], u32)>>,
+    ranges: Arc<Vec<(u32, u32)>>,
+    pub feats: Arc<Vec<([u8; 4], u32)>>,
 }
 impl Pick {
     fn covers(&self, c: u32) -> bool {
@@ -256,18 +260,39 @@ type FaceKey = (usize, u32, Vec<([u8; 4], u32)>);
 
 type Quick = (usize, usize, usize, [u32; 5], u8, Option<(u8, u32)>);
 
+/// Octets d'une police de page, partagés entre les pages et les fils d'exécution.
+type Own = Option<Arc<Vec<u8>>>;
+
+/// Polices ouvertes par un fil d'exécution, partagées entre ses pages.
+#[derive(Default)]
+pub struct Store {
+    faces: RefCell<HashMap<FaceKey, Rc<Face>>>,
+    sized: RefCell<HashMap<(usize, u32, bool, u32), Rc<SFont>>>,
+    fall: RefCell<HashMap<(u32, u32, bool, u32), Option<Rc<SFont>>>>,
+    count: Cell<usize>,
+}
+impl Store {
+    fn next(&self) -> usize {
+        self.count.set(self.count.get() + 1);
+        self.count.get()
+    }
+    /// Oublie les polices de page que plus aucune page n'utilise.
+    pub fn sweep(&self) {
+        self.sized.borrow_mut().retain(|_, f| f.face.own.is_none() || Rc::strong_count(f) > 1);
+        self.faces.borrow_mut().retain(|_, f| f.own.is_none() || Rc::strong_count(f) > 1);
+    }
+}
+
+/// Polices déclarées par une page, par-dessus celles du système.
 pub struct Fonts {
-    sys: RefCell<Option<HashMap<String, Vec<Entry>>>>,
+    pub store: Rc<Store>,
     web: RefCell<HashMap<String, Vec<Entry>>>,
     /// @font-feature-values : (police, genre, nom)
     pub named: RefCell<HashMap<(String, String, String), Vec<u32>>>,
     palettes: RefCell<HashMap<(String, String), (u16, Vec<(u16, [f32; 4])>)>>,
-    faces: RefCell<HashMap<FaceKey, Rc<Face>>>,
     lists: RefCell<HashMap<String, Rc<Vec<Pick>>>>,
     /// Même table, par adresse des listes du style, gardées en vie avec la réponse
     quick: RefCell<HashMap<Quick, (Style, Rc<Vec<Pick>>)>>,
-    fall: RefCell<HashMap<(u32, u32, bool, u32), Option<Rc<SFont>>>>,
-    count: RefCell<usize>,
 }
 
 pub fn system_dirs() -> Vec<String> {
@@ -316,17 +341,18 @@ fn describe(data: &'static [u8], index: u32) -> Option<(Vec<String>, Entry)> {
         n,
         Entry {
             data,
+            own: None,
             index,
             weight: ax(b"wght").unwrap_or((w, w)),
             stretch: ax(b"wdth").unwrap_or((s, s)),
             italic: a.style == skrifa::attribute::Style::Italic || f.head().is_ok_and(|h| h.mac_style().bits() & 2 != 0),
             oblique: if matches!(a.style, skrifa::attribute::Style::Oblique(_)) { Some((14.0, 14.0)) } else { None },
-            ranges: Rc::default(),
+            ranges: Arc::default(),
             over: [None; 3],
             size_adj: 1.0,
             web: false,
-            vars: Rc::default(),
-            feats: Rc::default(),
+            vars: Arc::default(),
+            feats: Arc::default(),
         },
     ))
 }
@@ -391,52 +417,88 @@ pub fn upright(c: u32) -> bool {
         || matches!(c, 0x3001..=0x3002 | 0x3008..=0x3011 | 0x3014..=0x301F | 0x30FC | 0xFF08..=0xFF09 | 0xFF0D | 0xFF1A..=0xFF1E | 0xFF3B | 0xFF3D | 0xFF3F | 0xFF5B..=0xFF60 | 0xFFE3)
 }
 
-pub fn unpack(d: Vec<u8>) -> Option<&'static [u8]> {
+/// Police prête à lire ; la même police reçue deux fois n'est décodée qu'une fois.
+fn unpack(d: Vec<u8>) -> Option<Arc<Vec<u8>>> {
+    use std::hash::{Hash, Hasher};
+    type Key = (u64, u64, usize);
+    static OPEN: OnceLock<Mutex<HashMap<Key, Weak<Vec<u8>>>>> = OnceLock::new();
+    let hash = |k: u8| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        k.hash(&mut h);
+        d.hash(&mut h);
+        h.finish()
+    };
+    let k = (hash(0), hash(1), d.len());
+    let open = OPEN.get_or_init(Default::default);
+    if let Some(v) = open.lock().unwrap().get(&k).and_then(Weak::upgrade) {
+        return Some(v);
+    }
     let v = match d.get(..4)? {
         b"wOFF" => wuff::decompress_woff1(&d).ok()?,
         b"wOF2" => wuff::decompress_woff2(&d).ok()?,
         _ => d,
     };
-    Some(Box::leak(v.into_boxed_slice()))
+    let v = Arc::new(v);
+    let mut o = open.lock().unwrap();
+    o.retain(|_, w| w.strong_count() > 0);
+    o.insert(k, Arc::downgrade(&v));
+    Some(v)
 }
 
-impl Fonts {
-    pub fn new() -> Fonts {
-        Fonts {
-            sys: RefCell::default(),
-            web: RefCell::default(),
-            named: RefCell::default(),
-            palettes: RefCell::default(),
-            faces: RefCell::default(),
-            lists: RefCell::default(),
-            quick: RefCell::default(),
-            fall: RefCell::default(),
-            count: RefCell::new(0),
-        }
-    }
-    fn sys<R>(&self, f: impl FnOnce(&HashMap<String, Vec<Entry>>) -> R) -> R {
-        if self.sys.borrow().is_none() {
-            let mut files = vec![];
-            for d in system_dirs() {
-                scan(std::path::Path::new(&d), &mut files)
-            }
-            let mut m: HashMap<String, Vec<Entry>> = HashMap::default();
-            for p in files {
-                let Ok(fl) = std::fs::File::open(&p) else { continue };
-                let Ok(mm) = (unsafe { memmap2::Mmap::map(&fl) }) else { continue };
-                let data: &'static [u8] = Box::leak(Box::new(mm));
-                let n = if data.starts_with(b"ttcf") { u32::from_be_bytes([data[8], data[9], data[10], data[11]]) } else { 1 };
-                for i in 0..n {
-                    if let Some((names, e)) = describe(data, i) {
-                        for k in names {
-                            m.entry(k).or_default().push(e.clone())
-                        }
+type Table = HashMap<String, Vec<Entry>>;
+/// Polices fournies avec le programme, lues avant celles du système.
+static BUILTIN: Mutex<Vec<&'static [u8]>> = Mutex::new(vec![]);
+static SYSTEM: OnceLock<Table> = OnceLock::new();
+
+/// Ajoute une police livrée avec le programme. À appeler avant la première page ; faux si c'est trop tard.
+pub fn builtin(d: &'static [u8]) -> bool {
+    BUILTIN.lock().unwrap().push(d);
+    SYSTEM.get().is_none()
+}
+/// Polices du système, listées une seule fois pour tout le programme.
+/// Les fichiers restent projetés en mémoire jusqu'à la fin : le système n'en charge que les parties lues.
+fn system() -> &'static Table {
+    SYSTEM.get_or_init(|| {
+        let mut m = Table::default();
+        let mut add = |data: &'static [u8]| {
+            let n = if data.starts_with(b"ttcf") && data.len() > 12 { u32::from_be_bytes([data[8], data[9], data[10], data[11]]) } else { 1 };
+            for i in 0..n {
+                if let Some((names, e)) = describe(data, i) {
+                    for k in names {
+                        m.entry(k).or_default().push(e.clone())
                     }
                 }
             }
-            *self.sys.borrow_mut() = Some(m)
+        };
+        for d in BUILTIN.lock().unwrap().iter() {
+            add(d)
         }
-        f(self.sys.borrow().as_ref().unwrap())
+        let mut files = vec![];
+        for d in system_dirs() {
+            scan(std::path::Path::new(&d), &mut files)
+        }
+        for p in files {
+            let Ok(fl) = std::fs::File::open(&p) else { continue };
+            let Ok(mm) = (unsafe { memmap2::Mmap::map(&fl) }) else { continue };
+            add(Box::leak(Box::new(mm)))
+        }
+        m
+    })
+}
+
+impl Fonts {
+    pub fn new(store: Rc<Store>) -> Fonts {
+        Fonts {
+            store,
+            web: RefCell::default(),
+            named: RefCell::default(),
+            palettes: RefCell::default(),
+            lists: RefCell::default(),
+            quick: RefCell::default(),
+        }
+    }
+    fn sys<R>(&self, f: impl FnOnce(&Table) -> R) -> R {
+        f(system())
     }
     pub fn clear_web(&self) {
         self.web.borrow_mut().clear();
@@ -475,8 +537,10 @@ impl Fonts {
                         continue;
                     }
                     if let Some(b) = get(u).and_then(unpack) {
-                        if FontRef::from_index(b, 0).is_ok_and(|f| f.head().is_ok() && f.cmap().is_ok()) {
-                            data = Some((b, 0));
+                        // Les octets ne bougent plus et `own` les garde aussi longtemps que tout ce qui les lit
+                        let s: &'static [u8] = unsafe { std::slice::from_raw_parts(b.as_ptr(), b.len()) };
+                        if FontRef::from_index(s, 0).is_ok_and(|f| f.head().is_ok() && f.cmap().is_ok()) {
+                            data = Some((s, 0, Some(b)));
                             break;
                         }
                     }
@@ -487,16 +551,17 @@ impl Fonts {
                         _ => a.iter().filter_map(|x| x.ident()).collect::<Vec<_>>().join(" ").to_lowercase(),
                     };
                     if let Some(e) = self.sys(|m| m.get(&format!("\0{n}")).and_then(|v| v.first().cloned())) {
-                        data = Some((e.data, e.index));
+                        data = Some((e.data, e.index, None));
                         break;
                     }
                 }
                 _ => {}
             }
         }
-        let Some((data, index)) = data else { return };
+        let Some((data, index, own)) = data else { return };
         let Some((_, mut e)) = describe(data, index) else { return };
         e.web = true;
+        e.own = own;
         let num = |t: &T| match t {
             T::Num(v, _) => Some(*v),
             T::Pct(v) => Some(*v),
@@ -540,7 +605,7 @@ impl Fonts {
         e.over = [pct("ascent-override"), pct("descent-override"), pct("line-gap-override")];
         e.size_adj = pct("size-adjust").unwrap_or(1.0);
         if let Some(v) = find("unicode-range") {
-            e.ranges = Rc::new(ranges(&to_text(v)))
+            e.ranges = Arc::new(ranges(&to_text(v)))
         }
         let tags = |n: &str| -> Vec<([u8; 4], f32)> {
             find(n)
@@ -563,8 +628,8 @@ impl Fonts {
                 })
                 .unwrap_or_default()
         };
-        e.vars = Rc::new(tags("font-variation-settings"));
-        e.feats = Rc::new(tags("font-feature-settings").into_iter().map(|x| (x.0, x.1 as u32)).collect());
+        e.vars = Arc::new(tags("font-variation-settings"));
+        e.feats = Arc::new(tags("font-feature-settings").into_iter().map(|x| (x.0, x.1 as u32)).collect());
         self.web.borrow_mut().entry(name).or_default().push(e);
         self.lists.borrow_mut().clear();
         self.quick.borrow_mut().clear();
@@ -582,12 +647,10 @@ impl Fonts {
                 k.2.push(([1, 1, (o.0 >> 8) as u8, o.0 as u8], crate::color::Color { s: crate::color::Sp::Srgb, c: [o.1[0], o.1[1], o.1[2]], a: o.1[3] }.rgba8().iter().fold(0, |a, b| a << 8 | *b as u32)))
             }
         }
-        if let Some(f) = self.faces.borrow().get(&k) {
+        if let Some(f) = self.store.faces.borrow().get(&k) {
             return Some(f.clone());
         }
-        let mut c = self.count.borrow_mut();
-        *c += 1;
-        let mut f = Face::new(*c, e.data, e.index, vars)?;
+        let mut f = Face::new(self.store.next(), e.data, e.own.clone(), e.index, vars)?;
         for i in 0..3 {
             if let Some(o) = e.over[i] {
                 f.m[i] = o
@@ -595,7 +658,7 @@ impl Fonts {
         }
         f.palette = pal;
         let f = Rc::new(f);
-        self.faces.borrow_mut().insert(k, f.clone());
+        self.store.faces.borrow_mut().insert(k, f.clone());
         Some(f)
     }
     fn sized(&self, e: &Entry, st: &Style, size: f32) -> Option<Rc<SFont>> {
@@ -692,9 +755,13 @@ impl Fonts {
     }
     fn mk(&self, face: Rc<Face>, size: f32, bold: bool, skew: f32) -> Rc<SFont> {
         let r = |x: f32| (x * size).round();
-        let mut c = self.count.borrow_mut();
-        *c += 1;
-        Rc::new(SFont { asc: r(face.m[0]), desc: r(face.m[1]), gap: face.m[2] * size, face, size, bold, skew, key: *c })
+        let k = (face.id, size.to_bits(), bold, skew.to_bits());
+        self.store
+            .sized
+            .borrow_mut()
+            .entry(k)
+            .or_insert_with(|| Rc::new(SFont { asc: r(face.m[0]), desc: r(face.m[1]), gap: face.m[2] * size, face, size, bold, skew, key: self.store.next() }))
+            .clone()
     }
     fn primary_raw(&self, st: &Style) -> Option<Rc<SFont>> {
         let mut s = st.clone();
@@ -840,7 +907,7 @@ impl Fonts {
     }
     fn fallback(&self, c: u32, st: &Style, emoji: bool) -> Option<Rc<SFont>> {
         let k = (c, st.font_size.to_bits(), emoji, st.weight as u32 * 2 + (st.fstyle != FontStyle::Normal) as u32);
-        if let Some(f) = self.fall.borrow().get(&k) {
+        if let Some(f) = self.store.fall.borrow().get(&k) {
             return f.clone();
         }
         let mono = st.family.iter().any(|f| matches!(f, Family::Generic("monospace")));
@@ -870,16 +937,16 @@ impl Fonts {
             })
         });
         let r = e.and_then(|e| self.sized(&e, st, st.font_size));
-        self.fall.borrow_mut().insert(k, r.clone());
+        self.store.fall.borrow_mut().insert(k, r.clone());
         r
     }
-    pub fn pick(&self, l: &[Pick], c: u32, st: &Style, emoji: bool) -> (Rc<SFont>, Rc<Vec<([u8; 4], u32)>>) {
+    pub fn pick(&self, l: &[Pick], c: u32, st: &Style, emoji: bool) -> (Rc<SFont>, Arc<Vec<([u8; 4], u32)>>) {
         if emoji {
             if let Some(p) = l.iter().find(|p| p.covers(c) && (p.f.face.color || p.f.face.bitmap)) {
                 return (p.f.clone(), p.feats.clone());
             }
             if let Some(f) = self.fallback(c, st, true) {
-                return (f, Rc::default());
+                return (f, Arc::default());
             }
         }
         if let Some(p) = l.iter().find(|p| p.covers(c)) {
@@ -887,10 +954,10 @@ impl Fonts {
         }
         if !matches!(c, 9 | 10 | 13 | 32) {
             if let Some(f) = self.fallback(c, st, false) {
-                return (f, Rc::default());
+                return (f, Arc::default());
             }
         }
-        (self.primary(st), Rc::default())
+        (self.primary(st), Arc::default())
     }
 
     /// Met en forme une suite de caractères d'un seul style et d'un seul sens.
@@ -906,7 +973,7 @@ impl Fonts {
             a: usize,
             b: usize,
             f: Rc<SFont>,
-            fe: Rc<Vec<([u8; 4], u32)>>,
+            fe: Arc<Vec<([u8; 4], u32)>>,
             sc: unicode_script::Script,
             up: bool,
             low: bool,

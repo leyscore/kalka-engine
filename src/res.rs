@@ -76,8 +76,9 @@ pub fn pct_decode(s: &str) -> Vec<u8> {
     o
 }
 
-pub fn fetch(url: &str) -> Option<(Vec<u8>, String)> {
-    if let Some(r) = url.strip_prefix("data:") {
+/// Contenu et type d'une adresse « data: ».
+fn inline(r: &str) -> Option<(Vec<u8>, String)> {
+    {
         let (h, d) = r.split_once(',')?;
         let mime = h.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
         let raw = pct_decode(d);
@@ -93,22 +94,27 @@ pub fn fetch(url: &str) -> Option<(Vec<u8>, String)> {
         } else {
             raw
         };
-        return Some((data, mime));
+        Some((data, mime))
     }
-    let p = url.split(['?', '#']).next()?;
-    let p = p.strip_prefix("file://")?;
+}
+/// Lit un fichier du disque : pour la ligne de commande seulement.
+pub fn read_file(url: &str) -> Option<Vec<u8>> {
+    let p = url.split(['?', '#']).next()?.strip_prefix("file://")?;
     let p = String::from_utf8(pct_decode(p)).ok()?;
     #[cfg(windows)]
     let p = p.trim_start_matches('/').to_string();
-    let d = std::fs::read(&p).ok()?;
-    let mime = match p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+    std::fs::read(&p).ok()
+}
+/// Type annoncé par l'extension d'une adresse.
+fn mime_of(url: &str) -> &'static str {
+    let p = url.split(['?', '#']).next().unwrap_or("");
+    match p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "svg" => "image/svg+xml",
         "xht" | "xhtml" => "application/xhtml+xml",
         "html" | "htm" => "text/html",
         "css" => "text/css",
         _ => "",
-    };
-    Some((d, mime.into()))
+    }
 }
 
 pub struct Bitmap {
@@ -238,18 +244,54 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
     Some(Bitmap::new(w, h, px))
 }
 
-#[derive(Default)]
+/// Donne le contenu d'une adresse. Le moteur ne lit rien par lui-même.
+pub type Loader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
+
 pub struct Res {
     pub images: RefCell<HashMap<String, Option<Rc<Image>>>>,
+    load: Loader,
+    /// Contenus reçus après coup
+    given: RefCell<HashMap<String, Rc<Vec<u8>>>>,
+    /// Adresses demandées sans réponse
+    pub missing: RefCell<Vec<String>>,
 }
 impl Res {
+    pub fn new(load: Loader) -> Res {
+        Res { images: RefCell::default(), load, given: RefCell::default(), missing: RefCell::default() }
+    }
+    pub fn give(&self, url: &str, d: Vec<u8>) {
+        let same = |u: &str| u.split('#').next() == url.split('#').next();
+        self.images.borrow_mut().retain(|u, _| !same(u));
+        self.given.borrow_mut().insert(url.split('#').next().unwrap().into(), Rc::new(d));
+    }
+    /// Oublie les images que plus aucune page n'utilise.
+    pub fn sweep(&self) {
+        self.images.borrow_mut().retain(|_, i| i.as_ref().is_some_and(|i| Rc::strong_count(i) > 1))
+    }
+    pub fn fetch(&self, url: &str) -> Option<(Vec<u8>, String)> {
+        if let Some(r) = url.strip_prefix("data:") {
+            return inline(r);
+        }
+        let u = url.split('#').next().unwrap();
+        let g = self.given.borrow().get(u).map(|d| d.to_vec());
+        match g.or_else(|| (self.load)(u)) {
+            Some(d) => Some((d, mime_of(u).into())),
+            None => {
+                let mut m = self.missing.borrow_mut();
+                if !m.iter().any(|x| x == u) {
+                    m.push(u.into())
+                }
+                None
+            }
+        }
+    }
     pub fn image(&self, url: &str) -> Option<Rc<Image>> {
         if let Some(i) = self.images.borrow().get(url) {
             return i.clone();
         }
         // Coupe les boucles d'images SVG qui se citent elles-mêmes
         self.images.borrow_mut().insert(url.into(), None);
-        let r = fetch(url).and_then(|(d, mime)| {
+        let r = self.fetch(url).and_then(|(d, mime)| {
             let head = &d[..d.len().min(1024)];
             let txt = String::from_utf8_lossy(head);
             if mime == "image/svg+xml" || (mime.is_empty() && txt.contains("<svg")) {

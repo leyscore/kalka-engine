@@ -384,7 +384,7 @@ impl Doc {
         l.bitmap()
     }
     fn with<R>(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, w: f32, h: f32, go: impl FnOnce(&S) -> R) -> R {
-        let mut c = Cascade::new(&self.dom, f, &self.url, w, h);
+        let mut c = Cascade::new(&self.dom, f, res, &self.url, w, h);
         c.run();
         let s = S { c: &c, g, res, f, depth: Cell::new(depth + 1), k: Cell::new(1.0) };
         go(&s)

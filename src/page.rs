@@ -8,8 +8,7 @@ use crate::html::*;
 use crate::layout::*;
 use crate::paint::Painter;
 use crate::raster::*;
-use crate::res::{Res, fetch};
-use crate::style::*;
+use crate::res::{Loader, Res};
 use crate::text::Glyphs;
 use std::rc::Rc;
 
@@ -20,31 +19,35 @@ pub struct Tools {
     pub res: Res,
 }
 impl Tools {
-    pub fn new() -> Tools {
-        Tools { fonts: Fonts::new(), glyphs: Glyphs::default(), res: Res::default() }
+    pub fn new(load: Loader) -> Tools {
+        Tools { fonts: Fonts::new(Rc::default()), glyphs: Glyphs::default(), res: Res::new(load) }
     }
+}
+/// Lecture directe du disque, pour la ligne de commande et les essais.
+pub fn disk() -> Loader {
+    Box::new(crate::res::read_file)
 }
 
 /// Cadre (iframe) : lu et dessiné au moment de la peinture.
-pub struct Page {
+pub struct Inner {
     src: String,
     url: String,
     xml: bool,
     depth: u32,
 }
-impl Page {
-    pub fn lazy(src: String, url: String, xml: bool, depth: u32) -> Page {
-        Page { src, url, xml, depth }
+impl Inner {
+    pub fn lazy(src: String, url: String, xml: bool, depth: u32) -> Inner {
+        Inner { src, url, xml, depth }
     }
-    pub fn draw(&self, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
+    pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
         if r.empty() || self.depth > 4 {
             return;
         }
         let dom = if self.xml { parse_xml(&self.src) } else { parse_html(&self.src) };
         // Un cadre a ses propres polices déclarées
-        let t = Tools::new();
+        let t = Fonts::new(p.l.f.store.clone());
         let c = clip.rect(m, r);
-        paint(&t, &dom, &self.url, r.w, r.h, self.depth, out, &m.mul(&H::tr(r.x, r.y)), &c, true)
+        paint((&t, p.res, p.g), &dom, &self.url, r.w, r.h, self.depth, out, &m.mul(&H::tr(r.x, r.y)), &c, true)
     }
 }
 
@@ -80,7 +83,7 @@ fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint(t: &Tools, dom: &Dom, url: &str, w: f32, h: f32, depth: u32, out: &mut Layer, m: &H, clip: &Clip, frame: bool) {
+fn paint((fonts, res, glyphs): (&Fonts, &Res, &Glyphs), dom: &Dom, url: &str, w: f32, h: f32, depth: u32, out: &mut Layer, m: &H, clip: &Clip, frame: bool) {
     // MOTEUR_TEMPS=1 : durée de chaque étape
     let clock = (!frame && std::env::var("MOTEUR_TEMPS").is_ok()).then(|| std::cell::Cell::new(std::time::Instant::now()));
     let lap = |n: &str| {
@@ -88,8 +91,8 @@ fn paint(t: &Tools, dom: &Dom, url: &str, w: f32, h: f32, depth: u32, out: &mut 
             eprintln!("{n} : {:.1} ms", c.replace(std::time::Instant::now()).elapsed().as_secs_f64() * 1e3)
         }
     };
-    let mut c = Cascade::new(dom, &t.fonts, url, w, h);
-    if build(&mut c, &t.res, depth).is_none() {
+    let mut c = Cascade::new(dom, fonts, res, url, w, h);
+    if build(&mut c, res, depth).is_none() {
         return;
     }
     lap("feuilles de style");
@@ -97,12 +100,12 @@ fn paint(t: &Tools, dom: &Dom, url: &str, w: f32, h: f32, depth: u32, out: &mut 
     lap("styles");
     let _ = frame;
     let mut l = L::new(&c, w, h);
-    l.res = Some(&t.res);
-    let Some(root) = Builder::new(&c, &t.res, depth).build() else { return };
+    l.res = Some(res);
+    let Some(root) = Builder::new(&c, res, depth).build() else { return };
     lap("boîtes");
     let (x, y, f) = root_frag(&l, &root);
     lap("mise en page");
-    let p = Painter::new(&l, &t.res, &t.glyphs, &root, depth);
+    let p = Painter::new(&l, res, glyphs, &root, depth);
     if std::env::var("MOTEUR_ARBRE").is_ok() && !frame {
         dump(&f, x, y, 0)
     }
@@ -130,13 +133,13 @@ fn dump(f: &Frag, x: f32, y: f32, d: usize) {
 
 pub fn shot(t: &Tools, url: &str, w: u32, h: u32) -> Option<Layer> {
     t.fonts.clear_web();
-    let (d, mime) = fetch(url)?;
+    let (d, mime) = t.res.fetch(url)?;
     let mut out = Layer::new([0, 0, w as i32, h as i32]);
     out.px.fill(255);
     let clip = Clip { r: out.bounds(), m: None };
     let xml = mime == "application/xhtml+xml" || mime == "image/svg+xml" || url.split(['?', '#']).next().unwrap().ends_with(".xml");
     let s = css_text(d);
     let dom = if xml { parse_xml(&s) } else { parse_html(&s) };
-    paint(t, &dom, url, w as f32, h as f32, 0, &mut out, &H::ID, &clip, false);
+    paint((&t.fonts, &t.res, &t.glyphs), &dom, url, w as f32, h as f32, 0, &mut out, &H::ID, &clip, false);
     Some(out)
 }

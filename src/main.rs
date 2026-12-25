@@ -1,50 +1,12 @@
-#![allow(dead_code)]
-mod anchor;
-mod anim;
-mod border;
-mod boxes;
-mod cascade;
-mod color;
-mod colr;
-mod controls;
-mod copy;
-mod counter;
-mod css;
-mod dom;
-mod entities;
-mod flex;
-mod fonts;
-mod fx;
-mod geom;
-mod gaps;
-mod grid;
-mod hints;
-mod hash;
-mod html;
-mod inline;
-mod brk;
-mod layout;
-mod page;
-mod paint;
-mod props;
-mod raster;
-mod res;
-mod shapes;
-mod stroke;
-mod style;
-mod svg;
-mod table;
-mod text;
-mod tile;
-
-fn shot(g: &page::Tools, src: &str, out: &str, w: u32, h: u32) -> Result<(), String> {
+//! Ligne de commande : une image par page.
+fn shot(g: &moteur::Tools, src: &str, out: &str, w: u32, h: u32) -> Result<(), String> {
     let url = if src.contains("://") {
         src.to_string()
     } else {
         let p = std::fs::canonicalize(src.split(['#', '?']).next().unwrap()).map_err(|e| format!("{src} : {e}"))?;
         format!("file://{}", p.display().to_string().replace('%', "%25"))
     };
-    let l = page::shot(g, &url, w, h).ok_or(format!("{src} : page illisible"))?;
+    let l = moteur::shot(g, &url, w, h).ok_or(format!("{src} : page illisible"))?;
     // Sans perte et rapide : le banc relit aussitôt l'image
     let f = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| format!("{out} : {e}"))?);
     let e = image::codecs::png::PngEncoder::new_with_quality(f, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Sub);
@@ -64,7 +26,7 @@ fn main() {
             let (cmd, src, out, w, h) = (a.first().cloned(), a.get(1).cloned(), opt("-o").cloned().unwrap_or("page.png".into()), num("--width", 1280), num("--height", 800));
             move || match (cmd.as_deref(), src) {
                 (Some("shot"), Some(s)) => {
-                    let g = page::Tools::new();
+                    let g = moteur::Tools::new(moteur::disk());
                     shot(&g, &s, &out, w, h).map_err(|e| eprintln!("{e}")).is_ok()
                 }
                 (Some("lot"), Some(s)) => {
@@ -74,7 +36,7 @@ fn main() {
                     };
                     std::panic::set_hook(Box::new(|_| {}));
                     let mut ok = true;
-                    let mut g = page::Tools::new();
+                    let mut g = moteur::Tools::new(moteur::disk());
                     for l in t.lines() {
                         let v: Vec<&str> = l.split('\t').collect();
                         if v.len() < 4 {
@@ -91,7 +53,7 @@ fn main() {
                             Err(e) => {
                                 let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
                                 eprintln!("PANNE {} : {m}", v[0]);
-                                g = page::Tools::new();
+                                g = moteur::Tools::new(moteur::disk());
                                 ok = false
                             }
                         }
