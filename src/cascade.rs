@@ -1873,7 +1873,8 @@ impl<'a> Cascade<'a> {
                 let own = keys.iter().filter(|k| k.0 == lo.0 && has(k).is_some()).find_map(|k| k.1.iter().rev().find(|d| &*d.name == "animation-timing-function"));
                 let tm = own
                     .and_then(|d| {
-                        let mut t = Style { anims: Rc::new(vec![a.clone()]), ..Style::default() };
+                        let mut t = Style::default();
+                        t.anims = Rc::new(vec![a.clone()]);
                         props::apply(&mut t, "animation-timing-function", &d.value, &cx).then(|| t.anims[0].timing.clone())
                     })
                     .unwrap_or(a.timing.clone());
@@ -2075,8 +2076,15 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
         st.ji = parent.ji
     }
     // Un trait occupe un nombre entier de pixels
-    for b in st.border.iter_mut().chain([&mut st.outline, &mut st.col_rule, &mut st.row_rule]) {
-        b.w = if b.w > 0.0 && b.w < 1.0 { 1.0 } else { b.w.floor() }
+    let whole = |w: f32| if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() };
+    for b in &mut st.border {
+        b.w = whole(b.w)
+    }
+    if [&st.outline, &st.col_rule, &st.row_rule].iter().any(|b| whole(b.w) != b.w) {
+        let o = &mut *st.own;
+        for b in [&mut o.outline, &mut o.col_rule, &mut o.row_rule] {
+            b.w = whole(b.w)
+        }
     }
     if st.hyphens == Hyphens::Auto && st.lang.is_empty() {
         st.hyphens = Hyphens::Manual

@@ -1546,8 +1546,9 @@ impl<'a> Cx<'a> {
         }
         if w.is_some() || s.is_some() || c.is_some() {
             for k in ax {
-                let b = if k == 0 { &mut st.col_rule } else { &mut st.row_rule };
-                let g = &mut Rc::make_mut(&mut st.gaps).ax[k];
+                let o = &mut *st.own;
+                let b = if k == 0 { &mut o.col_rule } else { &mut o.row_rule };
+                let g = &mut Rc::make_mut(&mut o.gaps).ax[k];
                 if let Some(w) = &w {
                     b.w = first(w);
                     g.w = w.clone()

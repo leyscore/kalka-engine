@@ -391,7 +391,7 @@ fn visible(e: &Env, st: &Style) -> Option<()> {
     if v & 8 != 0 {
         return Some(());
     }
-    let d = e.default(&Style { pos_area: st.pos_area.or(Some((7, 7)).filter(|_| false)), ..st.clone() });
+    let d = e.default(st);
     if v & 4 != 0 && d.is_none() {
         return None;
     }
