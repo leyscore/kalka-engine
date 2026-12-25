@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 base64 = "0.23.1"
+encoding_rs = "0.8.44"
 harfrust = "0.16.2"
 icu_locale_core = "2"
 icu_segmenter = "2.4.0"
@@ -14,6 +15,7 @@ read-fonts = "0.47.0"
 skrifa = "0.50.0"
 unicode-bidi = "0.3.18"
 unicode-normalization = "0.1.26"
+unicode-properties = "0.1.5"
 unicode-script = "0.5.9"
 wuff = "0.2.10"
 
@@ -21,3 +23,11 @@ wuff = "0.2.10"
 debug = 1
 panic = "unwind"
 codegen-units = 16
+
+# Pour itérer vite : même code, moins d'optimisations
+[profile.essai]
+inherits = "release"
+opt-level = 1
+incremental = true
+debug = 0
+codegen-units = 64

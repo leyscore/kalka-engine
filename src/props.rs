@@ -1822,6 +1822,13 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let pz = p;
             let base = Style { font_size: p, line_height: cx.parent.line_height.clone(), ..s.clone() };
             let z = s.zoom;
+            let kw = |k: &str| ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"].iter().position(|x| *x == k.trim_start_matches("-webkit-")).map(|p| p as u8 + 1).unwrap_or(0);
+            let mut key = ids.map(kw).unwrap_or(0);
+            let mut ab = false;
+            if ids == Some("smaller") || ids == Some("larger") {
+                key = 0;
+                ab = cx.parent.fabs
+            }
             let r = match ids {
                 Some(k) => match k {
                     "xx-small" => 9.0 * z,
@@ -1841,12 +1848,16 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                         if *v < 0.0 {
                             return None;
                         }
+                        ab = true;
                         *v
                     } else {
+                        ab = cx.parent.fabs || !matches!(one?, T::Pct(..)) && !matches!(one?, T::Dim(_, u, ..) if matches!(&*u.to_ascii_lowercase(), "em" | "ex" | "ch" | "rem" | "ic" | "cap" | "lh" | "rlh"));
                         nonneg(cx.len_(&base, one?, true)?)?.raw(p)
                     }
                 }
             };
+            st.fkw = key;
+            st.fabs = ab;
             set!(font_size = r.min(10000.0))
         }
         "font-weight" => {
@@ -3326,6 +3337,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                                 let p = split_comma(a);
                                 let T::Ident(c) = p.first()?.first()? else { return None };
                                 let k = if &**n == "counters" { 2 } else { 1 };
+                                if p.len() > k + 1 || p.iter().any(|x| x.iter().filter(|t| !matches!(t, T::Ws)).count() != 1) {
+                                    return None;
+                                }
                                 let sty: Rc<str> = match p.get(k).and_then(|x| x.first()) {
                                     None => "decimal".into(),
                                     Some(t) => counter_style_name(t)?,

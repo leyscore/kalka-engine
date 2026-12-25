@@ -655,6 +655,9 @@ pub struct Style {
     pub color: Color,
     pub family: Rc<Vec<Family>>,
     pub font_size: f32,
+    /// Mot-clé de taille (1 à 8, 4 = medium, 0 = aucun), taille absolue
+    pub fkw: u8,
+    pub fabs: bool,
     /// Taille demandée avant zoom ou taille minimale
     pub weight: f32,
     pub fstyle: FontStyle,
@@ -904,6 +907,8 @@ impl Default for Style {
             color: Color::BLACK,
             family: Rc::new(vec![Family::Generic("serif")]),
             font_size: 16.0,
+            fkw: 4,
+            fabs: false,
             weight: 400.0,
             fstyle: FontStyle::Normal,
             stretch: 100.0,
@@ -1156,6 +1161,10 @@ impl Style {
             will_sc, line_clamp, text_overflow, box_trim, resize, gutter, sb_width, appearance, field_content, initial_letter, anchor_name, pos_anchor, pos_area,
             anchored, box_orient_v, box_flex, box_pack, box_align, box_reverse, box_deco_clone, stop_color, stop_op, flood, flood_op, lighting, x, y, cx, cy, r,
             rx, ry, d, mask_lum, vec_effect, alt_base, offset_path, offset_dist, offset_rot, offset_anchor, rule_break);
+    }
+    /// Famille « monospace » seule : taille par défaut de 13 px
+    pub fn mono(&self) -> bool {
+        matches!(&self.family[..], [Family::Generic("monospace")])
     }
     pub fn is_abs(&self) -> bool {
         matches!(self.pos, Pos::Absolute | Pos::Fixed)

@@ -624,9 +624,8 @@ impl<'a> Builder<'a> {
                     let ws = |c: char| matches!(c, ' ' | '\n' | '\t' | '\r');
                     let Some(a) = t.iter().position(|&c| !ws(c)) else { continue };
                     let punct = |c: char| {
-                        use unicode_script::UnicodeScript;
-                        !c.is_alphanumeric() && !c.is_whitespace() && c.script() == unicode_script::Script::Common && (c.is_ascii_punctuation() || matches!(c as u32, 0xa1 | 0xa7 | 0xab | 0xb6 | 0xb7 | 0xbb | 0xbf | 0x2010..=0x2027 | 0x2030..=0x205e | 0x3001..=0x3003 | 0x3008..=0x3011 | 0x3014..=0x301f | 0xff01..=0xff0f | 0xff1a..=0xff20))
-                            && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
+                        use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
+                        matches!(c.general_category(), G::OpenPunctuation | G::ClosePunctuation | G::InitialPunctuation | G::FinalPunctuation | G::OtherPunctuation)
                     };
                     let mut b = a;
                     while b < t.len() && punct(t[b]) {

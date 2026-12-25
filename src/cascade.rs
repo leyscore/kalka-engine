@@ -188,9 +188,32 @@ pub fn css_text(d: Vec<u8>) -> String {
         let u: Vec<u16> = d[2..].chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
         return String::from_utf16_lossy(&u);
     }
+    // Encodage annoncé : @charset, <?xml encoding>, <meta charset>
+    let head: String = d[..d.len().min(1024)].iter().map(|&b| (b as char).to_ascii_lowercase()).collect();
+    let mut label = None;
+    if let Some(r) = head.strip_prefix("@charset \"") {
+        label = r.split('"').next()
+    } else if !d.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        for k in ["<?xml", "<meta"] {
+            for p in head.match_indices(k).map(|x| x.0) {
+                let t = &head[p..head[p..].find('>').map(|e| p + e).unwrap_or(head.len())];
+                if let Some(c) = t.find(if k == "<?xml" { "encoding" } else { "charset" }).map(|c| &t[c + if k == "<?xml" { 8 } else { 7 }..]) {
+                    let c = c.trim_start_matches([' ', '=', '"', '\'']);
+                    let e = c.find(['"', '\'', ' ', ';', '/', '?']).unwrap_or(c.len());
+                    label = label.or(Some(&c[..e]))
+                }
+            }
+        }
+    }
+    let enc = label.and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes())).filter(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE);
+    match enc {
+        Some(e) if e != encoding_rs::UTF_8 => return e.decode(&d).0.into_owned(),
+        _ => {}
+    }
     match String::from_utf8(d) {
         Ok(s) => s.trim_start_matches('\u{feff}').to_string(),
-        Err(e) => e.into_bytes().iter().map(|&b| b as char).collect(),
+        Err(e) if enc.is_some() => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        Err(e) => encoding_rs::WINDOWS_1252.decode(e.as_bytes()).0.into_owned(),
     }
 }
 
@@ -1338,6 +1361,18 @@ impl<'a> Cascade<'a> {
                 }
             }
             if pass == 1 {
+                if st.mono() != parent.mono() && !st.fabs {
+                    // « monospace » seule : 13 px par défaut au lieu de 16
+                    let z = st.zoom;
+                    st.font_size = if st.fkw > 0 {
+                        let k = st.fkw as usize - 1;
+                        (if st.mono() { [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0] } else { [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0] })[k] * z
+                    } else if st.mono() {
+                        st.font_size * 13.0 / 16.0
+                    } else {
+                        st.font_size * 16.0 / 13.0
+                    }
+                }
                 self.type_vars(&mut st, parent, &cx)
             }
         }

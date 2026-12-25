@@ -71,6 +71,7 @@ enum Z {
 }
 struct ZItem {
     z: i32,
+    o: usize,
     w: Z,
 }
 
@@ -80,6 +81,8 @@ pub struct Painter<'a> {
     pub g: &'a Glyphs,
     parents: HashMap<usize, (usize, Rc<Style>, bool)>,
     escaped: RefCell<HashMap<usize, Vec<ZItem>>>,
+    /// Rang de chaque boîte dans l'arbre
+    ord: HashMap<usize, usize>,
     /// Boîte dont le fond couvre toute la page
     canvas: Option<usize>,
     /// Boîtes dont le débordement est celui de la fenêtre
@@ -132,6 +135,23 @@ impl<'a> Painter<'a> {
             }
         }
         go(root, &mut parents);
+        let mut ord = HashMap::new();
+        fn rank(b: &B, m: &mut HashMap<usize, usize>) {
+            for w in &b.wrap {
+                let n = m.len();
+                m.entry(w.id).or_insert(n);
+            }
+            let n = m.len();
+            m.entry(b.id).or_insert(n);
+            let mut v: Vec<&B> = b.marker.iter().chain(b.kids.iter()).collect();
+            if b.st.display.is_flex() || b.st.display.is_grid() {
+                v.sort_by_key(|k| if k.oof() { 0 } else { k.st.order })
+            }
+            for k in v {
+                rank(k, m)
+            }
+        }
+        rank(root, &mut ord);
         let dom = l.c.dom;
         // Fond et débordement passent de la racine (ou de body) à la page
         let mut canvas = None;
@@ -159,7 +179,7 @@ impl<'a> Painter<'a> {
                 view.push(*id)
             }
         }
-        Painter { l, res, g, parents, escaped: RefCell::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default() }
+        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default() }
     }
 
     /// Peint la page dans un calque ; `m` place la page, `clip` la limite.
@@ -201,6 +221,22 @@ impl<'a> Painter<'a> {
         let mut env = env.clone();
         let inline = matches!(f.k, FK::Inline(..));
         let (mut x, mut y) = (x, y);
+        if !b.wrap.is_empty() && !b.oof() && !(p.bx.is_none() && matches!(p.k, FK::Bare)) {
+            // Bloc sorti d'une boîte en ligne : il garde le décalage et les effets de cette boîte
+            for w in b.wrap.iter().filter(|w| w.st.pos == Pos::Relative) {
+                let o = self.l.rel_offset(&w.st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cdir);
+                x += o.0;
+                y += o.1
+            }
+            if let Some(w) = b.wrap.iter().rev().find(|w| is_ctx(&w.st, false, true) || w.st.pos == Pos::Relative) {
+                let mut g = Frag::new(None, w.st.clone(), FK::Bare);
+                g.w = f.w;
+                g.h = f.h;
+                g.kids.push(Kid { x: 0.0, y: 0.0, f: f.clone() });
+                let ctx = is_ctx(&w.st, false, true);
+                return self.item(&Rc::new(g), x, y, env, Some(ctx), zs);
+            }
+        }
         if st.pos == Pos::Relative && !b.oof() {
             let o = self.l.rel_offset(st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cdir);
             x += o.0;
@@ -266,12 +302,13 @@ impl<'a> Painter<'a> {
     }
     fn item(&self, f: &Rc<Frag>, x: f32, y: f32, env: Env, ctx: Option<bool>, zs: &mut Vec<ZItem>) {
         let z = if let ZIndex::N(n) = f.st.z { n } else { 0 };
+        let o = f.bx.as_ref().and_then(|b| self.ord.get(&b.id)).copied().unwrap_or(0);
         if ctx.unwrap_or(true) {
-            zs.push(ZItem { z, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, env })) });
+            zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, env })) });
             return;
         }
         let i = zs.len();
-        zs.push(ZItem { z, w: Z::Hole });
+        zs.push(ZItem { z, o, w: Z::Hole });
         let mut s = Sub::default();
         self.collect(f, x, y, &env, &mut s, zs, false);
         zs[i].w = Z::Sub(s)
@@ -432,7 +469,7 @@ impl<'a> Painter<'a> {
     // ------------------------------------------------------------ peinture
     fn zs(&self, out: &mut Layer, z: Vec<ZItem>, m: &M4, keep: &dyn Fn(i32) -> bool) {
         let mut v: Vec<ZItem> = z.into_iter().filter(|i| keep(i.z)).collect();
-        v.sort_by_key(|i| i.z);
+        v.sort_by_key(|i| (i.z, i.o));
         for i in v {
             match i.w {
                 Z::Hole => {}

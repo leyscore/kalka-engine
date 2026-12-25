@@ -849,6 +849,7 @@ impl L<'_> {
                     x.k = LK::Text(true)
                 }
             }
+            o.content = o.li.iter().any(|x| matches!(x.k, LK::Atom(..) | LK::Tab | LK::Br) || matches!(x.k, LK::Text(_)) && x.b > x.a);
             bfc.fl.truncate(s.fl);
             bfc.top = s.top;
             o.pend.truncate(s.pend);
@@ -1989,6 +1990,7 @@ impl L<'_> {
         }
         let (kids, _) = self.nest(&leaves, 0, &nodes, a, cw, h, wm, 0.0, 0.0);
         let mut fr = Frag::new(None, root.clone(), FK::Line);
+        fr.base = Some((a, a));
         (fr.w, fr.h) = if wm.vertical() { (h, cw) } else { (cw, h) };
         // Positionnés trouvés dans les atomes : ils remontent avec la ligne
         for k in &kids {

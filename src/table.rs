@@ -72,6 +72,8 @@ struct Col {
     max: f32,
     pct: Option<f32>,
     fix: bool,
+    /// Bordures et marges intérieures ajoutées au pourcentage (tableau fixe)
+    bp: f32,
 }
 
 impl L<'_> {
@@ -302,7 +304,7 @@ impl L<'_> {
     fn cols(&self, t: &Bx, i: &Info, fixed: bool) -> Vec<Col> {
         let v = t.st.wm.vertical();
         let sp = self.spacing(t).0;
-        let mut c: Vec<Col> = (0..i.n).map(|_| Col { min: 0.0, max: 0.0, pct: None, fix: false }).collect();
+        let mut c: Vec<Col> = (0..i.n).map(|_| Col { min: 0.0, max: 0.0, pct: None, fix: false, bp: 0.0 }).collect();
         for (k, (cb, gb)) in i.cols.iter().enumerate() {
             for b in [cb, gb].into_iter().flatten() {
                 match sz(&b.st, v) {
@@ -333,7 +335,11 @@ impl L<'_> {
                 let n = x.cs as f32;
                 match s {
                     Size::Len(LP::Pct(p)) => {
+                        let (bo, pa) = (self.border(&x.b), self.padding(&x.b, 0.0));
+                        let a = Ax::of(&t.st);
+                        let pb = if x.b.st.border_box { 0.0 } else { sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie) };
                         for k in x.c..x.c + x.cs {
+                            c[k].bp = pb / n;
                             c[k].pct = Some(p / n)
                         }
                     }
@@ -510,7 +516,7 @@ impl L<'_> {
         }
         let pc = |k: &Col| k.pct.map(|p| (w * p / 100.0).max(k.min));
         if fixed {
-            let mut o: Vec<f32> = c.iter().map(|k| k.pct.map(|p| w * p / 100.0).unwrap_or(if k.fix { k.max } else { 0.0 })).collect();
+            let mut o: Vec<f32> = c.iter().map(|k| k.pct.map(|p| w * p / 100.0 + k.bp).unwrap_or(if k.fix { k.max } else { 0.0 })).collect();
             let used: f32 = o.iter().sum();
             let auto: Vec<usize> = (0..n).filter(|k| !c[*k].fix && c[*k].pct.is_none()).collect();
             let left = w - used;

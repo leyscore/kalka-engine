@@ -13,6 +13,8 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         }
         "font-size" => {
             d.font_size = s.font_size.clone();
+            d.fkw = s.fkw;
+            d.fabs = s.fabs;
         }
         "font-weight" => {
             d.weight = s.weight.clone();
