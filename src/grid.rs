@@ -895,7 +895,7 @@ impl L<'_> {
             let ks = &k.st;
             // Zone visée par un positionné ; auto = bord de retrait
             let edge = |i: usize, p: &[(f32, f32)], lo: f32, hi: f32, o: f32| -> (f32, f32) {
-                let find = |g: &GridLine, end: bool| -> Option<f32> {
+                let find = |g: &GridLine, end: bool| -> Option<i32> {
                     if g.is_auto() || g.span {
                         return None;
                     }
@@ -910,13 +910,24 @@ impl L<'_> {
                         let tpl = expand(if i == 0 { &st.trows } else { &st.tcols }, if i == 0 { hdef } else { Some(cw) }, gap[i], false, sp[i]).tracks.len().max(if i == 0 { st.areas.len() } else { st.areas.first().map(|r| r.len()).unwrap_or(0) }) as i32;
                         if g.n > 0 { ex + g.n - 1 } else { ex + tpl + 1 + g.n }
                     };
+                    Some(ln)
+                };
+                let place = |ln: i32, end: bool| -> Option<f32> {
                     if ln < 0 || ln as usize > p.len() || p.is_empty() {
                         return None;
                     }
                     let ln = ln as usize;
                     Some(o + if end && ln > 0 || ln == p.len() { p[ln - 1].0 + p[ln - 1].1 } else { p[ln].0 })
                 };
-                let (s, e) = (find(&ks.gline[i], false), find(&ks.gline[i + 2], true));
+                let (gs, ge) = (&ks.gline[i], &ks.gline[i + 2]);
+                let (mut s, mut e) = (find(gs, false), find(ge, true));
+                // Une étendue se compte depuis l'autre bord, s'il est donné
+                if ge.span && ge.name.is_none() {
+                    e = s.map(|s| s + ge.n.max(1))
+                } else if gs.span && gs.name.is_none() {
+                    s = e.map(|e| e - gs.n.max(1))
+                }
+                let (s, e) = (s.and_then(|l| place(l, false)), e.and_then(|l| place(l, true)));
                 let (a, z) = (s.unwrap_or(lo), e.unwrap_or(hi));
                 if let (Some(_), Some(_)) = (s, e) {
                     if z < a {

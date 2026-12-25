@@ -1417,7 +1417,11 @@ impl<'a> L<'a> {
             (st.clips() || !matches!(sz_min(st, !st.wm.vertical()), Size::Auto)).then(|| (self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
         });
         // En mode ancien, un pourcentage de hauteur remonte au-delà des blocs à hauteur auto
-        let hpct = hdef.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
+        let hpct = hdef.or_else(|| {
+            let (r, bb) = self.ratio(b)?;
+            Some((self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
+        });
+        let hpct = hpct.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
         let root = cs.root || bfc_root(b);
         let mut asm = Asm::new(st);
         // Bord gauche de ligne du contenu dans le contexte
@@ -2990,7 +2994,7 @@ impl<'a> L<'a> {
         let aw = avail(l, r, sx, o.ax, cb.w);
         let ah = avail(t, bt, sy, o.ay, cb.h);
         let table = matches!(st.display, Disp::Table);
-        let stretch = |a: Align, i: Option<f32>, j: Option<f32>| i.is_some() && j.is_some() && (a.k == Al::Stretch || (pl.area.is_none() && matches!(a.k, Al::Normal | Al::Auto))) && !b.is_repl() && (!table || a.k == Al::Stretch) && !matches!(b.ctl, Some(_));
+        let stretch = |a: Align, i: Option<f32>, j: Option<f32>| i.is_some() && j.is_some() && (a.k == Al::Stretch || (pl.area.is_none() && matches!(a.k, Al::Normal | Al::Auto))) && !b.is_repl() && (!table || a.k == Al::Stretch);
         let (stx, sty) = (stretch(jx, l, r), stretch(jy, t, bt));
         let (ai, ab, pi, pb, sti, stb) = if v { (ah, aw, cb.h, cb.w, sty, stx) } else { (aw, ah, cb.w, cb.h, stx, sty) };
         let mut cs = Cs { aw: ai, ah: Some(ab), pw: pi, ph: Some(pb), mp: cis, shrink: !sti, stretch: sti, hstretch: false, ..Cs::new(ai, Some(ab)) };

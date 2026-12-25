@@ -557,6 +557,7 @@ impl<'a> Cascade<'a> {
             self.ua = Rc::new(Self::install(ua, 0, &mut order));
             UA.with(|u| u.borrow_mut()[old] = Some((self.ua.clone(), anon, order)))
         }
+        self.has_container |= self.dom.nodes.iter().any(|n| matches!(&n.kind, Kind::Element(e) if e.attr("style").is_some_and(cq_units)));
         let mut roots: Vec<NodeId> = vec![0];
         roots.extend(self.dom.shadow.values().copied());
         roots.sort();
@@ -567,6 +568,7 @@ impl<'a> Cascade<'a> {
         for r in roots {
             let mut items = vec![];
             for (css, u) in self.sheets(r) {
+                self.has_container |= cq_units(&css);
                 self.parse_sheet(&css, &u, &mut anon, vec![], vec![], 0, &mut items)
             }
             for i in &items {
@@ -2382,4 +2384,11 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
     if st.hyphens == Hyphens::Auto && st.lang.is_empty() {
         st.hyphens = Hyphens::Manual
     }
+}
+/// Une longueur comptée sur le conteneur (10cqw…) paraît dans ce texte.
+fn cq_units(s: &str) -> bool {
+    s.match_indices("cq").any(|(i, _)| {
+        let b = s.as_bytes();
+        i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.') && matches!(b.get(i + 2), Some(b'w' | b'h' | b'i' | b'b' | b'm')) && !b.get(i + 3).is_some_and(|c| c.is_ascii_alphanumeric() && !matches!(b.get(i + 3..i + 5), Some(b"in" | b"ax")))
+    })
 }
