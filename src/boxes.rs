@@ -876,7 +876,14 @@ impl<'a> Builder<'a> {
             if r.iter().all(|k| k.oof() || k.floating() || blank(k)) {
                 o.extend(r.into_iter().filter(|k| !blank(k)))
             } else {
-                o.push(cutting(st, self.anon(st, Disp::Block, r)))
+                let mut a = cutting(st, self.anon(st, Disp::Block, r));
+                if !st.indent.1 && !st.indent.2 && !st.indent.0.is_zero() && o.iter().any(|k| !k.oof() && !k.floating()) {
+                    // Seule la première ligne du bloc est en retrait
+                    let mut b = clone(&a);
+                    Rc::make_mut(&mut b.st).indent.0 = LP::ZERO;
+                    a = Rc::new(b)
+                }
+                o.push(a)
             }
         };
         for k in kids {

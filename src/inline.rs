@@ -44,6 +44,8 @@ pub struct Ifc {
     paras: Vec<(usize, u8)>,
     bidi: bool,
     empty: bool,
+    /// Blancs ajoutés avant ces caractères, perdus si la ligne coupe là
+    asp: Vec<(usize, f32)>,
 }
 impl Ifc {
     pub fn empty(&self) -> bool {
@@ -120,65 +122,140 @@ fn invisible(c: char) -> bool {
 fn soft(st: &Style, c: char) -> bool {
     c == ' ' && matches!(st.ws, WsCollapse::Collapse | WsCollapse::PreserveBreaks)
 }
+/// Majuscule de début de mot : une seule lettre capitale, même pour une ligature.
+fn title(c: char, o: &mut Vec<char>) {
+    match c {
+        'ǆ' | 'Ǆ' => o.push('ǅ'),
+        'ǉ' | 'Ǉ' => o.push('ǈ'),
+        'ǌ' | 'Ǌ' => o.push('ǋ'),
+        'ǳ' | 'Ǳ' => o.push('ǲ'),
+        'ŉ' => o.extend("ʼN".chars()),
+        '\u{10d0}'..='\u{10ff}' => o.push(c),
+        '\u{1f80}'..='\u{1faf}' => o.push(char::from_u32(c as u32 | 8).unwrap()),
+        '\u{1fb3}' | '\u{1fc3}' | '\u{1ff3}' => o.push(char::from_u32(c as u32 + 9).unwrap()),
+        c => {
+            let mut u = c.to_uppercase();
+            o.extend(u.next());
+            for x in u {
+                o.extend(x.to_lowercase())
+            }
+        }
+    }
+}
+/// Lettre italique mathématique.
+fn math(c: char) -> char {
+    let at = |b: u32, z: char| char::from_u32(b + c as u32 - z as u32).unwrap();
+    match c {
+        'h' => 'ℎ',
+        'A'..='Z' => at(0x1D434, 'A'),
+        'a'..='z' => at(0x1D44E, 'a'),
+        'Α'..='Ρ' | 'Σ'..='Ω' => at(0x1D6E2, 'Α'),
+        'α'..='ω' => at(0x1D6FC, 'α'),
+        'ı' => '\u{1D6A4}',
+        'ȷ' => '\u{1D6A5}',
+        'ϴ' => '\u{1D6F3}',
+        '∇' => '\u{1D6FB}',
+        '∂' => '\u{1D715}',
+        'ϵ' => '\u{1D716}',
+        'ϑ' => '\u{1D717}',
+        'ϰ' => '\u{1D718}',
+        'ϕ' => '\u{1D719}',
+        'ϱ' => '\u{1D71A}',
+        'ϖ' => '\u{1D71B}',
+        c => c,
+    }
+}
+/// Capitales grecques : sans accent, mais le tréma reste ou apparaît.
+fn greek_upper(t: &[char]) -> Vec<char> {
+    use unicode_normalization::UnicodeNormalization;
+    let mut o: Vec<char> = vec![];
+    let mut hiatus = false;
+    let mut i = 0;
+    while i < t.len() {
+        let mut d: Vec<char> = std::iter::once(t[i]).nfd().collect();
+        i += 1;
+        while i < t.len() && unicode_normalization::char::is_combining_mark(t[i]) {
+            d.extend(std::iter::once(t[i]).nfd());
+            i += 1
+        }
+        let l = d[0];
+        if !matches!(l, 'Α'..='ω') {
+            for c in d {
+                o.extend(c.to_uppercase())
+            }
+            hiatus = false;
+            continue;
+        }
+        let accent = d.iter().any(|c| matches!(c, '\u{301}' | '\u{300}' | '\u{342}'));
+        let dial = d.contains(&'\u{308}');
+        let u = l.to_uppercase().next().unwrap();
+        let alone = u == 'Η' && accent && !o.last().is_some_and(|c| c.is_alphabetic()) && !t.get(i).is_some_and(|c| c.is_alphabetic());
+        o.push(match u {
+            'Ι' if dial || hiatus => 'Ϊ',
+            'Υ' if dial || hiatus => 'Ϋ',
+            'Η' if alone => 'Ή',
+            u => u,
+        });
+        if d.contains(&'\u{345}') {
+            o.push('Ι')
+        }
+        o.extend(d[1..].iter().filter(|c| !matches!(**c, '\u{300}' | '\u{301}' | '\u{304}' | '\u{306}' | '\u{308}' | '\u{313}' | '\u{314}' | '\u{342}' | '\u{343}' | '\u{345}')));
+        hiatus = accent && !dial && matches!(u, 'Α' | 'Ε' | 'Η' | 'Ι' | 'Ο' | 'Υ' | 'Ω')
+    }
+    o
+}
 fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
     let (k, fw, kana) = st.ttransform;
     let mut o: Vec<char> = Vec::with_capacity(t.len());
-    let tr = st.lang.starts_with("tr") || st.lang.starts_with("az") || st.lang.starts_with("lt") && false;
-    for (i, &c) in t.iter().enumerate() {
-        match k {
-            2 => match c {
-                'i' if tr => o.push('İ'),
-                c => o.extend(c.to_uppercase()),
-            },
-            3 => match c {
-                'I' if tr => o.push('ı'),
-                'İ' if tr => o.push('i'),
-                'Σ' => {
-                    let bef = i > 0 && t[i - 1].is_alphabetic();
-                    let aft = t.get(i + 1).is_some_and(|c| c.is_alphabetic());
-                    o.push(if bef && !aft { 'ς' } else { 'σ' })
-                }
-                c => o.extend(c.to_lowercase()),
-            },
-            1 => {
-                let l = c.is_alphanumeric();
-                if l && !*prev_word {
-                    // Digrammes : une seule majuscule
-                    match c {
-                        'ǆ' => o.push('ǅ'),
-                        'ǉ' => o.push('ǈ'),
-                        'ǌ' => o.push('ǋ'),
-                        'ß' => o.extend("Ss".chars()),
-                        'ŉ' => o.extend("ʼN".chars()),
-                        'i' if tr => o.push('İ'),
-                        c => o.extend(c.to_uppercase()),
-                    }
-                } else {
-                    o.push(c)
-                }
-                *prev_word = l || (*prev_word && (matches!(c, '\'' | '’' | '\u{ad}' | '_') || invisible(c) || unicode_normalization::char::is_combining_mark(c)))
-            }
-            _ => o.push(c),
-        }
-    }
+    let tr = st.lang.starts_with("tr") || st.lang.starts_with("az");
+    let lt = st.lang.starts_with("lt");
+    let above = |i: usize| t.get(i).is_some_and(|c| matches!(c, '\u{300}' | '\u{301}' | '\u{303}'));
     if k == 2 && st.lang.starts_with("el") {
-        for c in o.iter_mut() {
-            *c = match *c {
-                'Ά' => 'Α',
-                'Έ' => 'Ε',
-                'Ή' => 'Η',
-                'Ί' | 'Ϊ' => 'Ι',
-                'Ό' => 'Ο',
-                'Ύ' | 'Ϋ' => 'Υ',
-                'Ώ' => 'Ω',
-                c => c,
+        o = greek_upper(t)
+    } else {
+        for (i, &c) in t.iter().enumerate() {
+            match k {
+                2 => match c {
+                    'i' if tr => o.push('İ'),
+                    '\u{307}' if lt && i > 0 && matches!(t[i - 1], 'i' | 'j' | 'į') => {}
+                    c => o.extend(c.to_uppercase()),
+                },
+                3 => match c {
+                    'I' if tr && t.get(i + 1) == Some(&'\u{307}') => o.push('i'),
+                    '\u{307}' if tr && i > 0 && t[i - 1] == 'I' => {}
+                    'I' if tr => o.push('ı'),
+                    'İ' if tr => o.push('i'),
+                    'I' | 'J' | 'Į' if lt && above(i + 1) => {
+                        o.extend(c.to_lowercase());
+                        o.push('\u{307}')
+                    }
+                    'Ì' if lt => o.extend("i\u{307}\u{300}".chars()),
+                    'Í' if lt => o.extend("i\u{307}\u{301}".chars()),
+                    'Ĩ' if lt => o.extend("i\u{307}\u{303}".chars()),
+                    'Σ' => {
+                        let bef = i > 0 && t[i - 1].is_alphabetic();
+                        let aft = t.get(i + 1).is_some_and(|c| c.is_alphabetic());
+                        o.push(if bef && !aft { 'ς' } else { 'σ' })
+                    }
+                    c => o.extend(c.to_lowercase()),
+                },
+                1 => {
+                    let l = c.is_alphanumeric();
+                    if l && !*prev_word {
+                        if tr && c == 'i' { o.push('İ') } else { title(c, &mut o) }
+                    } else {
+                        o.push(c)
+                    }
+                    *prev_word = l || (*prev_word && (matches!(c, '\'' | '’' | '\u{ad}' | '_' | '·' | '‧') || invisible(c) || unicode_normalization::char::is_combining_mark(c)))
+                }
+                4 if t.len() == 1 => o.push(math(c)),
+                _ => o.push(c),
             }
         }
     }
     if fw {
         for c in o.iter_mut() {
             *c = match *c as u32 {
-                0x20 => '\u{3000}',
                 v @ 0x21..=0x7E => char::from_u32(v + 0xFEE0).unwrap(),
                 _ => *c,
             }
@@ -356,7 +433,7 @@ impl Bld<'_, '_> {
                         }
                     }
                     if !self.sp {
-                        self.f.tx.push(' ');
+                        self.f.tx.push(if st.ttransform.1 { '\u{3000}' } else { ' ' });
                         self.sp = true;
                         self.word = false
                     }
@@ -380,7 +457,7 @@ impl Bld<'_, '_> {
                     i += 1;
                     continue;
                 }
-                _ => self.f.tx.push(c),
+                _ => self.f.tx.push(if c == ' ' && st.ttransform.1 { '\u{3000}' } else { c }),
             }
             self.sp = false;
             self.f.empty = false;
@@ -489,7 +566,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false))).clone()
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true };
+        let f = Ifc { tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -615,12 +692,62 @@ impl L<'_> {
             }
             i = j.max(i + 1)
         }
+        self.autospace(f, &mut adv);
         f.px = Vec::with_capacity(n + 1);
         let mut s = 0f64;
         f.px.push(0.0);
         for a in adv {
             s += a as f64;
             f.px.push(s as f32)
+        }
+    }
+    /// Petit blanc entre un idéogramme et une lettre ou un chiffre, même d'un élément à l'autre.
+    fn autospace(&self, f: &mut Ifc, adv: &mut [f32]) {
+        let on: Vec<usize> = (0..f.it.len()).filter(|i| f.it[*i].k == IK::Text && f.it[*i].b > f.it[*i].a).collect();
+        if !on.iter().any(|i| f.it[*i].st.autospace) {
+            return;
+        }
+        let mut prev: Option<(usize, usize)> = None;
+        for i in on {
+            for c in f.it[i].a..f.it[i].b {
+                if unicode_normalization::char::is_combining_mark(f.tx[c]) {
+                    continue;
+                }
+                let Some((pi, pc)) = prev.replace((i, c)) else { continue };
+                if (pc + 1..c).any(|x| !unicode_normalization::char::is_combining_mark(f.tx[x]) && !invisible(f.tx[x])) || !f.it[pi].st.autospace || !f.it[i].st.autospace {
+                    continue;
+                }
+                let latin = |i: usize, c: char| {
+                    let s = &f.it[i].st;
+                    let up = s.wm.vertical() && s.wm != Wm::Slr && s.wm != Wm::Srl && (s.orient == TextOrient::Upright || s.combine);
+                    !up && !wide(c) && (c.is_alphanumeric() || s.lang.starts_with("zh") && matches!(c, '!' | '#' | '%' | '&' | '*' | '+' | '/' | '=' | '?' | '@' | '\\' | '|' | '~' | '$'))
+                };
+                let (p, q) = (f.tx[pc], f.tx[c]);
+                if !(cjk(p) && latin(i, q) || latin(pi, p) && cjk(q)) {
+                    continue;
+                }
+                let e = f.it[pi].st.font_size.min(f.it[i].st.font_size) / 8.0;
+                // Le blanc va du côté de la lettre écrite de gauche à droite
+                let ltr = f.it[pi].lev % 2 == 0;
+                if ltr || f.it[i].lev % 2 == 1 {
+                    let g = Rc::make_mut(&mut f.it[pi].gl);
+                    let Some(k) = g.iter().map(|x| x.cl).filter(|x| *x as usize <= pc).max() else { continue };
+                    let j = if ltr { g.iter().rposition(|x| x.cl == k) } else { g.iter().position(|x| x.cl == k) }.unwrap();
+                    g[j].adv += e;
+                    if !ltr {
+                        g[j].xo += e
+                    }
+                    adv[k as usize] += e;
+                    if pi == i {
+                        f.asp.push((c, e))
+                    }
+                } else if let Some(j) = f.it[i].gl.iter().position(|x| x.cl as usize == c) {
+                    let g = Rc::make_mut(&mut f.it[i].gl);
+                    g[j].adv += e;
+                    g[j].xo += e;
+                    adv[c] += e
+                }
+            }
         }
     }
     /// Glyphes d'un morceau, avec l'espacement des lettres et des mots.
@@ -640,15 +767,6 @@ impl L<'_> {
                 }
                 if last && ws != 0.0 && matches!(c, ' ' | '\u{a0}' | '\t') {
                     g[i].adv += ws
-                }
-            }
-        }
-        if st.autospace {
-            for i in 1..g.len() {
-                let (p, c) = (tx[g[i - 1].cl as usize], tx[g[i].cl as usize]);
-                let l = |c: char| c.is_alphanumeric() && !wide(c);
-                if (cjk(p) && l(c)) || (l(p) && cjk(c)) {
-                    g[i - 1].adv += st.font_size / 8.0
                 }
             }
         }
@@ -835,11 +953,17 @@ impl L<'_> {
             return (it.gl.clone(), f.px[b] - f.px[a]);
         }
         let safe = (a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b]);
-        let g: Vec<Glyph> = if safe {
+        let mut g: Vec<Glyph> = if safe {
             it.gl.iter().filter(|x| (a..b).contains(&(x.cl as usize))).cloned().collect()
         } else {
             self.glyphs(&f.tx, a, b, &it.st, it.lev % 2 == 1)
         };
+        if safe && b < it.b {
+            if let (Some(s), false) = (f.asp.iter().find(|s| s.0 == b), g.is_empty()) {
+                let i = if it.lev % 2 == 1 { 0 } else { g.len() - 1 };
+                g[i].adv -= s.1
+            }
+        }
         let w = g.iter().map(|x| x.adv).sum();
         (Rc::new(g), w)
     }
@@ -855,7 +979,7 @@ impl L<'_> {
     /// Taille prise à l'élément, largeur d'une espace prise au bloc.
     fn tab(&self, own: &Style, st: &Style, x: f32) -> f32 {
         let f = self.f.primary(st);
-        let sp = f.face.gid(32).map(|g| f.face.adv(g) * f.size).unwrap_or(0.0) + st.letter.get(st.font_size) + st.word.get(st.font_size);
+        let sp = f.face.gid(32).map(|g| f.face.adv(g) * f.size).unwrap_or_else(|| self.f.shape(&[' '], 0, 1, st, false).iter().map(|g| g.adv).sum()) + st.letter.get(st.font_size) + st.word.get(st.font_size);
         let t = match own.tab_size {
             Ok(n) => n * sp,
             Err(p) => p,
@@ -1077,7 +1201,7 @@ impl L<'_> {
                             }
                             // Fin d'élément : l'espace pend seulement si la ligne peut couper après
                         }
-                        let tw = cq(f.px[te] - f.px[a]);
+                        let tw = cq(f.px[te] - f.px[a] - if te < it.b { f.asp.iter().find(|s| s.0 == te).map_or(0.0, |s| s.1) } else { 0.0 });
                         let av = lim(&o);
                         if w + tw > av && !over {
                             if let Some(s) = best.take() {
@@ -1728,7 +1852,7 @@ impl L<'_> {
             for (n, x) in li.iter().enumerate().take(end).skip(s) {
                 if let LK::Text(_) = x.k {
                     let st = &f.it[x.it].st;
-                    if st.combine {
+                    if st.combine || st.tjustify == TJustify::None {
                         continue;
                     }
                     for c in x.a..x.b {
@@ -1738,10 +1862,14 @@ impl L<'_> {
                             ops.push((n, c))
                         } else if !invisible(ch) && f.gb[c + 1] {
                             let far = nx.is_some() || n + 1 < end;
-                            if far && (inter || cjk(ch) || nx.is_some_and(cjk)) && nx != Some(' ') {
+                            if far && (inter || root.tjustify != TJustify::InterWord && (cjk(ch) || nx.is_some_and(cjk))) && nx != Some(' ') {
                                 ops.push((n, c))
                             }
                         }
+                    }
+                } else if let LK::Atom(..) = x.k {
+                    if inter && li.get(n + 1).is_some_and(|x| matches!(x.k, LK::Text(_))) {
+                        ops.push((n, x.a))
                     }
                 }
             }

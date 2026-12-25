@@ -1411,7 +1411,9 @@ impl<'a> L<'a> {
         let trim = (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1);
         let flow = |k: &&B| !k.oof() && !k.floating();
         let (tf, tl) = if trim.0 || trim.1 { (b.kids.iter().find(flow).map(|k| k.id), b.kids.iter().rev().find(flow).map(|k| k.id)) } else { (None, None) };
+        let mut at_first = true;
         for k in &b.kids {
+            at_first &= k.oof() || k.floating();
             if k.oof() {
                 let p = if at_top { y } else { y + s.sum() };
                 // De niveau en ligne à l'origine : à sa place dans une ligne vide
@@ -1419,7 +1421,10 @@ impl<'a> L<'a> {
                 if k.st.orig_inline {
                     let (l, r) = bfc.bounds(y0 + p, 0.0, x0, x0 + cw);
                     let (l, r) = (l - x0, r - x0);
-                    let (a, z) = if rtl { (cw - r, cw - l) } else { (l, r) };
+                    let (mut a, z) = if rtl { (cw - r, cw - l) } else { (l, r) };
+                    if !st.indent.1 && at_first {
+                        a += st.indent.0.get(cw)
+                    }
                     i = match st.talign {
                         TAlign::Center | TAlign::WCenter => (a + z) / 2.0,
                         TAlign::End => z,
