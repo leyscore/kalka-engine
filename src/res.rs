@@ -1,0 +1,264 @@
+//! Ressources : adresses, lecture de fichiers, images décodées.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Rend une adresse absolue à partir d'une base.
+pub fn join(base: &str, u: &str) -> String {
+    let u = u.trim();
+    if u.is_empty() {
+        return base.split('#').next().unwrap_or("").to_string();
+    }
+    let sch = u.find(':').filter(|&i| i > 1 && u[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    if sch.is_some() || base.is_empty() {
+        return u.to_string();
+    }
+    let b = base.split(['?', '#']).next().unwrap_or("");
+    if u.starts_with('#') {
+        return format!("{}{u}", base.split('#').next().unwrap_or(""));
+    }
+    let after = b.find("://").map(|i| i + 3).unwrap_or(0);
+    let root = b[after..].find('/').map(|i| i + after).unwrap_or(b.len());
+    if let Some(r) = u.strip_prefix("//") {
+        return format!("{}{r}", &b[..after]);
+    }
+    if u.starts_with('?') {
+        return format!("{b}{u}");
+    }
+    let (p, tail) = match u.find(['?', '#']) {
+        Some(i) => (&u[..i], &u[i..]),
+        None => (u, ""),
+    };
+    let full = if p.starts_with('/') { p.to_string() } else { format!("{}{p}", &b[root..b.rfind('/').map(|i| i + 1).unwrap_or(b.len()).max(root)]) };
+    let mut out: Vec<&str> = vec![];
+    let segs: Vec<&str> = full.split('/').collect();
+    let n = segs.len();
+    for (i, s) in segs.iter().enumerate() {
+        match *s {
+            "." => {
+                if i == n - 1 {
+                    out.push("")
+                }
+            }
+            ".." => {
+                if out.len() > 1 {
+                    out.pop();
+                }
+                if i == n - 1 {
+                    out.push("")
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    let mut s = out.join("/");
+    if !s.starts_with('/') {
+        s.insert(0, '/')
+    }
+    format!("{}{s}{tail}", &b[..root])
+}
+
+pub fn pct_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut o = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() + 0 {
+            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                o.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        o.push(b[i]);
+        i += 1
+    }
+    o
+}
+
+pub fn fetch(url: &str) -> Option<(Vec<u8>, String)> {
+    if let Some(r) = url.strip_prefix("data:") {
+        let (h, d) = r.split_once(',')?;
+        let mime = h.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let raw = pct_decode(d);
+        let data = if h.to_ascii_lowercase().trim_end().ends_with(";base64") {
+            use base64::Engine;
+            let c: Vec<u8> = raw.into_iter().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
+            base64::engine::general_purpose::GeneralPurpose::new(
+                &base64::alphabet::STANDARD,
+                base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent).with_decode_allow_trailing_bits(true),
+            )
+            .decode(c)
+            .ok()?
+        } else {
+            raw
+        };
+        return Some((data, mime));
+    }
+    let p = url.split(['?', '#']).next()?;
+    let p = p.strip_prefix("file://")?;
+    let p = String::from_utf8(pct_decode(p)).ok()?;
+    #[cfg(windows)]
+    let p = p.trim_start_matches('/').to_string();
+    let d = std::fs::read(&p).ok()?;
+    let mime = match p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "svg" => "image/svg+xml",
+        "xht" | "xhtml" => "application/xhtml+xml",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        _ => "",
+    };
+    Some((d, mime.into()))
+}
+
+pub struct Bitmap {
+    pub w: u32,
+    pub h: u32,
+    /// RGBA prémultiplié
+    pub px: Vec<u8>,
+    pub opaque: bool,
+    mips: RefCell<Vec<Rc<Bitmap>>>,
+}
+impl Bitmap {
+    pub fn new(w: u32, h: u32, px: Vec<u8>) -> Bitmap {
+        let opaque = px.chunks_exact(4).all(|p| p[3] == 255);
+        Bitmap { w, h, px, opaque, mips: RefCell::default() }
+    }
+    /// Niveau réduit n (moitié à chaque fois).
+    pub fn mip(self: &Rc<Self>, n: usize) -> Rc<Bitmap> {
+        if n == 0 {
+            return self.clone();
+        }
+        let mut m = self.mips.borrow_mut();
+        while m.len() < n {
+            let src = m.last().unwrap_or(self).clone();
+            if src.w == 1 && src.h == 1 {
+                m.push(src);
+                continue;
+            }
+            let (w, h) = ((src.w / 2).max(1), (src.h / 2).max(1));
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    // Un filtre boîte ; les tailles impaires pèsent trois pixels
+                    let (xs, ys) = (span(x, src.w, w), span(y, src.h, h));
+                    let mut s = [0u32; 4];
+                    let mut tw = 0;
+                    for &(yy, wy) in &ys {
+                        for &(xx, wx) in &xs {
+                            let k = wy * wx;
+                            if k == 0 {
+                                continue;
+                            }
+                            tw += k;
+                            let i = ((yy * src.w + xx) * 4) as usize;
+                            for c in 0..4 {
+                                s[c] += src.px[i + c] as u32 * k
+                            }
+                        }
+                    }
+                    let i = ((y * w + x) * 4) as usize;
+                    for c in 0..4 {
+                        px[i + c] = (s[c] / tw) as u8
+                    }
+                }
+            }
+            m.push(Rc::new(Bitmap { w, h, px, opaque: src.opaque, mips: RefCell::default() }))
+        }
+        m[n - 1].clone()
+    }
+}
+fn span(x: u32, s: u32, d: u32) -> [(u32, u32); 3] {
+    if s == 1 {
+        [(0, 1), (0, 0), (0, 0)]
+    } else if s % 2 == 0 || d == 0 {
+        [(x * 2, 1), (x * 2 + 1, 1), (0, 0)]
+    } else {
+        [(x * 2, 1), (x * 2 + 1, 2), ((x * 2 + 2).min(s - 1), 1)]
+    }
+}
+
+pub enum Image {
+    Bitmap(Rc<Bitmap>),
+    Svg(Rc<crate::svg::Doc>),
+}
+
+/// Rotation écrite dans un JPEG (EXIF).
+fn exif(d: &[u8]) -> u8 {
+    let Some(p) = d.windows(6).take(65536).position(|w| w == b"Exif\0\0") else { return 1 };
+    let t = &d[p + 6..];
+    if t.len() < 14 {
+        return 1;
+    }
+    let le = t[0] == b'I';
+    let r16 = |i: usize| t.get(i..i + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) }).unwrap_or(0);
+    let r32 = |i: usize| t.get(i..i + 4).map(|b| if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) }).unwrap_or(0);
+    let o = r32(4) as usize;
+    for k in 0..r16(o) as usize {
+        let e = o + 2 + k * 12;
+        if r16(e) == 0x112 {
+            return r16(e + 8) as u8;
+        }
+    }
+    1
+}
+
+pub fn premul(px: &mut [u8]) {
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a < 255 {
+            for c in &mut p[..3] {
+                let v = *c as u32 * a + 128;
+                *c = ((v + (v >> 8)) >> 8) as u8
+            }
+        }
+    }
+}
+
+pub fn decode(d: &[u8]) -> Option<Bitmap> {
+    let r = image::ImageReader::new(std::io::Cursor::new(d)).with_guessed_format().ok()?;
+    let jpg = r.format() == Some(image::ImageFormat::Jpeg);
+    let mut i = r.decode().ok()?;
+    if jpg {
+        i = match exif(d) {
+            2 => i.fliph(),
+            3 => i.rotate180(),
+            4 => i.flipv(),
+            5 => i.rotate90().fliph(),
+            6 => i.rotate90(),
+            7 => i.rotate270().fliph(),
+            8 => i.rotate270(),
+            _ => i,
+        }
+    }
+    let i = i.into_rgba8();
+    let (w, h) = i.dimensions();
+    let mut px = i.into_raw();
+    premul(&mut px);
+    Some(Bitmap::new(w, h, px))
+}
+
+#[derive(Default)]
+pub struct Res {
+    pub images: RefCell<HashMap<String, Option<Rc<Image>>>>,
+}
+impl Res {
+    pub fn image(&self, url: &str) -> Option<Rc<Image>> {
+        if let Some(i) = self.images.borrow().get(url) {
+            return i.clone();
+        }
+        // Coupe les boucles d'images SVG qui se citent elles-mêmes
+        self.images.borrow_mut().insert(url.into(), None);
+        let r = fetch(url).and_then(|(d, mime)| {
+            let head = &d[..d.len().min(1024)];
+            let txt = String::from_utf8_lossy(head);
+            if mime == "image/svg+xml" || (mime.is_empty() && txt.contains("<svg")) {
+                crate::svg::Doc::load(&String::from_utf8_lossy(&d), url).map(|s| Rc::new(Image::Svg(Rc::new(s))))
+            } else {
+                decode(&d).map(|b| Rc::new(Image::Bitmap(Rc::new(b))))
+            }
+        });
+        self.images.borrow_mut().insert(url.into(), r.clone());
+        r
+    }
+}

@@ -1,0 +1,1039 @@
+//! Polices : recherche, choix, mesures et mise en forme du texte.
+use crate::css::T;
+use crate::style::*;
+use harfrust::{Buffer, Direction, Feature, Font, Script, ShapeOptions, ShaperFont, Tag};
+use skrifa::instance::{LocationRef, NormalizedCoord, Size as FSize};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::raw::TableProvider;
+use skrifa::string::StringId;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Un fichier de police à une position de variation donnée.
+pub struct Face {
+    pub id: usize,
+    pub fref: FontRef<'static>,
+    pub font: Font,
+    pub coords: Vec<NormalizedCoord>,
+    pub upem: f32,
+    /// Ascendante, descendante, interligne, hauteur d'x, de capitale (en cadratins)
+    pub m: [f32; 5],
+    pub ul: (f32, f32),
+    pub st: (f32, f32),
+    pub bitmap: bool,
+    pub color: bool,
+    pub palette: Option<(u16, Vec<(u16, [f32; 4])>)>,
+    pub smcp: OnceCell<Vec<[u8; 4]>>,
+    outlines: RefCell<HashMap<u32, Rc<Vec<Seg>>>>,
+    advs: RefCell<HashMap<u32, f32>>,
+}
+
+/// Contour d'un glyphe, y vers le bas, en cadratins.
+#[derive(Clone, Copy, Debug)]
+pub enum Seg {
+    M(f32, f32),
+    L(f32, f32),
+    Q(f32, f32, f32, f32),
+    C(f32, f32, f32, f32, f32, f32),
+    Z,
+}
+struct Pen(Vec<Seg>);
+impl OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push(Seg::M(x, -y))
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push(Seg::L(x, -y))
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.0.push(Seg::Q(a, -b, x, -y))
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        self.0.push(Seg::C(a, -b, c, -d, x, -y))
+    }
+    fn close(&mut self) {
+        self.0.push(Seg::Z)
+    }
+}
+
+impl Face {
+    fn new(id: usize, data: &'static [u8], index: u32, vars: &[([u8; 4], f32)]) -> Option<Face> {
+        let fref = FontRef::from_index(data, index).ok()?;
+        let base = Font::new(data, index)?;
+        let font = if vars.is_empty() || fref.axes().is_empty() {
+            base
+        } else {
+            base.instance_builder().variations(vars.iter().map(|v| (Tag::new(&v.0), v.1))).build()
+        };
+        let coords = font.normalized_coords().to_vec();
+        let upem = fref.head().ok()?.units_per_em() as f32;
+        let hhea = fref.hhea().ok();
+        let os2 = fref.os2().ok();
+        let (mut a, mut d, mut g) = hhea.as_ref().map(|h| (h.ascender().to_i16() as f32, -h.descender().to_i16() as f32, h.line_gap().to_i16() as f32)).unwrap_or((0.0, 0.0, 0.0));
+        if let Some(o) = &os2 {
+            let typo = (o.s_typo_ascender() as f32, -o.s_typo_descender() as f32, o.s_typo_line_gap() as f32);
+            if o.fs_selection().bits() & 128 != 0 {
+                (a, d, g) = typo
+            } else if a == 0.0 && d == 0.0 {
+                if typo.0 != 0.0 || typo.1 != 0.0 {
+                    (a, d, g) = typo
+                } else {
+                    (a, d) = (o.us_win_ascent() as f32, o.us_win_descent() as f32)
+                }
+            }
+        }
+        let sm = fref.metrics(FSize::unscaled(), LocationRef::new(&coords));
+        if !coords.is_empty() && os2.as_ref().is_none_or(|o| o.fs_selection().bits() & 128 == 0) {
+            (a, d, g) = (sm.ascent, -sm.descent, sm.leading)
+        }
+        let bitmap = !fref.bitmap_strikes().is_empty() && (fref.cbdt().is_ok() || fref.sbix().is_ok());
+        let color = fref.colr().is_ok();
+        let mut f = Face {
+            id,
+            fref,
+            font,
+            coords,
+            upem,
+            m: [a / upem, d / upem, g / upem, 0.0, 0.0],
+            ul: sm.underline.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((0.1, 0.05)),
+            st: sm.strikeout.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((-0.3, 0.05)),
+            bitmap,
+            color,
+            palette: None,
+            smcp: OnceCell::new(),
+            outlines: RefCell::default(),
+            advs: RefCell::default(),
+        };
+        let h = |f: &Face, c: char| f.gid(c as u32).map(|g| f.outline(g).iter().fold(0f32, |m, s| match *s {
+            Seg::M(_, y) | Seg::L(_, y) | Seg::Q(_, _, _, y) | Seg::C(_, _, _, _, _, y) => m.max(-y),
+            _ => m,
+        }));
+        f.m[3] = sm.x_height.filter(|x| *x > 0.0).map(|x| x / upem).or_else(|| h(&f, 'x').filter(|x| *x > 0.0)).unwrap_or(f.m[0] * 0.56);
+        f.m[4] = sm.cap_height.filter(|x| *x > 0.0).map(|x| x / upem).or_else(|| h(&f, 'H').filter(|x| *x > 0.0)).unwrap_or(f.m[0]);
+        Some(f)
+    }
+    pub fn gid(&self, c: u32) -> Option<u32> {
+        let m = self.fref.charmap();
+        m.map(c).or_else(|| if m.is_symbol() && c < 0x100 { m.map(c + 0xf000) } else { None }).map(|g| g.to_u32()).filter(|g| *g != 0)
+    }
+    pub fn outline(&self, g: u32) -> Rc<Vec<Seg>> {
+        if let Some(o) = self.outlines.borrow().get(&g) {
+            return o.clone();
+        }
+        let mut p = Pen(vec![]);
+        if let Some(o) = self.fref.outline_glyphs().get(GlyphId::new(g)) {
+            let _ = o.draw(DrawSettings::unhinted(FSize::new(1.0), LocationRef::new(&self.coords)), &mut p);
+        }
+        // Taille 1 perd de la précision en 26.6 : on trace à la taille du cadratin
+        let mut q = Pen(vec![]);
+        if let Some(o) = self.fref.outline_glyphs().get(GlyphId::new(g)) {
+            let _ = o.draw(DrawSettings::unhinted(FSize::unscaled(), LocationRef::new(&self.coords)), &mut q);
+        }
+        let k = 1.0 / self.upem;
+        for s in &mut q.0 {
+            *s = match *s {
+                Seg::M(a, b) => Seg::M(a * k, b * k),
+                Seg::L(a, b) => Seg::L(a * k, b * k),
+                Seg::Q(a, b, c, d) => Seg::Q(a * k, b * k, c * k, d * k),
+                Seg::C(a, b, c, d, e, f) => Seg::C(a * k, b * k, c * k, d * k, e * k, f * k),
+                Seg::Z => Seg::Z,
+            }
+        }
+        let r = Rc::new(q.0);
+        self.outlines.borrow_mut().insert(g, r.clone());
+        r
+    }
+    /// Avance d'un glyphe, en cadratins.
+    pub fn adv(&self, g: u32) -> f32 {
+        *self.advs.borrow_mut().entry(g).or_insert_with(|| {
+            self.fref.glyph_metrics(FSize::unscaled(), LocationRef::new(&self.coords)).advance_width(GlyphId::new(g)).unwrap_or(0.0) / self.upem
+        })
+    }
+    pub fn has_feature(&self, t: &[u8; 4]) -> bool {
+        self.smcp
+            .get_or_init(|| {
+                let mut v = vec![];
+                if let Ok(g) = self.fref.gsub() {
+                    if let Ok(l) = g.feature_list() {
+                        for r in l.feature_records() {
+                            v.push(r.feature_tag().to_be_bytes())
+                        }
+                    }
+                }
+                v
+            })
+            .contains(t)
+    }
+}
+
+/// Police prête à dessiner à une taille donnée.
+pub struct SFont {
+    pub face: Rc<Face>,
+    pub size: f32,
+    pub bold: bool,
+    pub skew: f32,
+    pub asc: f32,
+    pub desc: f32,
+    pub gap: f32,
+    pub key: usize,
+}
+impl SFont {
+    pub fn line(&self) -> f32 {
+        self.asc + self.desc + self.gap
+    }
+    pub fn xh(&self) -> f32 {
+        self.face.m[3] * self.size
+    }
+}
+
+#[derive(Clone)]
+struct Entry {
+    data: &'static [u8],
+    index: u32,
+    weight: (f32, f32),
+    stretch: (f32, f32),
+    italic: bool,
+    oblique: Option<(f32, f32)>,
+    ranges: Rc<Vec<(u32, u32)>>,
+    over: [Option<f32>; 3],
+    size_adj: f32,
+    web: bool,
+    /// Régions demandées par @font-face
+    vars: Rc<Vec<([u8; 4], f32)>>,
+    feats: Rc<Vec<([u8; 4], u32)>>,
+}
+
+/// Une police de la liste, avec sa couverture.
+#[derive(Clone)]
+pub struct Pick {
+    pub f: Rc<SFont>,
+    ranges: Rc<Vec<(u32, u32)>>,
+    pub feats: Rc<Vec<([u8; 4], u32)>>,
+}
+impl Pick {
+    fn covers(&self, c: u32) -> bool {
+        (self.ranges.is_empty() || self.ranges.iter().any(|r| r.0 <= c && c <= r.1)) && self.f.face.gid(c).is_some()
+    }
+}
+
+#[derive(Clone)]
+pub struct Glyph {
+    pub id: u32,
+    pub font: Rc<SFont>,
+    pub adv: f32,
+    pub xo: f32,
+    pub yo: f32,
+    /// Index du caractère dans le texte
+    pub cl: u32,
+    /// Couper avant ce glyphe demande de remettre en forme
+    pub unsafe_: bool,
+    /// Glyphe debout dans une ligne verticale
+    pub up: bool,
+}
+
+type FaceKey = (usize, u32, Vec<([u8; 4], u32)>);
+
+pub struct Fonts {
+    sys: RefCell<Option<HashMap<String, Vec<Entry>>>>,
+    web: RefCell<HashMap<String, Vec<Entry>>>,
+    palettes: RefCell<HashMap<(String, String), (u16, Vec<(u16, [f32; 4])>)>>,
+    faces: RefCell<HashMap<FaceKey, Rc<Face>>>,
+    lists: RefCell<HashMap<String, Rc<Vec<Pick>>>>,
+    fall: RefCell<HashMap<(u32, u32, bool, u32), Option<Rc<SFont>>>>,
+    count: RefCell<usize>,
+}
+
+pub fn system_dirs() -> Vec<String> {
+    let h = std::env::var("HOME").unwrap_or_default();
+    if let Ok(d) = std::env::var("MOTEUR_POLICES") {
+        return d.split(':').map(String::from).collect();
+    }
+    #[cfg(target_os = "macos")]
+    return vec!["/System/Library/Fonts".into(), "/Library/Fonts".into(), format!("{h}/Library/Fonts")];
+    #[cfg(windows)]
+    return vec!["C:\\Windows\\Fonts".into(), format!("{h}\\AppData\\Local\\Microsoft\\Windows\\Fonts")];
+    #[cfg(not(any(target_os = "macos", windows)))]
+    vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into(), format!("{h}/.fonts"), format!("{h}/.local/share/fonts")]
+}
+
+fn scan(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(r) = std::fs::read_dir(d) else { return };
+    let mut v: Vec<_> = r.flatten().map(|e| e.path()).collect();
+    v.sort();
+    for p in v {
+        if p.is_dir() {
+            scan(&p, out)
+        } else if matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
+            out.push(p)
+        }
+    }
+}
+
+fn describe(data: &'static [u8], index: u32) -> Option<(Vec<String>, Entry)> {
+    let f = FontRef::from_index(data, index).ok()?;
+    let mut n = vec![];
+    for id in [StringId::FAMILY_NAME, StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FULL_NAME, StringId::POSTSCRIPT_NAME] {
+        for s in f.localized_strings(id) {
+            let s: String = s.chars().collect::<String>().to_lowercase();
+            let s = if id == StringId::FAMILY_NAME || id == StringId::TYPOGRAPHIC_FAMILY_NAME { s } else { format!("\0{s}") };
+            if !n.contains(&s) {
+                n.push(s)
+            }
+        }
+    }
+    let a = f.attributes();
+    let ax = |t: &[u8; 4]| f.axes().iter().find(|x| x.tag() == Tag::new(t)).map(|x| (x.min_value(), x.max_value()));
+    let w = a.weight.value();
+    let s = a.stretch.percentage();
+    Some((
+        n,
+        Entry {
+            data,
+            index,
+            weight: ax(b"wght").unwrap_or((w, w)),
+            stretch: ax(b"wdth").unwrap_or((s, s)),
+            italic: a.style == skrifa::attribute::Style::Italic || f.head().is_ok_and(|h| h.mac_style().bits() & 2 != 0),
+            oblique: if matches!(a.style, skrifa::attribute::Style::Oblique(_)) { Some((14.0, 14.0)) } else { None },
+            ranges: Rc::default(),
+            over: [None; 3],
+            size_adj: 1.0,
+            web: false,
+            vars: Rc::default(),
+            feats: Rc::default(),
+        },
+    ))
+}
+
+/// Noms de remplacement connus (mêmes largeurs) et familles génériques.
+fn aliases(n: &str) -> &'static [&'static str] {
+    match n {
+        "arial" | "helvetica" | "sans-serif" => &["arial", "helvetica", "liberation sans", "arimo"],
+        "times new roman" | "times" | "serif" | "cursive" | "fantasy" | "math" => &["times new roman", "times", "liberation serif", "tinos"],
+        "courier new" | "courier" => &["courier new", "courier", "liberation mono", "cousine"],
+        "calibri" => &["calibri", "carlito"],
+        "cambria" => &["cambria", "caladea"],
+        #[cfg(target_os = "macos")]
+        "system-ui" | "segoe ui" => &["system font", ".sf ns", ".applesystemuifont", "sf pro text", "helvetica neue"],
+        #[cfg(windows)]
+        "system-ui" => &["segoe ui"],
+        #[cfg(not(any(target_os = "macos", windows)))]
+        "system-ui" | "segoe ui" | "helvetica neue" => &["helvetica neue", "segoe ui", "inter", "cantarell", "dejavu sans"],
+        #[cfg(target_os = "macos")]
+        "monospace" => &["menlo", "courier"],
+        #[cfg(windows)]
+        "monospace" => &["consolas", "courier new"],
+        #[cfg(not(any(target_os = "macos", windows)))]
+        "monospace" => &["dejavu sans mono", "liberation mono"],
+        _ => &[],
+    }
+}
+const FALLBACK: &[&str] = &[
+    "inter", "dejavu sans", "loma", "wenquanyi zen hei", "freesans", "freemono", "freeserif", "apple symbols", "pingfang sc", "hiragino sans", "geeza pro",
+    "arial hebrew", "thonburi", "kohinoor devanagari", "apple sd gothic neo", "segoe ui symbol", "microsoft yahei", "yu gothic", "malgun gothic", "nirmala ui",
+    "leelawadee ui", "noto sans", "noto sans cjk sc", "unifont", "unifont upper",
+];
+
+pub fn is_emoji(c: u32) -> bool {
+    matches!(c, 0x231A..=0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD..=0x25FE | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1
+        | 0x26AA..=0x26AB | 0x26BD..=0x26BE | 0x26C4..=0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2..=0x26F3 | 0x26F5 | 0x26FA | 0x26FD | 0x2705
+        | 0x270A..=0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B..=0x2B1C | 0x2B50
+        | 0x2B55 | 0x1F004 | 0x1F0CF | 0x1F18E | 0x1F191..=0x1F19A | 0x1F1E6..=0x1F1FF | 0x1F201 | 0x1F21A | 0x1F22F | 0x1F232..=0x1F236
+        | 0x1F238..=0x1F23A | 0x1F250..=0x1F251 | 0x1F300..=0x1F320 | 0x1F32D..=0x1F335 | 0x1F337..=0x1F37C | 0x1F37E..=0x1F393
+        | 0x1F3A0..=0x1F3CA | 0x1F3CF..=0x1F3D3 | 0x1F3E0..=0x1F3F0 | 0x1F3F4 | 0x1F3F8..=0x1F43E | 0x1F440 | 0x1F442..=0x1F4FC
+        | 0x1F4FF..=0x1F53D | 0x1F54B..=0x1F54E | 0x1F550..=0x1F567 | 0x1F57A | 0x1F595..=0x1F596 | 0x1F5A4 | 0x1F5FB..=0x1F64F
+        | 0x1F680..=0x1F6C5 | 0x1F6CC | 0x1F6D0..=0x1F6D2 | 0x1F6D5..=0x1F6D7 | 0x1F6DC..=0x1F6DF | 0x1F6EB..=0x1F6EC | 0x1F6F4..=0x1F6FC
+        | 0x1F7E0..=0x1F7EB | 0x1F7F0 | 0x1F90C..=0x1F93A | 0x1F93C..=0x1F945 | 0x1F947..=0x1F9FF | 0x1FA70..=0x1FAFF)
+}
+/// Caractère qui suit la police de son voisin.
+fn sticky(c: u32) -> bool {
+    matches!(c, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0x0300..=0x036F | 0x1F3FB..=0x1F3FF | 0xAD | 0x20E3 | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
+        || unicode_normalization::char::is_combining_mark(char::from_u32(c).unwrap_or(' '))
+}
+/// Reste debout dans une ligne verticale (UAX 50, résumé).
+pub fn upright(c: u32) -> bool {
+    matches!(c, 0xA7 | 0xA9 | 0xAE | 0xB1 | 0xBC..=0xBE | 0xD7 | 0xF7 | 0x2EA..=0x2EB | 0x1100..=0x11FF | 0x1401..=0x167F | 0x18B0..=0x18FF
+        | 0x2016 | 0x2020..=0x2021 | 0x2030..=0x2031 | 0x203B..=0x203C | 0x2042 | 0x2047..=0x2049 | 0x2051 | 0x2065 | 0x20DD..=0x20E0 | 0x20E2..=0x20E4
+        | 0x2100..=0x2101 | 0x2103..=0x2109 | 0x210F | 0x2113..=0x2114 | 0x2116..=0x2117 | 0x211E..=0x2123 | 0x2125 | 0x2127 | 0x2129 | 0x212E
+        | 0x2135..=0x213F | 0x2145..=0x214A | 0x214C..=0x214D | 0x214F..=0x2189 | 0x221E | 0x2234..=0x2235 | 0x2300..=0x2307 | 0x230C..=0x231F
+        | 0x2324..=0x2328 | 0x232B | 0x237D..=0x239A | 0x23BE..=0x23CD | 0x23CF | 0x23D1..=0x23DB | 0x23E2..=0x2422 | 0x2424..=0x24FF
+        | 0x25A0..=0x2619 | 0x2620..=0x2767 | 0x2776..=0x2793 | 0x2B12..=0x2B2F | 0x2B50..=0x2B59 | 0x2BB8..=0x2BEB | 0x2BF0..=0x2BFF
+        | 0x2E80..=0x3007 | 0x3012..=0x3013 | 0x3020..=0x302F | 0x3031..=0x309F | 0x30A1..=0x30FB | 0x30FD..=0xA4CF | 0xA960..=0xA97F | 0xAC00..=0xD7FF
+        | 0xE000..=0xFAFF | 0xFE10..=0xFE1F | 0xFE30..=0xFE48 | 0xFE50..=0xFE57 | 0xFE5F..=0xFE62 | 0xFE67..=0xFE6F | 0xFF01..=0xFF07 | 0xFF0A..=0xFF0C
+        | 0xFF0E..=0xFF19 | 0xFF1F..=0xFF3A | 0xFF3C | 0xFF3E | 0xFF40..=0xFF5A | 0xFFE0..=0xFFE2 | 0xFFE4..=0xFFE7 | 0xFFF0..=0xFFFD | 0x13000..=0x1345F
+        | 0x16FE0..=0x18D8F | 0x1B000..=0x1B2FF | 0x1D000..=0x1D24F | 0x1D2E0..=0x1D37F | 0x1F000..=0x1F7FF | 0x1F900..=0x1FAFF | 0x20000..=0x3FFFD)
+        || matches!(c, 0x3001..=0x3002 | 0x3008..=0x3011 | 0x3014..=0x301F | 0x30FC | 0xFF08..=0xFF09 | 0xFF0D | 0xFF1A..=0xFF1E | 0xFF3B | 0xFF3D | 0xFF3F | 0xFF5B..=0xFF60 | 0xFFE3)
+}
+
+pub fn unpack(d: Vec<u8>) -> Option<&'static [u8]> {
+    let v = match d.get(..4)? {
+        b"wOFF" => wuff::decompress_woff1(&d).ok()?,
+        b"wOF2" => wuff::decompress_woff2(&d).ok()?,
+        _ => d,
+    };
+    Some(Box::leak(v.into_boxed_slice()))
+}
+
+impl Fonts {
+    pub fn new() -> Fonts {
+        Fonts {
+            sys: RefCell::default(),
+            web: RefCell::default(),
+            palettes: RefCell::default(),
+            faces: RefCell::default(),
+            lists: RefCell::default(),
+            fall: RefCell::default(),
+            count: RefCell::new(0),
+        }
+    }
+    fn sys<R>(&self, f: impl FnOnce(&HashMap<String, Vec<Entry>>) -> R) -> R {
+        if self.sys.borrow().is_none() {
+            let mut files = vec![];
+            for d in system_dirs() {
+                scan(std::path::Path::new(&d), &mut files)
+            }
+            let mut m: HashMap<String, Vec<Entry>> = HashMap::new();
+            for p in files {
+                let Ok(fl) = std::fs::File::open(&p) else { continue };
+                let Ok(mm) = (unsafe { memmap2::Mmap::map(&fl) }) else { continue };
+                let data: &'static [u8] = Box::leak(Box::new(mm));
+                let n = if data.starts_with(b"ttcf") { u32::from_be_bytes([data[8], data[9], data[10], data[11]]) } else { 1 };
+                for i in 0..n {
+                    if let Some((names, e)) = describe(data, i) {
+                        for k in names {
+                            m.entry(k).or_default().push(e.clone())
+                        }
+                    }
+                }
+            }
+            *self.sys.borrow_mut() = Some(m)
+        }
+        f(self.sys.borrow().as_ref().unwrap())
+    }
+    pub fn clear_web(&self) {
+        self.web.borrow_mut().clear();
+        self.lists.borrow_mut().clear();
+    }
+    pub fn add_palette(&self, name: &str, fams: &[String], base: u16, over: Vec<(u16, [f32; 4])>) {
+        for f in fams {
+            self.palettes.borrow_mut().insert((name.into(), f.to_lowercase()), (base, over.clone()));
+        }
+    }
+    /// Ajoute une police déclarée par @font-face. `get` lit une adresse.
+    pub fn add_face(&self, d: &[crate::css::Decl], get: &dyn Fn(&str) -> Option<Vec<u8>>) {
+        use crate::css::*;
+        let find = |n: &str| d.iter().rev().find(|x| &*x.name == n).map(|x| trim(&x.value));
+        let name = match find("font-family").and_then(|v| crate::props::parse_family(v)).and_then(|v| v.into_iter().next()) {
+            Some(Family::Name(n)) => n.to_lowercase(),
+            Some(Family::Generic(n)) => n.to_string(),
+            None => return,
+        };
+        let Some(src) = find("src") else { return };
+        let mut data = None;
+        for s in split_comma(src) {
+            let s = no_ws(s);
+            match s.first() {
+                Some(T::Url(u)) => {
+                    let bad = s.iter().skip(1).any(|x| match x {
+                        T::Func(f, a) if &**f == "format" => match a.first() {
+                            Some(T::Str(k) | T::Ident(k)) => !matches!(&*k.to_lowercase(), "woff" | "woff2" | "truetype" | "opentype" | "collection" | "woff-variations" | "woff2-variations" | "truetype-variations" | "opentype-variations"),
+                            _ => false,
+                        },
+                        T::Func(f, a) if &**f == "tech" => a.iter().filter_map(|x| x.ident()).any(|k| !matches!(k, "variations" | "color-colrv0" | "color-colrv1" | "color-cbdt" | "color-sbix" | "features-opentype" | "features-aat" | "palettes")),
+                        _ => false,
+                    });
+                    if bad {
+                        continue;
+                    }
+                    if let Some(b) = get(u).and_then(unpack) {
+                        if FontRef::from_index(b, 0).is_ok_and(|f| f.head().is_ok() && f.cmap().is_ok()) {
+                            data = Some((b, 0));
+                            break;
+                        }
+                    }
+                }
+                Some(T::Func(f, a)) if &**f == "local" => {
+                    let n = match a.first() {
+                        Some(T::Str(s)) => s.to_lowercase(),
+                        _ => a.iter().filter_map(|x| x.ident()).collect::<Vec<_>>().join(" ").to_lowercase(),
+                    };
+                    if let Some(e) = self.sys(|m| m.get(&format!("\0{n}")).and_then(|v| v.first().cloned())) {
+                        data = Some((e.data, e.index));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some((data, index)) = data else { return };
+        let Some((_, mut e)) = describe(data, index) else { return };
+        e.web = true;
+        let num = |t: &T| match t {
+            T::Num(v, _) => Some(*v),
+            T::Pct(v) => Some(*v),
+            t if t.is("normal") => Some(400.0),
+            t if t.is("bold") => Some(700.0),
+            _ => None,
+        };
+        e.weight = match find("font-weight").map(|v| no_ws(v).iter().filter_map(num).collect::<Vec<_>>()).as_deref() {
+            Some([a]) => (*a, *a),
+            Some([a, b]) => (a.min(*b), a.max(*b)),
+            _ => (400.0, 400.0),
+        };
+        let st = |t: &T| match t.ident() {
+            Some(k) => ["ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"]
+                .iter()
+                .position(|x| *x == k)
+                .map(|i| [50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0][i]),
+            None => num(t),
+        };
+        e.stretch = match find("font-stretch").or(find("font-width")).map(|v| no_ws(v).iter().filter_map(st).collect::<Vec<_>>()).as_deref() {
+            Some([a]) => (*a, *a),
+            Some([a, b]) => (a.min(*b), a.max(*b)),
+            _ => (100.0, 100.0),
+        };
+        e.italic = false;
+        e.oblique = None;
+        if let Some(v) = find("font-style") {
+            let v = no_ws(v);
+            if v[0].is("italic") {
+                e.italic = true
+            } else if v[0].is("oblique") {
+                let a: Vec<f32> = v.iter().filter_map(|x| if let T::Dim(a, _) = x { Some(*a) } else { None }).collect();
+                e.oblique = Some(match a.as_slice() {
+                    [a] => (*a, *a),
+                    [a, b] => (*a, *b),
+                    _ => (14.0, 14.0),
+                })
+            }
+        }
+        let pct = |n: &str| find(n).and_then(|v| if let Some(T::Pct(p)) = v.first() { Some(p / 100.0) } else { None });
+        e.over = [pct("ascent-override"), pct("descent-override"), pct("line-gap-override")];
+        e.size_adj = pct("size-adjust").unwrap_or(1.0);
+        if let Some(v) = find("unicode-range") {
+            e.ranges = Rc::new(ranges(&to_text(v)))
+        }
+        let tags = |n: &str| -> Vec<([u8; 4], f32)> {
+            find(n)
+                .map(|v| {
+                    split_comma(v)
+                        .iter()
+                        .filter_map(|p| {
+                            let p = no_ws(p);
+                            let T::Str(t) = p.first()? else { return None };
+                            Some((
+                                t.as_bytes().try_into().ok()?,
+                                match p.get(1) {
+                                    Some(T::Num(v, _)) => *v,
+                                    Some(x) if x.is("off") => 0.0,
+                                    _ => 1.0,
+                                },
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        e.vars = Rc::new(tags("font-variation-settings"));
+        e.feats = Rc::new(tags("font-feature-settings").into_iter().map(|x| (x.0, x.1 as u32)).collect());
+        self.web.borrow_mut().entry(name).or_default().push(e);
+        self.lists.borrow_mut().clear();
+    }
+    fn face(&self, e: &Entry, vars: &[([u8; 4], f32)], pal: Option<(u16, Vec<(u16, [f32; 4])>)>) -> Option<Rc<Face>> {
+        let mut k: FaceKey = (e.data.as_ptr() as usize, e.index, vars.iter().map(|v| (v.0, v.1.to_bits())).collect());
+        for (i, o) in e.over.iter().enumerate() {
+            if let Some(o) = o {
+                k.2.push(([0, 0, 0, i as u8], o.to_bits()))
+            }
+        }
+        if let Some(p) = &pal {
+            k.2.push(([1, 0, 0, 0], p.0 as u32));
+            for o in &p.1 {
+                k.2.push(([1, 1, (o.0 >> 8) as u8, o.0 as u8], crate::color::Color { s: crate::color::Sp::Srgb, c: [o.1[0], o.1[1], o.1[2]], a: o.1[3] }.rgba8().iter().fold(0, |a, b| a << 8 | *b as u32)))
+            }
+        }
+        if let Some(f) = self.faces.borrow().get(&k) {
+            return Some(f.clone());
+        }
+        let mut c = self.count.borrow_mut();
+        *c += 1;
+        let mut f = Face::new(*c, e.data, e.index, vars)?;
+        for i in 0..3 {
+            if let Some(o) = e.over[i] {
+                f.m[i] = o
+            }
+        }
+        f.palette = pal;
+        let f = Rc::new(f);
+        self.faces.borrow_mut().insert(k, f.clone());
+        Some(f)
+    }
+    fn sized(&self, e: &Entry, st: &Style, size: f32) -> Option<Rc<SFont>> {
+        let mut vars: Vec<([u8; 4], f32)> = vec![];
+        let mut set = |t: &[u8; 4], v: f32| {
+            vars.retain(|x| &x.0 != t);
+            vars.push((*t, v))
+        };
+        let fr = FontRef::from_index(e.data, e.index).ok()?;
+        let ax = fr.axes();
+        let has = |t: &[u8; 4]| ax.iter().find(|x| x.tag() == Tag::new(t));
+        let mut size = size * e.size_adj;
+        let want_it = st.fstyle != FontStyle::Normal;
+        let mut skew = 0.0;
+        let is_it = e.italic || e.oblique.is_some_and(|o| o.1 != 0.0);
+        if !ax.is_empty() {
+            if has(b"wght").is_some() {
+                set(b"wght", st.weight.clamp(e.weight.0, e.weight.1))
+            }
+            if has(b"wdth").is_some() {
+                set(b"wdth", st.stretch.clamp(e.stretch.0, e.stretch.1))
+            }
+            if let FontStyle::Oblique(a) = st.fstyle {
+                if has(b"slnt").is_some() {
+                    let o = e.oblique.unwrap_or((0.0, 0.0));
+                    set(b"slnt", -a.clamp(o.0.min(o.1), o.0.max(o.1)))
+                }
+            }
+            if want_it && has(b"ital").is_some() && e.italic {
+                set(b"ital", 1.0)
+            }
+            if has(b"opsz").is_some() && st.optical {
+                set(b"opsz", size)
+            }
+            for v in e.vars.iter() {
+                set(&v.0, v.1)
+            }
+            for v in st.variations.iter() {
+                set(&v.0, v.1)
+            }
+        }
+        if want_it && !is_it && st.synth_style {
+            skew = match st.fstyle {
+                FontStyle::Oblique(a) if a != 14.0 => a.to_radians().tan(),
+                _ => 0.25,
+            }
+        }
+        let bold = st.weight >= 600.0 && e.weight.1 < 600.0 && st.synth_weight && (e.web || e.weight.1 < 600.0);
+        let pal = if &*st.palette == "normal" {
+            None
+        } else {
+            let base = |b: u16| Some((b, vec![]));
+            match &*st.palette {
+                "light" | "dark" => {
+                    let want = if &*st.palette == "light" { 1 } else { 2 };
+                    { let cp = fr.color_palettes(); (0..cp.len()).filter_map(|i| cp.get(i).map(|p| (i, p.palette_type()))).collect::<Vec<_>>() }.into_iter().find(|p| p.1.is_some_and(|t| t.bits() & want != 0)).and_then(|p| base(p.0))
+                }
+                n => {
+                    let p = self.palettes.borrow();
+                    st.family.iter().find_map(|f| match f {
+                        Family::Name(x) => p.get(&(n.to_string(), x.to_lowercase())).cloned(),
+                        _ => None,
+                    })
+                }
+            }
+        };
+        let face = self.face(e, &vars, pal)?;
+        if let Some((k, v)) = st.size_adjust {
+            let m = |f: &Face, k: u8| match k {
+                0 => f.m[3],
+                1 => f.m[4],
+                2 => f.gid(0x30).map(|g| f.adv(g)).unwrap_or(0.5),
+                _ => f.gid(0x6c34).map(|g| f.adv(g)).unwrap_or(1.0),
+            };
+            let target = if v >= 0.0 { Some(v) } else { self.primary_raw(st).map(|f| m(&f.face, k)) };
+            if let Some(t) = target {
+                let a = m(&face, k);
+                if a > 0.0 {
+                    size *= t / a
+                }
+            }
+        }
+        Some(self.mk(face, size, bold, skew))
+    }
+    fn mk(&self, face: Rc<Face>, size: f32, bold: bool, skew: f32) -> Rc<SFont> {
+        let r = |x: f32| (x * size).round();
+        let mut c = self.count.borrow_mut();
+        *c += 1;
+        Rc::new(SFont { asc: r(face.m[0]), desc: r(face.m[1]), gap: face.m[2] * size, face, size, bold, skew, key: *c })
+    }
+    fn primary_raw(&self, st: &Style) -> Option<Rc<SFont>> {
+        let mut s = st.clone();
+        s.size_adjust = None;
+        self.list(&s).first().map(|p| p.f.clone())
+    }
+    /// Choisit la meilleure variante d'une famille.
+    fn best(v: &[Entry], st: &Style) -> Vec<Entry> {
+        let key = |e: &Entry| {
+            let w = st.stretch;
+            let d_st = if e.stretch.0 <= w && w <= e.stretch.1 {
+                0.0
+            } else {
+                let c = if w < e.stretch.0 { e.stretch.0 } else { e.stretch.1 };
+                let good = if w <= 100.0 { c <= w } else { c >= w };
+                (c - w).abs() + if good { 0.0 } else { 1000.0 }
+            };
+            let it = match st.fstyle {
+                FontStyle::Normal => {
+                    if e.italic { 2.0 } else if let Some(o) = e.oblique { if o.0 <= 0.0 && o.1 >= 0.0 { 0.0 } else { 1.0 } } else { 0.0 }
+                }
+                FontStyle::Italic => {
+                    if e.italic { 0.0 } else if e.oblique.is_some() { 1.0 } else { 2.0 }
+                }
+                FontStyle::Oblique(_) => {
+                    if e.oblique.is_some() { 0.0 } else if e.italic { 1.0 } else { 2.0 }
+                }
+            };
+            let w = st.weight;
+            let (a, b) = e.weight;
+            let d_w = if a <= w && w <= b {
+                0.0
+            } else {
+                let c = if w < a { a } else { b };
+                if (400.0..=500.0).contains(&w) {
+                    if c >= w && c <= 500.0 { c - w } else if c < w { 1000.0 + w - c } else { 2000.0 + c }
+                } else if w < 400.0 {
+                    if c < w { w - c } else { 1000.0 + c }
+                } else if c > w {
+                    c - w
+                } else {
+                    1000.0 + w - c
+                }
+            };
+            (d_st, it, d_w)
+        };
+        let Some(b) = v.iter().map(key).min_by(|a, b| a.partial_cmp(b).unwrap()) else { return vec![] };
+        // Les dernières déclarations passent d'abord ; les plages se complètent
+        let mut l: Vec<Entry> = v.iter().filter(|e| key(e) == b).cloned().collect();
+        if l.first().is_some_and(|e| e.web) {
+            l.reverse()
+        } else {
+            l.truncate(1)
+        }
+        l
+    }
+    pub fn list(&self, st: &Style) -> Rc<Vec<Pick>> {
+        let k = format!("{:?}{}|{}|{:?}|{}|{:?}|{:?}|{}{}{}|{}", st.family, st.font_size, st.weight, st.fstyle, st.stretch, st.variations, st.size_adjust, st.optical, st.synth_weight, st.synth_style, st.palette);
+        if let Some(l) = self.lists.borrow().get(&k) {
+            return l.clone();
+        }
+        let mut out: Vec<Pick> = vec![];
+        let add = |out: &mut Vec<Pick>, v: Vec<Entry>| {
+            for e in v {
+                if let Some(f) = self.sized(&e, st, st.font_size) {
+                    out.push(Pick { f, ranges: e.ranges.clone(), feats: e.feats.clone() })
+                }
+            }
+        };
+        let mut names: Vec<String> = st
+            .family
+            .iter()
+            .map(|f| match f {
+                Family::Name(n) => n.to_lowercase(),
+                Family::Generic(g) => format!("\u{1}{g}"),
+            })
+            .collect();
+        names.push("\u{1}serif".into());
+        for n in &names {
+            let gen_ = n.strip_prefix('\u{1}');
+            if gen_.is_none() {
+                let w = self.web.borrow().get(n).map(|v| Self::best(v, st));
+                if let Some(w) = w {
+                    add(&mut out, w);
+                    continue;
+                }
+            }
+            let n = gen_.unwrap_or(n);
+            let al = aliases(n);
+            let e = self.sys(|m| {
+                if al.is_empty() || gen_.is_none() {
+                    if let Some(v) = m.get(n) {
+                        return Self::best(v, st);
+                    }
+                }
+                al.iter().find_map(|a| m.get(*a)).map(|v| Self::best(v, st)).unwrap_or_default()
+            });
+            add(&mut out, e)
+        }
+        if out.is_empty() {
+            let e = self.sys(|m| {
+                let mut k: Vec<_> = m.keys().filter(|k| !k.starts_with('\0')).cloned().collect();
+                k.sort();
+                k.first().map(|k| Self::best(&m[k], st)).unwrap_or_default()
+            });
+            add(&mut out, e)
+        }
+        let r = Rc::new(out);
+        self.lists.borrow_mut().insert(k, r.clone());
+        r
+    }
+    /// Première police disponible : celle qui contient l'espace.
+    pub fn primary(&self, st: &Style) -> Rc<SFont> {
+        let l = self.list(st);
+        l.iter().find(|p| p.ranges.is_empty() || p.ranges.iter().any(|r| r.0 <= 32 && 32 <= r.1)).or(l.first()).expect("aucune police trouvée").f.clone()
+    }
+    pub fn metrics(&self, st: &Style) -> [f32; 5] {
+        let f = self.primary(st);
+        let a = |c: u32| f.face.gid(c).map(|g| f.face.adv(g) * f.size);
+        let v = st.wm.vertical() && st.orient == TextOrient::Upright;
+        [f.xh(), a(0x30).map(|x| if v { f.size } else { x }).unwrap_or(f.size * 0.5), f.face.m[4] * f.size, a(0x6c34).unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
+    }
+    fn fallback(&self, c: u32, st: &Style, emoji: bool) -> Option<Rc<SFont>> {
+        let k = (c, st.font_size.to_bits(), emoji, st.weight as u32 * 2 + (st.fstyle != FontStyle::Normal) as u32);
+        if let Some(f) = self.fall.borrow().get(&k) {
+            return f.clone();
+        }
+        let mono = st.family.iter().any(|f| matches!(f, Family::Generic("monospace")));
+        let mut names: Vec<&str> = vec![];
+        if emoji {
+            names.extend(["noto color emoji", "apple color emoji", "segoe ui emoji"])
+        }
+        if mono {
+            names.push("dejavu sans mono")
+        }
+        names.extend(FALLBACK);
+        names.extend(["noto color emoji", "apple color emoji", "segoe ui emoji"]);
+        let e = self.sys(|m| {
+            let ok = |v: &Vec<Entry>| -> Option<Entry> {
+                let e = Self::best(v, st).into_iter().next()?;
+                FontRef::from_index(e.data, e.index).ok()?.charmap().map(c).filter(|g| g.to_u32() != 0)?;
+                Some(e)
+            };
+            names.iter().find_map(|n| m.get(*n).and_then(ok)).or_else(|| {
+                let mut ks: Vec<&String> = m.keys().filter(|k| !k.starts_with('\0')).collect();
+                ks.sort();
+                ks.into_iter().find_map(|k| ok(&m[k]))
+            })
+        });
+        let r = e.and_then(|e| self.sized(&e, st, st.font_size));
+        self.fall.borrow_mut().insert(k, r.clone());
+        r
+    }
+    pub fn pick(&self, l: &[Pick], c: u32, st: &Style, emoji: bool) -> (Rc<SFont>, Rc<Vec<([u8; 4], u32)>>) {
+        if emoji {
+            if let Some(p) = l.iter().find(|p| p.covers(c) && (p.f.face.color || p.f.face.bitmap)) {
+                return (p.f.clone(), p.feats.clone());
+            }
+            if let Some(f) = self.fallback(c, st, true) {
+                return (f, Rc::default());
+            }
+        }
+        if let Some(p) = l.iter().find(|p| p.covers(c)) {
+            return (p.f.clone(), p.feats.clone());
+        }
+        if !matches!(c, 9 | 10 | 13 | 32) {
+            if let Some(f) = self.fallback(c, st, false) {
+                return (f, Rc::default());
+            }
+        }
+        (self.primary(st), Rc::default())
+    }
+
+    /// Met en forme une suite de caractères d'un seul style et d'un seul sens.
+    pub fn shape(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool) -> Vec<Glyph> {
+        let mut out: Vec<Glyph> = vec![];
+        if a >= b {
+            return out;
+        }
+        let l = self.list(st);
+        let vert = st.wm.vertical() && !matches!(st.wm, Wm::Srl | Wm::Slr);
+        // Découpe en suites : même police, même écriture, même orientation
+        struct Run {
+            a: usize,
+            b: usize,
+            f: Rc<SFont>,
+            fe: Rc<Vec<([u8; 4], u32)>>,
+            sc: unicode_script::Script,
+            up: bool,
+            low: bool,
+        }
+        let mut runs: Vec<Run> = vec![];
+        use unicode_script::{Script as Us, UnicodeScript};
+        for i in a..b {
+            let c = tx[i] as u32;
+            let sc = tx[i].script();
+            if sticky(c) && i > a {
+                let r = runs.last_mut().unwrap();
+                // Un emoji voulu en couleur, ou l'inverse
+                if (c == 0xFE0F || c == 0x20E3) && !r.f.face.bitmap && r.b == i {
+                    let prev = tx[i - 1] as u32;
+                    if prev > 0x7f || tx[i..b].contains(&'\u{20e3}') {
+                        let (f, fe) = self.pick(&l, prev, st, true);
+                        if r.a == i - 1 {
+                            r.f = f;
+                            r.fe = fe
+                        } else {
+                            r.b = i - 1;
+                            let up = r.up;
+                            runs.push(Run { a: i - 1, b: i, f, fe, sc: Us::Common, up, low: false })
+                        }
+                    }
+                }
+                let r = runs.last_mut().unwrap();
+                if (0x300..0x370).contains(&c) && r.f.face.gid(c).is_none() && !matches!(c, 0x200B..=0x200F) {
+                    // La marque manque : une autre police peut avoir le couple entier
+                    let base = tx[i - 1] as u32;
+                    if let Some(p) = l.iter().find(|p| p.covers(c) && p.covers(base)).map(|p| (p.f.clone(), p.feats.clone())) {
+                        if r.a < i - 1 {
+                            r.b = i - 1;
+                            let (sc, up, low) = (r.sc, r.up, r.low);
+                            runs.push(Run { a: i - 1, b: i, f: p.0, fe: p.1, sc, up, low })
+                        } else {
+                            r.f = p.0;
+                            r.fe = p.1
+                        }
+                    }
+                }
+                runs.last_mut().unwrap().b = i + 1;
+                continue;
+            }
+            if i > a && tx[i - 1] == '\u{200d}' && runs.last().is_some_and(|r| r.f.face.bitmap || r.f.face.color) {
+                runs.last_mut().unwrap().b = i + 1;
+                continue;
+            }
+            let next = tx.get(i + 1).copied().unwrap_or(' ') as u32;
+            let em = match st.emoji_variant {
+                1 => next == 0xFE0F,
+                2 => (is_emoji(c) || (c > 0x200 && matches!(c, 0x203C..=0x3299))) && next != 0xFE0E,
+                _ => is_emoji(c) && next != 0xFE0E,
+            };
+            let (f, fe) = self.pick(&l, c, st, em);
+            let up = vert && match st.orient {
+                TextOrient::Upright => true,
+                TextOrient::Sideways => false,
+                TextOrient::Mixed => upright(c),
+            };
+            let low = st.caps != 0 && {
+                let has = |t: &[u8; 4]| f.face.has_feature(t);
+                let fake = match st.caps {
+                    1 => !has(b"smcp"),
+                    2 => !(has(b"smcp") && has(b"c2sc")),
+                    3 => !has(b"pcap") && !has(b"smcp"),
+                    4 => !(has(b"pcap") && has(b"c2pc")) && !(has(b"smcp") && has(b"c2sc")),
+                    5 => !has(b"unic"),
+                    _ => false,
+                };
+                fake && st.synth_caps && match st.caps {
+                    1 | 3 => tx[i].is_lowercase(),
+                    2 | 4 => tx[i].is_alphabetic(),
+                    _ => tx[i].is_uppercase(),
+                }
+            };
+            let com = matches!(sc, Us::Common | Us::Inherited | Us::Unknown);
+            if let Some(r) = runs.last_mut() {
+                if r.f.key == f.key && r.up == up && r.low == low && (com || r.sc == sc || r.sc == Us::Common) {
+                    r.b = i + 1;
+                    if !com {
+                        r.sc = sc
+                    }
+                    continue;
+                }
+            }
+            let sc = if com { runs.last().map(|r| r.sc).unwrap_or(Us::Common) } else { sc };
+            runs.push(Run { a: i, b: i + 1, f, fe, sc, up, low })
+        }
+        // Écriture commune en tête : prend celle qui suit
+        for i in (0..runs.len().saturating_sub(1)).rev() {
+            if runs[i].sc == Us::Common {
+                runs[i].sc = runs[i + 1].sc
+            }
+        }
+        let mut feats: Vec<([u8; 4], u32)> = vec![];
+        if !st.kerning {
+            feats.push((*b"kern", 0));
+            feats.push((*b"vkrn", 0))
+        }
+        let ls = !st.letter.is_zero();
+        if ls {
+            feats.push((*b"liga", 0));
+            feats.push((*b"clig", 0));
+        }
+        match st.caps {
+            1 => feats.push((*b"smcp", 1)),
+            2 => feats.extend([(*b"smcp", 1), (*b"c2sc", 1)]),
+            3 => feats.push((*b"pcap", 1)),
+            4 => feats.extend([(*b"pcap", 1), (*b"c2pc", 1)]),
+            5 => feats.push((*b"unic", 1)),
+            6 => feats.push((*b"titl", 1)),
+            _ => {}
+        }
+        match st.font_pos {
+            1 => feats.push((*b"subs", 1)),
+            2 => feats.push((*b"sups", 1)),
+            _ => {}
+        }
+        if rtl {
+            runs.reverse()
+        }
+        let lang = harfrust::Language::new(st.lang.as_bytes());
+        for r in runs {
+            let mut f = r.f.clone();
+            let mut buf = Buffer::new();
+            if r.low {
+                f = self.mk(f.face.clone(), f.size * 0.7, f.bold, f.skew);
+                for i in r.a..r.b {
+                    for c in tx[i].to_uppercase() {
+                        buf.push(c as u32, i as u32)
+                    }
+                }
+            } else {
+                for i in r.a..r.b {
+                    let c = match tx[i] {
+                        '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}' if f.face.gid(tx[i] as u32).is_none() || tx[i] < ' ' => ' ',
+                        '\u{fe0e}' | '\u{fe0f}' if !f.face.bitmap && !f.face.color => '\u{200d}',
+                        '\u{ad}' => '\u{200b}',
+                        '\u{2010}' | '\u{2011}' if f.face.gid(tx[i] as u32).is_none() => '-',
+                        c => c,
+                    };
+                    buf.push(c as u32, i as u32)
+                }
+            }
+            let ctx = |x: usize, y: usize| tx[x..y].iter().map(|c| *c as u32).collect::<Vec<_>>();
+            buf.set_pre_context_codepoints(&ctx(a.max(r.a.saturating_sub(5)).min(r.a), r.a));
+            buf.set_post_context_codepoints(&ctx(r.b, (r.b + 5).min(b)));
+            buf.set_direction(if r.up { Direction::TopToBottom } else if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+            let sn = r.sc.short_name().as_bytes();
+            let tag = Tag::new(&[sn[0], sn[1], sn[2], sn[3]]);
+            buf.set_script(Script::from_iso15924_tag(if r.sc == Us::Common { Tag::new(b"Latn") } else { tag }));
+            buf.set_language(lang.clone());
+            let mut fl: Vec<Feature> = feats.iter().map(|x| Feature::new(Tag::new(&x.0), x.1, ..)).collect();
+            for x in r.fe.iter().chain(st.ligatures.iter()).chain(st.numeric.iter()).chain(st.east_asian.iter()).chain(st.alternates.iter()).chain(st.feat_low.iter()).chain(st.features.iter()) {
+                fl.push(Feature::new(Tag::new(&x.0), x.1, ..))
+            }
+            let sf = ShaperFont::new(&f.face.font);
+            if harfrust::shape(&sf, &mut buf, ShapeOptions::new().features(&fl)).is_err() {
+                continue;
+            }
+            let k = f.size / f.face.upem;
+            for (g, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
+                out.push(Glyph {
+                    id: g.glyph_id,
+                    font: f.clone(),
+                    adv: if r.up { -p.y_advance as f32 * k } else { p.x_advance as f32 * k },
+                    xo: p.x_offset as f32 * k,
+                    yo: -p.y_offset as f32 * k,
+                    cl: g.cluster,
+                    unsafe_: g.unsafe_to_break(),
+                    up: r.up,
+                })
+            }
+        }
+        out
+    }
+}
+
+fn ranges(s: &str) -> Vec<(u32, u32)> {
+    s.split(',')
+        .filter_map(|r| {
+            let r = r.trim().replace(' ', "");
+            let r = r.strip_prefix("U+").or(r.strip_prefix("u+"))?.to_string();
+            if r.contains('?') {
+                return Some((u32::from_str_radix(&r.replace('?', "0"), 16).ok()?, u32::from_str_radix(&r.replace('?', "F"), 16).ok()?));
+            }
+            match r.split_once('-') {
+                Some((a, b)) => Some((u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?)),
+                None => u32::from_str_radix(&r, 16).ok().map(|x| (x, x)),
+            }
+        })
+        .collect()
+}

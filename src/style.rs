@@ -1,0 +1,1175 @@
+//! Style calculé d'un élément et types de valeurs.
+use crate::color::{Color, Hue, Sp};
+use crate::css::T;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Calc {
+    Num(f32),
+    Lp(f32, f32),
+    Sum(Vec<Calc>),
+    Prod(Vec<Calc>),
+    Inv(Box<Calc>),
+    Fn(&'static str, Vec<Calc>),
+}
+impl Calc {
+    pub fn eval(&self, base: f32) -> f32 {
+        match self {
+            Calc::Num(v) => *v,
+            Calc::Lp(p, q) => p + q * base / 100.0,
+            Calc::Sum(v) => v.iter().map(|x| x.eval(base)).sum(),
+            Calc::Prod(v) => v.iter().map(|x| x.eval(base)).product(),
+            Calc::Inv(v) => 1.0 / v.eval(base),
+            Calc::Fn(n, a) => {
+                let v: Vec<f32> = a.iter().map(|x| x.eval(base)).collect();
+                match *n {
+                    "min" => v.iter().copied().fold(f32::INFINITY, f32::min),
+                    "max" => v.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+                    "clamp" => v[1].min(v[2]).max(v[0]),
+                    "abs" => v[0].abs(),
+                    "sign" => {
+                        if v[0] == 0.0 {
+                            0.0
+                        } else {
+                            v[0].signum()
+                        }
+                    }
+                    "mod" => {
+                        if v[1].is_infinite() {
+                            if (v[0] < 0.0) != (v[1] < 0.0) { f32::NAN } else { v[0] }
+                        } else {
+                            v[0] - v[1] * (v[0] / v[1]).floor()
+                        }
+                    }
+                    "rem" => {
+                        if v[1].is_infinite() {
+                            v[0]
+                        } else {
+                            v[0] % v[1]
+                        }
+                    }
+                    "nearest" | "up" | "down" | "to-zero" => {
+                        let (a, b) = (v[0], v[1].abs());
+                        if b.is_infinite() {
+                            return match *n {
+                                "up" if a > 0.0 => f32::INFINITY,
+                                "down" if a < 0.0 => f32::NEG_INFINITY,
+                                _ => 0.0,
+                            };
+                        }
+                        let q = a / b;
+                        b * match *n {
+                            "nearest" => (q + 0.5).floor(),
+                            "up" => q.ceil(),
+                            "down" => q.floor(),
+                            _ => q.trunc(),
+                        }
+                    }
+                    "sin" => v[0].to_radians().sin(),
+                    "cos" => v[0].to_radians().cos(),
+                    "tan" => v[0].to_radians().tan(),
+                    "asin" => v[0].asin().to_degrees(),
+                    "acos" => v[0].acos().to_degrees(),
+                    "atan" => v[0].atan().to_degrees(),
+                    "atan2" => v[0].atan2(v[1]).to_degrees(),
+                    "pow" => v[0].powf(v[1]),
+                    "sqrt" => v[0].sqrt(),
+                    "hypot" => v.iter().map(|x| x * x).sum::<f32>().sqrt(),
+                    "log" => {
+                        if v.len() > 1 {
+                            v[0].ln() / v[1].ln()
+                        } else {
+                            v[0].ln()
+                        }
+                    }
+                    "exp" => v[0].exp(),
+                    _ => 0.0,
+                }
+            }
+        }
+    }
+    pub fn has_pct(&self) -> bool {
+        match self {
+            Calc::Num(_) => false,
+            Calc::Lp(_, q) => *q != 0.0,
+            Calc::Sum(v) | Calc::Prod(v) | Calc::Fn(_, v) => v.iter().any(|x| x.has_pct()),
+            Calc::Inv(v) => v.has_pct(),
+        }
+    }
+}
+
+/// Longueur ou pourcentage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LP {
+    Px(f32),
+    Pct(f32),
+    Calc(Rc<Calc>),
+}
+/// Arrondi à 1/64 de pixel, comme Chromium.
+pub fn q(x: f32) -> f32 {
+    if !x.is_finite() {
+        return if x.is_nan() { 0.0 } else { 33554430.0 * x.signum() };
+    }
+    ((x as f64 * 64.0).trunc() / 64.0) as f32
+}
+impl LP {
+    pub const ZERO: LP = LP::Px(0.0);
+    pub fn raw(&self, base: f32) -> f32 {
+        match self {
+            LP::Px(v) => *v,
+            LP::Pct(p) => p * base / 100.0,
+            LP::Calc(c) => {
+                let v = c.eval(base);
+                if v.is_nan() { 0.0 } else { v }
+            }
+        }
+    }
+    pub fn get(&self, base: f32) -> f32 {
+        q(self.raw(base))
+    }
+    /// Un pourcentage sur une base inconnue rend None.
+    pub fn opt(&self, base: Option<f32>) -> Option<f32> {
+        match base {
+            Some(b) => Some(self.get(b)),
+            None if self.has_pct() => None,
+            None => Some(self.get(0.0)),
+        }
+    }
+    pub fn has_pct(&self) -> bool {
+        match self {
+            LP::Px(_) => false,
+            LP::Pct(_) => true,
+            LP::Calc(c) => c.has_pct(),
+        }
+    }
+    pub fn is_zero(&self) -> bool {
+        matches!(self, LP::Px(v) if *v == 0.0) || matches!(self, LP::Pct(v) if *v == 0.0)
+    }
+    pub fn from_calc(c: Calc) -> LP {
+        if c.has_pct() {
+            if let Calc::Lp(a, b) = c {
+                if a == 0.0 {
+                    return LP::Pct(b);
+                }
+            }
+            LP::Calc(Rc::new(c))
+        } else {
+            let v = c.eval(0.0);
+            LP::Px(if v.is_nan() { 0.0 } else { v })
+        }
+    }
+    pub fn as_calc(&self) -> Calc {
+        match self {
+            LP::Px(v) => Calc::Lp(*v, 0.0),
+            LP::Pct(v) => Calc::Lp(0.0, *v),
+            LP::Calc(c) => (**c).clone(),
+        }
+    }
+    pub fn scale(&self, k: f32) -> LP {
+        match self {
+            LP::Px(v) => LP::Px(v * k),
+            LP::Pct(v) => LP::Pct(v * k),
+            LP::Calc(c) => LP::Calc(Rc::new(Calc::Prod(vec![(**c).clone(), Calc::Num(k)]))),
+        }
+    }
+    pub fn add(&self, o: &LP) -> LP {
+        match (self, o) {
+            (LP::Px(a), LP::Px(b)) => LP::Px(a + b),
+            (LP::Pct(a), LP::Pct(b)) => LP::Pct(a + b),
+            _ => LP::from_calc(Calc::Sum(vec![self.as_calc(), o.as_calc()])),
+        }
+    }
+    pub fn lerp(&self, o: &LP, t: f32) -> LP {
+        self.scale(1.0 - t).add(&o.scale(t))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Size {
+    Auto,
+    None,
+    Min,
+    Max,
+    Fit,
+    FitLen(LP),
+    Stretch,
+    Content,
+    Len(LP),
+    /// calc-size(mot-clé, facteur, ajout)
+    CalcSize(Box<Size>, Rc<Vec<T>>),
+}
+impl Size {
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Size::Auto)
+    }
+    pub fn intrinsic(&self) -> bool {
+        matches!(self, Size::Min | Size::Max | Size::Fit | Size::FitLen(_) | Size::Content | Size::CalcSize(..))
+    }
+}
+
+macro_rules! kw {
+    ($n:ident { $($v:ident = $s:literal $(| $s2:literal)*),* $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $n { $($v),* }
+        impl $n {
+            pub fn parse(t: &T) -> Option<$n> {
+                let i = t.ident()?.to_ascii_lowercase();
+                match i.as_str() { $($s $(| $s2)* => Some($n::$v),)* _ => None }
+            }
+        }
+    };
+}
+kw!(Disp { None="none", Contents="contents", Block="block", Inline="inline", InlineBlock="inline-block"|"inline flow-root", ListItem="list-item", Flex="flex"|"-webkit-flex", InlineFlex="inline-flex"|"-webkit-inline-flex", Grid="grid", InlineGrid="inline-grid", GridLanes="grid-lanes", InlineGridLanes="inline-grid-lanes", Table="table", InlineTable="inline-table", RowGroup="table-row-group", HeaderGroup="table-header-group", FooterGroup="table-footer-group", Row="table-row", Cell="table-cell", Column="table-column", ColumnGroup="table-column-group", Caption="table-caption", FlowRoot="flow-root", Ruby="ruby", BlockRuby="block-ruby", RubyText="ruby-text", WebkitBox="-webkit-box", WebkitInlineBox="-webkit-inline-box", InlineListItem="inline list-item", Math="math", BlockMath="block-math" });
+impl Disp {
+    pub fn inline_level(self) -> bool {
+        use Disp::*;
+        matches!(self, Inline | InlineBlock | InlineFlex | InlineGrid | InlineGridLanes | InlineTable | Ruby | RubyText | WebkitInlineBox | InlineListItem | Math)
+    }
+    pub fn blockify(self) -> Disp {
+        use Disp::*;
+        match self {
+            Inline | InlineBlock | RowGroup | HeaderGroup | FooterGroup | Row | Cell | Column | ColumnGroup | Caption | RubyText => Block,
+            Ruby => BlockRuby,
+            InlineListItem => ListItem,
+            InlineFlex => Flex,
+            InlineGrid => Grid,
+            InlineGridLanes => GridLanes,
+            InlineTable => Table,
+            WebkitInlineBox => WebkitBox,
+            Math => BlockMath,
+            x => x,
+        }
+    }
+    pub fn table_part(self) -> bool {
+        use Disp::*;
+        matches!(self, RowGroup | HeaderGroup | FooterGroup | Row | Cell | Column | ColumnGroup | Caption)
+    }
+    pub fn is_flex(self) -> bool {
+        matches!(self, Disp::Flex | Disp::InlineFlex | Disp::WebkitBox | Disp::WebkitInlineBox)
+    }
+    pub fn is_grid(self) -> bool {
+        matches!(self, Disp::Grid | Disp::InlineGrid | Disp::GridLanes | Disp::InlineGridLanes)
+    }
+}
+kw!(Pos { Static="static", Relative="relative", Absolute="absolute", Fixed="fixed", Sticky="sticky"|"-webkit-sticky" });
+kw!(FloatK { None="none", Left="left", Right="right", InlineStart="inline-start", InlineEnd="inline-end" });
+kw!(ClearK { None="none", Left="left", Right="right", Both="both", InlineStart="inline-start", InlineEnd="inline-end" });
+kw!(Overflow { Visible="visible", Hidden="hidden", Scroll="scroll", Auto="auto"|"overlay", Clip="clip" });
+kw!(BStyle { None="none", Hidden="hidden", Dotted="dotted", Dashed="dashed", Solid="solid"|"auto", Double="double", Groove="groove", Ridge="ridge", Inset="inset", Outset="outset" });
+kw!(Vis { Visible="visible", Hidden="hidden", Collapse="collapse" });
+kw!(Dir { Ltr="ltr", Rtl="rtl" });
+kw!(Wm { Htb="horizontal-tb"|"lr"|"lr-tb"|"rl"|"rl-tb", Vrl="vertical-rl"|"tb"|"tb-rl", Vlr="vertical-lr", Srl="sideways-rl", Slr="sideways-lr" });
+kw!(TextOrient { Mixed="mixed", Upright="upright", Sideways="sideways"|"sideways-right" });
+kw!(WsCollapse { Collapse="collapse", Preserve="preserve", PreserveBreaks="preserve-breaks", PreserveSpaces="preserve-spaces", BreakSpaces="break-spaces" });
+kw!(WrapStyle { Auto="auto", Balance="balance", Pretty="pretty", Stable="stable" });
+kw!(WordBreak { Normal="normal", BreakAll="break-all", KeepAll="keep-all", BreakWord="break-word", AutoPhrase="auto-phrase" });
+kw!(OvWrap { Normal="normal", BreakWord="break-word", Anywhere="anywhere" });
+kw!(LineBreak { Auto="auto", Loose="loose", Normal="normal", Strict="strict", Anywhere="anywhere" });
+kw!(Hyphens { None="none", Manual="manual", Auto="auto" });
+kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="center", Justify="justify", MatchParent="match-parent", WLeft="-webkit-left", WRight="-webkit-right", WCenter="-webkit-center", Auto="auto", JustifyAll="justify-all" });
+kw!(TJustify { Auto="auto", None="none", InterWord="inter-word", InterChar="inter-character"|"distribute" });
+kw!(BorderCollapse { Separate="separate", Collapse="collapse" });
+kw!(FlexDir { Row="row", RowRev="row-reverse", Col="column", ColRev="column-reverse" });
+kw!(FlexWrap { No="nowrap", Wrap="wrap", Rev="wrap-reverse" });
+kw!(Blend { Normal="normal", Multiply="multiply", Screen="screen", Overlay="overlay", Darken="darken", Lighten="lighten", ColorDodge="color-dodge", ColorBurn="color-burn", HardLight="hard-light", SoftLight="soft-light", Difference="difference", Exclusion="exclusion", Hue="hue", Saturation="saturation", Color="color", Luminosity="luminosity", PlusLighter="plus-lighter", PlusDarker="plus-darker" });
+kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", NoClip="no-clip" });
+kw!(Fit { Fill="fill", Contain="contain", Cover="cover", None="none", ScaleDown="scale-down" });
+kw!(Isolation { Auto="auto", Isolate="isolate" });
+kw!(UBidi { Normal="normal", Embed="embed", Isolate="isolate"|"-webkit-isolate", Override="bidi-override", IsolateOverride="isolate-override"|"-webkit-isolate-override", Plaintext="plaintext"|"-webkit-plaintext" });
+kw!(DecoStyle { Solid="solid", Double="double", Dotted="dotted", Dashed="dashed", Wavy="wavy" });
+kw!(ImgRender { Auto="auto"|"smooth"|"high-quality"|"optimizequality"|"optimizespeed", Pixelated="pixelated"|"crisp-edges"|"-webkit-optimize-contrast" });
+kw!(BreakK { Auto="auto", Avoid="avoid", AvoidCol="avoid-column", AvoidPage="avoid-page", Column="column", Page="page"|"left"|"right"|"recto"|"verso", Always="always"|"all", AvoidRegion="avoid-region", Region="region" });
+
+impl Wm {
+    pub fn vertical(self) -> bool {
+        self != Wm::Htb
+    }
+    /// La direction des blocs va vers la gauche.
+    pub fn flipped(self) -> bool {
+        matches!(self, Wm::Vrl | Wm::Srl)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Al {
+    Normal,
+    Auto,
+    Stretch,
+    Start,
+    End,
+    FlexStart,
+    FlexEnd,
+    SelfStart,
+    SelfEnd,
+    Center,
+    Left,
+    Right,
+    Baseline,
+    LastBaseline,
+    Between,
+    Around,
+    Evenly,
+    AnchorCenter,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Align {
+    pub k: Al,
+    pub safe: bool,
+    pub legacy: bool,
+}
+pub const fn al(k: Al) -> Align {
+    Align { k, safe: false, legacy: false }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lh {
+    Normal,
+    Num(f32),
+    Px(f32),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum VAlign {
+    Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Middle,
+    Top,
+    Bottom,
+    Center,
+    Len(LP),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum ZIndex {
+    Auto,
+    N(i32),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Family {
+    Name(Rc<str>),
+    Generic(&'static str),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+    pub inset: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stop {
+    /// None = indication d'interpolation (hint)
+    pub color: Option<Color>,
+    pub pos: Option<LP>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Extent {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+    Len(LP),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum GKind {
+    Angle(f32),
+    /// Vers un coin : (droite ?, bas ?)
+    Corner(f32, f32),
+    /// circle, tailles x et y, centre
+    Radial(bool, Extent, Extent, (LP, LP)),
+    Conic(f32, (LP, LP)),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grad {
+    pub kind: GKind,
+    pub repeating: bool,
+    pub stops: Vec<Stop>,
+    pub space: Sp,
+    pub hue: Hue,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Img {
+    None,
+    Url(Rc<str>),
+    Grad(Rc<Grad>),
+    Color(Color),
+    /// image-set : image et densité
+    Dense(Rc<Img>, f32),
+    CrossFade(Rc<Vec<(Img, f32)>>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rep {
+    Repeat,
+    No,
+    Space,
+    Round,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgSize {
+    Cover,
+    Contain,
+    Len(Option<LP>, Option<LP>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub image: Img,
+    pub pos: (LP, LP),
+    pub size: BgSize,
+    pub repeat: (Rep, Rep),
+    pub fixed: bool,
+    pub origin: BoxRef,
+    pub clip: BoxRef,
+    pub blend: Blend,
+    /// Masques : opérateur de composition et mode luminance
+    pub comp: MaskComp,
+    pub lum: Option<bool>,
+}
+kw!(MaskComp { Add="add"|"source-over", Subtract="subtract"|"source-out", Intersect="intersect"|"source-in", Exclude="exclude"|"xor" });
+impl Default for Layer {
+    fn default() -> Layer {
+        Layer {
+            image: Img::None,
+            pos: (LP::Pct(0.0), LP::Pct(0.0)),
+            size: BgSize::Len(None, None),
+            repeat: (Rep::Repeat, Rep::Repeat),
+            fixed: false,
+            origin: BoxRef::Padding,
+            clip: BoxRef::Border,
+            blend: Blend::Normal,
+            comp: MaskComp::Add,
+            lum: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ts {
+    Auto,
+    Min,
+    Max,
+    Len(LP),
+    Fr(f32),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub min: Ts,
+    pub max: Ts,
+    pub fit: Option<LP>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tl {
+    Names(Vec<Rc<str>>),
+    Track(Track),
+    /// répétition : 0 = auto-fill, -1 = auto-fit
+    Repeat(i32, Vec<Tl>),
+}
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Template {
+    pub list: Vec<Tl>,
+    pub subgrid: bool,
+    pub masonry: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridLine {
+    pub n: i32,
+    pub name: Option<Rc<str>>,
+    pub span: bool,
+}
+impl GridLine {
+    pub const AUTO: GridLine = GridLine { n: 0, name: None, span: false };
+    pub fn is_auto(&self) -> bool {
+        self.n == 0 && self.name.is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tf {
+    Translate(LP, LP, f32),
+    Scale(f32, f32, f32),
+    Rotate(f32, f32, f32, f32),
+    Skew(f32, f32),
+    Matrix([f32; 16]),
+    Perspective(Option<f32>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Filter {
+    Blur(f32),
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    Hue(f32),
+    Invert(f32),
+    Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+    Drop(Shadow),
+    Url(Rc<str>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Inset([LP; 4], [(LP, LP); 4]),
+    Circle(Extent, Option<(LP, LP)>),
+    Ellipse(Extent, Extent, Option<(LP, LP)>),
+    Polygon(bool, Vec<(LP, LP)>),
+    Path(bool, Rc<str>),
+    /// shape() : commandes déjà traduites
+    Cmds(bool, Rc<Vec<(char, Vec<LP>, bool)>>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    None,
+    Url(Rc<str>),
+    Shape(Shape, BoxRef),
+    Box(BoxRef),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeOut {
+    None,
+    Box(BoxRef),
+    Shape(Shape, BoxRef),
+    Image(Img),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Str(Rc<str>),
+    Image(Img),
+    Counter(Rc<str>, Rc<str>),
+    Counters(Rc<str>, Rc<str>, Rc<str>),
+    Attr(Rc<str>),
+    OpenQuote,
+    CloseQuote,
+    NoOpen,
+    NoClose,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentV {
+    Normal,
+    None,
+    List(Vec<Content>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum ListStyle {
+    None,
+    Name(Rc<str>),
+    Str(Rc<str>),
+    /// symbols(type, symboles)
+    Symbols(Rc<str>, Vec<Rc<str>>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum SvgPaint {
+    None,
+    Color(Color),
+    Current,
+    Url(Rc<str>, Option<Color>),
+    Context(bool),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FontStyle {
+    Normal,
+    Italic,
+    Oblique(f32),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Deco {
+    pub under: bool,
+    pub over: bool,
+    pub through: bool,
+    pub style: DecoStyle,
+    pub color: Option<Color>,
+    /// None = auto, Some(None) = from-font
+    pub thick: Option<Option<LP>>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anim {
+    pub name: Rc<str>,
+    pub dur: f32,
+    pub delay: f32,
+    pub iter: f32,
+    pub dir: u8,
+    pub fill: u8,
+    pub paused: bool,
+    pub timing: Timing,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Timing {
+    Bezier(f32, f32, f32, f32),
+    Steps(u32, u8),
+    Linear(Rc<Vec<(f32, f32)>>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderImage {
+    pub src: Img,
+    pub slice: [LP; 4],
+    pub fill: bool,
+    /// Largeurs : Ok(longueur) ou Err(multiple) ; None = auto
+    pub width: [Option<Result<LP, f32>>; 4],
+    pub outset: [Result<LP, f32>; 4],
+    pub repeat: (Rep, Rep, bool, bool),
+}
+impl Default for BorderImage {
+    fn default() -> Self {
+        BorderImage {
+            src: Img::None,
+            slice: [LP::Pct(100.0), LP::Pct(100.0), LP::Pct(100.0), LP::Pct(100.0)],
+            fill: false,
+            width: [Some(Err(1.0)), Some(Err(1.0)), Some(Err(1.0)), Some(Err(1.0))],
+            outset: [Err(0.0), Err(0.0), Err(0.0), Err(0.0)],
+            repeat: (Rep::No, Rep::No, true, true),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Emphasis {
+    pub mark: Option<Rc<str>>,
+    pub color: Option<Color>,
+    pub under: bool,
+}
+
+/// Bordure : haut, droite, bas, gauche.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Border {
+    pub w: f32,
+    pub s: BStyle,
+    /// None = currentColor
+    pub c: Option<Color>,
+}
+impl Border {
+    pub fn width(&self) -> f32 {
+        if matches!(self.s, BStyle::None | BStyle::Hidden) { 0.0 } else { self.w }
+    }
+}
+
+pub type Vars = Rc<HashMap<Rc<str>, Rc<Vec<T>>>>;
+
+#[derive(Clone, Debug)]
+pub struct Style {
+    // ---- hérités
+    pub vars: Vars,
+    pub color: Color,
+    pub family: Rc<Vec<Family>>,
+    pub font_size: f32,
+    /// Taille demandée avant zoom ou taille minimale
+    pub weight: f32,
+    pub fstyle: FontStyle,
+    pub stretch: f32,
+    pub features: Rc<Vec<([u8; 4], u32)>>,
+    pub feat_low: Rc<Vec<([u8; 4], u32)>>,
+    pub variations: Rc<Vec<([u8; 4], f32)>>,
+    pub caps: u8,
+    pub font_pos: u8,
+    pub ligatures: Rc<Vec<([u8; 4], u32)>>,
+    pub numeric: Rc<Vec<([u8; 4], u32)>>,
+    pub east_asian: Rc<Vec<([u8; 4], u32)>>,
+    pub alternates: Rc<Vec<([u8; 4], u32)>>,
+    pub emoji_variant: u8,
+    pub kerning: bool,
+    pub optical: bool,
+    pub synth_weight: bool,
+    pub synth_style: bool,
+    pub synth_caps: bool,
+    pub size_adjust: Option<(u8, f32)>,
+    pub palette: Rc<str>,
+    pub line_height: Lh,
+    pub letter: LP,
+    pub word: LP,
+    pub ws: WsCollapse,
+    pub nowrap: bool,
+    pub wrap_style: WrapStyle,
+    pub word_break: WordBreak,
+    pub ov_wrap: OvWrap,
+    pub line_break: LineBreak,
+    pub hyphens: Hyphens,
+    pub hyphen_char: Option<Rc<str>>,
+    pub tab_size: Result<f32, f32>,
+    pub talign: TAlign,
+    pub talign_last: TAlign,
+    pub tjustify: TJustify,
+    pub indent: (LP, bool, bool),
+    pub ttransform: (u8, bool, bool),
+    pub dir: Dir,
+    pub wm: Wm,
+    pub orient: TextOrient,
+    pub combine: bool,
+    pub vis: Vis,
+    pub lst: ListStyle,
+    pub lst_in: bool,
+    pub lst_img: Img,
+    pub quotes: Option<Rc<Vec<(Rc<str>, Rc<str>)>>>,
+    pub bcollapse: BorderCollapse,
+    pub bspacing: (f32, f32),
+    pub caption_bottom: bool,
+    pub empty_hide: bool,
+    pub tshadow: Rc<Vec<Shadow>>,
+    pub fill_color: Option<Color>,
+    pub text_stroke: (f32, Option<Color>),
+    pub emphasis: Option<Rc<Emphasis>>,
+    pub emph_under: bool,
+    pub under_pos: u8,
+    pub under_off: Option<LP>,
+    pub skip_ink: bool,
+    pub img_render: ImgRender,
+    pub dark: bool,
+    pub accent: Option<Color>,
+    pub orphans: i32,
+    pub widows: i32,
+    pub hanging: u8,
+    pub ruby_under: bool,
+    pub ruby_align: u8,
+    pub text_box_edge: (u8, u8),
+    pub autospace: bool,
+    pub spacing_trim: u8,
+    pub zoom: f32,
+    pub lang: Rc<str>,
+    pub pointer_none: bool,
+    // SVG hérités
+    pub fill: SvgPaint,
+    pub fill_op: f32,
+    pub fill_even: bool,
+    pub stroke: SvgPaint,
+    pub stroke_op: f32,
+    pub stroke_w: LP,
+    pub line_cap: u8,
+    pub line_join: u8,
+    pub miter: f32,
+    pub dash: Rc<Vec<LP>>,
+    pub dash_off: LP,
+    pub clip_even: bool,
+    pub marker: [Option<Rc<str>>; 3],
+    pub paint_order: [u8; 3],
+    pub anchor: u8,
+    pub dom_base: u8,
+    pub cif_linear: bool,
+    pub ci_linear: bool,
+    // ---- non hérités
+    pub display: Disp,
+    pub orig_inline: bool,
+    pub pos: Pos,
+    pub float: FloatK,
+    pub clear: ClearK,
+    pub ovx: Overflow,
+    pub ovy: Overflow,
+    pub ov_clip_margin: f32,
+    pub inset: [Size; 4],
+    pub margin: [Size; 4],
+    pub padding: [LP; 4],
+    pub border: [Border; 4],
+    pub radius: [(LP, LP); 4],
+    pub corner: [f32; 4],
+    pub bimage: Rc<BorderImage>,
+    pub width: Size,
+    pub height: Size,
+    pub min_w: Size,
+    pub min_h: Size,
+    pub max_w: Size,
+    pub max_h: Size,
+    pub border_box: bool,
+    /// (auto ?, rapport)
+    pub aspect: Option<(bool, Option<f32>)>,
+    pub fdir: FlexDir,
+    pub fwrap: FlexWrap,
+    pub grow: f32,
+    pub shrink: f32,
+    pub basis: Size,
+    pub order: i32,
+    pub jc: Align,
+    pub ac: Align,
+    pub ji: Align,
+    pub ai: Align,
+    pub js: Align,
+    pub as_: Align,
+    pub gap: (Option<LP>, Option<LP>),
+    pub tcols: Rc<Template>,
+    pub trows: Rc<Template>,
+    pub acols: Rc<Vec<Track>>,
+    pub arows: Rc<Vec<Track>>,
+    pub areas: Rc<Vec<Vec<Rc<str>>>>,
+    pub gflow_col: bool,
+    pub gdense: bool,
+    pub gline: [GridLine; 4],
+    pub z: ZIndex,
+    pub opacity: f32,
+    pub transform: Rc<Vec<Tf>>,
+    pub translate: Option<(LP, LP, f32)>,
+    pub rotate: Option<(f32, f32, f32, f32)>,
+    pub scale: Option<(f32, f32, f32)>,
+    pub torigin: (LP, LP, f32),
+    pub tbox: BoxRef,
+    pub perspective: Option<f32>,
+    pub porigin: (LP, LP),
+    pub preserve3d: bool,
+    pub backface_hidden: bool,
+    pub filter: Rc<Vec<Filter>>,
+    pub backdrop: Rc<Vec<Filter>>,
+    pub blend: Blend,
+    pub isolate: Isolation,
+    pub bg: Rc<Vec<Layer>>,
+    pub bgc: Color,
+    pub mask: Rc<Vec<Layer>>,
+    pub mask_border: Rc<BorderImage>,
+    pub clip_path: Rc<Clip>,
+    pub clip: Option<[Option<f32>; 4]>,
+    pub bshadow: Rc<Vec<Shadow>>,
+    pub outline: Border,
+    pub outline_off: f32,
+    pub outline_auto: bool,
+    pub deco: Deco,
+    pub valign: VAlign,
+    pub content: Rc<ContentV>,
+    pub c_reset: Rc<Vec<(Rc<str>, i32, bool)>>,
+    pub c_inc: Rc<Vec<(Rc<str>, i32)>>,
+    pub c_set: Rc<Vec<(Rc<str>, i32)>>,
+    pub tfixed: bool,
+    pub col_count: Option<u32>,
+    pub col_width: Option<f32>,
+    pub col_rule: Border,
+    pub row_rule: Border,
+    pub col_fill_auto: bool,
+    pub col_span: bool,
+    pub br_before: BreakK,
+    pub br_after: BreakK,
+    pub br_inside: BreakK,
+    pub fit: Fit,
+    pub opos: (LP, LP),
+    /// Bits : 1 size, 2 layout, 4 paint, 8 inline-size, 16 style
+    pub contain: u8,
+    pub ctype: u8,
+    pub cname: Rc<Vec<Rc<str>>>,
+    pub ci_size: (Option<Option<f32>>, Option<Option<f32>>),
+    pub content_vis: u8,
+    pub ubidi: UBidi,
+    pub anims: Rc<Vec<Anim>>,
+    pub shape: Rc<ShapeOut>,
+    pub shape_margin: LP,
+    pub shape_thresh: f32,
+    pub will_sc: bool,
+    pub line_clamp: Option<u32>,
+    pub text_overflow: Option<Rc<str>>,
+    pub box_trim: (bool, bool),
+    pub resize: bool,
+    pub gutter: u8,
+    pub sb_width: u8,
+    pub appearance: bool,
+    pub field_content: bool,
+    pub initial_letter: Option<(f32, f32)>,
+    pub anchor_name: Rc<Vec<Rc<str>>>,
+    pub pos_anchor: Option<Rc<str>>,
+    pub pos_area: Option<(u8, u8)>,
+    /// Fonctions anchor() gardées pour la mise en page : (propriété, jetons)
+    pub anchored: Rc<Vec<(Rc<str>, Rc<Vec<T>>)>>,
+    pub box_orient_v: bool,
+    pub box_flex: f32,
+    pub box_pack: u8,
+    pub box_align: u8,
+    pub box_reverse: bool,
+    pub box_deco_clone: bool,
+    // SVG non hérités
+    pub stop_color: Color,
+    pub stop_op: f32,
+    pub flood: Color,
+    pub flood_op: f32,
+    pub lighting: Color,
+    pub x: Option<LP>,
+    pub y: Option<LP>,
+    pub cx: Option<LP>,
+    pub cy: Option<LP>,
+    pub r: Option<LP>,
+    pub rx: Option<LP>,
+    pub ry: Option<LP>,
+    pub d: Option<Rc<str>>,
+    pub mask_lum: bool,
+    pub vec_effect: bool,
+    pub alt_base: VAlign,
+    pub offset_path: Option<Rc<(Shape, BoxRef)>>,
+    pub offset_dist: LP,
+    pub offset_rot: (bool, f32),
+    pub offset_anchor: Option<(LP, LP)>,
+    pub rule_break: u8,
+}
+
+fn b0() -> Border {
+    Border { w: 3.0, s: BStyle::None, c: None }
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style {
+            vars: Rc::default(),
+            color: Color::BLACK,
+            family: Rc::new(vec![Family::Generic("serif")]),
+            font_size: 16.0,
+            weight: 400.0,
+            fstyle: FontStyle::Normal,
+            stretch: 100.0,
+            features: Rc::default(),
+            feat_low: Rc::default(),
+            variations: Rc::default(),
+            caps: 0,
+            font_pos: 0,
+            ligatures: Rc::default(),
+            numeric: Rc::default(),
+            east_asian: Rc::default(),
+            alternates: Rc::default(),
+            emoji_variant: 0,
+            kerning: true,
+            optical: true,
+            synth_weight: true,
+            synth_style: true,
+            synth_caps: true,
+            size_adjust: None,
+            palette: "normal".into(),
+            line_height: Lh::Normal,
+            letter: LP::ZERO,
+            word: LP::ZERO,
+            ws: WsCollapse::Collapse,
+            nowrap: false,
+            wrap_style: WrapStyle::Auto,
+            word_break: WordBreak::Normal,
+            ov_wrap: OvWrap::Normal,
+            line_break: LineBreak::Auto,
+            hyphens: Hyphens::Manual,
+            hyphen_char: None,
+            tab_size: Ok(8.0),
+            talign: TAlign::Start,
+            talign_last: TAlign::Auto,
+            tjustify: TJustify::Auto,
+            indent: (LP::ZERO, false, false),
+            ttransform: (0, false, false),
+            dir: Dir::Ltr,
+            wm: Wm::Htb,
+            orient: TextOrient::Mixed,
+            combine: false,
+            vis: Vis::Visible,
+            lst: ListStyle::Name("disc".into()),
+            lst_in: false,
+            lst_img: Img::None,
+            quotes: None,
+            bcollapse: BorderCollapse::Separate,
+            bspacing: (0.0, 0.0),
+            caption_bottom: false,
+            empty_hide: false,
+            tshadow: Rc::default(),
+            fill_color: None,
+            text_stroke: (0.0, None),
+            emphasis: None,
+            emph_under: false,
+            under_pos: 0,
+            under_off: None,
+            skip_ink: true,
+            img_render: ImgRender::Auto,
+            dark: false,
+            accent: None,
+            orphans: 2,
+            widows: 2,
+            hanging: 0,
+            ruby_under: false,
+            ruby_align: 0,
+            text_box_edge: (0, 0),
+            autospace: false,
+            spacing_trim: 0,
+            zoom: 1.0,
+            lang: "".into(),
+            pointer_none: false,
+            fill: SvgPaint::Color(Color::BLACK),
+            fill_op: 1.0,
+            fill_even: false,
+            stroke: SvgPaint::None,
+            stroke_op: 1.0,
+            stroke_w: LP::Px(1.0),
+            line_cap: 0,
+            line_join: 0,
+            miter: 4.0,
+            dash: Rc::default(),
+            dash_off: LP::ZERO,
+            clip_even: false,
+            marker: [None, None, None],
+            paint_order: [0, 1, 2],
+            anchor: 0,
+            dom_base: 0,
+            cif_linear: true,
+            ci_linear: false,
+            display: Disp::Inline,
+            orig_inline: true,
+            pos: Pos::Static,
+            float: FloatK::None,
+            clear: ClearK::None,
+            ovx: Overflow::Visible,
+            ovy: Overflow::Visible,
+            ov_clip_margin: 0.0,
+            inset: [Size::Auto, Size::Auto, Size::Auto, Size::Auto],
+            margin: [Size::Len(LP::ZERO), Size::Len(LP::ZERO), Size::Len(LP::ZERO), Size::Len(LP::ZERO)],
+            padding: [LP::ZERO, LP::ZERO, LP::ZERO, LP::ZERO],
+            border: [b0(), b0(), b0(), b0()],
+            radius: [(LP::ZERO, LP::ZERO), (LP::ZERO, LP::ZERO), (LP::ZERO, LP::ZERO), (LP::ZERO, LP::ZERO)],
+            corner: [2.0; 4],
+            bimage: Rc::default(),
+            width: Size::Auto,
+            height: Size::Auto,
+            min_w: Size::Auto,
+            min_h: Size::Auto,
+            max_w: Size::None,
+            max_h: Size::None,
+            border_box: false,
+            aspect: None,
+            fdir: FlexDir::Row,
+            fwrap: FlexWrap::No,
+            grow: 0.0,
+            shrink: 1.0,
+            basis: Size::Auto,
+            order: 0,
+            jc: al(Al::Normal),
+            ac: al(Al::Normal),
+            ji: Align { k: Al::Normal, safe: false, legacy: true },
+            ai: al(Al::Normal),
+            js: al(Al::Auto),
+            as_: al(Al::Auto),
+            gap: (None, None),
+            tcols: Rc::default(),
+            trows: Rc::default(),
+            acols: Rc::default(),
+            arows: Rc::default(),
+            areas: Rc::default(),
+            gflow_col: false,
+            gdense: false,
+            gline: [GridLine::AUTO, GridLine::AUTO, GridLine::AUTO, GridLine::AUTO],
+            z: ZIndex::Auto,
+            opacity: 1.0,
+            transform: Rc::default(),
+            translate: None,
+            rotate: None,
+            scale: None,
+            torigin: (LP::Pct(50.0), LP::Pct(50.0), 0.0),
+            tbox: BoxRef::View,
+            perspective: None,
+            porigin: (LP::Pct(50.0), LP::Pct(50.0)),
+            preserve3d: false,
+            backface_hidden: false,
+            filter: Rc::default(),
+            backdrop: Rc::default(),
+            blend: Blend::Normal,
+            isolate: Isolation::Auto,
+            bg: Rc::new(vec![Layer::default()]),
+            bgc: Color::CLEAR,
+            mask: Rc::new(vec![Layer { origin: BoxRef::Border, ..Layer::default() }]),
+            mask_border: Rc::default(),
+            clip_path: Rc::new(Clip::None),
+            clip: None,
+            bshadow: Rc::default(),
+            outline: b0(),
+            outline_off: 0.0,
+            outline_auto: false,
+            deco: Deco { under: false, over: false, through: false, style: DecoStyle::Solid, color: None, thick: None },
+            valign: VAlign::Baseline,
+            content: Rc::new(ContentV::Normal),
+            c_reset: Rc::default(),
+            c_inc: Rc::default(),
+            c_set: Rc::default(),
+            tfixed: false,
+            col_count: None,
+            col_width: None,
+            col_rule: b0(),
+            row_rule: b0(),
+            col_fill_auto: false,
+            col_span: false,
+            br_before: BreakK::Auto,
+            br_after: BreakK::Auto,
+            br_inside: BreakK::Auto,
+            fit: Fit::Fill,
+            opos: (LP::Pct(50.0), LP::Pct(50.0)),
+            contain: 0,
+            ctype: 0,
+            cname: Rc::default(),
+            ci_size: (None, None),
+            content_vis: 0,
+            ubidi: UBidi::Normal,
+            anims: Rc::default(),
+            shape: Rc::new(ShapeOut::None),
+            shape_margin: LP::ZERO,
+            shape_thresh: 0.0,
+            will_sc: false,
+            line_clamp: None,
+            text_overflow: None,
+            box_trim: (false, false),
+            resize: false,
+            gutter: 0,
+            sb_width: 0,
+            appearance: false,
+            field_content: false,
+            initial_letter: None,
+            anchor_name: Rc::default(),
+            pos_anchor: None,
+            pos_area: None,
+            anchored: Rc::default(),
+            box_orient_v: false,
+            box_flex: 0.0,
+            box_pack: 0,
+            box_align: 0,
+            box_reverse: false,
+            box_deco_clone: false,
+            stop_color: Color::BLACK,
+            stop_op: 1.0,
+            flood: Color::BLACK,
+            flood_op: 1.0,
+            lighting: Color::rgb8(255, 255, 255),
+            x: None,
+            y: None,
+            cx: None,
+            cy: None,
+            r: None,
+            rx: None,
+            ry: None,
+            d: None,
+            mask_lum: true,
+            vec_effect: false,
+            alt_base: VAlign::Baseline,
+            offset_path: None,
+            offset_dist: LP::ZERO,
+            offset_rot: (true, 0.0),
+            offset_anchor: None,
+            rule_break: 0,
+        }
+    }
+}
+
+impl Style {
+    /// Style de départ d'un enfant : propriétés héritées du parent, les autres à leur valeur initiale.
+    pub fn child_of(p: &Style, init: &Style) -> Style {
+        let mut s = p.clone();
+        s.reset_own(init);
+        s
+    }
+    /// Remet les propriétés non héritées à leur valeur initiale.
+    pub fn reset_own(&mut self, i: &Style) {
+        macro_rules! r { ($($f:ident),*) => { $( self.$f = i.$f.clone(); )* } }
+        r!(display, orig_inline, pos, float, clear, ovx, ovy, ov_clip_margin, inset, margin, padding, border, radius, corner, bimage, width, height, min_w,
+            min_h, max_w, max_h, border_box, aspect, fdir, fwrap, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, tcols, trows, acols,
+            arows, areas, gflow_col, gdense, gline, z, opacity, transform, translate, rotate, scale, torigin, tbox, perspective, porigin,
+            preserve3d, backface_hidden, filter, backdrop, blend, isolate, bg, bgc, mask, mask_border, clip_path, clip, bshadow, outline, outline_off,
+            outline_auto, deco, valign, content, c_reset, c_inc, c_set, tfixed, col_count, col_width, col_rule, row_rule, col_fill_auto, col_span,
+            br_before, br_after, br_inside, fit, opos, contain, ctype, cname, ci_size, content_vis, ubidi, anims, shape, shape_margin, shape_thresh,
+            will_sc, line_clamp, text_overflow, box_trim, resize, gutter, sb_width, appearance, field_content, initial_letter, anchor_name, pos_anchor, pos_area,
+            anchored, box_orient_v, box_flex, box_pack, box_align, box_reverse, box_deco_clone, stop_color, stop_op, flood, flood_op, lighting, x, y, cx, cy, r,
+            rx, ry, d, mask_lum, vec_effect, alt_base, offset_path, offset_dist, offset_rot, offset_anchor, rule_break);
+    }
+    pub fn is_abs(&self) -> bool {
+        matches!(self.pos, Pos::Absolute | Pos::Fixed)
+    }
+    pub fn has_transform(&self) -> bool {
+        !self.transform.is_empty() || self.translate.is_some() || self.rotate.is_some() || self.scale.is_some() || self.offset_path.is_some()
+    }
+    pub fn clips(&self) -> bool {
+        self.ovx != Overflow::Visible || self.ovy != Overflow::Visible
+    }
+    pub fn scrolls(&self) -> bool {
+        !matches!(self.ovx, Overflow::Visible | Overflow::Clip) || !matches!(self.ovy, Overflow::Visible | Overflow::Clip)
+    }
+    pub fn rtl(&self) -> bool {
+        self.dir == Dir::Rtl
+    }
+}

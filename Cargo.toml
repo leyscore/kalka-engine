@@ -1,0 +1,17 @@
+[package]
+name = "moteur"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23.1"
+harfrust = "0.16.2"
+icu_segmenter = "2.4.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+memmap2 = "0.9.12"
+read-fonts = "0.47.0"
+skrifa = "0.50.0"
+unicode-bidi = "0.3.18"
+unicode-normalization = "0.1.26"
+unicode-script = "0.5.9"
+wuff = "0.2.10"
