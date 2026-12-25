@@ -254,7 +254,7 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
                 }
             }
             if solid {
-                let c = a("color").and_then(color).unwrap_or("darkgray".into());
+                let c = a("color").and_then(color).unwrap_or("gray".into());
                 d(&mut o, "border-style", "solid");
                 d(&mut o, "border-color", &c);
                 d(&mut o, "background-color", &c)

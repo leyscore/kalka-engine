@@ -837,7 +837,9 @@ impl L<'_> {
                     _ => W::Normal,
                 });
                 op.content_locale = Some(&loc);
-                let sg = icu_segmenter::LineSegmenter::new_dictionary(op);
+                // Le dictionnaire d'ICU coupe comme Chromium, sauf en khmer où le modèle appris est plus proche
+                let khmer = f.tx.iter().any(|c| ('\u{1780}'..='\u{17ff}').contains(c));
+                let sg = if khmer { icu_segmenter::LineSegmenter::new_auto(op) } else { icu_segmenter::LineSegmenter::new_dictionary(op) };
                 for p in sg.segment_str(&s) {
                     if let Ok(i) = at.binary_search(&p) {
                         v[i] = true
@@ -2202,7 +2204,8 @@ impl L<'_> {
         let h = a + d;
         // Fragments
         let mut leaves: Vec<Leaf> = vec![];
-        let mut oof = vec![];
+        // Dans l'ordre du document, pas dans l'ordre visuel
+        let (mut oof, mut oof_n) = (vec![], vec![]);
         let mut before = false;
         for n in &order {
             let x = &li[*n];
@@ -2289,7 +2292,9 @@ impl L<'_> {
                     if blk && i {
                         before = true
                     }
-                    oof.push((xs[*n], blk && i, blk, it.bx.clone(), inl));
+                    let at = oof_n.iter().filter(|m| **m < *n).count();
+                    oof_n.insert(at, *n);
+                    oof.insert(at, (xs[*n], blk && i, blk, it.bx.clone(), inl));
                     continue;
                 }
                 LK::Open | LK::Close => {

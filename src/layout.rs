@@ -1621,7 +1621,7 @@ impl<'a> L<'a> {
                     break;
                 }
                 if let Some(fr) = fr {
-                    if Self::crosses(fr, pos, f.bs(wm)) && self.solid(k) {
+                    if Self::crosses(fr, pos, f.bs(wm)) && self.solid2(k, wm) {
                         pos = Self::next_col(fr, pos)
                     } else if self.stuck(&f, wm, fr, pos) {
                         pos = Self::next_col(fr, pos);
@@ -1639,7 +1639,7 @@ impl<'a> L<'a> {
                 c.frag = fr.map(|f| (f.0, f.1 + pos));
                 let mut g = self.layout(k, &c, bfc, x0 + left, y0 + pos);
                 if let Some(fr) = fr {
-                    if self.solid(k) && Self::crosses(fr, pos, g.bs(wm)) || self.stuck(&g, wm, fr, pos) {
+                    if self.solid2(k, wm) && Self::crosses(fr, pos, g.bs(wm)) || self.stuck(&g, wm, fr, pos) {
                         *bfc = save;
                         pos = Self::next_col(fr, pos);
                         c.frag = Some((fr.0, fr.1 + pos));
@@ -1709,6 +1709,9 @@ impl<'a> L<'a> {
         (y, base, s)
     }
     /// Boîte qui ne se coupe pas entre deux colonnes.
+    pub fn solid2(&self, k: &Bx, wm: Wm) -> bool {
+        self.solid(k) || k.st.wm.vertical() != wm.vertical()
+    }
     pub fn solid(&self, k: &Bx) -> bool {
         k.is_repl() || k.st.br_inside != BreakK::Auto || k.st.scrolls() || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.inline_block()
     }
@@ -1734,7 +1737,7 @@ impl<'a> L<'a> {
         }
         let (tw, th) = ((w + ml + mr).max(0.0), (h + ma[ax.bs] + ma[ax.be]).max(0.0));
         if let Some(fr) = frag {
-            if Self::crosses(fr, y, th) && (self.solid(k) || th <= crate::brk::col_at(fr, y).2) {
+            if Self::crosses(fr, y, th) && (self.solid2(k, wm) || th <= crate::brk::col_at(fr, y).2) {
                 y = Self::next_col(fr, y)
             }
         }
@@ -1743,7 +1746,7 @@ impl<'a> L<'a> {
         if let Some(fr) = frag.filter(|_| k.st.wm.vertical() == wm.vertical()) {
             let auto = sz(&k.st, !wm.vertical()).is_auto();
             let g = self.layout_new(k, &Cs { fw: Some(w), frag: Some((fr.0, fr.1 + py + ma[ax.bs])), ..c });
-            if auto || !self.solid(k) {
+            if auto || !self.solid2(k, wm) {
                 if let Some(l) = bfc.fl.last_mut() {
                     l.y1 += g.bs(wm) - h
                 }
@@ -1866,13 +1869,20 @@ impl<'a> L<'a> {
         let wrap = (st.col_wrap == 1 || (st.col_wrap == 0 && rowh.is_some())) && rowh.is_some();
         let rgap = if wrap { st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size) } else { 0.0 };
         // Dans des colonnes : une rangée par colonne du dehors
+        let ofr2 = cs.frag.map(|f| (f.0, f.1 + top));
         let ofr = cs.frag.filter(|_| rowh.is_none() && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + top));
         // Rangée r d'un morceau posé en y0 : place, hauteur, et la dernière possible ?
         let row_at = |y0: f32, r: usize| -> (f32, f32, bool) {
             const INF: f32 = 1e7;
             let left = limit.map(|l| (l - y0).max(0.0));
             if let Some(h) = rowh {
-                return if wrap { (y0 + r as f32 * (h + rgap), h, false) } else { (y0, left.map(|l| l.min(h)).unwrap_or(h), true) };
+                return if wrap {
+                    // Les rangées suivent un pas fixe depuis le haut du bloc
+                    let p = h + rgap;
+                    let i = ((y0 + 0.01) / p).floor().max(0.0);
+                    let off = (y0 - i * p).max(0.0);
+                    if off >= h - 0.01 { ((i + 1.0 + r as f32) * p, h, false) } else if r == 0 { (y0, h - off, false) } else { ((i + r as f32) * p, h, false) }
+                } else { (y0, left.map(|l| l.min(h)).unwrap_or(h), true) };
             }
             let Some(fr) = ofr else { return (y0, left.unwrap_or(INF), true) };
             let mut y = y0;
@@ -2059,7 +2069,7 @@ impl<'a> L<'a> {
                 let endc = used.max(kr * nn + 1);
                 let rest = (self.extent(&f, wm, true) - col(kr * nn).0).max(0.0).min(h);
                 let one = endc <= kr * nn + 1;
-                let last_h = if rowh.is_some() && (wrap || !balance) { lastr.1 } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
+                let last_h = if rowh.is_some() && (wrap || !balance) && si + 1 == ns { lastr.1 } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
                 let seg_h = row_at(y, kr).0 - y + last_h;
                 if base.is_none() {
                     base = f.base.map(|x| (x.0 + top + y, x.1 + top + y))
@@ -2108,7 +2118,7 @@ impl<'a> L<'a> {
                     if g.ax[0].vis == 0 {
                         g.ax[0].vis = 3
                     }
-                    bars.extend(crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it))
+                    bars.extend(crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2)))
                 }
                 y += seg_h
             }
@@ -2187,7 +2197,7 @@ impl<'a> L<'a> {
         for k in &f.kids {
             let solid = match &k.f.k {
                 FK::Line | FK::Repl => true,
-                FK::Box => k.f.bx.as_ref().is_some_and(|b| self.solid(b) || b.floating()),
+                FK::Box => k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm) || b.floating()),
                 _ => false,
             };
             if solid {
@@ -2208,7 +2218,7 @@ impl<'a> L<'a> {
                     *prev = prev.max(b + k.f.bs(wm));
                     continue;
                 }
-                let leaf = matches!(k.f.k, FK::Line | FK::Repl) || k.f.bx.as_ref().is_some_and(|b| l.solid(b)) || k.f.kids.is_empty();
+                let leaf = matches!(k.f.k, FK::Line | FK::Repl) || k.f.bx.as_ref().is_some_and(|b| l.solid2(b, wm)) || k.f.kids.is_empty();
                 if leaf {
                     let e = b + k.f.bs(wm);
                     let c = crate::brk::col_at((h, 0.0), b);

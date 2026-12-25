@@ -946,7 +946,7 @@ impl L<'_> {
         // Filets entre les pistes
         if crate::gaps::any(st) {
             let it: Vec<_> = pl.items.iter().map(|g| (g.s[1] as usize, g.n[1] as usize, g.s[0] as usize, g.n[0] as usize)).collect();
-            let l = crate::gaps::grid(st, &cp, &rp, [gap[1], gap[0]], &it);
+            let l = crate::gaps::grid(st, &cp, &rp, [gap[1], gap[0]], &it, &crate::gaps::cut(cs.frag.map(|f| (f.0, f.1 + top))));
             self.put_bars(&mut f, st, l, start, top)
         }
         f

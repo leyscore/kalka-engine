@@ -716,7 +716,7 @@ impl L<'_> {
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))));
         if crate::gaps::any(st) {
-            let l = crate::gaps::flex(st, d.row, inner, &marks);
+            let l = crate::gaps::flex(st, d.row, inner, &marks, &crate::gaps::cut(cs.frag.map(|f| (f.0, f.1 + top))));
             self.put_bars(&mut f, st, l, start, top)
         }
         f
