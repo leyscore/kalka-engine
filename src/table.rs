@@ -834,7 +834,7 @@ impl L<'_> {
                     rasm.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
                 }
                 if base.is_none() && x == 0 {
-                    base = Some(ry[x] + rbase.unwrap_or(h))
+                    base = if rbase.is_some() || st.display == Disp::InlineTable { Some(ry[x] + rbase.unwrap_or(h)) } else { None }
                 }
                 let mut rf = self.make(row, FK::Box, rows_w, h, rasm, cs, rbase.map(|b| (b, b)));
                 rf.cellbg = rbg;

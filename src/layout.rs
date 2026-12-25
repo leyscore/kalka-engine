@@ -63,10 +63,12 @@ pub struct Cs {
     pub hstretch: bool,
     /// Rognage demandé par un parent : première et dernière lignes
     pub trim: (bool, bool),
+    /// Nouveau contexte de blocs
+    pub root: bool,
 }
 impl Cs {
     pub fn new(aw: f32, ah: Option<f32>) -> Cs {
-        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false) }
+        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), root: false }
     }
 }
 
@@ -1009,7 +1011,7 @@ impl<'a> L<'a> {
             return dup(f);
         }
         let mut bfc = Bfc::default();
-        let f = Rc::new(self.layout(b, cs, &mut bfc, 0.0, 0.0));
+        let f = Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut bfc, 0.0, 0.0));
         self.cache.borrow_mut().insert(key, dup(&f));
         f
     }
@@ -1088,7 +1090,7 @@ impl<'a> L<'a> {
         });
         // En mode ancien, un pourcentage de hauteur remonte au-delà des blocs à hauteur auto
         let hpct = hdef.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block { cs.ph } else { None });
-        let root = bfc_root(b);
+        let root = cs.root || bfc_root(b);
         let mut asm = Asm::new(st);
         // Bord gauche de ligne du contenu dans le contexte
         let ll = if a.is == 3 || (a.is == 0 && st.wm != Wm::Slr) || (st.wm == Wm::Slr && a.is == 2) { bo[a.is] + pa[a.is] } else { bo[a.ie] + pa[a.ie] };
@@ -1301,7 +1303,21 @@ impl<'a> L<'a> {
         for k in &b.kids {
             if k.oof() {
                 let p = if at_top { y } else { y + s.sum() };
-                asm.oof.push((start, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }));
+                // De niveau en ligne à l'origine : à sa place dans une ligne vide
+                let mut i = 0.0;
+                if k.st.orig_inline {
+                    let (l, r) = bfc.bounds(y0 + p, 0.0, x0, x0 + cw);
+                    let (l, r) = (l - x0, r - x0);
+                    let (a, z) = if rtl { (cw - r, cw - l) } else { (l, r) };
+                    i = match st.talign {
+                        TAlign::Center | TAlign::WCenter => (a + z) / 2.0,
+                        TAlign::End => z,
+                        TAlign::Right | TAlign::WRight => if rtl { a } else { z },
+                        TAlign::Left | TAlign::WLeft => if rtl { z } else { a },
+                        _ => a,
+                    }
+                }
+                asm.oof.push((start + i, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }));
                 continue;
             }
             if k.floating() {
