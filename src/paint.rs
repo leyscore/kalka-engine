@@ -169,6 +169,8 @@ pub struct Probe {
     looks: Option<RefCell<Vec<(Look, *const Frag)>>>,
     /// Ne rien noter sur les fragments
     pub still: bool,
+    /// Garder aussi le fragment de chaque morceau de `placed`
+    pub parts: Option<RefCell<Vec<Rc<Frag>>>>,
 }
 /// Un dessin réduit à une empreinte : deux empreintes égales donnent les mêmes pixels.
 #[derive(Clone, Copy, Debug)]
@@ -999,8 +1001,29 @@ impl<'a> Painter<'a> {
                 _ if text && shown && bx.src.0 != u32::MAX => (bx.src.0 as usize, Kind::Text),
                 _ => continue,
             };
+            if let Some(p) = &b.parts {
+                p.borrow_mut().push(f.clone())
+            }
             b.placed.borrow_mut().push(Placed { node, kind, rect: Rect::new(x, y, f.w, f.h), m: *m, clip: k, no_hit: f.st.pointer_none })
         }
+    }
+    /// Peint un morceau seul : ombres, fond, bordure, contour, image. Ni son texte, ni ses enfants.
+    pub fn piece(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
+        if matches!(f.k, FK::Text(_)) {
+            return;
+        }
+        let b = f.bx.as_ref();
+        let mut v = vec![Op::Deco(f.clone(), x, y, clip.clone())];
+        if matches!(f.k, FK::Repl) {
+            v.push(Op::Repl(f.clone(), x, y, clip.clone()))
+        }
+        if b.is_some_and(|b| b.ctl.is_some()) {
+            v.push(Op::Ctl(f.clone(), x, y, clip.clone()))
+        }
+        if !matches!(f.k, FK::Inline(..)) && (f.st.outline_auto || f.st.outline.width() > 0.0) {
+            v.push(Op::Outline(f.clone(), x, y, clip.clone()))
+        }
+        self.ops(out, &v, m)
     }
     fn ops(&self, out: &mut Layer, v: &[Op], m: &H) {
         if let Some(b) = &self.probe {

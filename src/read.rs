@@ -291,6 +291,27 @@ fn image(i: &Img) -> String {
         }
     }
 }
+/// Une forme de découpe. `shape()` ne donne que ses commandes, sans leurs mots.
+fn shape(s: &Shape) -> String {
+    let at = |p: &Option<(LP, LP)>| p.as_ref().map_or(String::new(), |p| format!("at {} {}", lp(&p.0), lp(&p.1)));
+    let ext = |e: &Extent| if *e == Extent::ClosestSide { String::new() } else { extent(e) + " " };
+    let rule = |even: bool| if even { "evenodd, " } else { "" };
+    match s {
+        Shape::Inset(v, r) => {
+            let (a, b) = (four([0, 1, 2, 3].map(|i| lp(&r[i].0))), four([0, 1, 2, 3].map(|i| lp(&r[i].1))));
+            let round = if r.iter().all(|r| r.0.is_zero() && r.1.is_zero()) { String::new() } else if a == b { format!(" round {a}") } else { format!(" round {a} / {b}") };
+            format!("inset({}{round})", four([0, 1, 2, 3].map(|i| lp(&v[i]))))
+        }
+        Shape::Circle(e, p) => format!("circle({})", (ext(e) + &at(p)).trim()),
+        Shape::Ellipse(a, b, p) => {
+            let e = if (a, b) == (&Extent::ClosestSide, &Extent::ClosestSide) { String::new() } else { format!("{} {} ", extent(a), extent(b)) };
+            format!("ellipse({})", (e + &at(p)).trim())
+        }
+        Shape::Polygon(e, v) => format!("polygon({}{})", rule(*e), v.iter().map(|p| format!("{} {}", lp(&p.0), lp(&p.1))).collect::<Vec<_>>().join(", ")),
+        Shape::Path(e, d) => format!("path({}{})", rule(*e), quote(d)),
+        Shape::Cmds(e, v) => format!("shape({}{})", rule(*e), v.iter().map(|c| format!("{} {}", c.0, c.1.iter().map(lp).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(", ")),
+    }
+}
 fn repeat(r: &(Rep, Rep)) -> String {
     let n = |r: Rep| match r {
         Rep::Repeat => "repeat",
@@ -603,6 +624,18 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         "background-clip" => bg(&|l| l.clip.name().into()),
         "background-blend-mode" => bg(&|l| l.blend.name().into()),
         "box-shadow" => join(&st.bshadow, ", ", |s| shadow(s, true)),
+        "border-image-source" => image(&st.bimage.src),
+        "mask-image" | "-webkit-mask-image" => if st.mask.is_empty() { "none".into() } else { join(&st.mask, ", ", |l| image(&l.image)) },
+        "clip-path" => match &*st.clip_path {
+            ClipPath::None => "none".into(),
+            ClipPath::Url(u) => format!("url({})", quote(u)),
+            ClipPath::Box(b) => b.name().into(),
+            ClipPath::Shape(s, b) if *b == BoxRef::Border => shape(s),
+            ClipPath::Shape(s, b) => format!("{} {}", shape(s), b.name()),
+        },
+        "-webkit-text-stroke-width" => px(st.text_stroke.0),
+        "-webkit-text-stroke-color" => cur(&st.text_stroke.1),
+        "perspective" => st.perspective.map_or("none".into(), px),
         "filter" => filters(&st.filter),
         "backdrop-filter" => filters(&st.backdrop),
         "transform" => {

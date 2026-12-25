@@ -169,6 +169,7 @@ struct Edits {
 pub struct Page {
     view: Option<View>,
     placed: Vec<Placed>,
+    parts: RefCell<Option<Vec<Rc<Frag>>>>,
     texts: Vec<Written>,
     /// Polices données par `text_runs`
     given_fonts: RefCell<Vec<Rc<SFont>>>,
@@ -195,7 +196,7 @@ impl Page {
         Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
     }
     fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
-        let mut p = Page { view: None, placed: vec![], texts: vec![], given_fonts: RefCell::default(), ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
+        let mut p = Page { view: None, placed: vec![], parts: RefCell::default(), texts: vec![], given_fonts: RefCell::default(), ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
         p.rebuild();
         p
     }
@@ -207,6 +208,7 @@ impl Page {
         p
     }
     fn rebuild(&mut self) {
+        self.parts.take();
         self.view = None;
         self.kit.res.missing.borrow_mut().clear();
         self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, self.keep, None);
@@ -260,6 +262,7 @@ impl Page {
     }
     /// Refait seulement ce qui a changé. Faux si la page doit être refaite en entier.
     fn partly(&mut self) -> bool {
+        self.parts.take();
         let Some(v) = self.view.take() else { return false };
         let n = self.dom.nodes.len();
         let root = self.dom.root();
@@ -439,6 +442,40 @@ impl Page {
         let Some((v, p)) = self.solo(n, clip.clone()) else { return px.fill(0) };
         let mut l = Layer::new(r);
         p.page(&mut l, &v.frag, 0.0, 0.0, &H::sc(scale, scale), &clip);
+        let k = l.px.len().min(px.len());
+        px[..k].copy_from_slice(&l.px[..k])
+    }
+    /// Les fragments des morceaux de `boxes()`, cherchés à la première demande.
+    fn part(&self, i: usize) -> Option<Rc<Frag>> {
+        let mut parts = self.parts.borrow_mut();
+        if parts.is_none() {
+            let v = self.view.as_ref()?;
+            let mut p = Painter::new(&v._l, &v._kit.res, &v._kit.glyphs, &v._root, 0);
+            let mut b = Probe::new(false);
+            b.still = true;
+            b.parts = Some(RefCell::default());
+            p.probe = Some(b);
+            let all = 1 << 28;
+            p.page(&mut Layer::new([0; 4]), &v.frag, 0.0, 0.0, &H::ID, &Clip { r: [-all, -all, all, all], m: None });
+            *parts = p.probe.take()?.parts.map(|p| p.into_inner())
+        }
+        parts.as_ref()?.get(i).cloned()
+    }
+    /// Valeurs calculées du morceau `i` de `boxes()`, pseudo-éléments compris. Pour un texte : celles de sa ligne.
+    pub fn box_styles(&self, i: usize, names: &[&str]) -> Vec<Option<String>> {
+        let Some(f) = self.part(i) else { return vec![None; names.len()] };
+        names.iter().map(|x| read::value(&f.st, Some(&f), x)).collect()
+    }
+    /// Peint le morceau `i` de `boxes()` seul : ombres, fond, bordure, contour, image ou SVG. Ni son texte, ni ses enfants,
+    /// ni opacité, filtre, découpe ou masque. Mêmes mesures que `paint`, transformations comprises.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_box(&self, i: usize, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
+        px.fill(0);
+        let (Some(v), Some(f), Some(p)) = (self.view.as_ref(), self.part(i), self.placed.get(i)) else { return };
+        let r = [x, y, x + w as i32, y + h as i32];
+        let mut l = Layer::new(r);
+        let q = Painter::new(&v._l, &v._kit.res, &v._kit.glyphs, &v._root, 0);
+        q.piece(&mut l, &f, p.rect.x, p.rect.y, &H::sc(scale, scale).mul(&p.m), &Clip { r, m: None });
         let k = l.px.len().min(px.len());
         px[..k].copy_from_slice(&l.px[..k])
     }

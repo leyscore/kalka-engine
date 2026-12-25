@@ -26,7 +26,7 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 
 ## Places
 
-- `boxes()` : ordre de peinture ; `node`, `kind` (`Element`, `Pseudo`, `Text`), `rect` avant transformation, `matrix` vers la page (3 × 3, par lignes), `clip`. Un élément sur plusieurs lignes ou colonnes donne plusieurs morceaux. `visibility: hidden` n'y est pas.
+- `boxes()` : ordre de peinture ; `node`, `kind` (`Element`, `Pseudo`, `Text`), `rect` avant transformation, `matrix` vers la page (3 × 3, par lignes), `clip`. Un élément sur plusieurs lignes ou colonnes donne plusieurs morceaux, un texte un morceau par ligne (`node` : le nœud texte). `visibility: hidden` n'y est pas.
 - `rects(nœud)` : les rectangles d'un élément dans la page, transformations comprises.
 - `ink()` : étendue dessinée, ombres comprises, sans le fond de page.
 - `hit(x, y)`, `hit_all(x, y)` : du plus haut au plus bas, `pointer-events: none` respecté.
@@ -39,6 +39,7 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 ## Styles
 
 - `style(nœud, "propriété") -> Option<String>` : valeur calculée, comme `getComputedStyle` (`None` : propriété inconnue ou élément sans boîte). `styles(nœud, &["…", "…"])` : plusieurs d'un coup.
+- `box_styles(i, &["…"])` : les mêmes valeurs pour le morceau numéro `i` de `boxes()`, pseudo-éléments compris (`::before`, `::after`, `::marker`).
 - Différences voulues : les marges et positions `auto` restent `auto`, les pistes de grille restent comme écrites.
 
 ## Export
@@ -51,6 +52,7 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 - `font_family(font)`. Les numéros de police ne valent que pour cette page.
 - `ink_of(nœud) -> [x, y, largeur, hauteur]` : étendue d'un seul élément avec ce qu'il contient. Largeur nulle s'il ne dessine rien.
 - `paint_node(nœud, x, y, w, h, zoom, &mut rgba)` : peint un seul élément, à sa place dans la page, mêmes mesures que `paint`. Ni le reste de la page, ni les découpes, l'opacité, les filtres et les masques de ses parents. Leurs transformations restent.
+- `paint_box(i, x, y, w, h, zoom, &mut rgba)` : peint le morceau `i` de `boxes()` seul (ombres, fond, bordure, contour, image ou SVG), sans son texte ni ses enfants, sans opacité, filtre, découpe ni masque. Transformations comprises.
 
 ## Limites connues
 
