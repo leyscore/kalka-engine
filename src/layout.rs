@@ -633,6 +633,13 @@ impl<'a> L<'a> {
         }
         let v = b.st.wm.vertical();
         let s = sz(&b.st, !v);
+        // Taille confinée : le contenu ne compte pas
+        let content = if b.st.contain & 1 != 0 && b.st.display.is_flex() {
+            let a = Ax::of(&b.st);
+            sum(&self.border(b), a.bs, a.be) + sum(&self.padding(b, cs.mp), a.bs, a.be) + (if v { b.st.ci_size.0 } else { b.st.ci_size.1 }).flatten().unwrap_or(0.0)
+        } else {
+            content
+        };
         let c = Some(content);
         let mut h = self.bs_of(b, s, cs, c);
         if h.is_none() && cs.hstretch && s.is_auto() {
@@ -730,7 +737,7 @@ impl<'a> L<'a> {
     /// Largeurs min-content et max-content du contenu (sans bordure ni retrait).
     pub fn mm(&self, b: &Bx) -> (f32, f32) {
         let st = &b.st;
-        if st.contain & (1 | 8) != 0 {
+        if (b.ctl.is_none() || b.ctl.as_ref().is_some_and(|c| !matches!(c.0, Ctl::Select | Ctl::List))) && st.contain & (1 | 8) != 0 {
             if let Some(Some(w)) = if st.wm.vertical() { st.ci_size.1 } else { st.ci_size.0 } {
                 return (w, w);
             }
@@ -1177,6 +1184,7 @@ impl<'a> L<'a> {
                 }
             }
         };
+        let lr0 = bfc.bounds(y0, 0.0, x0, x0 + cw);
         let r = lay(bfc, &mut asm, frag);
         content = r.0;
         base = base.or(r.1);
@@ -1204,7 +1212,7 @@ impl<'a> L<'a> {
             let fb = bfc.fl.iter().map(|f| f.y1).fold(f32::MIN, f32::max);
             content = content.max(fb - y0)
         }
-        if st.contain & 1 != 0 {
+        if st.contain & 1 != 0 && !matches!(b.ctl, Some((Ctl::Select | Ctl::List, ..))) {
             content = (if v { st.ci_size.0 } else { st.ci_size.1 }).flatten().unwrap_or(0.0)
         }
         if self.quirks && b.kids.is_empty() && b.node.is_some_and(|n| self.c.dom.is_html(n, "li")) && false {
@@ -1265,7 +1273,10 @@ impl<'a> L<'a> {
             base = base.map(|(p, q)| (p + d, q + d))
         }
         if let Some(m) = &b.marker {
-            self.put_marker(b, m, &mut asm, start, top, &mut base, &mut h, cs)
+            // La puce part du bord de l'élément, poussée par les flottants
+            let (l, r) = lr0;
+            let d = if st.rtl() { x0 + cw - r } else { l - x0 };
+            self.put_marker(b, m, &mut asm, d.max(0.0), top, &mut base, &mut h, cs)
         }
         match b.ctl {
             Some((Ctl::Check | Ctl::Radio | Ctl::Range | Ctl::Progress | Ctl::Meter, ..)) => base = Some((h, h)),
@@ -2081,7 +2092,7 @@ impl<'a> L<'a> {
         let h = self.bsize(b, cs, w, y.max(0.0) + top + bot);
         if let Some(m) = &b.marker {
             let mut hh = h;
-            self.put_marker(b, m, &mut asm, start, top, &mut base, &mut hh, cs)
+            self.put_marker(b, m, &mut asm, 0.0, top, &mut base, &mut hh, cs)
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
         self.put_bars(&mut f, st, bars, start, top);
@@ -2578,7 +2589,7 @@ pub fn share(b: &Bx) -> B {
         marker: None,
         legend: b.legend,
         letter: b.letter,
-        root: b.root, of: b.of, shell: b.shell,
+        root: b.root, of: b.of, shell: b.shell, mark: b.mark,
         ifc: Default::default(),
     };
     c.kids = b.kids.clone();

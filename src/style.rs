@@ -269,7 +269,7 @@ kw!(WordBreak { Normal="normal", BreakAll="break-all", KeepAll="keep-all", Break
 kw!(OvWrap { Normal="normal", BreakWord="break-word", Anywhere="anywhere" });
 kw!(LineBreak { Auto="auto", Loose="loose", Normal="normal", Strict="strict", Anywhere="anywhere" });
 kw!(Hyphens { None="none", Manual="manual", Auto="auto" });
-kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="center", Justify="justify", MatchParent="match-parent", WLeft="-webkit-left", WRight="-webkit-right", WCenter="-webkit-center", Auto="auto", JustifyAll="justify-all" });
+kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="center", Justify="justify", MatchParent="match-parent", WLeft="-webkit-left", WRight="-webkit-right", WCenter="-webkit-center", ICenter="-internal-center", Auto="auto", JustifyAll="justify-all" });
 kw!(TJustify { Auto="auto", None="none", InterWord="inter-word", InterChar="inter-character"|"distribute" });
 kw!(BorderCollapse { Separate="separate", Collapse="collapse" });
 kw!(FlexDir { Row="row", RowRev="row-reverse", Col="column", ColRev="column-reverse" });

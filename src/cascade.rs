@@ -1083,7 +1083,7 @@ impl<'a> Cascade<'a> {
         Rc::new(d.iter().filter(|d| OK.contains(&&*d.name) == keep).cloned().collect())
     }
     fn visited(&self, e: &Elem) -> bool {
-        self.vis.get() && (e.name == "a" || e.name == "area") && e.attr("href").is_some_and(|h| h.is_empty() || crate::res::join(&self.url, h) == self.url)
+        self.vis.get() && (e.name == "a" || e.name == "area") && e.attr("href").is_some_and(|h| h.trim().is_empty() || crate::res::join(&self.url, h) == self.url)
     }
     /// Distance à la racine de portée (@scope) la plus proche qui convient.
     fn scoped(&self, sel: &Selector, s: &Scope, n: NodeId, sc: NodeId) -> Option<i64> {
@@ -1234,7 +1234,7 @@ impl<'a> Cascade<'a> {
                             "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left" => Some(vec![T::Dim(0.0, "px".into())]),
                             _ => None,
                         },
-                        _ => attr_value(el.and_then(|e| self.dom.attr(e, name)), head.get(1), k.is_none()),
+                        _ => attr_value(el.and_then(|e| self.dom.elem(e)).and_then(|e| if e.ns == Ns::Html && !self.dom.xml { e.attr(&name.to_ascii_lowercase()) } else { e.attr(name) }), head.get(1), k.is_none()),
                     };
                     match v {
                         Some(v) => o.extend(self.subst(&v, vars, el, depth + 1)?),
@@ -1932,6 +1932,12 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
         1 => 2 | 4 | 16,
         2 => 1 | 2 | 4 | 16,
         _ => 0,
+    };
+    // Le confinement ne s'applique pas à toutes les boîtes
+    st.contain &= match st.display {
+        Disp::Ruby | Disp::BlockRuby | Disp::RubyText | Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup => 16,
+        Disp::Cell | Disp::Table | Disp::InlineTable => 2 | 4 | 16,
+        _ => 31,
     };
     if st.ji.legacy && st.ji.k == Al::Normal && parent.ji.legacy && matches!(parent.ji.k, Al::Left | Al::Right | Al::Center) {
         st.ji = parent.ji

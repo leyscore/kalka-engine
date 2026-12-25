@@ -79,6 +79,8 @@ pub struct Bx {
     pub of: Option<NodeId>,
     /// Morceau d'une boîte en ligne coupée par un bloc : numéro de la boîte entière
     pub shell: Option<usize>,
+    /// Puce d'un élément de liste
+    pub mark: bool,
     pub ifc: OnceCell<Rc<crate::inline::Ifc>>,
 }
 impl Bx {
@@ -140,7 +142,7 @@ impl<'a> Builder<'a> {
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
         *n += 1;
-        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, ifc: OnceCell::new() }
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, mark: false, ifc: OnceCell::new() }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
         let mut s = Style::child_of(p, &self.c.init);
@@ -542,7 +544,9 @@ impl<'a> Builder<'a> {
         if matches!(st.display, ListItem | InlineListItem) {
             if let Some(m) = self.marker(node, el, &st) {
                 if st.lst_in || st.display == InlineListItem {
-                    kids.insert(0, m)
+                    let mut m = clone(&m);
+                    m.mark = true;
+                    kids.insert(0, Rc::new(m))
                 } else {
                     marker = Some(m)
                 }
@@ -639,8 +643,19 @@ impl<'a> Builder<'a> {
         let mut ms = ms;
         ms.indent = (LP::ZERO, false, false);
         ms.talign = TAlign::Start;
-        ms.ws = WsCollapse::Preserve;
-        ms.nowrap = true;
+        ms.talign_last = TAlign::Auto;
+        let inside = st.lst_in || st.display == Disp::InlineListItem;
+        if inside {
+            ms.display = Disp::Inline;
+            ms.orig_inline = true
+        } else {
+            ms.ws = WsCollapse::Preserve;
+            ms.nowrap = true
+        }
+        // Une puce n'accepte ni marge, ni bord, ni fond
+        crate::copy::copy(&mut ms, &self.c.init, "margin");
+        crate::copy::copy(&mut ms, &self.c.init, "padding");
+        crate::copy::copy(&mut ms, &self.c.init, "border");
         ms.pos = Pos::Static;
         let normal = !matches!(&*ms.content, ContentV::List(_));
         if matches!(&*ms.content, ContentV::None) {
@@ -654,6 +669,9 @@ impl<'a> Builder<'a> {
             let ContentV::List(l) = &*ms.content.clone() else { unreachable!() };
             let st = Rc::new(ms);
             let k = self.content(&st, l, Some(el));
+            if inside {
+                return Some(Rc::new(self.bx(None, st, K::Inline, k)));
+            }
             let k = self.block_kids(&st, k);
             return Some(Rc::new(self.bx(None, st, K::Box, k)));
         }
@@ -686,13 +704,13 @@ impl<'a> Builder<'a> {
         let st = Rc::new(ms);
         let ist = self.anon_style(&st, Disp::Inline);
         let k = vec![self.text(&ist, &t)];
-        Some(Rc::new(self.bx(None, st, K::Box, k)))
+        Some(Rc::new(self.bx(None, st, if inside { K::Inline } else { K::Box }, k)))
     }
     /// Sépare la première lettre du premier texte.
     fn first_letter(&self, kids: &mut Vec<B>, f: &Rc<Style>, depth: u32) -> bool {
         for i in 0..kids.len() {
             let k = kids[i].clone();
-            if k.oof() || k.floating() {
+            if k.oof() || k.floating() || k.mark {
                 continue;
             }
             match &k.k {
@@ -704,7 +722,8 @@ impl<'a> Builder<'a> {
                         matches!(c.general_category(), G::OpenPunctuation | G::ClosePunctuation | G::InitialPunctuation | G::FinalPunctuation | G::OtherPunctuation)
                     };
                     let mut b = a;
-                    while b < t.len() && punct(t[b]) {
+                    let mark = |c: char| unicode_normalization::char::is_combining_mark(c) || matches!(c as u32, 0xFE00..=0xFE0F | 0x200D);
+                    while b < t.len() && (punct(t[b]) || b > a && mark(t[b])) {
                         b += 1
                     }
                     if b < t.len() && !ws(t[b]) {
@@ -712,7 +731,7 @@ impl<'a> Builder<'a> {
                         while b < t.len() && (unicode_normalization::char::is_combining_mark(t[b]) || matches!(t[b] as u32, 0xFE00..=0xFE0F | 0x200D)) {
                             b += 1
                         }
-                        while b < t.len() && punct(t[b]) {
+                        while b < t.len() && (punct(t[b]) || mark(t[b])) {
                             b += 1
                         }
                     }
@@ -1282,11 +1301,14 @@ impl<'a> Builder<'a> {
                 let size = e.attr("size").and_then(crate::hints::int).unwrap_or(0);
                 if e.attr("multiple").is_some() || size > 1 {
                     let rows = if size > 0 { size } else { 4 } as f32;
-                    let kids: Vec<B> = self.children(n, st, &None).into_iter().filter(|k| !matches!(k.k, K::Text(_))).collect();
+                    let kids: Vec<B> = self.children(n, st, &None).into_iter().filter(|k| !matches!(k.k, K::Text(_)) && st.contain & 1 == 0).collect();
                     let rh = lh.max(st.font_size * 1.2) + 1.0;
                     return make(Ctl::List, 0.0, Some((rows * rh).round()), kids);
                 }
                 let sel = opts.iter().rev().copied().find(|&o| dom.attr(o, "selected").is_some()).or(opts.first().copied());
+                if st.contain & 1 != 0 {
+                    opts.clear()
+                }
                 let w = opts.iter().map(|&o| self.width(st, &label(o))).fold(0.0, f32::max);
                 let mut s = (*block(st, true, false)).clone();
                 let mut extra = 0.0;
@@ -1432,7 +1454,7 @@ pub fn clone(b: &B) -> Bx {
         marker: b.marker.clone(),
         legend: b.legend,
         letter: b.letter,
-        root: b.root, of: b.of, shell: b.shell,
+        root: b.root, of: b.of, shell: b.shell, mark: b.mark,
         ifc: OnceCell::new(),
     }
 }

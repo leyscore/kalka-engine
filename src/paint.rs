@@ -1589,7 +1589,7 @@ impl<'a> Painter<'a> {
         let base = |f: &crate::fonts::SFont| if central(st) { t.asc + (f.asc - f.desc) / 2.0 } else { t.asc };
         let fill = st.fill_color.unwrap_or(st.color);
         if let Some(k) = t.sym {
-            return self.symbol(out, f, k, t, &lh, clip, &st.color);
+            return self.symbol(out, f, k, t, &lh, clip, &fill);
         }
         let run = |l: &mut Layer, h: &H, c: &Clip, p: &Paint, col: &Color| {
             for (g, u) in t.gl.iter().zip(t.pos.iter()) {

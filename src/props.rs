@@ -2369,6 +2369,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if a == TAlign::Auto {
                 return None;
             }
+            if a == TAlign::ICenter {
+                a = if cx.parent.talign == TAlign::Start { TAlign::Center } else { cx.parent.talign }
+            }
             if a == TAlign::MatchParent {
                 a = match cx.parent.talign {
                     TAlign::Start => if cx.parent.rtl() { TAlign::Right } else { TAlign::Left },

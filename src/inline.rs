@@ -1080,7 +1080,9 @@ impl L<'_> {
         let mut y = 0f32;
         let mut base: Option<(f32, f32)> = None;
         let mut pt = Pt { it: 0, off: 0 };
-        let mut first = true;
+        // La suite d'une boîte en ligne coupée par un bloc n'est plus la première ligne
+        let cont = b.anon && b.kids.first().is_some_and(|k| k.shell.is_some() && !k.edges.0);
+        let mut first = !cont;
         let mut after_forced = true;
         let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
         let mut oofs: Vec<(f32, f32, Oof)> = vec![];
@@ -1738,7 +1740,19 @@ impl L<'_> {
                     lev[n] = base
                 }
             }
-            order = reorder(&lev)
+            // Les isolats ne se mêlent pas à ce qui les entoure : une borne au niveau du texte autour
+            let iso = |x: &Li| matches!(f.it[x.it].st.ubidi, UBidi::Isolate | UBidi::IsolateOverride | UBidi::Plaintext).then(|| f.it[x.it].lev);
+            let mut ext: Vec<(usize, u8)> = vec![];
+            for (n, x) in li.iter().enumerate() {
+                if let (LK::Open, Some(l)) = (&x.k, iso(x)) {
+                    ext.push((NO, l))
+                }
+                ext.push((n, lev[n]));
+                if let (LK::Close, Some(l)) = (&x.k, iso(x)) {
+                    ext.push((NO, l))
+                }
+            }
+            order = if ext.len() == li.len() { reorder(&lev) } else { reorder(&ext.iter().map(|e| e.1).collect::<Vec<_>>()).into_iter().map(|i| ext[i].0).filter(|i| *i != NO).collect() }
         }
         let mut xs = vec![0f32; li.len()];
         for n in &order {
@@ -2110,6 +2124,9 @@ impl L<'_> {
             let (kids, _) = self.nest(g, d + 1, nodes, a, w, h, wm, x0, y);
             // Bx d'origine
             let bx = n.bx.clone();
+            // Une boîte coupée par un bloc n'a pas de bord à la coupure
+            let e = bx.as_ref().map(|b| b.edges).unwrap_or((true, true));
+            let (open, close) = (open && e.0, close && e.1);
             let mut f = Frag::new(bx, st.clone(), FK::Inline(open, close));
             (f.w, f.h) = if wm.vertical() { (h, w) } else { (w, h) };
             let ax = Ax::of(st);
