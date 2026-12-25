@@ -43,7 +43,8 @@ mod tile;
 mod vif;
 pub use fonts::builtin;
 pub use paint::Kind;
-pub use read::Trait;
+pub use fonts::Seg;
+pub use read::{Forme, Lettre, Ligne, Trait};
 pub use vif::{Boite, Engine, Node, Page, STACK};
 #[doc(hidden)]
 pub use page::{Tools, disk, shot};

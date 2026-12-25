@@ -132,12 +132,27 @@ pub enum Kind {
     Pseudo,
     Text,
 }
+/// Un morceau de texte ou une ligne vide, vu par le parcours à blanc.
+pub struct Written {
+    pub f: Rc<Frag>,
+    /// Place avant transformation, et matrice vers la page
+    pub x: f32,
+    pub y: f32,
+    pub m: H,
+    pub clip: Rect,
+    /// Nombre de boîtes peintes avant lui
+    pub after: usize,
+    /// Élément qui le porte, quand il ne vient pas du document
+    pub owner: usize,
+    /// Traits dessous, dessus, au travers
+    pub deco: [Option<Color>; 3],
+}
 /// Parcours à blanc : le peintre note l'ordre, la place et l'étendue de chaque chose au lieu de la dessiner.
 #[derive(Default)]
 pub struct Probe {
     pub placed: RefCell<Vec<Placed>>,
     /// Morceaux de texte et lignes vides : fragment, place avant transformation, matrice
-    pub texts: RefCell<Vec<(Rc<Frag>, f32, f32, H, u32)>>,
+    pub texts: RefCell<Vec<Written>>,
     /// Textes parcourus pour une colonne qui ne les montre pas
     out: RefCell<std::collections::HashSet<(usize, u32, u32)>>,
     /// Étendue dessinée, sans la marge de sécurité du texte
@@ -252,6 +267,21 @@ impl Probe {
             self.add(p1, f.ink.get())
         }
     }
+    /// Premier élément du document au-dessus d'un fragment.
+    fn owner(&self, f: &Frag) -> usize {
+        let mut f = f as *const Frag;
+        loop {
+            // Même vie que dans `add`
+            let (n, (run, p)) = unsafe { ((*f).bx.as_ref().and_then(|b| b.node.or(b.of)), (*f).up.get()) };
+            if let Some(n) = n {
+                return n;
+            }
+            if run != self.run || p.is_null() {
+                return usize::MAX;
+            }
+            f = p
+        }
+    }
     fn add(&self, f: *const Frag, r: Rect) {
         // Les fragments vivent aussi longtemps que l'arbre parcouru, ou dans `made`
         let (i, (run, p)) = unsafe { (&(*f).ink, (*f).up.get()) };
@@ -317,6 +347,35 @@ fn has_bg(s: &Style) -> bool {
 }
 fn full(c: &Clip) -> Clip {
     Clip { r: c.r, m: None }
+}
+
+fn bullet(a: f32, asc: f32) -> Rect {
+    let t = (a * 2.0 / 3.0).trunc();
+    let w = ((t + 1.0) / 2.0).trunc();
+    Rect::new(1.0, asc - a + (3.0 * (a - t) / 2.0).trunc(), w, w)
+}
+/// Contour d'une puce dans le repère de la ligne. `a` : ascendante de la police, `asc` : du morceau.
+pub fn symbol(st: &Style, a: f32, asc: f32, k: u8) -> Path {
+    let r = bullet(a, asc);
+    let e = |r: &Rect| ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
+    match k {
+        0 => e(&r),
+        1 => stroke(&e(&r.inset([0.5; 4])), &Stroke::new(1.0), 0.02),
+        2 => vec![Seg::M(r.x, r.y), Seg::L(r.r(), r.y), Seg::L(r.r(), r.b()), Seg::L(r.x, r.b()), Seg::Z],
+        _ => {
+            let s = crate::style::q(st.font_size * 0.66);
+            let y = asc - s;
+            let v: [(f32, f32); 3] = match (k == 3, st.rtl()) {
+                // Ouvert : dans le sens des blocs
+                (true, _) if st.wm == Wm::Vlr => [(0.0, 0.93), (0.5, 0.07), (1.0, 0.93)],
+                (true, _) => [(0.0, 0.07), (0.5, 0.93), (1.0, 0.07)],
+                (_, true) => [(1.0, 0.0), (0.14, 0.5), (1.0, 1.0)],
+                _ => [(0.0, 0.0), (0.86, 0.5), (0.0, 1.0)],
+            };
+            let v = v.map(|p| (p.0 * s, y + p.1 * s));
+            vec![Seg::M(v[0].0, v[0].1), Seg::L(v[1].0, v[1].1), Seg::L(v[2].0, v[2].1), Seg::Z]
+        }
+    }
 }
 
 impl<'a> Painter<'a> {
@@ -808,9 +867,19 @@ impl<'a> Painter<'a> {
     /// Note ce que chaque dessin couvrirait.
     fn note(&self, b: &Probe, v: &[Op], m: &H) {
         for o in v {
-            if let Op::Text(f, x, y, ..) = o {
+            if let Op::Text(f, x, y, c, ds, ..) = o {
                 if b.out.borrow().is_empty() || !b.out.borrow().contains(&(Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits())) {
-                    b.texts.borrow_mut().push((f.clone(), *x, *y, *m, b.placed.borrow().len() as u32));
+                    let mut deco = [None; 3];
+                    for d in ds.iter() {
+                        let k = d.st.deco.color.unwrap_or(d.st.color);
+                        for (o, on) in deco.iter_mut().zip([d.st.deco.under, d.st.deco.over, d.st.deco.through]) {
+                            if on {
+                                *o = Some(k)
+                            }
+                        }
+                    }
+                    let clip = Rect::new(c.r[0] as f32, c.r[1] as f32, (c.r[2] - c.r[0]) as f32, (c.r[3] - c.r[1]) as f32);
+                    b.texts.borrow_mut().push(Written { f: f.clone(), x: *x, y: *y, m: *m, clip, after: b.placed.borrow().len(), owner: b.owner(f), deco });
                 }
                 if matches!(f.k, FK::Line) {
                     continue;
@@ -2116,30 +2185,10 @@ impl<'a> Painter<'a> {
     #[allow(clippy::too_many_arguments)]
     fn symbol(&self, out: &mut Layer, f: &Frag, k: u8, t: &Txt, lh: &H, clip: &Clip, c: &Color) {
         let a = self.l.f.primary(&f.st).asc;
-        let w = ((a * 2.0 / 3.0).trunc() + 1.0) / 2.0;
-        let w = w.trunc();
-        let y = t.asc - a + (3.0 * (a - (a * 2.0 / 3.0).trunc()) / 2.0).trunc();
-        let r = Rect::new(1.0, y, w, w);
         let p = solid(c);
-        let e = |r: &Rect| ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
         match k {
-            0 => out.fill(lh, &e(&r), false, clip, &p, Blend::Normal),
-            1 => out.fill(lh, &stroke(&e(&r.inset([0.5; 4])), &Stroke::new(1.0), 0.02), false, clip, &p, Blend::Normal),
-            2 => out.frect(lh, &r, clip, &p, Blend::Normal),
-            _ => {
-                let s = crate::style::q(f.st.font_size * 0.66);
-                let y = t.asc - s;
-                let v: [(f32, f32); 3] = match (k == 3, f.st.rtl()) {
-                    // Ouvert : dans le sens des blocs
-                    (true, _) if f.st.wm == Wm::Vlr => [(0.0, 0.93), (0.5, 0.07), (1.0, 0.93)],
-                    (true, _) => [(0.0, 0.07), (0.5, 0.93), (1.0, 0.07)],
-                    (_, true) => [(1.0, 0.0), (0.14, 0.5), (1.0, 1.0)],
-                    _ => [(0.0, 0.0), (0.86, 0.5), (0.0, 1.0)],
-                };
-                let v = v.map(|p| (p.0 * s, y + p.1 * s));
-                let q = vec![Seg::M(v[0].0, v[0].1), Seg::L(v[1].0, v[1].1), Seg::L(v[2].0, v[2].1), Seg::Z];
-                out.fill(lh, &q, false, clip, &p, Blend::Normal)
-            }
+            2 => out.frect(lh, &bullet(a, t.asc), clip, &p, Blend::Normal),
+            _ => out.fill(lh, &symbol(&f.st, a, t.asc, k), false, clip, &p, Blend::Normal),
         }
     }
     /// Texte d'une boîte en noir : sert de découpe à background-clip: text.

@@ -5,17 +5,18 @@
 use crate::boxes::{B, Builder, Carry};
 use crate::cascade::Cascade;
 use crate::dom::{Dom, Kind as NK, Ns};
-use crate::fonts::{Fonts, Store};
+use crate::fonts::{Fonts, SFont, Store};
 use crate::geom::*;
 use crate::html::{parse_html, parse_xml};
 use crate::layout::{Ax, Frag, FK, Kept, L};
-use crate::read::{self, Trait};
+use crate::read::{self, Forme, Ligne, Trait};
 use crate::style::{TAlign, WsCollapse};
-use crate::paint::{Kind, Look, Painter, Placed, Probe};
+use crate::paint::{Kind, Look, Painter, Placed, Probe, Written};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
 use crate::text::Glyphs;
 use crate::hash::HashMap;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 pub type Node = usize;
@@ -168,7 +169,9 @@ struct Edits {
 pub struct Page {
     view: Option<View>,
     placed: Vec<Placed>,
-    texts: Vec<(Rc<Frag>, f32, f32, H, u32)>,
+    texts: Vec<Written>,
+    /// Polices données par `text_runs`
+    given_fonts: RefCell<Vec<Rc<SFont>>>,
     ink: Option<Rect>,
     dom: Rc<Dom>,
     kit: Rc<Kit>,
@@ -192,7 +195,7 @@ impl Page {
         Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
     }
     fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
-        let mut p = Page { view: None, placed: vec![], texts: vec![], ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
+        let mut p = Page { view: None, placed: vec![], texts: vec![], given_fonts: RefCell::default(), ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
         p.rebuild();
         p
     }
@@ -452,7 +455,7 @@ impl Page {
             rank.insert(x, k);
         });
         let mut o: Vec<Trait> = vec![];
-        for (f, x, y, m, _) in &self.texts {
+        for Written { f, x, y, m, .. } in &self.texts {
             let vertical = f.st.wm.vertical();
             if let Some(v) = &f.void {
                 let src = v.bx.src.0;
@@ -548,6 +551,24 @@ impl Page {
     fn styled(&self, n: Node) -> Option<&crate::style::Style> {
         self.view.as_ref()?._c.styles.get(n)?.as_deref()
     }
+    /// Tous les textes affichés, dans l'ordre de peinture : un par ligne et par style, lettres placées.
+    pub fn text_runs(&self) -> Vec<Ligne> {
+        let Some(v) = &self.view else { return vec![] };
+        let mut o = vec![];
+        for t in &self.texts {
+            o.extend(read::run(t, &v._l, &mut self.given_fonts.borrow_mut()))
+        }
+        o
+    }
+    /// Dessin d'un glyphe de `text_runs`, en millièmes de la taille du texte, y vers le bas, depuis la ligne de base.
+    /// Les numéros de police valent pour cette page seulement.
+    pub fn letter(&self, font: u32, glyph: u32) -> Option<Forme> {
+        read::letter(self.given_fonts.borrow().get(font as usize)?, glyph, &self.kit.glyphs)
+    }
+    /// Famille d'une police de `text_runs`, telle que son fichier la nomme.
+    pub fn font_family(&self, font: u32) -> Option<String> {
+        self.given_fonts.borrow().get(font as usize).map(|f| read::family(f))
+    }
     /// Valeur calculée d'une propriété, écrite comme `getComputedStyle` : longueurs en pixels, couleurs résolues.
     /// `width` et `height` donnent la taille réelle. Rien si le moteur ne connaît pas ce nom ou n'affiche pas l'élément.
     pub fn style(&self, n: Node, name: &str) -> Option<String> {
@@ -557,7 +578,9 @@ impl Page {
     pub fn styles(&self, n: Node, names: &[&str]) -> Vec<Option<String>> {
         let Some(st) = self.styled(n) else { return vec![None; names.len()] };
         let f = self.view.as_ref().and_then(|v| read::find(&v.frag, n));
-        names.iter().map(|x| read::value(st, f.as_deref(), x)).collect()
+        // La taille minimale automatique ne vaut que dans un flex ou une grille
+        let item = self.dom.parent(n).and_then(|p| self.styled(p)).is_some_and(|p| p.display.is_flex() || p.display.is_grid());
+        names.iter().map(|x| read::value(st, f.as_deref(), x).map(|v| if !item && v == "auto" && matches!(*x, "min-width" | "min-height") { "0px".into() } else { v })).collect()
     }
     /// HTML d'un nœud, balise comprise.
     pub fn html(&self, n: Node) -> String {

@@ -191,6 +191,7 @@ impl Face {
 }
 
 /// Police prête à dessiner à une taille donnée.
+#[derive(Clone)]
 pub struct SFont {
     pub face: Rc<Face>,
     pub size: f32,

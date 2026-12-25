@@ -1,5 +1,12 @@
 //! Ce qu'une page ouverte dit d'elle-même : place de chaque lettre et valeurs calculées des styles.
 use crate::color::{Color, Sp};
+use crate::fonts::{SFont, Seg};
+use crate::geom::{H, Rect};
+use crate::layout::L;
+use crate::paint::Written;
+use crate::raster::{Clip, Layer};
+use crate::inline::central;
+use crate::text::{Glyphs, line_h, outline, place};
 use crate::css::to_text;
 use crate::layout::{Frag, FK};
 use crate::style::*;
@@ -651,4 +658,189 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         "stroke-width" => lp(&st.stroke_w),
         _ => return None,
     })
+}
+
+// ---------------------------------------------------------------- textes à exporter
+/// Un texte affiché : une ligne, un style.
+#[derive(Clone, Debug)]
+pub struct Ligne {
+    /// Nœud texte du document, ou élément qui porte une puce, un champ, un `::before`
+    pub node: usize,
+    /// Nombre de boîtes de `boxes()` peintes avant ce texte : il passe juste devant la boîte `after - 1`
+    pub after: usize,
+    /// Texte tel qu'il s'affiche
+    pub text: String,
+    /// Place avant transformation : x, y, largeur, hauteur
+    pub rect: [f32; 4],
+    /// Hauteur (ou abscisse, en écriture verticale) de la ligne de base
+    pub baseline: f32,
+    pub matrix: [f32; 9],
+    /// Zone de la page où il reste visible
+    pub clip: [f32; 4],
+    /// Famille réellement utilisée par la première lettre
+    pub family: String,
+    pub size: f32,
+    pub weight: f32,
+    pub italic: bool,
+    /// Rouge, vert, bleu, opacité, de 0 à 1, en sRGB
+    pub color: [f32; 4],
+    pub letter_spacing: f32,
+    /// Couleur de chaque trait présent
+    pub underline: Option<[f32; 4]>,
+    pub overline: Option<[f32; 4]>,
+    pub strike: Option<[f32; 4]>,
+    pub letters: Vec<Lettre>,
+    /// Puce dessinée (rond, carré, triangle) : son contour, au même repère que `rect`
+    pub shape: Vec<Seg>,
+}
+#[derive(Clone, Debug)]
+pub struct Lettre {
+    pub font: u32,
+    pub glyph: u32,
+    /// Origine sur la ligne de base, au même repère que `rect`
+    pub x: f32,
+    pub y: f32,
+    /// Axes du glyphe : (a, b, c, d), soit (1, 0, 0, 1) sauf en écriture verticale
+    pub axes: [f32; 4],
+    pub advance: f32,
+    /// Ce que la lettre représente ; vide pour les morceaux suivants d'un même groupe
+    pub text: String,
+}
+/// Dessin d'un glyphe, en millièmes de la taille du texte, y vers le bas.
+#[derive(Clone, Debug)]
+pub enum Forme {
+    /// Contour à remplir (règle non nulle), penché s'il le faut. `bold` : trait à ajouter autour, pour un faux gras.
+    Contour { path: Vec<Seg>, bold: f32 },
+    /// Lettre en couleur : image PNG, x, y, largeur, hauteur
+    Image { png: Vec<u8>, rect: [f32; 4] },
+}
+fn map(p: &[Seg], f: &dyn Fn(f32, f32) -> (f32, f32)) -> Vec<Seg> {
+    p.iter()
+        .map(|s| match *s {
+            Seg::M(x, y) => {
+                let p = f(x, y);
+                Seg::M(p.0, p.1)
+            }
+            Seg::L(x, y) => {
+                let p = f(x, y);
+                Seg::L(p.0, p.1)
+            }
+            Seg::Q(a, b, x, y) => {
+                let (p, q) = (f(a, b), f(x, y));
+                Seg::Q(p.0, p.1, q.0, q.1)
+            }
+            Seg::C(a, b, c, d, x, y) => {
+                let (p, q, r) = (f(a, b), f(c, d), f(x, y));
+                Seg::C(p.0, p.1, q.0, q.1, r.0, r.1)
+            }
+            Seg::Z => Seg::Z,
+        })
+        .collect()
+}
+pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Ligne> {
+    let f = &w.f;
+    let FK::Text(t) = &f.k else { return None };
+    let st = &f.st;
+    let lh = line_h(st.wm, &Rect::new(w.x, w.y, f.w, f.h));
+    let node = f.bx.as_ref().filter(|b| b.src.0 != u32::MAX).map_or(w.owner, |b| b.src.0 as usize);
+    let first = l.f.primary(st);
+    let base = |f: &SFont| if central(st) { t.asc + (f.asc - f.desc) / 2.0 } else { t.asc };
+    let mut letters: Vec<Lettre> = vec![];
+    let mut last = u32::MAX;
+    // Fin de chaque groupe de caractères : le début du suivant dans le texte
+    let mut cuts: Vec<u32> = t.gl.iter().map(|g| g.cl).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let stop = if t.at.1 > t.at.0 { t.at.1 } else { t.text.len() as u32 };
+    for (g, u) in t.gl.iter().zip(t.pos.iter()) {
+        let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
+        let m = if g.up { lh.mul(&gm) } else { lh };
+        let (x, y) = m.at(gx, gy);
+        let font = fonts.iter().position(|k| k.face.id == g.font.face.id && k.skew == g.font.skew && k.bold == g.font.bold && (!k.bold || k.size == g.font.size)).unwrap_or_else(|| {
+            fonts.push(g.font.clone());
+            fonts.len() - 1
+        }) as u32;
+        let text = if g.cl == last {
+            String::new()
+        } else {
+            let e = cuts.get(cuts.partition_point(|c| *c <= g.cl)).copied().unwrap_or(stop.max(g.cl + 1));
+            t.text.get(g.cl as usize..(e as usize).min(t.text.len())).map(|c| c.iter().collect()).unwrap_or_default()
+        };
+        last = g.cl;
+        letters.push(Lettre { font, glyph: g.id, x, y, axes: [m.0[0], m.0[3], m.0[1], m.0[4]], advance: g.adv, text })
+    }
+    let mut order: Vec<(u32, &str)> = t.gl.iter().zip(&letters).map(|(g, l)| (g.cl, &*l.text)).collect();
+    order.sort_by_key(|x| x.0);
+    let text = order.iter().map(|x| x.1).collect();
+    let b = lh.at(0.0, base(&first));
+    let [under, over, through] = w.deco.map(|c| c.map(|c| c.srgb()));
+    Some(Ligne {
+        node,
+        after: w.after,
+        text,
+        rect: [w.x, w.y, f.w, f.h],
+        baseline: if st.wm.vertical() { b.0 } else { b.1 },
+        matrix: w.m.0,
+        clip: w.clip.arr(),
+        family: family(t.gl.first().map_or(&first, |g| &g.font)),
+        size: st.font_size,
+        weight: st.weight,
+        italic: st.fstyle != FontStyle::Normal,
+        color: st.fill_color.unwrap_or(st.color).srgb(),
+        letter_spacing: st.letter.get(st.font_size),
+        underline: under,
+        overline: over,
+        strike: through,
+        letters,
+        shape: t.sym.map(|k| map(&crate::paint::symbol(st, first.asc, t.asc, k), &|x, y| lh.at(x, y))).unwrap_or_default(),
+    })
+}
+pub(crate) fn family(f: &SFont) -> String {
+    use skrifa::{MetadataProvider, string::StringId};
+    [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME].iter().find_map(|i| f.face.fref.localized_strings(*i).english_or_first()).map(|s| s.to_string()).unwrap_or_default()
+}
+pub(crate) fn letter(f: &Rc<SFont>, id: u32, g: &Glyphs) -> Option<Forme> {
+    let unit = SFont { size: 1000.0, key: usize::MAX, ..(**f).clone() };
+    if f.face.bitmap || f.face.color {
+        // Dessinée une fois en grand, puis rognée
+        let s = 128.0;
+        let big = Rc::new(SFont { size: s, key: f.key | 1 << 40, ..unit.clone() });
+        let mut l = Layer::new([-64, -192, 320, 128]);
+        let c = Clip { r: l.bounds(), m: None };
+        let k = Color::BLACK;
+        g.glyph(&mut l, &H::ID, &big, id, 0.0, 0.0, &c, &crate::raster::solid(&k), &k, Blend::Normal);
+        let on = |x: i32, y: i32| l.px[((y * l.w + x) * 4 + 3) as usize] > 0;
+        let (mut a, mut b) = ((l.w, l.h), (0, 0));
+        let mut tint = false;
+        for y in 0..l.h {
+            for x in 0..l.w {
+                if on(x, y) {
+                    a = (a.0.min(x), a.1.min(y));
+                    b = (b.0.max(x + 1), b.1.max(y + 1));
+                    let i = ((y * l.w + x) * 4) as usize;
+                    tint |= l.px[i..i + 3] != [0; 3]
+                }
+            }
+        }
+        // Une lettre sans couleur propre garde son contour
+        if tint && b.0 > a.0 {
+            let (w, h) = (b.0 - a.0, b.1 - a.1);
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for y in a.1..b.1 {
+                for x in a.0..b.0 {
+                    let i = ((y * l.w + x) * 4) as usize;
+                    let p = &l.px[i..i + 4];
+                    let k = p[3] as u32;
+                    px.extend([0, 1, 2].map(|i| if k == 0 { 0 } else { ((p[i] as u32 * 255 + k / 2) / k).min(255) as u8 }));
+                    px.push(p[3])
+                }
+            }
+            let mut png = vec![];
+            use image::ImageEncoder;
+            image::codecs::png::PngEncoder::new(&mut png).write_image(&px, w as u32, h as u32, image::ExtendedColorType::Rgba8).ok()?;
+            let k = 1000.0 / s;
+            return Some(Forme::Image { png, rect: [(a.0 + l.x) as f32 * k, (a.1 + l.y) as f32 * k, w as f32 * k, h as f32 * k] });
+        }
+    }
+    Some(Forme::Contour { path: outline(&unit, id), bold: if f.bold { crate::text::embolden(f.size) / f.size * 1000.0 } else { 0.0 } })
 }
