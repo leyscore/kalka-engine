@@ -729,7 +729,8 @@ impl L<'_> {
             None => self.bsize(b, cs, w, ih + top + bot),
         };
         let ih = (h - top - bot).max(0.0);
-        let rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih, 0);
+        let mut rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih, 0);
+        let rp0 = rp.clone();
         let mut asm = Asm::new(st);
         let mut fb: Vec<(i32, i32, f32, bool)> = vec![];
         for (i, g) in pl.items.iter().enumerate() {
@@ -787,6 +788,79 @@ impl L<'_> {
             fb.push((g.s[0], g.s[1], y + self.item_base(&f, k, st, true, false), aa.k == Al::Baseline));
             asm.v.push((x, y, dup(&f)))
         }
+        // Dans des colonnes : rangées poussées ou agrandies
+        let mut h = h;
+        if let Some(fr) = cs.frag.filter(|_| !st.scrolls() && st.contain & 1 == 0) {
+            let fr = (fr.0, fr.1 + top);
+            let mut dl = 0f32;
+            let n = rp.len();
+            let mut grown = vec![0f32; n + 1];
+            for r in 0..n {
+                let at = |f: fn(&Style) -> BreakK, i: i32| pl.items.iter().any(|g| (if i == 0 { g.s[0] } else { g.s[0] + g.n[0] }) as usize == r && crate::brk::forced(f(&g.b.st)));
+                let s0 = rp0[r].0;
+                if (at(|s| s.br_before, 0) || at(|s| s.br_after, 1)) && crate::brk::within(fr, s0 + dl) > 0.0 {
+                    dl = Self::next_col(fr, s0 + dl) - s0
+                }
+                let mine: Vec<usize> = (0..pl.items.len()).filter(|z| pl.items[*z].s[0] as usize == r).collect();
+                let lay_all = |dl: f32| -> Vec<(usize, f32, f32, Rc<Frag>)> {
+                    mine.iter().map(|z| {
+                        let g = &pl.items[*z];
+                        let k = &g.b;
+                        let (_, aw) = area(&cp, g.s[1] as usize, g.n[1] as usize);
+                        let (_, ah) = area(&rp0, g.s[0] as usize, g.n[0] as usize);
+                        let old = asm.v[*z].2.clone();
+                        let y0 = asm.v[*z].1 - top + dl;
+                        let sub_ = k.st.display.is_grid() && k.st.trows.subgrid;
+                        let auto = sz(&k.st, !v).is_auto() && !sub_;
+                        let str_ = self_al(k, false).k == Al::Stretch && !k.st.margin[a.bs].is_auto() && !k.st.margin[a.be].is_auto();
+                        let (fw, fh) = (old.is(wm), old.bs(wm));
+                        let (y, f) = self.lay_brk(k, wm, fr, y0, fh, auto, str_, &old, &|b, at| {
+                            self.item_frag.set(at);
+                            self.lay_item(st, k, aw, Some(ah), Some(fw), b, true, false)
+                        });
+                        (*z, y0, y, f)
+                    }).collect()
+                };
+                let mut l = lay_all(dl);
+                if l.iter().any(|x| x.2 > x.1 + 0.01 && crate::brk::within(fr, s0 + dl) > 0.0) {
+                    // Un enfant ne tient pas : toute la rangée passe à la colonne suivante
+                    dl = Self::next_col(fr, s0 + dl) - s0;
+                    l = lay_all(dl)
+                }
+                rp[r].0 = s0 + dl;
+                for (z, _, y, f) in l {
+                    let g = &pl.items[z];
+                    let e = ((g.s[0] + g.n[0]) as usize).clamp(r + 1, n);
+                    let k = &g.b;
+                    let mb = kid_ma(k, cw)[a.be];
+                    let over = y + f.bs(wm) + mb - (rp0[e - 1].0 + rp0[e - 1].1 + dl);
+                    if f.bs(wm) > asm.v[z].2.bs(wm) + 0.01 || y > asm.v[z].1 - top + dl + 0.01 {
+                        grown[e - 1] = grown[e - 1].max(over)
+                    }
+                    asm.v[z].1 = top + y;
+                    asm.v[z].2 = f
+                }
+                rp[r].1 += grown[r].max(0.0);
+                dl += grown[r].max(0.0)
+            }
+            // Les enfants étirés sur plusieurs rangées suivent
+            for (z, g) in pl.items.iter().enumerate().filter(|g| g.1.n[0] > 1) {
+                let k = &g.b;
+                let (_, o) = area(&rp0, g.s[0] as usize, g.n[0] as usize);
+                let (_, ah) = area(&rp, g.s[0] as usize, g.n[0] as usize);
+                let f = &asm.v[z].2;
+                if ah > o + 0.01 && self_al(k, false).k == Al::Stretch && sz(&k.st, !v).is_auto() && !self.solid(k) {
+                    let (_, aw) = area(&cp, g.s[1] as usize, g.n[1] as usize);
+                    self.item_frag.set(Some((fr.0, fr.1 + asm.v[z].1 - top)));
+                    let fh = (f.bs(wm)).max(ah - sum(&kid_ma(k, aw), a.bs, a.be));
+                    asm.v[z].2 = self.lay_item(st, k, aw, Some(ah), Some(f.is(wm)), Some(fh), true, false)
+                }
+            }
+            if dl > 0.0 && hdef.is_none() && cs.fh.is_none() {
+                h = h.max(self.bsize(b, cs, w, ih + dl + top + bot))
+            }
+        }
+        let ih = (h - top - bot).max(0.0);
         let base = {
             let r0 = fb.iter().map(|f| f.0).min();
             fb.iter().filter(|f| Some(f.0) == r0).min_by_key(|f| (!f.3, f.1)).map(|f| f.2)

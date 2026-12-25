@@ -1,5 +1,6 @@
 //! Boîtes flexibles.
 use crate::boxes::*;
+use crate::brk::*;
 use crate::layout::*;
 use crate::style::*;
 use std::rc::Rc;
@@ -72,6 +73,7 @@ impl L<'_> {
     pub fn lay_item(&self, p: &Style, k: &B, w: f32, h: Option<f32>, fi: Option<f32>, fb: Option<f32>, fdef: bool, stretch: bool) -> Rc<Frag> {
         let mut c = self.child_cs(p, &k.st, w, h, None);
         c.fdef = fdef;
+        c.frag = self.item_frag.take();
         if p.wm.vertical() == k.st.wm.vertical() {
             c.fw = fi;
             c.fh = fb;
@@ -397,6 +399,7 @@ impl L<'_> {
         let mut order: Vec<usize> = (0..lines.len()).collect();
         let _ = &mut order;
         let mut marks: Vec<(f32, f32, Vec<(f32, f32)>)> = vec![];
+        let mut put: Vec<(usize, usize, f32)> = vec![];
         for (li, l) in lines.iter().enumerate() {
             let c = lc[li];
             let lpos = if rev_c { total_c - y - c } else { y };
@@ -455,7 +458,7 @@ impl L<'_> {
             let mut first_b: Option<f32> = None;
             let mut any_b: Option<f32> = None;
             let mut last_b: Option<f32> = None;
-            for t in its.iter_mut() {
+            for (ti, t) in its.iter_mut().enumerate() {
                 let room = c - t.cross - t.m[2] - t.m[3];
                 let mut cy = if (t.auto[2] || t.auto[3]) && room > 0.0 {
                     match (t.auto[2], t.auto[3]) {
@@ -515,6 +518,7 @@ impl L<'_> {
                     any_b = Some(abl)
                 }
                 last_b = Some(top + bb + self.item_base(&f, &t.b, st, true, true));
+                put.push((li, l.start + ti, bb));
                 asm.v.push((start + i, top + bb, dup(&f)))
             }
             if base.is_none() {
@@ -522,6 +526,82 @@ impl L<'_> {
             }
             lastb = if d.row { first_b.or(any_b).or(lastb) } else { last_b.or(lastb) };
             y += c + gc + gapx
+        }
+        // Dans des colonnes : lignes et enfants coupés ou poussés
+        let mut h = h;
+        if let Some(fr) = cs.frag.filter(|_| !st.scrolls() && st.contain & 1 == 0) {
+            let fr = (fr.0, fr.1 + top);
+            let cv = d.row == v;
+            let relay = |t: &It, fb: Option<f32>, at: Option<(f32, f32)>| -> Rc<Frag> {
+                self.item_frag.set(at);
+                if d.row { self.lay_item(st, &t.b, cw, hd, Some(t.main), fb, true, false) } else { self.lay_item(st, &t.b, cw, hd, Some(t.cross), fb, true, false) }
+            };
+            let auto = |t: &It| {
+                let s = sz(&t.b.st, !v);
+                (s.is_auto() || matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content)) && (d.row || !(hd.is_some() && t.shrink > 0.0 && !sz_min(&t.b.st, !v).is_auto()))
+            };
+            let _ = cv;
+            let mut end = 0f32;
+            if d.row {
+                let mut lo: Vec<usize> = (0..lines.len()).collect();
+                lo.sort_by(|a, b| marks[*a].0.total_cmp(&marks[*b].0));
+                let mut dl = 0f32;
+                let mut after = false;
+                for (n, li) in lo.into_iter().enumerate() {
+                    let l = lines[li].clone();
+                    let (s0, e0) = (marks[li].0, marks[li].1);
+                    if (after || items[l.clone()].iter().any(|t| forced(t.b.st.br_before))) && (n > 0 || within(fr, s0 + dl) > 0.0) && fr.1 + s0 + dl > 0.01 && within(fr, s0 + dl) > 0.0 {
+                        dl = Self::next_col(fr, s0 + dl) - s0
+                    }
+                    after = items[l.clone()].iter().any(|t| forced(t.b.st.br_after));
+                    let mut ex = e0 + dl;
+                    for (z, p) in put.iter().enumerate().filter(|p| p.1.0 == li) {
+                        let t = &items[p.1];
+                        let y0 = p.2 + dl;
+                        let old = asm.v[z].2.clone();
+                        let str_ = t.al.k == Al::Stretch && sz(&t.b.st, !v).is_auto() && !t.auto[2] && !t.auto[3];
+                        let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.cross, auto(t), str_, &old, &|b, at| relay(t, b, at));
+                        ex = ex.max(y + f.bs(wm) + t.m[3]);
+                        asm.v[z].1 = top + y;
+                        asm.v[z].2 = f
+                    }
+                    marks[li].0 = s0 + dl;
+                    dl = ex - e0;
+                    marks[li].1 = ex;
+                    end = end.max(ex)
+                }
+                end = end.max(content_h + dl)
+            } else {
+                for li in 0..lines.len() {
+                    let mut zs: Vec<usize> = (0..put.len()).filter(|z| put[*z].0 == li).collect();
+                    zs.sort_by(|a, b| put[*a].2.total_cmp(&put[*b].2));
+                    let mut dl = 0f32;
+                    let mut after = false;
+                    for z in zs {
+                        let (_, i, bb) = put[z];
+                        let t = &items[i];
+                        let mut y0 = bb + dl;
+                        if (after || forced(t.b.st.br_before)) && within(fr, y0) > 0.0 {
+                            y0 = Self::next_col(fr, y0)
+                        }
+                        after = forced(t.b.st.br_after);
+                        let old = asm.v[z].2.clone();
+                        let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.main, auto(t), true, &old, &|b, at| relay(t, b, at));
+                        let i0 = i - lines[li].start;
+                        if let Some(m) = marks[li].2.get_mut(i0) {
+                            m.0 += y - bb;
+                            m.1 += y + f.bs(wm) - bb - t.main
+                        }
+                        dl = y + f.bs(wm) - bb - t.main;
+                        asm.v[z].1 = top + y;
+                        asm.v[z].2 = f
+                    }
+                    end = end.max(content_h + dl)
+                }
+            }
+            if end > content_h && hdef.is_none() && cs.fh.is_none() {
+                h = h.max(self.bsize(b, cs, w, end + top + bot))
+            }
         }
         // Positionnés : place statique selon les alignements
         for k in b.kids.iter().filter(|k| k.oof()) {

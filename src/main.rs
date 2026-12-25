@@ -21,6 +21,7 @@ mod grid;
 mod hints;
 mod html;
 mod inline;
+mod brk;
 mod layout;
 mod page;
 mod paint;

@@ -343,6 +343,8 @@ pub struct L<'a> {
     pub cbor: RefCell<HashMap<usize, [f32; 4]>>,
     /// Ligne de base de la rangée, pour la cellule en cours
     pub cell_asc: std::cell::Cell<Option<f32>>,
+    /// Place dans les colonnes du prochain enfant posé par `lay_item`
+    pub item_frag: std::cell::Cell<Option<(f32, f32)>>,
 }
 
 pub fn sz(st: &Style, v: bool) -> &Size {
@@ -389,6 +391,7 @@ impl<'a> L<'a> {
             tables: Default::default(),
             cbor: Default::default(),
             cell_asc: Default::default(),
+            item_frag: Default::default(),
         }
     }
     pub fn border(&self, b: &Bx) -> [f32; 4] {
@@ -1470,6 +1473,10 @@ impl<'a> L<'a> {
                 if let Some(fr) = fr {
                     if Self::crosses(fr, pos, f.bs(wm)) && self.solid(k) && f.bs(wm) <= fr.0 + 0.02 {
                         pos = Self::next_col(fr, pos)
+                    } else if self.stuck(&f, wm, fr, pos) {
+                        pos = Self::next_col(fr, pos);
+                        let (fw, fh) = (kis(&f), kcs.fh);
+                        f = self.layout_new(k, &Cs { fw: Some(fw), fh, frag: Some((fr.0, fr.1 + pos)), ..kcs })
                     }
                 }
             } else {
@@ -1482,7 +1489,7 @@ impl<'a> L<'a> {
                 c.frag = fr.map(|f| (f.0, f.1 + pos));
                 let mut g = self.layout(k, &c, bfc, x0 + left, y0 + pos);
                 if let Some(fr) = fr {
-                    if ks.br_inside != BreakK::Auto && Self::crosses(fr, pos, g.bs(wm)) && g.bs(wm) <= fr.0 + 0.02 {
+                    if ks.br_inside != BreakK::Auto && Self::crosses(fr, pos, g.bs(wm)) && g.bs(wm) <= fr.0 + 0.02 || self.stuck(&g, wm, fr, pos) {
                         *bfc = save;
                         pos = Self::next_col(fr, pos);
                         c.frag = Some((fr.0, fr.1 + pos));
