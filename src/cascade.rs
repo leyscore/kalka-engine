@@ -68,7 +68,7 @@ pub struct Cascade<'a> {
     matched: Vec<Option<Rc<MatchMap>>>,
     pub containers: HashMap<NodeId, (f32, f32)>,
     pub has_container: bool,
-    root_fs: f32,
+    pub root_fs: f32,
     root_lh: f32,
     classes: Vec<Vec<Rc<str>>>,
     /// Emplacement (slot) qui reçoit un nœud

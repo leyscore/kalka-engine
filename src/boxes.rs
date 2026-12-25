@@ -157,6 +157,21 @@ impl<'a> Builder<'a> {
         Some(Rc::new(b))
     }
 
+    /// Contenu HTML d'un foreignObject.
+    pub fn foreign(&self, n: NodeId, st: &Rc<Style>, w: f32, h: f32) -> Option<B> {
+        let mut s = Style::child_of(st, &self.c.init);
+        s.display = Disp::FlowRoot;
+        s.width = Size::Len(LP::Px(w));
+        s.height = Size::Len(LP::Px(h));
+        s.pos = Pos::Relative;
+        let s = Rc::new(s);
+        let k = self.children(n, &s, &None);
+        let kids = self.block_kids(&s, k);
+        let mut b = self.bx(None, s, K::Box, kids);
+        b.root = true;
+        Some(Rc::new(b))
+    }
+
     // ------------------------------------------------------------ compteurs
     fn enter(&self, st: &Style, owner: usize, implicit: Option<(i32, bool)>, pre_reset: Option<(i32, bool)>) {
         let mut c = self.counters.borrow_mut();

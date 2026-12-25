@@ -600,7 +600,7 @@ fn kernel(s: f32) -> Vec<f32> {
     k
 }
 /// Flou d'un tableau de N composantes, lignes puis colonnes.
-fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f32, sy: f32) {
+pub fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f32, sy: f32) {
     let run = |src: &[[f32; N]], dst: &mut [[f32; N]], n: usize, m: usize, step: usize, across: usize, s: f32| {
         if s < 12.0 {
             let k = kernel(s);
@@ -664,6 +664,7 @@ fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f32, s
     if w == 0 || h == 0 {
         return;
     }
+    let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     if sx > 0.01 {
         let s = px.clone();
         run(&s, px, w, h, 1, w, sx)
@@ -673,7 +674,10 @@ fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f32, s
         run(&s, px, h, w, w, 1, sy)
     }
 }
+/// Au-delà, un flou ne change plus rien de visible.
+const BLUR_MAX: f32 = 500.0;
 pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
+    let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32 + 1, (sy * 3.0).ceil() as i32 + 1);
     let (w, h) = ((m.w + 2 * rx) as usize, (m.h + 2 * ry) as usize);
     let mut p = vec![[0f32; 1]; w * h];
@@ -686,6 +690,7 @@ pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
     Mask { x: m.x - rx, y: m.y - ry, w: w as i32, h: h as i32, a: p.iter().map(|v| (v[0] + 0.5) as u8).collect() }
 }
 pub fn blur_layer(l: &Layer, sx: f32, sy: f32) -> Layer {
+    let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32, (sy * 3.0).ceil() as i32);
     let mut o = Layer::new([l.x - rx, l.y - ry, l.x + l.w + rx, l.y + l.h + ry]);
     let (w, h) = (o.w as usize, o.h as usize);

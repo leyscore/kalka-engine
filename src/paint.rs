@@ -90,7 +90,7 @@ pub struct Painter<'a> {
     pub vw: f32,
     pub vh: f32,
     svgs: RefCell<HashMap<(usize, u32, u32), Rc<Bitmap>>>,
-    depth: std::cell::Cell<u32>,
+    pub depth: std::cell::Cell<u32>,
     tmask: RefCell<Option<Rc<Mask>>>,
 }
 
@@ -738,85 +738,10 @@ impl<'a> Painter<'a> {
         }
         out.compose(&full_l, &c2, st.opacity, Blend::Normal)
     }
-    pub fn filter(&self, mut l: Layer, f: &Filter, h: &H, r: &Rect, st: &Style) -> Layer {
-        let s = h.scale_of();
-        let mat = |l: &mut Layer, m: [[f32; 5]; 3]| {
-            for p in l.px.chunks_exact_mut(4) {
-                if p[3] == 0 {
-                    continue;
-                }
-                let a = p[3] as f32;
-                let c = [p[0] as f32 / a, p[1] as f32 / a, p[2] as f32 / a];
-                for i in 0..3 {
-                    let v = m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2] + m[i][4];
-                    p[i] = (v.clamp(0.0, 1.0) * a + 0.5) as u8
-                }
-            }
-        };
-        let dg = |k: f32, b: f32| [[k, 0.0, 0.0, 0.0, b], [0.0, k, 0.0, 0.0, b], [0.0, 0.0, k, 0.0, b]];
+    pub fn filter(&self, l: Layer, f: &Filter, h: &H, r: &Rect, st: &Style) -> Layer {
         match f {
-            Filter::Blur(v) => {
-                let v = v * s;
-                if v <= 0.0 { l } else { blur_layer(&l, v, v) }
-            }
-            Filter::Brightness(k) => {
-                mat(&mut l, dg(*k, 0.0));
-                l
-            }
-            Filter::Contrast(k) => {
-                mat(&mut l, dg(*k, 0.5 - 0.5 * k));
-                l
-            }
-            Filter::Invert(k) => {
-                let k = k.min(1.0);
-                mat(&mut l, dg(1.0 - 2.0 * k, k));
-                l
-            }
-            Filter::Grayscale(k) => {
-                let i = 1.0 - k.min(1.0);
-                mat(&mut l, [[0.2126 + 0.7874 * i, 0.7152 - 0.7152 * i, 0.0722 - 0.0722 * i, 0.0, 0.0], [0.2126 - 0.2126 * i, 0.7152 + 0.2848 * i, 0.0722 - 0.0722 * i, 0.0, 0.0], [0.2126 - 0.2126 * i, 0.7152 - 0.7152 * i, 0.0722 + 0.9278 * i, 0.0, 0.0]]);
-                l
-            }
-            Filter::Sepia(k) => {
-                let i = 1.0 - k.min(1.0);
-                mat(&mut l, [[0.393 + 0.607 * i, 0.769 - 0.769 * i, 0.189 - 0.189 * i, 0.0, 0.0], [0.349 - 0.349 * i, 0.686 + 0.314 * i, 0.168 - 0.168 * i, 0.0, 0.0], [0.272 - 0.272 * i, 0.534 - 0.534 * i, 0.131 + 0.869 * i, 0.0, 0.0]]);
-                l
-            }
-            Filter::Saturate(k) => {
-                mat(&mut l, [[0.213 + 0.787 * k, 0.715 - 0.715 * k, 0.072 - 0.072 * k, 0.0, 0.0], [0.213 - 0.213 * k, 0.715 + 0.285 * k, 0.072 - 0.072 * k, 0.0, 0.0], [0.213 - 0.213 * k, 0.715 - 0.715 * k, 0.072 + 0.928 * k, 0.0, 0.0]]);
-                l
-            }
-            Filter::Hue(a) => {
-                let (n, c) = (a.to_radians().sin(), a.to_radians().cos());
-                mat(&mut l, [[0.213 + c * 0.787 - n * 0.213, 0.715 - c * 0.715 - n * 0.715, 0.072 - c * 0.072 + n * 0.928, 0.0, 0.0], [0.213 - c * 0.213 + n * 0.143, 0.715 + c * 0.285 + n * 0.140, 0.072 - c * 0.072 - n * 0.283, 0.0, 0.0], [0.213 - c * 0.213 - n * 0.787, 0.715 - c * 0.715 + n * 0.715, 0.072 + c * 0.928 + n * 0.072, 0.0, 0.0]]);
-                l
-            }
-            Filter::Opacity(k) => {
-                let k = (k.clamp(0.0, 1.0) * 255.0).round() as u32;
-                l.px.iter_mut().for_each(|v| *v = ((*v as u32 * k + 127) / 255) as u8);
-                l
-            }
-            Filter::Drop(d) => {
-                let (dx, dy) = (h.0[0] * d.x + h.0[1] * d.y, h.0[3] * d.x + h.0[4] * d.y);
-                let c = pm(&d.color);
-                let mut o = Layer { x: l.x, y: l.y, w: l.w, h: l.h, px: l.px.clone() };
-                for p in o.px.chunks_exact_mut(4) {
-                    let a = p[3] as u32;
-                    for i in 0..4 {
-                        p[i] = ((c[i] as u32 * a + 127) / 255) as u8
-                    }
-                }
-                let sg = d.blur * s;
-                let mut o = if sg > 0.0 { blur_layer(&o, sg, sg) } else { o };
-                o.x += dx.round() as i32;
-                o.y += dy.round() as i32;
-                let mut n = Layer::new(l.bounds());
-                let cl = Clip { r: n.bounds(), m: None };
-                n.compose(&o, &cl, 1.0, Blend::Normal);
-                n.compose(&l, &cl, 1.0, Blend::Normal);
-                n
-            }
             Filter::Url(u) => crate::svg::filter(self, u, l, h, r, st),
+            f => crate::fx::simple(l, f, h),
         }
     }
     fn mask(&self, l: &mut Layer, f: &Rc<Frag>, st: &Rc<Style>, r: &Rect, h: &H) {

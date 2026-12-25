@@ -1,39 +1,1966 @@
-//! SVG.
+//! SVG : lecture des tracés, formes, dégradés, motifs, marqueurs, texte, découpes et masques.
+use crate::cascade::Cascade;
+use crate::color::Color;
 use crate::dom::*;
-use crate::fonts::Seg;
+use crate::fonts::{Fonts, Glyph, Seg};
 use crate::geom::*;
-use crate::paint::Painter;
-use crate::raster::*;
-use crate::res::Bitmap;
+use crate::paint::{Painter, shape_eo, shape_path};
+use crate::raster::{Clip, Layer, Mask, Paint, Path, Shader, pm, polys, rect_path};
+use crate::res::{Bitmap, Image, Res, join};
+use crate::stroke::{RRect, Stroke, ellipse, path_len, point_at, stroke};
 use crate::style::*;
+use crate::text::{self, Glyphs, place};
+use crate::tile::{self, GK, GradF, Tile, to8};
+use std::cell::Cell;
 use std::rc::Rc;
-pub struct Doc;
+
+pub type Size3 = (Option<f32>, Option<f32>, Option<f32>);
+
+// ---------------------------------------------------------------- nombres
+/// Lit une suite de nombres séparés par des blancs ou des virgules.
+pub fn nums(s: &str) -> Vec<f32> {
+    let mut l = Lex { b: s.as_bytes(), i: 0 };
+    let mut o = vec![];
+    while let Some(v) = l.num() {
+        o.push(v)
+    }
+    o
+}
+struct Lex<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+impl Lex<'_> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\n' | b'\t' | b'\r' | 12 | b',') {
+            self.i += 1
+        }
+    }
+    fn num(&mut self) -> Option<f32> {
+        self.ws();
+        let a = self.i;
+        let b = self.b;
+        let mut i = a;
+        if i < b.len() && matches!(b[i], b'+' | b'-') {
+            i += 1
+        }
+        let d = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1
+        }
+        let mut n = i - d;
+        if i < b.len() && b[i] == b'.' {
+            let p = i + 1;
+            let mut j = p;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1
+            }
+            if j > p || n > 0 {
+                n += j - p;
+                i = j
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        if i < b.len() && matches!(b[i], b'e' | b'E') {
+            let mut j = i + 1;
+            if j < b.len() && matches!(b[j], b'+' | b'-') {
+                j += 1
+            }
+            let q = j;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1
+            }
+            if j > q {
+                i = j
+            }
+        }
+        self.i = i;
+        std::str::from_utf8(&b[a..i]).ok()?.trim_end_matches('.').parse::<f64>().ok().map(|v| v as f32)
+    }
+    fn flag(&mut self) -> Option<bool> {
+        self.ws();
+        let c = *self.b.get(self.i)?;
+        self.i += 1;
+        match c {
+            b'0' => Some(false),
+            b'1' => Some(true),
+            _ => None,
+        }
+    }
+}
+/// Lit les données d'un tracé ; s'arrête à la première erreur.
+pub fn path(d: &str) -> Vec<Seg> {
+    let mut l = Lex { b: d.as_bytes(), i: 0 };
+    let mut o: Vec<Seg> = vec![];
+    let (mut x, mut y, mut sx, mut sy) = (0f32, 0f32, 0f32, 0f32);
+    let mut last: Option<(char, f32, f32)> = None;
+    let mut cmd = ' ';
+    let mut closed = false;
+    loop {
+        l.ws();
+        let Some(&c) = l.b.get(l.i) else { break };
+        let c = c as char;
+        if c.is_ascii_alphabetic() {
+            if !"MmLlHhVvCcSsQqTtAaZz".contains(c) || (o.is_empty() && !matches!(c, 'M' | 'm')) {
+                break;
+            }
+            cmd = c;
+            l.i += 1
+        } else if cmd == ' ' || matches!(cmd, 'Z' | 'z') {
+            break;
+        } else if cmd == 'M' {
+            cmd = 'L'
+        } else if cmd == 'm' {
+            cmd = 'l'
+        }
+        let rel = cmd.is_ascii_lowercase();
+        let (bx, by) = if rel { (x, y) } else { (0.0, 0.0) };
+        if closed && !matches!(cmd, 'M' | 'm' | 'Z' | 'z') {
+            o.push(Seg::M(x, y));
+            closed = false
+        }
+        macro_rules! n {
+            () => {
+                match l.num() {
+                    Some(v) => v,
+                    None => break,
+                }
+            };
+        }
+        let mut keep = None;
+        match cmd.to_ascii_uppercase() {
+            'M' => {
+                x = bx + n!();
+                y = by + n!();
+                sx = x;
+                sy = y;
+                closed = false;
+                o.push(Seg::M(x, y))
+            }
+            'L' => {
+                let a = n!();
+                y = by + n!();
+                x = bx + a;
+                o.push(Seg::L(x, y))
+            }
+            'H' => {
+                x = bx + n!();
+                o.push(Seg::L(x, y))
+            }
+            'V' => {
+                y = by + n!();
+                o.push(Seg::L(x, y))
+            }
+            'C' => {
+                let v = [n!(), n!(), n!(), n!(), n!(), n!()];
+                o.push(Seg::C(bx + v[0], by + v[1], bx + v[2], by + v[3], bx + v[4], by + v[5]));
+                keep = Some(('C', bx + v[2], by + v[3]));
+                x = bx + v[4];
+                y = by + v[5]
+            }
+            'S' => {
+                let v = [n!(), n!(), n!(), n!()];
+                let (a, b) = if let Some(('C', p, q)) = last { (2.0 * x - p, 2.0 * y - q) } else { (x, y) };
+                o.push(Seg::C(a, b, bx + v[0], by + v[1], bx + v[2], by + v[3]));
+                keep = Some(('C', bx + v[0], by + v[1]));
+                x = bx + v[2];
+                y = by + v[3]
+            }
+            'Q' => {
+                let v = [n!(), n!(), n!(), n!()];
+                o.push(Seg::Q(bx + v[0], by + v[1], bx + v[2], by + v[3]));
+                keep = Some(('Q', bx + v[0], by + v[1]));
+                x = bx + v[2];
+                y = by + v[3]
+            }
+            'T' => {
+                let v = [n!(), n!()];
+                let (a, b) = if let Some(('Q', p, q)) = last { (2.0 * x - p, 2.0 * y - q) } else { (x, y) };
+                o.push(Seg::Q(a, b, bx + v[0], by + v[1]));
+                keep = Some(('Q', a, b));
+                x = bx + v[0];
+                y = by + v[1]
+            }
+            'A' => {
+                let v = [n!(), n!(), n!()];
+                let (Some(la), Some(sw)) = (l.flag(), l.flag()) else { break };
+                let e = [n!(), n!()];
+                let (ex, ey) = (bx + e[0], by + e[1]);
+                arc(&mut o, x, y, v[0], v[1], v[2], la, sw, ex, ey);
+                x = ex;
+                y = ey
+            }
+            _ => {
+                if !closed {
+                    o.push(Seg::Z)
+                }
+                x = sx;
+                y = sy;
+                closed = true
+            }
+        }
+        last = keep
+    }
+    o
+}
+#[allow(clippy::too_many_arguments)]
+fn arc(o: &mut Path, x0: f32, y0: f32, rx: f32, ry: f32, rot: f32, large: bool, sweep: bool, x: f32, y: f32) {
+    let (mut rx, mut ry) = (rx.abs() as f64, ry.abs() as f64);
+    if x0 == x && y0 == y {
+        return;
+    }
+    if rx == 0.0 || ry == 0.0 {
+        o.push(Seg::L(x, y));
+        return;
+    }
+    let (sn, cs) = (rot as f64).to_radians().sin_cos();
+    let (x0, y0, x1, y1) = (x0 as f64, y0 as f64, x as f64, y as f64);
+    let (dx, dy) = ((x0 - x1) / 2.0, (y0 - y1) / 2.0);
+    let (px, py) = (cs * dx + sn * dy, -sn * dx + cs * dy);
+    let l = px * px / (rx * rx) + py * py / (ry * ry);
+    if l > 1.0 {
+        rx *= l.sqrt();
+        ry *= l.sqrt()
+    }
+    let n = rx * rx * ry * ry - rx * rx * py * py - ry * ry * px * px;
+    let k = (n / (rx * rx * py * py + ry * ry * px * px)).max(0.0).sqrt() * if large == sweep { -1.0 } else { 1.0 };
+    let (cx1, cy1) = (k * rx * py / ry, -k * ry * px / rx);
+    let (cx, cy) = (cs * cx1 - sn * cy1 + (x0 + x1) / 2.0, sn * cx1 + cs * cy1 + (y0 + y1) / 2.0);
+    let a0 = ((py - cy1) / ry).atan2((px - cx1) / rx);
+    let a1 = ((-py - cy1) / ry).atan2((-px - cx1) / rx);
+    let mut d = a1 - a0;
+    use std::f64::consts::PI;
+    if sweep && d < 0.0 {
+        d += 2.0 * PI
+    } else if !sweep && d > 0.0 {
+        d -= 2.0 * PI
+    }
+    let n = (d.abs() / (PI / 2.0) - 1e-6).ceil().max(1.0) as i32;
+    let s = d / n as f64;
+    let t = 4.0 / 3.0 * (s / 4.0).tan();
+    let at = |u: f64, v: f64| ((cs * u * rx - sn * v * ry + cx) as f32, (sn * u * rx + cs * v * ry + cy) as f32);
+    for i in 0..n {
+        let (a, b) = (a0 + s * i as f64, a0 + s * (i + 1) as f64);
+        let p = at(a.cos() - t * a.sin(), a.sin() + t * a.cos());
+        let q = at(b.cos() + t * b.sin(), b.sin() - t * b.cos());
+        let e = if i + 1 == n { (x, y) } else { at(b.cos(), b.sin()) };
+        o.push(Seg::C(p.0, p.1, q.0, q.1, e.0, e.1))
+    }
+}
+pub fn map(p: &Path, m: &H) -> Path {
+    p.iter()
+        .map(|s| match *s {
+            Seg::M(x, y) => {
+                let p = m.at(x, y);
+                Seg::M(p.0, p.1)
+            }
+            Seg::L(x, y) => {
+                let p = m.at(x, y);
+                Seg::L(p.0, p.1)
+            }
+            Seg::Q(a, b, x, y) => {
+                let (q, p) = (m.at(a, b), m.at(x, y));
+                Seg::Q(q.0, q.1, p.0, p.1)
+            }
+            Seg::C(a, b, c, d, x, y) => {
+                let (q, r, p) = (m.at(a, b), m.at(c, d), m.at(x, y));
+                Seg::C(q.0, q.1, r.0, r.1, p.0, p.1)
+            }
+            Seg::Z => Seg::Z,
+        })
+        .collect()
+}
+pub fn bounds(p: &Path) -> Option<Rect> {
+    let mut r: Option<[f32; 4]> = None;
+    for (v, _) in polys(p, 0.005) {
+        for (x, y) in v {
+            r = Some(match r {
+                None => [x, y, x, y],
+                Some(r) => [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)],
+            })
+        }
+    }
+    r.map(|r| Rect::new(r[0], r[1], r[2] - r[0], r[3] - r[1]))
+}
+pub fn map_rect(r: &Rect, m: &H) -> Rect {
+    if m.is_tr() {
+        return r.off(m.0[2], m.0[5]);
+    }
+    bounds(&map(&rect_path(r), m)).unwrap_or(*r)
+}
+fn uni(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(&b)),
+        (a, b) => a.or(b),
+    }
+}
+/// viewBox et preserveAspectRatio.
+fn vbox(v: Option<&str>) -> Option<[f32; 4]> {
+    let n = nums(v?);
+    if n.len() == 4 && n[2] >= 0.0 && n[3] >= 0.0 { Some([n[0], n[1], n[2], n[3]]) } else { None }
+}
+pub fn par(s: Option<&str>, b: [f32; 4], w: f32, h: f32) -> H {
+    let s = s.unwrap_or("");
+    let mut it = s.split_ascii_whitespace().filter(|x| *x != "defer");
+    let a = it.next().unwrap_or("xMidYMid");
+    let slice = it.next() == Some("slice");
+    let (mut kx, mut ky) = (w / b[2], h / b[3]);
+    let (mut ax, mut ay) = (0.5, 0.5);
+    if a == "none" {
+        (ax, ay) = (0.0, 0.0)
+    } else {
+        let k = if slice { kx.max(ky) } else { kx.min(ky) };
+        kx = k;
+        ky = k;
+        if a.starts_with("xMin") { ax = 0.0 } else if a.starts_with("xMax") { ax = 1.0 }
+        if a.ends_with("YMin") { ay = 0.0 } else if a.ends_with("YMax") { ay = 1.0 }
+    }
+    H::new(kx, 0.0, 0.0, ky, (w - b[2] * kx) * ax - b[0] * kx, (h - b[3] * ky) * ay - b[1] * ky)
+}
+
+// ---------------------------------------------------------------- document
+pub struct Doc {
+    dom: Dom,
+    url: String,
+    size: Size3,
+}
+/// Longueur absolue d'un attribut width ou height.
+fn abs_len(v: &str) -> Option<f32> {
+    let v = v.trim();
+    let mut l = Lex { b: v.as_bytes(), i: 0 };
+    let n = l.num()?;
+    if v.starts_with([',', ' ']) {
+        return None;
+    }
+    let k = match v[l.i..].trim().to_ascii_lowercase().as_str() {
+        "" | "px" => 1.0,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 9.6 / 2.54,
+        "q" => 2.4 / 2.54,
+        "em" | "rem" => 16.0,
+        "ex" => 8.0,
+        _ => return None,
+    };
+    Some(n * k)
+}
+fn style_prop<'a>(s: Option<&'a str>, n: &str) -> Option<&'a str> {
+    s?.split(';').filter_map(|d| d.split_once(':')).filter(|d| d.0.trim().eq_ignore_ascii_case(n)).last().map(|d| d.1.trim())
+}
+fn dims(dom: &Dom, n: NodeId) -> Size3 {
+    let sty = dom.attr(n, "style");
+    let g = |k: &str| style_prop(sty, k).or(dom.attr(n, k)).and_then(abs_len).filter(|v| *v >= 0.0);
+    let (w, h) = (g("width"), g("height"));
+    let vb = vbox(dom.attr(n, "viewBox")).filter(|b| b[2] > 0.0 && b[3] > 0.0);
+    let ratio = match (vb, w, h) {
+        (_, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        (Some(b), _, _) => Some(b[2] / b[3]),
+        _ => None,
+    };
+    (w, h, ratio)
+}
 impl Doc {
-    pub fn load(_s: &str, _u: &str) -> Option<Doc> {
-        None
+    pub fn load(s: &str, url: &str) -> Option<Doc> {
+        let dom = crate::html::parse_xml(s);
+        let r = dom.root()?;
+        let e = dom.elem(r)?;
+        if e.name != "svg" || e.ns != Ns::Svg {
+            return None;
+        }
+        let size = dims(&dom, r);
+        Some(Doc { size, dom, url: url.into() })
     }
-    pub fn size(&self) -> (Option<f32>, Option<f32>, Option<f32>) {
-        (None, None, None)
+    pub fn size(&self) -> Size3 {
+        self.size
     }
-    pub fn render(&self, _p: &Painter, pw: u32, ph: u32, _w: f32, _h: f32) -> Bitmap {
-        Bitmap::new(pw, ph, vec![0; (pw * ph * 4) as usize])
+    pub fn render(&self, p: &Painter, pw: u32, ph: u32, w: f32, h: f32) -> Bitmap {
+        let mut l = Layer::new([0, 0, pw as i32, ph as i32]);
+        let c = Clip { r: l.bounds(), m: None };
+        self.draw(p, &mut l, &H::sc(pw as f32 / w, ph as f32 / h), &c, &Rect::new(0.0, 0.0, w, h));
+        l.bitmap()
     }
-    pub fn draw(&self, _p: &Painter, _o: &mut Layer, _m: &H, _c: &crate::raster::Clip, _r: &Rect) {}
+    fn with<R>(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, w: f32, h: f32, go: impl FnOnce(&S) -> R) -> R {
+        let mut c = Cascade::new(&self.dom, f, &self.url, w, h);
+        c.run();
+        let s = S { c: &c, g, res, f, depth: Cell::new(depth + 1) };
+        go(&s)
+    }
+    pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
+        self.paint(p.l.f, p.res, p.g, p.depth.get(), out, m, clip, r)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
+        if depth > 12 || r.empty() {
+            return;
+        }
+        // Le fragment de l'adresse peut choisir une vue
+        let frag = self.url.split_once('#').map(|x| x.1.to_string());
+        self.with(f, res, g, depth, r.w, r.h, |s| {
+            let n = self.dom.root().unwrap();
+            let Some(st) = s.c.styles[n].clone() else { return };
+            let m = m.mul(&H::tr(r.x, r.y));
+            let k = clip.rect(&m, &Rect::new(0.0, 0.0, r.w, r.h));
+            if !st.bgc.is_clear() {
+                out.frect(&m, &Rect::new(0.0, 0.0, r.w, r.h), &k, &crate::raster::solid(&st.bgc), Blend::Normal)
+            }
+            let view = frag.and_then(|f| self.dom.by_id(&f)).filter(|v| self.dom.name(*v) == "view");
+            let syn = match (self.size.0, self.size.1) {
+                (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some([0.0, 0.0, w, h]),
+                _ => None,
+            };
+            s.root(out, n, &st, r.w, r.h, &m, &k, view, syn)
+        })
+    }
 }
-pub fn intrinsic(_d: &Dom, _n: NodeId, _s: &Style) -> (Option<f32>, Option<f32>, Option<f32>) {
-    (None, None, None)
+pub fn intrinsic(d: &Dom, n: NodeId, _s: &Style) -> Size3 {
+    let g = |k: &str| d.attr(n, k).and_then(abs_len).filter(|v| *v >= 0.0);
+    let (w, h) = (g("width"), g("height"));
+    let vb = vbox(d.attr(n, "viewBox")).filter(|b| b[2] > 0.0 && b[3] > 0.0);
+    let ratio = match (vb, w, h) {
+        (Some(b), _, _) => Some(b[2] / b[3]),
+        (_, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        _ => None,
+    };
+    (w, h, ratio)
 }
-pub fn inline(_p: &Painter, _o: &mut Layer, _n: NodeId, _st: &Rc<Style>, _r: &Rect, _m: &H, _c: &crate::raster::Clip) {}
-pub fn clip_path(_p: &Painter, _u: &str, _r: &Rect, _m: &H, _c: &crate::raster::Clip) -> Option<crate::raster::Clip> {
-    None
+fn of<'a>(p: &'a Painter<'a>) -> S<'a> {
+    S { c: p.l.c, g: p.g, res: p.res, f: p.l.f, depth: Cell::new(p.depth.get()) }
 }
-pub fn mask(_p: &Painter, _u: &str, _r: &Rect, _m: &H, _c: &crate::raster::Clip) -> Option<(Layer, bool)> {
-    None
+pub fn inline(p: &Painter, out: &mut Layer, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H, clip: &Clip) {
+    if r.empty() {
+        return;
+    }
+    of(p).root(out, n, st, r.w, r.h, &m.mul(&H::tr(r.x, r.y)), clip, None, None)
 }
-pub fn filter(_p: &Painter, _u: &str, l: Layer, _h: &H, _r: &Rect, _s: &Style) -> Layer {
-    l
+/// Découpe demandée par un élément HTML ; None si la référence n'existe pas.
+pub fn clip_path(p: &Painter, u: &str, r: &Rect, m: &H, c: &Clip) -> Option<Clip> {
+    let s = of(p);
+    let e = Env::new(p.vw, p.vh);
+    s.at(u, |s, n| s.clip(n, &Some(Rect::new(0.0, 0.0, r.w, r.h)), &m.mul(&H::tr(r.x, r.y)), c, &e)).flatten()
 }
-/// Lit les données d'un tracé.
-pub fn path(_d: &str) -> Vec<Seg> {
-    vec![]
+pub fn mask(p: &Painter, u: &str, r: &Rect, m: &H, c: &Clip) -> Option<(Layer, bool)> {
+    let s = of(p);
+    let e = Env::new(p.vw, p.vh);
+    s.at(u, |s, n| s.mask(n, &Some(Rect::new(0.0, 0.0, r.w, r.h)), &m.mul(&H::tr(r.x, r.y)), c, &e)).flatten()
+}
+pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, st: &Style) -> Layer {
+    let s = of(p);
+    let e = Env::new(p.vw, p.vh);
+    let mut l = Some(l);
+    let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), st, &e)) } else { None });
+    o.flatten().or(l).unwrap()
+}
+
+/// Peintures de l'élément qui pose un marqueur ou un « use ».
+pub struct Ctx {
+    st: Rc<Style>,
+    bb: Option<Rect>,
+    m: H,
+    up: Option<Rc<Ctx>>,
+}
+#[derive(Clone)]
+pub struct Env {
+    /// Taille de la zone de vue courante
+    pub vp: (f32, f32),
+    pub vo: (f32, f32),
+    /// Contenu d'un « use » : les styles héritent de lui
+    pub inst: bool,
+    pub ctx: Option<Rc<Ctx>>,
+}
+impl Env {
+    pub fn new(w: f32, h: f32) -> Env {
+        Env { vp: (w, h), vo: (0.0, 0.0), inst: false, ctx: None }
+    }
+    pub fn diag(&self) -> f32 {
+        ((self.vp.0 * self.vp.0 + self.vp.1 * self.vp.1) / 2.0).sqrt()
+    }
+}
+pub struct S<'a> {
+    pub c: &'a Cascade<'a>,
+    pub g: &'a Glyphs,
+    pub res: &'a Res,
+    pub f: &'a Fonts,
+    pub depth: Cell<u32>,
+}
+enum Pt {
+    None,
+    Solid(Color),
+    Sh(Box<dyn Shader>),
+}
+struct GSh {
+    inv: H,
+    g: GradF,
+    /// centre, rayon, foyer, rayon du foyer
+    rad: Option<[f32; 6]>,
+    spread: u8,
+    op: f32,
+}
+impl Shader for GSh {
+    fn at(&self, x: f32, y: f32) -> [u8; 4] {
+        let (u, v) = self.inv.at(x, y);
+        let t = match (&self.rad, &self.g.k) {
+            (Some([cx, cy, r, fx, fy, fr]), _) => {
+                let (dx, dy, dr) = (cx - fx, cy - fy, r - fr);
+                let (px, py) = (u - fx, v - fy);
+                let a = dx * dx + dy * dy - dr * dr;
+                let b = px * dx + py * dy + fr * dr;
+                let c = px * px + py * py - fr * fr;
+                let ok = |t: f32| fr + t * dr >= 0.0;
+                if a.abs() < 1e-6 * r * r {
+                    if b == 0.0 {
+                        return [0; 4];
+                    }
+                    let t = c / (2.0 * b);
+                    if !ok(t) {
+                        return [0; 4];
+                    }
+                    t
+                } else {
+                    let d = b * b - a * c;
+                    if d < 0.0 {
+                        return [0; 4];
+                    }
+                    let q = d.sqrt();
+                    let (t1, t2) = ((b + q) / a, (b - q) / a);
+                    let (hi, lo) = if t1 > t2 { (t1, t2) } else { (t2, t1) };
+                    if ok(hi) { hi } else if ok(lo) { lo } else { return [0; 4] }
+                }
+            }
+            (_, GK::Lin(a, b, c)) => u * a + v * b + c,
+            _ => 0.0,
+        };
+        let t = match self.spread {
+            1 => t.rem_euclid(1.0),
+            2 => {
+                let k = t.rem_euclid(2.0);
+                if k > 1.0 { 2.0 - k } else { k }
+            }
+            _ => t,
+        };
+        to8(self.g.color(t).map(|c| c * self.op))
+    }
+}
+struct OpSh {
+    t: Tile,
+    op: u32,
+}
+impl Shader for OpSh {
+    fn at(&self, x: f32, y: f32) -> [u8; 4] {
+        let c = self.t.at(x, y);
+        if self.op == 255 { c } else { c.map(|v| ((v as u32 * self.op + 127) / 255) as u8) }
+    }
+}
+fn alpha(c: &Color, k: f32) -> Color {
+    let mut c = *c;
+    let a = if c.a.is_nan() { 0.0 } else { c.a };
+    c.a = a * k;
+    c
+}
+
+impl S<'_> {
+    fn el(&self, n: NodeId) -> &Elem {
+        self.c.dom.elem(n).unwrap()
+    }
+    pub fn kids(&self, n: NodeId) -> Vec<NodeId> {
+        self.c.dom.nodes[n].children.iter().copied().filter(|c| self.c.dom.elem(*c).is_some_and(|e| e.ns == Ns::Svg)).collect()
+    }
+    pub fn style(&self, n: NodeId, p: &Rc<Style>, e: &Env) -> Option<Rc<Style>> {
+        if e.inst { Some(self.c.with_parent(n, None, p)) } else { self.c.styles[n].clone() }
+    }
+    /// Suit une adresse « #id » ou « fichier#id ».
+    pub fn at<R>(&self, u: &str, go: impl FnOnce(&S, NodeId) -> R) -> Option<R> {
+        let (f, id) = u.split_once('#')?;
+        let id = String::from_utf8(crate::res::pct_decode(id)).ok()?;
+        if f.is_empty() || f == self.c.url.split('#').next().unwrap_or("") {
+            let n = self.c.dom.by_id(&id)?;
+            return Some(go(self, n));
+        }
+        let full = join(&self.c.url, f);
+        match &*self.res.image(&full)? {
+            Image::Svg(d) if self.depth.get() < 12 => {
+                let n = d.dom.by_id(&id)?;
+                Some(d.with(self.f, self.res, self.g, self.depth.get(), self.c.vw, self.c.vh, |s| go(s, n)))
+            }
+            _ => None,
+        }
+    }
+    fn href(&self, n: NodeId) -> Option<&str> {
+        self.c.dom.attr(n, "href").or(self.c.dom.attr(n, "xlink:href"))
+    }
+    /// Longueur d'un attribut : nombre, unité ou pourcentage.
+    pub fn len(&self, v: &str, st: &Style, base: f32) -> Option<f32> {
+        let v = v.trim();
+        let mut l = Lex { b: v.as_bytes(), i: 0 };
+        let Some(n) = l.num() else {
+            if v.starts_with("calc(") {
+                // Somme de termes simples
+                let mut t = 0.0;
+                let mut sg = 1.0;
+                for w in v[5..].trim_end_matches(')').split_ascii_whitespace() {
+                    match w {
+                        "+" => sg = 1.0,
+                        "-" => sg = -1.0,
+                        w => t += sg * self.len(w, st, base)?,
+                    }
+                }
+                return Some(t);
+            }
+            return None;
+        };
+        Some(n * match v[l.i..].to_ascii_lowercase().as_str() {
+            "" | "px" => 1.0,
+            "%" => base / 100.0,
+            "em" => st.font_size,
+            "rem" => self.c.root_fs,
+            "ex" => self.f.primary(st).xh(),
+            "ch" => self.f.shape(&['0'], 0, 1, st, false).first().map(|g| g.adv).unwrap_or(st.font_size / 2.0),
+            "pt" => 96.0 / 72.0,
+            "pc" => 16.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 9.6 / 2.54,
+            "q" => 2.4 / 2.54,
+            "vw" => self.c.vw / 100.0,
+            "vh" => self.c.vh / 100.0,
+            "vmin" => self.c.vw.min(self.c.vh) / 100.0,
+            "vmax" => self.c.vw.max(self.c.vh) / 100.0,
+            _ => return None,
+        })
+    }
+    pub fn alen(&self, n: NodeId, k: &str, st: &Style, base: f32) -> Option<f32> {
+        self.len(self.c.dom.attr(n, k)?, st, base)
+    }
+    fn sz(s: &Size, base: f32) -> Option<f32> {
+        if let Size::Len(l) = s { Some(l.raw(base).max(0.0)) } else { None }
+    }
+
+    // ------------------------------------------------------------ racine
+    #[allow(clippy::too_many_arguments)]
+    fn root(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, w: f32, h: f32, m: &H, clip: &Clip, view: Option<NodeId>, syn: Option<[f32; 4]>) {
+        let a = |k: &str| view.and_then(|v| self.c.dom.attr(v, k)).or(self.c.dom.attr(n, k));
+        let vb = vbox(a("viewBox"));
+        if vb.is_some_and(|b| b[2] == 0.0 || b[3] == 0.0) {
+            return;
+        }
+        let t = match (vb, syn) {
+            (Some(b), _) => par(a("preserveAspectRatio"), b, w, h),
+            (None, Some(b)) => par(a("preserveAspectRatio"), b, w, h),
+            _ => H::ID,
+        };
+        let mut e = Env::new(w, h);
+        if let Some(b) = vb {
+            e.vp = (b[2], b[3]);
+            e.vo = (b[0], b[1])
+        }
+        let m = m.mul(&t);
+        self.children(out, n, st, &m, clip, &e)
+    }
+    fn children(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
+        // z-index n'existe pas en SVG : ordre du document
+        for c in self.kids(n) {
+            if let Some(s) = self.style(c, st, e) {
+                self.node(out, c, &s, m, clip, e)
+            }
+        }
+    }
+    /// Rapport nombre de pixels par unité.
+    fn tol(m: &H) -> f32 {
+        0.05 / m.scale_of().clamp(1e-3, 1e3)
+    }
+    fn tf(&self, n: NodeId, st: &Rc<Style>, e: &Env) -> H {
+        if !st.has_transform() {
+            return H::ID;
+        }
+        let r = match st.tbox {
+            BoxRef::Fill | BoxRef::Content => self.bbox(n, st, e, false).unwrap_or_default(),
+            BoxRef::Stroke | BoxRef::Border => self.bbox(n, st, e, true).unwrap_or_default(),
+            _ => Rect::new(0.0, 0.0, e.vp.0, e.vp.1),
+        };
+        self.tf_in(st, &r)
+    }
+    fn tf_in(&self, st: &Style, r: &Rect) -> H {
+        let (ox, oy) = (r.x + st.torigin.0.raw(r.w), r.y + st.torigin.1.raw(r.h));
+        let mut m = M4::translate(ox, oy, 0.0);
+        if let Some(t) = &st.translate {
+            m = m.mul(&M4::translate(t.0.raw(r.w), t.1.raw(r.h), t.2))
+        }
+        if let Some(t) = st.rotate {
+            m = m.mul(&M4::rotate(t.0, t.1, t.2, t.3))
+        }
+        if let Some(s) = st.scale {
+            m = m.mul(&M4::scale(s.0, s.1, s.2))
+        }
+        if let Some(p) = &st.offset_path {
+            let p = shape_path(&p.0, r, r);
+            let len = path_len(&p);
+            let d = st.offset_dist.raw(len);
+            let d = if matches!(p.last(), Some(Seg::Z)) && len > 0.0 { d.rem_euclid(len) } else { d.clamp(0.0, len) };
+            if let Some((x, y, a)) = point_at(&p, d) {
+                let a = if st.offset_rot.0 { a.to_degrees() } else { 0.0 } + st.offset_rot.1;
+                m = m.mul(&M4::translate(x - ox, y - oy, 0.0)).mul(&M4::rotate(0.0, 0.0, 1.0, a))
+            }
+        }
+        m.mul(&list_matrix(&st.transform, r.w, r.h)).mul(&M4::translate(-ox, -oy, 0.0)).flat().h()
+    }
+
+    // ------------------------------------------------------------ formes
+    fn shape(&self, n: NodeId, st: &Style, e: &Env) -> Option<Path> {
+        let el = self.el(n);
+        let l = |v: &Option<LP>, b: f32| v.as_ref().map(|l| l.raw(b)).unwrap_or(0.0);
+        let (w, h, d) = (e.vp.0, e.vp.1, e.diag());
+        let pts = |close: bool| {
+            let v = nums(el.attr("points").unwrap_or(""));
+            let mut p = vec![];
+            for c in v.chunks_exact(2) {
+                p.push(if p.is_empty() { Seg::M(c[0], c[1]) } else { Seg::L(c[0], c[1]) })
+            }
+            if close && !p.is_empty() {
+                p.push(Seg::Z)
+            }
+            p
+        };
+        Some(match el.name.as_str() {
+            "path" => path(st.d.as_deref().unwrap_or("")),
+            "rect" => {
+                let (rw, rh) = (Self::sz(&st.width, w).unwrap_or(0.0), Self::sz(&st.height, h).unwrap_or(0.0));
+                if rw <= 0.0 || rh <= 0.0 {
+                    return Some(vec![]);
+                }
+                let (a, b) = (st.rx.as_ref().map(|v| v.raw(w)).filter(|v| *v >= 0.0), st.ry.as_ref().map(|v| v.raw(h)).filter(|v| *v >= 0.0));
+                let (rx, ry) = match (a, b) {
+                    (Some(a), Some(b)) => (a, b),
+                    (Some(a), None) => (a, a),
+                    (None, Some(b)) => (b, b),
+                    _ => (0.0, 0.0),
+                };
+                let (rx, ry) = (rx.min(rw / 2.0), ry.min(rh / 2.0));
+                let r = Rect::new(l(&st.x, w), l(&st.y, h), rw, rh);
+                RRect { r, rad: if rx > 0.0 && ry > 0.0 { [(rx, ry); 4] } else { [(0.0, 0.0); 4] }, shape: [2.0; 4] }.path()
+            }
+            "circle" => {
+                let r = l(&st.r, d);
+                if r <= 0.0 {
+                    return Some(vec![]);
+                }
+                ellipse(l(&st.cx, w), l(&st.cy, h), r, r)
+            }
+            "ellipse" => {
+                let (a, b) = (st.rx.as_ref().map(|v| v.raw(w)), st.ry.as_ref().map(|v| v.raw(h)));
+                let (rx, ry) = (a.or(b).unwrap_or(0.0), b.or(a).unwrap_or(0.0));
+                if rx <= 0.0 || ry <= 0.0 {
+                    return Some(vec![]);
+                }
+                ellipse(l(&st.cx, w), l(&st.cy, h), rx, ry)
+            }
+            "line" => {
+                let g = |k: &str, b: f32| self.alen(n, k, st, b).unwrap_or(0.0);
+                vec![Seg::M(g("x1", w), g("y1", h)), Seg::L(g("x2", w), g("y2", h))]
+            }
+            "polyline" => pts(false),
+            "polygon" => pts(true),
+            _ => return None,
+        })
+    }
+    fn stroke_of(&self, n: NodeId, st: &Style, p: &Path, e: &Env) -> Option<Stroke> {
+        let w = st.stroke_w.raw(e.diag());
+        if w <= 0.0 {
+            return None;
+        }
+        let mut k = 1.0;
+        if let Some(v) = self.c.dom.attr(n, "pathLength").and_then(|v| nums(v).first().copied()).filter(|v| *v > 0.0) {
+            k = path_len(p) / v
+        }
+        let mut d: Vec<f32> = st.dash.iter().map(|l| l.raw(e.diag()) * k).collect();
+        if d.iter().any(|v| *v < 0.0) || d.iter().sum::<f32>() <= 0.0 {
+            d.clear()
+        }
+        if d.len() % 2 == 1 {
+            let c = d.clone();
+            d.extend(c)
+        }
+        Some(Stroke { w, cap: st.line_cap, join: st.line_join, miter: st.miter, dash: d, off: st.dash_off.raw(e.diag()) * k })
+    }
+    /// Boîte englobante dans le repère de l'élément (avant sa transformation).
+    pub fn bbox(&self, n: NodeId, st: &Rc<Style>, e: &Env, strk: bool) -> Option<Rect> {
+        if st.display == Disp::None || self.depth.get() > 40 {
+            return None;
+        }
+        self.depth.set(self.depth.get() + 1);
+        let r = self.bbox2(n, st, e, strk);
+        self.depth.set(self.depth.get() - 1);
+        r
+    }
+    fn bbox2(&self, n: NodeId, st: &Rc<Style>, e: &Env, strk: bool) -> Option<Rect> {
+        if let Some(p) = self.shape(n, st, e) {
+            let b = bounds(&p)?;
+            if strk && st.stroke != SvgPaint::None {
+                if let Some(s) = self.stroke_of(n, st, &p, e) {
+                    return uni(Some(b), bounds(&stroke(&p, &Stroke { dash: vec![], ..s }, 0.05)));
+                }
+            }
+            return Some(b);
+        }
+        let all = |n: NodeId, st: &Rc<Style>, e: &Env| {
+            let mut o = None;
+            for c in self.kids(n) {
+                let Some(s) = self.style(c, st, e) else { continue };
+                if matches!(self.el(c).name.as_str(), "defs" | "clipPath" | "mask" | "marker" | "pattern" | "symbol" | "linearGradient" | "radialGradient" | "filter") {
+                    continue;
+                }
+                if let Some(b) = self.bbox(c, &s, e, strk) {
+                    o = uni(o, Some(map_rect(&b, &self.tf(c, &s, e))))
+                }
+            }
+            o
+        };
+        match self.el(n).name.as_str() {
+            "g" | "a" | "switch" | "clipPath" => all(n, st, e),
+            "svg" | "symbol" => {
+                let (r, t, e2) = self.viewport(n, st, e, None)?;
+                let b = all(n, st, &e2)?;
+                let b = map_rect(&b, &H::tr(r.x, r.y).mul(&t));
+                Some(if st.ovx != Overflow::Visible { b.inter(&r) } else { b })
+            }
+            "use" => {
+                let (x, y) = (st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0));
+                let u = self.href(n)?.to_string();
+                let b = self.at(&u, |s, k| {
+                    let e2 = Env { inst: true, ..e.clone() };
+                    let s2 = s.c.with_parent(k, None, st);
+                    let b = s.bbox(k, &s2, &e2, strk)?;
+                    Some(map_rect(&b, &s.tf(k, &s2, &e2)))
+                })??;
+                Some(b.off(x, y))
+            }
+            "text" => self.text(n, st, e).iter().fold(None, |a, r| uni(a, Some(r.bounds()))),
+            "image" | "foreignObject" => {
+                let r = Rect::new(st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0), Self::sz(&st.width, e.vp.0).unwrap_or(0.0), Self::sz(&st.height, e.vp.1).unwrap_or(0.0));
+                if self.el(n).name == "image" { self.img_rect(n, st, e).or(Some(r)) } else { Some(r) }
+            }
+            _ => None,
+        }
+    }
+    /// Zone de vue d'un svg imbriqué ou d'un symbole.
+    fn viewport(&self, n: NodeId, st: &Style, e: &Env, over: Option<(Option<f32>, Option<f32>)>) -> Option<(Rect, H, Env)> {
+        let sym = self.el(n).name == "symbol";
+        let (mut w, mut h) = (Self::sz(&st.width, e.vp.0).unwrap_or(e.vp.0), Self::sz(&st.height, e.vp.1).unwrap_or(e.vp.1));
+        let (mut x, mut y) = (st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0));
+        if sym {
+            x = self.alen(n, "x", st, e.vp.0).unwrap_or(x);
+            y = self.alen(n, "y", st, e.vp.1).unwrap_or(y);
+            w = self.alen(n, "width", st, e.vp.0).unwrap_or(w);
+            h = self.alen(n, "height", st, e.vp.1).unwrap_or(h)
+        }
+        if let Some(o) = over {
+            w = o.0.unwrap_or(w);
+            h = o.1.unwrap_or(h)
+        }
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let mut e2 = Env { vp: (w, h), vo: (0.0, 0.0), ..e.clone() };
+        let mut t = H::ID;
+        if let Some(b) = vbox(self.c.dom.attr(n, "viewBox")) {
+            if b[2] == 0.0 || b[3] == 0.0 {
+                return None;
+            }
+            t = par(self.c.dom.attr(n, "preserveAspectRatio"), b, w, h);
+            if sym {
+                if let Some(r) = self.refpt(n, "refX", "refY", st, b) {
+                    t = H::tr(-t.at(r.0, r.1).0, -t.at(r.0, r.1).1).mul(&t)
+                }
+            }
+            e2.vp = (b[2], b[3]);
+            e2.vo = (b[0], b[1])
+        }
+        Some((Rect::new(x, y, w, h), t, e2))
+    }
+    fn refpt(&self, n: NodeId, kx: &str, ky: &str, st: &Style, b: [f32; 4]) -> Option<(f32, f32)> {
+        let g = |k: &str, o: f32, l: f32| {
+            self.c.dom.attr(n, k).map(|v| match v.trim() {
+                "left" | "top" => o,
+                "center" => o + l / 2.0,
+                "right" | "bottom" => o + l,
+                v => self.len(v, st, l).unwrap_or(0.0),
+            })
+        };
+        let (x, y) = (g(kx, b[0], b[2]), g(ky, b[1], b[3]));
+        if x.is_none() && y.is_none() { None } else { Some((x.unwrap_or(0.0), y.unwrap_or(0.0))) }
+    }
+
+    // ------------------------------------------------------------ un élément
+    pub fn node(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
+        if st.display == Disp::None || self.depth.get() > 60 || clip.empty() {
+            return;
+        }
+        let nm = self.el(n).name.as_str();
+        if !matches!(nm, "g" | "a" | "switch" | "use" | "svg" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image" | "foreignObject") {
+            return;
+        }
+        self.depth.set(self.depth.get() + 1);
+        self.node2(out, n, st, m, clip, e);
+        self.depth.set(self.depth.get() - 1)
+    }
+    fn node2(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
+        if st.display == Disp::Contents && !matches!(self.el(n).name.as_str(), "text") {
+            return self.content(out, n, st, m, clip, e);
+        }
+        let m = m.mul(&self.tf(n, st, e));
+        if m.0.iter().any(|v| !v.is_finite()) || m.scale_of() == 0.0 {
+            return;
+        }
+        let mk: Vec<&BgLayer> = st.mask.iter().filter(|l| l.image != Img::None).collect();
+        let fx = !matches!(&*st.clip_path, ClipPath::None) || !mk.is_empty() || !st.filter.is_empty();
+        let bb = if fx { self.bbox(n, st, e, false) } else { None };
+        let mut k = clip.clone();
+        let rf = |b: BoxRef| match b {
+            BoxRef::Fill | BoxRef::Content | BoxRef::Padding => bb.unwrap_or_default(),
+            BoxRef::View => Rect::new(e.vo.0, e.vo.1, e.vp.0, e.vp.1),
+            _ => self.bbox(n, st, e, true).unwrap_or_default(),
+        };
+        match &*st.clip_path {
+            ClipPath::None => {}
+            ClipPath::Url(u) => {
+                if let Some(Some(c)) = self.at(u, |s, z| s.clip(z, &bb, &m, &k, e)) {
+                    k = c
+                }
+            }
+            ClipPath::Shape(s, b) => {
+                let r = rf(*b);
+                k = k.path(&m, &shape_path(s, &r, &r), shape_eo(s))
+            }
+            ClipPath::Box(b) => k = k.path(&m, &rect_path(&rf(*b)), false),
+        }
+        if k.empty() {
+            return;
+        }
+        let group = st.opacity < 1.0 || !st.filter.is_empty() || !mk.is_empty() || st.blend != Blend::Normal || st.isolate == Isolation::Isolate;
+        if !group {
+            return self.content(out, n, st, &m, &k, e);
+        }
+        let mut b = k.cut(out.bounds()).r;
+        if b[0] >= b[2] || b[1] >= b[3] {
+            return;
+        }
+        if !st.filter.is_empty() {
+            b = [b[0] - 200, b[1] - 200, b[2] + 200, b[3] + 200]
+        }
+        let mut l = Layer::new(b);
+        let all = Clip { r: b, m: None };
+        self.content(&mut l, n, st, &m, &all, e);
+        for f in st.filter.iter() {
+            l = match f {
+                Filter::Url(u) => {
+                    let mut o = Some(l);
+                    let r = self.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), &m, &bb, st, e)) } else { None });
+                    r.flatten().or(o).unwrap()
+                }
+                f => crate::fx::simple(l, f, &m),
+            }
+        }
+        for g in mk {
+            if let Img::Url(u) = &g.image {
+                if let Some(Some((z, lum))) = self.at(u, |s, z| s.mask(z, &bb, &m, &all, e)) {
+                    apply_mask(&mut l, &z, g.lum.unwrap_or(lum))
+                }
+            }
+        }
+        out.compose(&l, &k, st.opacity, st.blend)
+    }
+    fn content(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
+        let vis = st.vis == Vis::Visible;
+        match self.el(n).name.as_str() {
+            "g" | "a" => self.children(out, n, st, m, clip, e),
+            "switch" => {
+                let lang = |c: &NodeId| {
+                    let l = self.c.dom.attr(*c, "systemLanguage");
+                    l.is_none_or(|l| l.split(',').any(|x| x.trim().to_ascii_lowercase().starts_with("en"))) && self.c.dom.attr(*c, "requiredExtensions").is_none()
+                };
+                if let Some(c) = self.kids(n).into_iter().find(lang) {
+                    if let Some(s) = self.style(c, st, e) {
+                        self.node(out, c, &s, m, clip, e)
+                    }
+                }
+            }
+            "svg" => self.nested(out, n, st, m, clip, e, None),
+            "use" => self.use_(out, n, st, m, clip, e),
+            "text" => {
+                let runs = self.text(n, st, e);
+                let bb = runs.iter().fold(None, |a, r| uni(a, Some(r.bounds())));
+                for r in &runs {
+                    if r.st.vis == Vis::Visible {
+                        self.run(out, r, &bb, m, clip, e)
+                    }
+                }
+            }
+            "image" if vis => self.image(out, n, st, m, clip, e),
+            "foreignObject" => self.foreign(out, n, st, m, clip, e),
+            _ => {
+                if !vis {
+                    return;
+                }
+                let Some(p) = self.shape(n, st, e) else { return };
+                if p.is_empty() {
+                    return;
+                }
+                let bb = bounds(&p);
+                for k in st.paint_order {
+                    match k {
+                        0 => self.fill(out, &p, st, &bb, m, clip, e),
+                        1 => {
+                            if let Some(s) = self.stroke_of(n, st, &p, e) {
+                                self.strok(out, &p, &s, st, &bb, m, clip, e)
+                            }
+                        }
+                        _ => {
+                            if matches!(self.el(n).name.as_str(), "path" | "line" | "polyline" | "polygon") {
+                                self.markers(out, &p, st, &bb, m, clip, e)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn fill(&self, out: &mut Layer, p: &Path, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
+        let pt = self.server(&st.fill, st, st.fill_op, bb, m, e);
+        match &pt {
+            Pt::None => {}
+            Pt::Solid(c) => out.fill(m, p, st.fill_even, clip, &crate::raster::solid(c), Blend::Normal),
+            Pt::Sh(s) => out.fill(m, p, st.fill_even, clip, &Paint::Sh(&**s), Blend::Normal),
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn strok(&self, out: &mut Layer, p: &Path, s: &Stroke, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
+        let pt = self.server(&st.stroke, st, st.stroke_op, bb, m, e);
+        let paint = match &pt {
+            Pt::None => return,
+            Pt::Solid(c) => crate::raster::solid(c),
+            Pt::Sh(s) => Paint::Sh(&**s),
+        };
+        if st.vec_effect {
+            let q = stroke(&map(p, m), s, 0.05);
+            out.fill(&H::ID, &q, false, clip, &paint, Blend::Normal)
+        } else {
+            out.fill(m, &stroke(p, s, Self::tol(m)), false, clip, &paint, Blend::Normal)
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn nested(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env, over: Option<(Option<f32>, Option<f32>)>) {
+        let Some((r, t, e2)) = self.viewport(n, st, e, over) else { return };
+        let mut c = clip.clone();
+        if st.ovx != Overflow::Visible || st.ovy != Overflow::Visible {
+            c = c.rect(m, &r)
+        }
+        self.children(out, n, st, &m.mul(&H::tr(r.x, r.y)).mul(&t), &c, &e2)
+    }
+    fn use_(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
+        let Some(u) = self.href(n) else { return };
+        let (x, y) = (st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0));
+        let m = m.mul(&H::tr(x, y));
+        let over = (self.alen(n, "width", st, e.vp.0), self.alen(n, "height", st, e.vp.1));
+        let ctx = Rc::new(Ctx { st: st.clone(), bb: self.bbox(n, st, e, false).map(|b| b.off(-x, -y)), m, up: e.ctx.clone() });
+        self.at(u, |s, k| {
+            // Un élément ne peut pas se contenir lui-même
+            if std::ptr::eq(s.c, self.c) {
+                let mut p = Some(n);
+                while let Some(q) = p {
+                    if q == k {
+                        return;
+                    }
+                    p = s.c.dom.parent(q)
+                }
+            }
+            let e2 = Env { inst: true, ctx: Some(ctx), ..e.clone() };
+            let Some(el) = s.c.dom.elem(k).filter(|e| e.ns == Ns::Svg) else { return };
+            let st2 = s.c.with_parent(k, None, st);
+            if matches!(el.name.as_str(), "svg" | "symbol") {
+                if st2.display == Disp::None {
+                    return;
+                }
+                let m = m.mul(&s.tf(k, &st2, &e2));
+                if st2.opacity < 1.0 {
+                    let mut l = Layer::new(clip.cut(out.bounds()).r);
+                    let c = Clip { r: l.bounds(), m: None };
+                    s.nested(&mut l, k, &st2, &m, &c, &e2, Some(over));
+                    out.compose(&l, clip, st2.opacity, st2.blend)
+                } else {
+                    s.nested(out, k, &st2, &m, clip, &e2, Some(over))
+                }
+            } else {
+                s.node(out, k, &st2, &m, clip, &e2)
+            }
+        });
+    }
+    fn img_rect(&self, n: NodeId, st: &Style, e: &Env) -> Option<Rect> {
+        let (x, y) = (st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0));
+        let (w, h) = (Self::sz(&st.width, e.vp.0), Self::sz(&st.height, e.vp.1));
+        if let (Some(w), Some(h)) = (w, h) {
+            return Some(Rect::new(x, y, w, h));
+        }
+        let i = self.res.image(&join(&self.c.url, self.href(n)?.trim()))?;
+        let (iw, ih, ir) = match &*i {
+            Image::Bitmap(b) => (Some(b.w as f32), Some(b.h as f32), Some(b.w as f32 / b.h.max(1) as f32)),
+            Image::Svg(d) => d.size(),
+        };
+        let ir = ir.or(iw.zip(ih).map(|x| x.0 / x.1));
+        let (w, h) = match (w, h) {
+            (Some(w), _) => (w, ir.map(|r| w / r).or(ih).unwrap_or(150.0)),
+            (_, Some(h)) => (ir.map(|r| h * r).or(iw).unwrap_or(300.0), h),
+            _ => match (iw, ih, ir) {
+                (Some(w), Some(h), _) => (w, h),
+                (Some(w), _, Some(r)) => (w, w / r),
+                (_, Some(h), Some(r)) => (h * r, h),
+                (_, _, Some(r)) => if r > 2.0 { (300.0, 300.0 / r) } else { (150.0 * r, 150.0) },
+                _ => (300.0, 150.0),
+            },
+        };
+        Some(Rect::new(x, y, w, h))
+    }
+    fn image(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
+        let Some(r) = self.img_rect(n, st, e).filter(|r| !r.empty()) else { return };
+        let Some(u) = self.href(n) else { return };
+        let u = join(&self.c.url, u.trim());
+        let Some(i) = self.res.image(&u) else { return };
+        let a = self.c.dom.attr(n, "preserveAspectRatio");
+        let clip = if st.ovx != Overflow::Visible { clip.rect(m, &r) } else { clip.clone() };
+        self.draw_image(&i, a, &r, m, out, &clip, st)
+    }
+    fn foreign(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
+        let Some(r) = self.bbox(n, st, e, false).filter(|r| !r.empty()) else { return };
+        let m = m.mul(&H::tr(r.x, r.y));
+        let k = if st.ovx != Overflow::Visible { clip.rect(&m, &Rect::new(0.0, 0.0, r.w, r.h)) } else { clip.clone() };
+        let b = crate::boxes::Builder::new(self.c, self.res, self.depth.get());
+        let Some(root) = b.foreign(n, st, r.w, r.h) else { return };
+        let l = crate::layout::L::new(self.c, r.w, r.h);
+        let (x, y, f) = l.root(&root, r.w, r.h);
+        let p = Painter::new(&l, self.res, self.g, &root, self.depth.get());
+        p.page(out, &f, x, y, &m, &k)
+    }
+
+    // ------------------------------------------------------------ peintures
+    fn server(&self, p: &SvgPaint, st: &Rc<Style>, op: f32, bb: &Option<Rect>, m: &H, e: &Env) -> Pt {
+        let solid = |c: &Color| {
+            let c = alpha(c, op);
+            if c.is_clear() { Pt::None } else { Pt::Solid(c) }
+        };
+        match p {
+            SvgPaint::None => Pt::None,
+            SvgPaint::Color(c) => solid(if tile::is_cur(c) { &st.color } else { c }),
+            SvgPaint::Current => solid(&st.color),
+            SvgPaint::Context(f) => match &e.ctx {
+                None => Pt::None,
+                Some(c) => {
+                    let e2 = Env { ctx: c.up.clone(), ..e.clone() };
+                    self.server(if *f { &c.st.fill } else { &c.st.stroke }, &c.st, op, &c.bb, &c.m, &e2)
+                }
+            },
+            SvgPaint::Url(u, fb) => {
+                let r = self.at(u, |s, n| match s.c.dom.name(n) {
+                    "linearGradient" | "radialGradient" => Some(s.grad(n, op, bb, m, e)),
+                    "pattern" => Some(s.pattern(n, op, bb, m, e)),
+                    _ => None,
+                });
+                match r.flatten() {
+                    Some(p) => p,
+                    None => fb.as_ref().map(|c| solid(if tile::is_cur(c) { &st.color } else { c })).unwrap_or(Pt::None),
+                }
+            }
+        }
+    }
+    /// Suite d'éléments liés par href.
+    fn chain(&self, n: NodeId) -> Vec<NodeId> {
+        let mut v = vec![n];
+        while let Some(k) = self.href(*v.last().unwrap()).and_then(|h| h.trim().strip_prefix('#')).and_then(|i| self.c.dom.by_id(i)) {
+            if v.contains(&k) || v.len() > 30 {
+                break;
+            }
+            v.push(k)
+        }
+        v
+    }
+    fn grad(&self, n: NodeId, op: f32, bb: &Option<Rect>, m: &H, e: &Env) -> Pt {
+        let ch = self.chain(n);
+        let ch: Vec<NodeId> = ch.into_iter().filter(|c| self.c.dom.name(*c).ends_with("Gradient")).collect();
+        let a = |k: &str| ch.iter().find_map(|c| self.c.dom.attr(*c, k));
+        let user = a("gradientUnits") == Some("userSpaceOnUse");
+        let Some(st) = self.c.styles[n].clone() else { return Pt::None };
+        let mut stops: Vec<(f32, Color)> = vec![];
+        if let Some(h) = ch.iter().find(|c| self.kids(**c).iter().any(|k| self.c.dom.name(*k) == "stop")) {
+            for k in self.kids(*h) {
+                if self.c.dom.name(k) != "stop" {
+                    continue;
+                }
+                let Some(s) = &self.c.styles[k] else { continue };
+                let o = self.c.dom.attr(k, "offset").unwrap_or("0").trim();
+                let v = nums(o).first().copied().unwrap_or(0.0) / if o.ends_with('%') { 100.0 } else { 1.0 };
+                let v = v.clamp(0.0, 1.0).max(stops.last().map(|s: &(f32, Color)| s.0).unwrap_or(0.0));
+                let c = if tile::is_cur(&s.stop_color) { s.color } else { s.stop_color };
+                stops.push((v, alpha(&c, s.stop_op)))
+            }
+        }
+        if stops.is_empty() {
+            return Pt::None;
+        }
+        let last = stops[stops.len() - 1].1;
+        if stops.len() == 1 {
+            return Pt::Solid(alpha(&last, op));
+        }
+        let (bw, bh) = if user { e.vp } else { (1.0, 1.0) };
+        let num = |k: &str, d: f32, b: f32| -> f32 {
+            match a(k) {
+                None => d * b,
+                Some(v) => self.len(v, &st, b).unwrap_or(d * b),
+            }
+        };
+        let mut t = *m;
+        if !user {
+            let Some(b) = bb.filter(|b| b.w > 0.0 && b.h > 0.0) else { return Pt::None };
+            t = t.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y))
+        }
+        if let Some(c) = ch.iter().find(|c| self.c.styles[**c].as_ref().is_some_and(|s| s.has_transform())) {
+            t = t.mul(&self.tf_in(self.c.styles[*c].as_ref().unwrap(), &Rect::new(0.0, 0.0, bw, bh)))
+        }
+        let spread = match a("spreadMethod") {
+            Some("repeat") => 1,
+            Some("reflect") => 2,
+            _ => 0,
+        };
+        let Some(inv) = t.inv() else { return Pt::Solid(alpha(&last, op)) };
+        let sp = if st.ci_linear { crate::color::Sp::SrgbLinear } else { crate::color::Sp::Legacy };
+        // Dégradé : première couleur prolongée avant, dernière après
+        let s = tile::ramp(&stops, sp, crate::color::Hue::Shorter);
+        let mk = |k: GK, rad: Option<[f32; 6]>| Pt::Sh(Box::new(GSh { inv, g: GradF { k, s: s.clone(), rep: false }, rad, spread, op }));
+        if self.c.dom.name(n) == "linearGradient" {
+            let (x1, y1, x2, y2) = (num("x1", 0.0, bw), num("y1", 0.0, bh), num("x2", 1.0, bw), num("y2", 0.0, bh));
+            let (dx, dy) = (x2 - x1, y2 - y1);
+            let l = dx * dx + dy * dy;
+            if l == 0.0 {
+                return Pt::Solid(alpha(&last, op));
+            }
+            mk(GK::Lin(dx / l, dy / l, -(x1 * dx + y1 * dy) / l), None)
+        } else {
+            let d = if user { e.diag() } else { 1.0 };
+            let (cx, cy, r, fr) = (num("cx", 0.5, bw), num("cy", 0.5, bh), num("r", 0.5, d), num("fr", 0.0, d));
+            let fx = if a("fx").is_some() { num("fx", 0.5, bw) } else { cx };
+            let fy = if a("fy").is_some() { num("fy", 0.5, bh) } else { cy };
+            if r <= 0.0 {
+                return Pt::Solid(alpha(&last, op));
+            }
+            mk(GK::Lin(0.0, 0.0, 0.0), Some([cx, cy, r, fx, fy, fr]))
+        }
+    }
+    fn pattern(&self, n: NodeId, op: f32, bb: &Option<Rect>, m: &H, e: &Env) -> Pt {
+        if self.depth.get() > 30 {
+            return Pt::None;
+        }
+        let ch = self.chain(n);
+        let a = |k: &str| ch.iter().find_map(|c| self.c.dom.attr(*c, k));
+        let user = a("patternUnits") == Some("userSpaceOnUse");
+        let Some(st) = self.c.styles[n].clone() else { return Pt::None };
+        let Some(src) = ch.iter().copied().find(|c| !self.kids(*c).is_empty()) else { return Pt::None };
+        let b = bb.unwrap_or_default();
+        let g = |k: &str, user_b: f32| -> f32 { a(k).and_then(|v| self.len(v, &st, if user { user_b } else { 1.0 })).unwrap_or(0.0) };
+        let mut r = Rect::new(g("x", e.vp.0), g("y", e.vp.1), g("width", e.vp.0), g("height", e.vp.1));
+        if !user {
+            if b.w <= 0.0 || b.h <= 0.0 {
+                return Pt::None;
+            }
+            r = Rect::new(b.x + r.x * b.w, b.y + r.y * b.h, r.w * b.w, r.h * b.h)
+        }
+        if r.empty() {
+            return Pt::None;
+        }
+        let mut t = *m;
+        if let Some(c) = ch.iter().find(|c| self.c.styles[**c].as_ref().is_some_and(|s| s.has_transform())) {
+            t = t.mul(&self.tf_in(self.c.styles[*c].as_ref().unwrap(), &Rect::new(0.0, 0.0, e.vp.0, e.vp.1)))
+        }
+        let v = &t.0;
+        let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
+        let Some(inv) = t.inv() else { return Pt::None };
+        let px = |l: f32, s: f32| ((l * s - 0.001).ceil().clamp(1.0, 3000.0)) as i32;
+        let (pw, ph) = (px(r.w, sx), px(r.h, sy));
+        let k = H::sc(pw as f32 / r.w, ph as f32 / r.h);
+        let mut e2 = Env { inst: false, ctx: e.ctx.clone(), ..e.clone() };
+        let mut cm = k.mul(&H::tr(-r.x, -r.y));
+        if let Some(vb) = vbox(a("viewBox")) {
+            if vb[2] == 0.0 || vb[3] == 0.0 {
+                return Pt::None;
+            }
+            cm = cm.mul(&H::tr(r.x, r.y)).mul(&par(a("preserveAspectRatio"), vb, r.w, r.h));
+            e2.vp = (vb[2], vb[3])
+        } else if a("patternContentUnits") == Some("objectBoundingBox") {
+            cm = cm.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y))
+        }
+        let mut l = Layer::new([0, 0, pw, ph]);
+        let c = Clip { r: l.bounds(), m: None };
+        self.depth.set(self.depth.get() + 5);
+        let ss = self.c.styles[src].clone().unwrap_or(st.clone());
+        // Ce qui dépasse du carreau est coupé
+        self.children(&mut l, src, &ss, &cm, &c, &e2);
+        self.depth.set(self.depth.get() - 5);
+        let near = t.axis() && ((r.w * sx) - pw as f32).abs() < 0.01 && ((r.h * sy) - ph as f32).abs() < 0.01 && t.at(r.x, r.y).0.fract() == 0.0 && t.at(r.x, r.y).1.fract() == 0.0;
+        let b = Rc::new(l.bitmap());
+        Pt::Sh(Box::new(OpSh { t: Tile { src: tile::Src::Bmp(b, pw as f32 / r.w, ph as f32 / r.h, near), inv, x: r.x, y: r.y, w: r.w, h: r.h, sx: Some(r.w), sy: Some(r.h) }, op: (op * 255.0).round() as u32 }))
+    }
+
+    // ------------------------------------------------------------ marqueurs
+    #[allow(clippy::too_many_arguments)]
+    fn markers(&self, out: &mut Layer, p: &Path, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
+        if st.marker.iter().all(|x| x.is_none()) {
+            return;
+        }
+        // Sommets : position, direction d'arrivée, direction de départ
+        type D = Option<(f32, f32)>;
+        let mut v: Vec<(f32, f32, D, D)> = vec![];
+        let (mut cur, mut s) = ((0f32, 0f32), 0usize);
+        let dir = |a: (f32, f32), b: (f32, f32)| -> D { if a == b { None } else { Some((b.0 - a.0, b.1 - a.1)) } };
+        for g in p {
+            let pts: Vec<(f32, f32)> = match *g {
+                Seg::M(x, y) => {
+                    s = v.len();
+                    v.push((x, y, None, None));
+                    cur = (x, y);
+                    continue;
+                }
+                Seg::L(x, y) => vec![(x, y)],
+                Seg::Q(a, b, x, y) => vec![(a, b), (x, y)],
+                Seg::C(a, b, c, d, x, y) => vec![(a, b), (c, d), (x, y)],
+                Seg::Z => vec![(v[s].0, v[s].1)],
+            };
+            let end = *pts.last().unwrap();
+            let od = pts.iter().find_map(|q| dir(cur, *q));
+            let mut all = vec![cur];
+            all.extend(&pts);
+            let id = all.iter().rev().skip(1).find_map(|q| dir(*q, end));
+            if let Some(l) = v.last_mut() {
+                l.3 = od
+            }
+            v.push((end.0, end.1, id, None));
+            if matches!(g, Seg::Z) {
+                let o = v[s].3;
+                let n = v.len() - 1;
+                v[n].3 = o;
+                v[s].2 = id;
+                s = n
+            }
+            cur = end
+        }
+        let n = v.len();
+        let sw = st.stroke_w.raw(e.diag());
+        let ctx = Rc::new(Ctx { st: st.clone(), bb: *bb, m: *m, up: e.ctx.clone() });
+        for (i, q) in v.iter().enumerate() {
+            let an = |d: &D| d.map(|d| d.1.atan2(d.0));
+            let a = match (an(&q.2), an(&q.3)) {
+                (Some(a), Some(b)) => {
+                    use std::f32::consts::PI;
+                    let mut d = b - a;
+                    if d.abs() > PI {
+                        d -= 2.0 * PI * d.signum()
+                    }
+                    a + d / 2.0
+                }
+                (a, b) => a.or(b).unwrap_or(0.0),
+            }
+            .to_degrees();
+            let mut one = |k: usize| {
+                if let Some(u) = &st.marker[k] {
+                    self.at(u, |s, z| if s.c.dom.name(z) == "marker" { s.marker(out, z, q.0, q.1, a, sw, k == 0, m, clip, e, &ctx) });
+                }
+            };
+            if i == 0 {
+                one(0)
+            }
+            if i > 0 && i + 1 < n {
+                one(1)
+            }
+            if i + 1 == n {
+                one(2)
+            }
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn marker(&self, out: &mut Layer, n: NodeId, x: f32, y: f32, a: f32, sw: f32, start: bool, m: &H, clip: &Clip, e: &Env, ctx: &Rc<Ctx>) {
+        if self.depth.get() > 20 {
+            return;
+        }
+        let Some(st) = self.c.styles[n].clone() else { return };
+        let (w, h) = (self.alen(n, "markerWidth", &st, e.vp.0).unwrap_or(3.0), self.alen(n, "markerHeight", &st, e.vp.1).unwrap_or(3.0));
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let at = |k: &str| self.c.dom.attr(n, k);
+        let a = match at("orient").map(|s| s.trim()) {
+            Some("auto") => a,
+            Some("auto-start-reverse") => if start { a + 180.0 } else { a },
+            Some(v) => {
+                let k = nums(v).first().copied().unwrap_or(0.0);
+                if v.ends_with("grad") { k * 0.9 } else if v.ends_with("rad") { k.to_degrees() } else if v.ends_with("turn") { k * 360.0 } else { k }
+            }
+            None => 0.0,
+        };
+        let mut t = m.mul(&H::tr(x, y)).mul(&M4::rotate(0.0, 0.0, 1.0, a).h());
+        if at("markerUnits") != Some("userSpaceOnUse") {
+            t = t.mul(&H::sc(sw, sw))
+        }
+        let mut e2 = Env { vp: (w, h), vo: (0.0, 0.0), inst: false, ctx: Some(ctx.clone()) };
+        let vb = vbox(at("viewBox"));
+        let mut k = H::ID;
+        if let Some(b) = vb {
+            if b[2] == 0.0 || b[3] == 0.0 {
+                return;
+            }
+            k = par(at("preserveAspectRatio"), b, w, h);
+            e2.vp = (b[2], b[3])
+        }
+        let r = self.refpt(n, "refX", "refY", &st, vb.unwrap_or([0.0, 0.0, w, h])).unwrap_or((0.0, 0.0));
+        let o = k.at(r.0, r.1);
+        t = t.mul(&H::tr(-o.0, -o.1));
+        let c = if st.ovx != Overflow::Visible { clip.rect(&t, &Rect::new(0.0, 0.0, w, h)) } else { clip.clone() };
+        let t = t.mul(&k);
+        self.depth.set(self.depth.get() + 10);
+        if st.opacity < 1.0 {
+            let mut l = Layer::new(c.cut(out.bounds()).r);
+            let cc = Clip { r: l.bounds(), m: None };
+            self.children(&mut l, n, &st, &t, &cc, &e2);
+            out.compose(&l, &c, st.opacity, Blend::Normal)
+        } else {
+            self.children(out, n, &st, &t, &c, &e2)
+        }
+        self.depth.set(self.depth.get() - 10)
+    }
+
+    // ------------------------------------------------------------ découpe et masque
+    fn clip(&self, n: NodeId, bb: &Option<Rect>, m: &H, c: &Clip, e: &Env) -> Option<Clip> {
+        if self.c.dom.name(n) != "clipPath" {
+            return None;
+        }
+        if self.depth.get() > 30 {
+            return Some(c.clone());
+        }
+        self.depth.set(self.depth.get() + 3);
+        let r = self.clip2(n, bb, m, c, e);
+        self.depth.set(self.depth.get() - 3);
+        Some(r)
+    }
+    fn clip2(&self, n: NodeId, bb: &Option<Rect>, m: &H, c: &Clip, e: &Env) -> Clip {
+        let none = Clip { r: [0; 4], m: None };
+        let Some(st) = self.c.styles[n].clone() else { return none };
+        let e = &Env { inst: false, ..e.clone() };
+        let mut c = c.clone();
+        if let ClipPath::Url(u) = &*st.clip_path {
+            if let Some(Some(k)) = self.at(u, |s, z| s.clip(z, bb, m, &c, e)) {
+                c = k
+            }
+        }
+        let mut t = m.mul(&self.tf_in(&st, &Rect::new(0.0, 0.0, e.vp.0, e.vp.1)));
+        if self.c.dom.attr(n, "clipPathUnits") == Some("objectBoundingBox") {
+            let Some(b) = bb else { return none };
+            t = t.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y))
+        }
+        if c.empty() {
+            return none;
+        }
+        // Formes à réunir
+        let mut one: Vec<(Path, H, bool, Clip)> = vec![];
+        let mut txt: Vec<(Vec<Run>, H, Clip)> = vec![];
+        for k in self.kids(n) {
+            let Some(s) = self.style(k, &st, e) else { continue };
+            self.clip_kid(k, &s, &t, &c, e, &mut one, &mut txt)
+        }
+        if one.is_empty() && txt.is_empty() {
+            return none;
+        }
+        if one.len() == 1 && txt.is_empty() {
+            let (p, t, eo, k) = one.pop().unwrap();
+            return k.path(&t, &p, eo);
+        }
+        let mut l = Layer::new(c.r);
+        let ink = Paint::Solid([0, 0, 0, 255]);
+        for (p, t, eo, k) in &one {
+            l.fill(t, p, *eo, k, &ink, Blend::Normal)
+        }
+        for (v, t, k) in &txt {
+            for r in v.iter().filter(|r| r.st.vis == Vis::Visible) {
+                self.g.glyph(&mut l, &t.mul(&r.m), &r.g.font, r.g.id, 0.0, 0.0, k, &ink, &Color::BLACK, Blend::Normal)
+            }
+        }
+        let a = l.px.chunks_exact(4).map(|p| p[3]).collect();
+        c.with(Rc::new(Mask { x: l.x, y: l.y, w: l.w, h: l.h, a }))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn clip_kid(&self, n: NodeId, st: &Rc<Style>, t: &H, c: &Clip, e: &Env, one: &mut Vec<(Path, H, bool, Clip)>, txt: &mut Vec<(Vec<Run>, H, Clip)>) {
+        if st.display == Disp::None {
+            return;
+        }
+        let nm = self.el(n).name.as_str();
+        let t = t.mul(&self.tf(n, st, e));
+        let mut c = c.clone();
+        match &*st.clip_path {
+            ClipPath::Url(u) => {
+                let bb = self.bbox(n, st, e, false);
+                if let Some(Some(k)) = self.at(u, |s, z| s.clip(z, &bb, &t, &c, e)) {
+                    c = k
+                }
+            }
+            ClipPath::Shape(s, _) => {
+                let r = self.bbox(n, st, e, true).unwrap_or_default();
+                c = c.path(&t, &shape_path(s, &r, &r), shape_eo(s))
+            }
+            _ => {}
+        }
+        if c.empty() {
+            return;
+        }
+        if nm == "text" {
+            txt.push((self.text(n, st, e), t, c));
+        } else if nm == "use" {
+            let (x, y) = (st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0));
+            let Some(u) = self.href(n) else { return };
+            let t = t.mul(&H::tr(x, y));
+            self.at(u, |s, k| {
+                let nm = s.c.dom.name(k);
+                if nm != "use" && !matches!(nm, "g" | "svg" | "symbol") && s.c.dom.elem(k).is_some_and(|e| e.ns == Ns::Svg) {
+                    let st2 = s.c.with_parent(k, None, st);
+                    s.clip_kid(k, &st2, &t, &c, &Env { inst: true, ..e.clone() }, one, txt)
+                }
+            });
+        } else if let Some(p) = self.shape(n, st, e) {
+            if st.vis == Vis::Visible && !p.is_empty() {
+                one.push((p, t, st.clip_even, c))
+            }
+        }
+    }
+    fn region(&self, n: NodeId, st: &Style, units: &str, bb: &Option<Rect>, e: &Env) -> Option<Rect> {
+        let user = self.c.dom.attr(n, units) == Some("userSpaceOnUse");
+        let (w, h) = if user { e.vp } else { (1.0, 1.0) };
+        let g = |k: &str, d: f32, b: f32| self.alen(n, k, st, b).unwrap_or(d * b);
+        let r = Rect::new(g("x", -0.1, w), g("y", -0.1, h), g("width", 1.2, w), g("height", 1.2, h));
+        if user {
+            return Some(r);
+        }
+        let b = (*bb)?;
+        Some(Rect::new(b.x + r.x * b.w, b.y + r.y * b.h, r.w * b.w, r.h * b.h))
+    }
+    pub fn filter_region(&self, n: NodeId, st: &Style, bb: &Option<Rect>, e: &Env) -> Option<Rect> {
+        self.region(n, st, "filterUnits", bb, e)
+    }
+    fn mask(&self, n: NodeId, bb: &Option<Rect>, m: &H, c: &Clip, e: &Env) -> Option<(Layer, bool)> {
+        if self.c.dom.name(n) != "mask" || self.depth.get() > 30 {
+            return None;
+        }
+        let st = self.c.styles[n].clone()?;
+        let mut l = Layer::new(c.r);
+        let lum = st.mask_lum;
+        let Some(r) = self.region(n, &st, "maskUnits", bb, e).filter(|r| !r.empty()) else { return Some((l, lum)) };
+        let all = Clip { r: l.bounds(), m: None };
+        let mut k = all.rect(m, &r);
+        if let ClipPath::Url(u) = &*st.clip_path {
+            if let Some(Some(z)) = self.at(u, |s, z| s.clip(z, bb, m, &k, e)) {
+                k = z
+            }
+        }
+        let mut t = *m;
+        if self.c.dom.attr(n, "maskContentUnits") == Some("objectBoundingBox") {
+            let Some(b) = bb else { return Some((l, lum)) };
+            t = t.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y))
+        }
+        self.depth.set(self.depth.get() + 5);
+        self.children(&mut l, n, &st, &t, &k, &Env { inst: false, ..e.clone() });
+        // Un masque peut lui-même être masqué
+        for g in st.mask.iter() {
+            if let Img::Url(u) = &g.image {
+                if let Some(Some((z, lu))) = self.at(u, |s, z| s.mask(z, bb, m, &all, e)) {
+                    apply_mask(&mut l, &z, g.lum.unwrap_or(lu))
+                }
+            }
+        }
+        self.depth.set(self.depth.get() - 5);
+        if st.ci_linear {
+            crate::fx::to_linear(&mut l)
+        }
+        Some((l, lum))
+    }
+
+    // ------------------------------------------------------------ texte
+    #[allow(clippy::too_many_arguments)]
+    fn run(&self, out: &mut Layer, r: &Run, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
+        let t = m.mul(&r.m);
+        let st = &r.st;
+        let (o, w) = (r.asc, r.g.adv);
+        let deco = |out: &mut Layer, k: u8| {
+            for d in r.decos.iter() {
+                let th = (d.font_size / 10.0).max(0.1);
+                let y = match k {
+                    0 if d.deco.under => (th / 2.0).max(1.0),
+                    1 if d.deco.over => -o,
+                    2 if d.deco.through => -o / 3.0 - th / 2.0,
+                    _ => continue,
+                };
+                let c = match self.server(&d.fill, d, d.fill_op, bb, m, e) {
+                    Pt::Solid(c) => c,
+                    _ => continue,
+                };
+                let c = d.deco.color.unwrap_or(c);
+                out.fill(&t, &rect_path(&Rect::new(0.0, y, w + 0.02, th)), false, clip, &crate::raster::solid(&c), Blend::Normal)
+            }
+        };
+        deco(out, 0);
+        deco(out, 1);
+        for k in st.paint_order {
+            match k {
+                0 => {
+                    let p = self.server(&st.fill, st, st.fill_op, bb, m, e);
+                    let (c, q) = match &p {
+                        Pt::None => continue,
+                        Pt::Solid(c) => (*c, Paint::Solid(pm(c))),
+                        Pt::Sh(s) => (st.color, Paint::Sh(&**s)),
+                    };
+                    self.g.glyph(out, &t, &r.g.font, r.g.id, 0.0, 0.0, clip, &q, &c, Blend::Normal)
+                }
+                1 => {
+                    let w = st.stroke_w.raw(e.diag());
+                    if st.stroke == SvgPaint::None || w <= 0.0 {
+                        continue;
+                    }
+                    let p = map(&text::outline(&r.g.font, r.g.id), &r.m);
+                    let s = Stroke { w, cap: st.line_cap, join: st.line_join, miter: st.miter, dash: st.dash.iter().map(|l| l.raw(e.diag())).collect(), off: st.dash_off.raw(e.diag()) };
+                    self.strok(out, &p, &s, st, bb, m, clip, e)
+                }
+                _ => {}
+            }
+        }
+        deco(out, 2)
+    }
+    fn gather(&self, n: NodeId, st: &Rc<Style>, e: &Env, tp: Option<usize>, decos: &Rc<Vec<Rc<Style>>>, t: &mut Txt) {
+        if st.display == Disp::None {
+            return;
+        }
+        let mut decos = decos.clone();
+        if st.deco.under || st.deco.over || st.deco.through {
+            Rc::make_mut(&mut decos).push(st.clone())
+        }
+        let a = t.ch.len();
+        let slot = t.els.len();
+        t.els.push((n, st.clone(), a, a));
+        for c in self.c.dom.nodes[n].children.clone() {
+            match &self.c.dom.nodes[c].kind {
+                Kind::Text(s) => {
+                    let pre = st.ws != WsCollapse::Collapse || self.pre(n);
+                    for ch in s.chars() {
+                        let sp = matches!(ch, ' ' | '\n' | '\t' | '\r');
+                        if sp && !pre {
+                            if t.ch.last().is_none_or(|l| l.c == ' ' && !l.pre) {
+                                continue;
+                            }
+                        }
+                        if ch == '\r' {
+                            continue;
+                        }
+                        t.ch.push(Ch { c: if sp { ' ' } else { ch }, st: st.clone(), pre, x: None, y: None, dx: 0.0, dy: 0.0, rot: None, pos: false, tp, decos: decos.clone() })
+                    }
+                }
+                Kind::Element(el) if el.ns == Ns::Svg => {
+                    let Some(s) = self.style(c, st, e) else { continue };
+                    match el.name.as_str() {
+                        "tspan" | "a" => self.gather(c, &s, e, tp, &decos, t),
+                        "textPath" if tp.is_none() => {
+                            let p = match self.c.dom.attr(c, "path") {
+                                Some(p) => Some(path(p)),
+                                None => self.href(c).and_then(|u| self.at(u, |k, z| k.c.styles[z].clone().and_then(|zs| Some(map(&k.shape(z, &zs, e)?, &k.tf(z, &zs, e)))))).flatten(),
+                            };
+                            t.paths.push((p, c, s.clone()));
+                            let i = t.paths.len() - 1;
+                            self.gather(c, &s, e, Some(i), &decos, t)
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        t.els[slot].3 = t.ch.len()
+    }
+    fn pre(&self, n: NodeId) -> bool {
+        let mut p = Some(n);
+        while let Some(k) = p {
+            if let Some(v) = self.c.dom.attr(k, "xml:space") {
+                return v == "preserve";
+            }
+            p = self.c.dom.parent(k)
+        }
+        false
+    }
+    fn text(&self, n: NodeId, st: &Rc<Style>, e: &Env) -> Vec<Run> {
+        let mut t = Txt { ch: vec![], els: vec![], paths: vec![] };
+        self.gather(n, st, e, None, &Rc::default(), &mut t);
+        while t.ch.last().is_some_and(|c| c.c == ' ' && !c.pre) {
+            t.ch.pop();
+        }
+        let len = t.ch.len();
+        if len == 0 {
+            return vec![];
+        }
+        // Listes de positions, des éléments extérieurs vers l'intérieur
+        for (k, s, a, b) in &t.els {
+            let b = (*b).min(len);
+            let l = |nm: &str, base: f32| -> Vec<f32> {
+                self.c.dom.attr(*k, nm).map(|v| v.split([' ', ',', '\n', '\t', '\r']).filter(|x| !x.is_empty()).map_while(|x| self.len(x, s, base)).collect()).unwrap_or_default()
+            };
+            for (i, v) in l("x", e.vp.0).into_iter().enumerate().take_while(|x| a + x.0 < b) {
+                t.ch[a + i].x = Some(v)
+            }
+            for (i, v) in l("y", e.vp.1).into_iter().enumerate().take_while(|x| a + x.0 < b) {
+                t.ch[a + i].y = Some(v)
+            }
+            for (i, v) in l("dx", e.vp.0).into_iter().enumerate().take_while(|x| a + x.0 < b) {
+                t.ch[a + i].dx = v;
+                t.ch[a + i].pos = true
+            }
+            for (i, v) in l("dy", e.vp.1).into_iter().enumerate().take_while(|x| a + x.0 < b) {
+                t.ch[a + i].dy = v;
+                t.ch[a + i].pos = true
+            }
+            let r = nums(self.c.dom.attr(*k, "rotate").unwrap_or(""));
+            if let Some(z) = r.last() {
+                for i in *a..b {
+                    t.ch[i].rot = Some(*r.get(i - a).unwrap_or(z))
+                }
+            }
+        }
+        let tx: Vec<char> = t.ch.iter().map(|c| c.c).collect();
+        let vert = st.wm.vertical();
+        let mut out: Vec<Run> = vec![];
+        let mut idx: Vec<usize> = vec![];
+        let (mut px, mut py) = (0f32, 0f32);
+        let mut a = 0;
+        while a < len {
+            let mut b = a + 1;
+            let tpc = t.ch[a].tp;
+            while b < len && t.ch[b].x.is_none() && t.ch[b].y.is_none() && t.ch[b].tp == tpc {
+                b += 1
+            }
+            if let Some(v) = t.ch[a].x {
+                px = v
+            }
+            if let Some(v) = t.ch[a].y {
+                py = v
+            }
+            // Suites d'un même style, dans l'ordre visuel
+            let s: String = tx[a..b].iter().collect();
+            let base = if t.ch[a].st.dir == Dir::Rtl { 1 } else { 0 };
+            let info = unicode_bidi::BidiInfo::new(&s, Some(unicode_bidi::Level::new(base).unwrap()));
+            let mut lev: Vec<u8> = vec![];
+            for (o, _) in s.char_indices() {
+                lev.push(info.levels[o].number())
+            }
+            let mut parts: Vec<(usize, usize, u8)> = vec![];
+            for i in a..b {
+                let l = if t.ch[i].st.ubidi == UBidi::Override { (t.ch[i].st.dir == Dir::Rtl) as u8 } else { lev[i - a] };
+                match parts.last_mut() {
+                    Some(p) if p.2 == l && !t.ch[i].pos && t.ch[i].rot.is_none() && Rc::ptr_eq(&t.ch[i].st, &t.ch[i - 1].st) => p.1 = i + 1,
+                    _ => parts.push((i, i + 1, l)),
+                }
+            }
+            let order = crate::inline::reorder(&parts.iter().map(|p| p.2).collect::<Vec<_>>());
+            let first = out.len();
+            let mut u = 0f32;
+            let mut off = (0f32, 0f32);
+            for k in order {
+                let (s0, s1, l) = parts[k];
+                let c0 = &t.ch[s0];
+                let cs = &c0.st;
+                off.0 += c0.dx;
+                off.1 += c0.dy;
+                let mut gl = self.f.shape(&tx, s0, s1, cs, l % 2 == 1);
+                let (ls, ws) = (cs.letter.get(cs.font_size), cs.word.get(cs.font_size));
+                let m = gl.len();
+                for i in 0..m {
+                    if i + 1 == m || gl[i + 1].cl != gl[i].cl {
+                        gl[i].adv += ls + if tx[gl[i].cl as usize] == ' ' { ws } else { 0.0 }
+                    }
+                }
+                let sf = self.f.primary(cs);
+                let (asc, desc) = (sf.asc, sf.desc);
+                let mut sh = match cs.dom_base {
+                    1 => sf.xh() / 2.0,
+                    2 => (asc - desc) / 2.0,
+                    3 => asc * 0.8,
+                    4 => asc,
+                    5 | 6 => -desc,
+                    7 => asc / 2.0,
+                    _ => 0.0,
+                };
+                sh = match &cs.alt_base {
+                    VAlign::Middle => sf.xh() / 2.0,
+                    VAlign::Center => (asc - desc) / 2.0,
+                    VAlign::TextTop => asc,
+                    VAlign::TextBottom => -desc,
+                    _ => sh,
+                };
+                sh -= match &cs.valign {
+                    VAlign::Sub => -(cs.font_size / 5.0 + 1.0).trunc().min(cs.font_size / 2.0),
+                    VAlign::Super => cs.font_size / 3.0,
+                    VAlign::Len(l) => l.raw(cs.font_size),
+                    _ => 0.0,
+                };
+                for g in gl {
+                    let i = g.cl as usize;
+                    let adv = g.adv;
+                    out.push(Run { m: H::ID, st: t.ch[i].st.clone(), asc, desc, decos: t.ch[i].decos.clone(), u, off, sh, rot: t.ch[i].rot.unwrap_or(0.0), hide: false, g });
+                    idx.push(i);
+                    u += adv
+                }
+            }
+            // textLength
+            for (k, _, ea, eb) in &t.els {
+                let Some(want) = self.alen(*k, "textLength", st, if vert { e.vp.1 } else { e.vp.0 }) else { continue };
+                if *ea < a || *eb > b.max(*eb) || *ea >= b {
+                    continue;
+                }
+                let v: Vec<usize> = (first..out.len()).filter(|i| idx[*i] >= *ea && idx[*i] < *eb).collect();
+                let have: f32 = v.iter().map(|i| out[*i].g.adv).sum();
+                if v.is_empty() || have <= 0.0 {
+                    continue;
+                }
+                if self.c.dom.attr(*k, "lengthAdjust") == Some("spacingAndGlyphs") {
+                    let f = want / have;
+                    let u0 = out[v[0]].u;
+                    for i in &v {
+                        out[*i].u = u0 + (out[*i].u - u0) * f;
+                        out[*i].off.0 += 0.0;
+                        out[*i].rot = out[*i].rot;
+                        out[*i].m = H::sc(f, 1.0)
+                    }
+                    let end = *v.last().unwrap();
+                    for r in out.iter_mut().skip(end + 1) {
+                        r.u += want - have
+                    }
+                } else if v.len() > 1 {
+                    let f = (want - have) / (v.len() - 1) as f32;
+                    for (j, i) in v.iter().enumerate() {
+                        out[*i].u += f * j as f32
+                    }
+                    let end = *v.last().unwrap();
+                    for r in out.iter_mut().skip(end + 1) {
+                        r.u += want - have
+                    }
+                }
+                u += want - have
+            }
+            let rtl = t.ch[a].st.dir == Dir::Rtl;
+            let sh = match (t.ch[a].st.anchor, rtl) {
+                (0, false) | (2, true) => 0.0,
+                (1, _) => -u / 2.0,
+                _ => -u,
+            };
+            let on = tpc.map(|i| &t.paths[i]);
+            let (plen, start) = match on {
+                Some((Some(p), k, s)) => {
+                    let l = path_len(p);
+                    let k0 = self.c.dom.attr(*k, "pathLength").and_then(|v| nums(v).first().copied()).filter(|v| *v > 0.0).map(|v| l / v).unwrap_or(1.0);
+                    let v = self.c.dom.attr(*k, "startOffset");
+                    (l, v.and_then(|v| Some(self.len(v, s, l)? * if v.trim().ends_with('%') { 1.0 } else { k0 })).unwrap_or(0.0))
+                }
+                _ => (0.0, 0.0),
+            };
+            for r in &mut out[first..] {
+                let sx = r.m;
+                let (gm, gx, gy) = if vert && !matches!(st.wm, Wm::Srl | Wm::Slr) {
+                    let f = &r.g.font;
+                    let h = H::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
+                    let q = place(&r.g, 0.0, 0.0, (f.asc - f.desc) / 2.0);
+                    (h.mul(&q.0), q.1, q.2)
+                } else {
+                    (H::ID, r.g.xo, r.g.yo)
+                };
+                let rot = M4::rotate(0.0, 0.0, 1.0, r.rot).h();
+                if let Some((p, _, _)) = on {
+                    let mid = start + sh + r.u + r.off.0 + r.g.adv / 2.0;
+                    match p.as_ref().filter(|_| mid >= 0.0 && mid <= plen).and_then(|p| point_at(p, mid)) {
+                        Some((x, y, a)) => r.m = H::tr(x, y).mul(&M4::rotate(0.0, 0.0, 1.0, a.to_degrees()).h()).mul(&H::tr(-r.g.adv / 2.0, r.off.1 + r.sh)).mul(&rot).mul(&H::tr(gx, gy)).mul(&sx),
+                        None => r.hide = true,
+                    }
+                    continue;
+                }
+                let (x, y) = if vert { (px + r.off.0, py + sh + r.u + r.off.1) } else { (px + sh + r.u + r.off.0, py + r.off.1 + r.sh) };
+                r.m = H::tr(x, y).mul(&rot).mul(&gm).mul(&H::tr(gx, gy)).mul(&sx)
+            }
+            if on.is_some() {
+                if let Some((x, y, _)) = on.and_then(|o| o.0.as_ref()).and_then(|p| point_at(p, plen)) {
+                    px = x;
+                    py = y
+                }
+            } else if vert {
+                py += sh + u + off.1;
+                px += off.0
+            } else {
+                px += sh + u + off.0;
+                py += off.1
+            }
+            a = b
+        }
+        out.retain(|r| !r.hide);
+        out
+    }
+}
+struct Ch {
+    c: char,
+    st: Rc<Style>,
+    pre: bool,
+    x: Option<f32>,
+    y: Option<f32>,
+    dx: f32,
+    dy: f32,
+    rot: Option<f32>,
+    pos: bool,
+    tp: Option<usize>,
+    decos: Rc<Vec<Rc<Style>>>,
+}
+struct Txt {
+    ch: Vec<Ch>,
+    els: Vec<(NodeId, Rc<Style>, usize, usize)>,
+    paths: Vec<(Option<Path>, NodeId, Rc<Style>)>,
+}
+/// Un glyphe posé.
+struct Run {
+    g: Glyph,
+    m: H,
+    st: Rc<Style>,
+    asc: f32,
+    desc: f32,
+    decos: Rc<Vec<Rc<Style>>>,
+    u: f32,
+    off: (f32, f32),
+    sh: f32,
+    rot: f32,
+    hide: bool,
+}
+impl Run {
+    fn bounds(&self) -> Rect {
+        map_rect(&Rect::new(-self.g.xo, -self.asc, self.g.adv, self.asc + self.desc), &self.m)
+    }
+}
+/// Multiplie un calque par un masque.
+pub fn apply_mask(l: &mut Layer, m: &Layer, lum: bool) {
+    for y in 0..l.h {
+        for x in 0..l.w {
+            let (mx, my) = (x + l.x - m.x, y + l.y - m.y);
+            let k = if mx < 0 || my < 0 || mx >= m.w || my >= m.h {
+                0
+            } else {
+                let p = &m.px[((my * m.w + mx) * 4) as usize..][..4];
+                if lum { (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5) as u32 } else { p[3] as u32 }
+            };
+            let i = ((y * l.w + x) * 4) as usize;
+            for v in &mut l.px[i..i + 4] {
+                *v = ((*v as u32 * k + 127) / 255) as u8
+            }
+        }
+    }
 }

@@ -214,8 +214,10 @@ macro_rules! kw {
         pub enum $n { $($v),* }
         impl $n {
             pub fn parse(t: &T) -> Option<$n> {
-                let i = t.ident()?.to_ascii_lowercase();
-                match i.as_str() { $($s $(| $s2)* => Some($n::$v),)* _ => None }
+                $n::of(&t.ident()?.to_ascii_lowercase())
+            }
+            pub fn of(i: &str) -> Option<$n> {
+                match i { $($s $(| $s2)* => Some($n::$v),)* _ => None }
             }
         }
     };

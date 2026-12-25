@@ -14,6 +14,7 @@ mod dom;
 mod entities;
 mod flex;
 mod fonts;
+mod fx;
 mod geom;
 mod grid;
 mod hints;

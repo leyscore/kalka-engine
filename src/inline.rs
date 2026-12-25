@@ -2329,7 +2329,7 @@ fn leading(a: f32, d: f32, lh: f32) -> (f32, f32) {
     (a + up, lh - a - up)
 }
 /// Ordre visuel d'après les niveaux (règle L2).
-fn reorder(lev: &[u8]) -> Vec<usize> {
+pub fn reorder(lev: &[u8]) -> Vec<usize> {
     let mut o: Vec<usize> = (0..lev.len()).collect();
     let hi = lev.iter().copied().max().unwrap_or(0);
     let lo = lev.iter().copied().filter(|l| l % 2 == 1).min().unwrap_or(hi + 1);
