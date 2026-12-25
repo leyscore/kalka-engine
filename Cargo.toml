@@ -16,3 +16,8 @@ unicode-bidi = "0.3.18"
 unicode-normalization = "0.1.26"
 unicode-script = "0.5.9"
 wuff = "0.2.10"
+
+[profile.release]
+debug = 1
+panic = "unwind"
+codegen-units = 16
