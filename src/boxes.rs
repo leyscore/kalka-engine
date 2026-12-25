@@ -876,7 +876,7 @@ impl<'a> Builder<'a> {
             if r.iter().all(|k| k.oof() || k.floating() || blank(k)) {
                 o.extend(r.into_iter().filter(|k| !blank(k)))
             } else {
-                o.push(self.anon(st, Disp::Block, r))
+                o.push(cutting(st, self.anon(st, Disp::Block, r)))
             }
         };
         for k in kids {
@@ -899,15 +899,8 @@ impl<'a> Builder<'a> {
         let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
             let r = std::mem::take(run);
             if !r.is_empty() && !r.iter().all(blank) {
-                let mut a = self.anon(st, Disp::Block, r);
-                if st.line_clamp.is_some() && st.ovx != Overflow::Visible {
-                    let mut b = clone(&a);
-                    let mut s = (*b.st).clone();
-                    s.text_overflow = st.text_overflow.clone();
-                    b.st = Rc::new(s);
-                    a = Rc::new(b)
-                }
-                o.push(a)
+                let a = self.anon(st, Disp::Block, r);
+                o.push(if st.line_clamp.is_some() { cutting(st, a) } else { a })
             }
         };
         for k in kids {
@@ -1579,4 +1572,13 @@ fn trim_edge(kids: &mut [B], a: usize, z: usize, back: bool) {
         kids[i] = Rc::new(b);
         return;
     }
+}
+/// Une boîte anonyme coupe ses lignes comme le bloc qui la contient.
+fn cutting(st: &Style, a: B) -> B {
+    if st.text_overflow.is_none() || st.ovx == Overflow::Visible {
+        return a;
+    }
+    let mut b = clone(&a);
+    Rc::make_mut(&mut b.st).text_overflow = st.text_overflow.clone();
+    Rc::new(b)
 }

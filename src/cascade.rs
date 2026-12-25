@@ -1428,6 +1428,14 @@ impl<'a> Cascade<'a> {
                 }
                 self.one(&mut st, d, pass, &cx, parent, el, &back);
             }
+            if pass == 1 {
+                // Un interligne en em attend la taille de police définitive
+                if let Some((_, d)) = list(m).filter(|x| matches!(&*x.1.name, "font" | "line-height" | "all")).last() {
+                    if &*d.name == "line-height" && !d.value.iter().any(|t| matches!(t, T::Ident(_))) {
+                        self.one(&mut st, d, pass, &cx, parent, el, &|_| None)
+                    }
+                }
+            }
             for (n, v) in over {
                 if !n.starts_with("--") {
                     let d = Decl { name: n.clone(), has_var: has_var(v), value: v.clone(), important: false };

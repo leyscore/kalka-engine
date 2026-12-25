@@ -103,6 +103,11 @@ fn cjk(c: char) -> bool {
 fn rtl_char(c: char) -> bool {
     matches!(c as u32, 0x590..=0x8FF | 0x200F | 0x202B | 0x202E | 0x2067 | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
+/// Caractère qui ne se sépare pas du précédent.
+fn joins(c: char) -> bool {
+    use unicode_properties::{GeneralCategoryGroup as G, UnicodeGeneralCategory};
+    matches!(c.general_category_group(), G::Mark) || matches!(c, '\u{200d}' | '\u{e33}' | '\u{eb3}')
+}
 fn invisible(c: char) -> bool {
     matches!(c as u32, 0xAD | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2069 | 0xFEFF)
 }
@@ -436,7 +441,7 @@ struct Broken {
     l: f32,
     r: f32,
     /// Flottants posés (position, fragment) et flottants repoussés sous la ligne
-    placed: Vec<(f32, f32, Rc<Frag>)>,
+    placed: Vec<(f32, f32, Rc<Frag>, usize)>,
     pend: Vec<usize>,
     content: bool,
 }
@@ -784,10 +789,11 @@ impl L<'_> {
         let w = g.iter().map(|x| x.adv).sum();
         (t, g, w)
     }
-    fn tab(&self, st: &Style, x: f32) -> f32 {
+    /// Taille prise à l'élément, largeur d'une espace prise au bloc.
+    fn tab(&self, own: &Style, st: &Style, x: f32) -> f32 {
         let f = self.f.primary(st);
         let sp = f.face.gid(32).map(|g| f.face.adv(g) * f.size).unwrap_or(0.0) + st.letter.get(st.font_size) + st.word.get(st.font_size);
-        let t = match st.tab_size {
+        let t = match own.tab_size {
             Ok(n) => n * sp,
             Err(p) => p,
         };
@@ -824,10 +830,10 @@ impl L<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>) -> Broken {
+    fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>, fixed: &[(f32, f32, Rc<Frag>, usize)]) -> Broken {
         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
         let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false };
-        let lim = |o: &Broken| limit.unwrap_or(o.r - o.l).min(o.r - o.l) - indent + 0.012;
+        let lim = |o: &Broken| limit.unwrap_or(o.r - o.l).min(o.r - o.l) - indent + 0.0158;
         let mut w = 0f32;
         let mut i = start.it;
         let mut off = start.off;
@@ -891,6 +897,8 @@ impl L<'_> {
                         cand = snap!(Pt { it: i + 1, off: 0 })
                     }
                 }
+                IK::Float if fixed.iter().any(|p| p.3 == i) => {}
+                IK::Float if fixed.iter().any(|p| p.3 == i) => {}
                 IK::Float => {
                     let k = &it.bx;
                     let mut c = self.child_cs(&b.st, &k.st, cw, hdef, None);
@@ -901,7 +909,7 @@ impl L<'_> {
                     let empty = !o.content && w == 0.0;
                     if o.pend.is_empty() && (empty || w + fw <= lim(&o)) {
                         let (x, fy, fr) = self.float(k, &b.st, cw, hdef, bfc, x0, y, None);
-                        o.placed.push((x, fy, fr));
+                        o.placed.push((x, fy, fr, i));
                         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
                         o.l = l;
                         o.r = r
@@ -954,7 +962,7 @@ impl L<'_> {
                             return done(o, best.unwrap(), bfc, self);
                         }
                     }
-                    let tw = self.tab(&it.st, w + indent);
+                    let tw = self.tab(&it.st, &b.st, w + indent);
                     if w + tw > lim(&o) && it.st.ws == WsCollapse::BreakSpaces {
                         if let Some(s) = best.take() {
                             return done(o, s, bfc, self);
@@ -1090,6 +1098,7 @@ impl L<'_> {
         // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
         let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap && bfc.fl.iter().all(|f| f.y1 <= y0) { self.balance(b, &f0, cw, hdef) } else { None };
         let mut last_trim = 0.0;
+        let mut stop = None;
         let mut lines = 0;
         // Lettrine qui dépasse au-dessus de la première ligne : le texte descend
         fn raise(b: &Bx) -> f32 {
@@ -1107,6 +1116,8 @@ impl L<'_> {
             0.0
         }
         let lift = raise(b);
+        // Place laissée par les flottants, dans le sens de la ligne
+        let room = |br: &Broken| if rtl { (cw - (br.r - x0), cw - (br.l - x0)) } else { (br.l - x0, br.r - x0) };
         loop {
             let f: &Rc<Ifc> = if first { f1.as_ref().unwrap_or(&f0) } else { &f0 };
             let lst: Rc<Style> = if first { b.fl.clone().unwrap_or(st.clone()) } else { st.clone() };
@@ -1118,20 +1129,25 @@ impl L<'_> {
             let mut ly = y0 + y;
             let mut h = 0f32;
             let mut tries = 0;
-            let save = bfc.clone();
+            let mut save = bfc.clone();
+            // Flottants du début de ligne, posés avant que la ligne ne descende
+            let mut fixed: Vec<(f32, f32, Rc<Frag>, usize)> = vec![];
             let (br, line) = loop {
                 *bfc = save.clone();
-                let br = self.brkline(b, f, pt, ind, cw, hdef, bfc, x0, ly, h, limit);
+                let br = self.brkline(b, f, pt, ind, cw, hdef, bfc, x0, ly, h, limit, &fixed);
                 let line = self.build(b, f, &br, &lst, ind, cw, x0, first && base.is_none(), hdef);
                 tries += 1;
                 if tries > 40 {
                     break (br, line);
                 }
                 let narrow = br.l > x0 + 0.01 || br.r < x0 + cw - 0.01;
-                if narrow && br.content && line.w + ind > br.r - br.l + 0.02 {
+                if narrow && !st.nowrap && br.content && line.w + ind > br.r - br.l + 0.02 {
                     // Rien ne tient à côté des flottants : descendre
                     if let Some(n) = bfc.next(ly) {
-                        if br.placed.iter().all(|p| p.1 < n) || tries > 3 {
+                        {
+                            fixed.extend(br.placed.iter().cloned());
+                            save.fl = bfc.fl.clone();
+                            save.top = bfc.top;
                             ly = n;
                             h = 0.0;
                             continue;
@@ -1166,7 +1182,7 @@ impl L<'_> {
                     lb.1.push(at)
                 }
             }
-            for (x, fy, fr) in &br.placed {
+            for (x, fy, fr, _) in fixed.iter().chain(&br.placed) {
                 let i = if rtl { cw - (x - x0) - fr.is(wm) } else { x - x0 };
                 asm.v.push((start + i, top + fy - y0, fr.clone()))
             }
@@ -1197,6 +1213,9 @@ impl L<'_> {
             if lh > 0.0 || br.content {
                 let bl = top + y - shift + line.asc;
                 base = Some((base.map(|b| b.0).unwrap_or(bl), bl));
+                if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible || b.anon) {
+                    self.ellipsis(b, &mut line_f, room(&br), t, false)
+                }
                 asm.v.push((start, top + y - shift, Rc::new(line_f)));
                 lines += 1
             } else if !line_f.kids.is_empty() {
@@ -1225,19 +1244,21 @@ impl L<'_> {
             }
             after_forced = br.forced;
             if let Some(c) = self.clamp.get() {
-                if br.content {
+                if br.content && c == 0 {
+                    self.clamp_more.set(true)
+                } else if br.content {
                     let c = c - 1;
                     self.clamp.set(Some(c));
                     if c == 0 {
-                        if br.next.is_some() {
+                        if self.clamp_dots.get() {
                             // Dernière ligne visible : points de suspension
                             if let Some(l) = asm.v.pop() {
                                 let mut fr = Rc::try_unwrap(l.2).ok().unwrap();
-                                self.ellipsis(b, &mut fr, cw, "\u{2026}", true);
+                                self.ellipsis(b, &mut fr, room(&br), "\u{2026}", true);
                                 asm.v.push((l.0, l.1, Rc::new(fr)))
                             }
                         }
-                        break;
+                        stop = Some((y, base))
                     }
                 }
             }
@@ -1248,15 +1269,6 @@ impl L<'_> {
         }
         if trim.1 && base.is_some() {
             y -= last_trim
-        }
-        if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible || b.anon) {
-            for x in asm.v.iter_mut().skip(v0) {
-                if matches!(x.2.k, FK::Line) {
-                    if let Some(f) = Rc::get_mut(&mut x.2) {
-                        self.ellipsis(b, f, cw, t, false)
-                    }
-                }
-            }
         }
         let _ = lines;
         for (i, bb, o) in oofs {
@@ -1294,7 +1306,7 @@ impl L<'_> {
             }
             asm.oof.push((i, bb, o))
         }
-        (y, base)
+        stop.unwrap_or((y, base))
     }
     /// Fond de ::first-line : une boîte en ligne autour du contenu de la ligne.
     fn first_line_bg(&self, f: &mut Frag, b: &Bx, fs: &Rc<Style>, asc: f32, wm: Wm) {
@@ -1397,7 +1409,7 @@ impl L<'_> {
             let mut n = 0;
             let mut p = Pt { it: 0, off: 0 };
             loop {
-                let r = self.brkline(b, f, p, 0.0, cw, hdef, &mut Bfc::default(), 0.0, 0.0, 0.0, Some(w));
+                let r = self.brkline(b, f, p, 0.0, cw, hdef, &mut Bfc::default(), 0.0, 0.0, 0.0, Some(w), &[]);
                 n += 1;
                 if n > 7 {
                     return n;
@@ -1495,7 +1507,7 @@ impl L<'_> {
                     content = true
                 }
                 IK::Tab => {
-                    let w = self.tab(&it.st, line);
+                    let w = self.tab(&it.st, &b.st, line);
                     line += w;
                     cur += w;
                     tl = 0.0;
@@ -2148,7 +2160,7 @@ impl L<'_> {
         (out, ())
     }
     /// Coupe une ligne trop large et pose les points de suspension.
-    fn ellipsis(&self, b: &Bx, line: &mut Frag, cw: f32, t: &str, force: bool) {
+    fn ellipsis(&self, b: &Bx, line: &mut Frag, room: (f32, f32), t: &str, force: bool) {
         let wm = b.st.wm;
         if wm.vertical() {
             return;
@@ -2168,10 +2180,15 @@ impl L<'_> {
         }
         let ltr = if plain { first(line, &strong).map(|x| x.1).unwrap_or(true) } else { !b.st.rtl() };
         let ext = line.kids.iter().fold((f32::MAX, f32::MIN), |m, k| (m.0.min(k.x), m.1.max(k.x + k.f.w)));
-        if line.kids.is_empty() || (!force && ext.1 <= cw + 0.02 && ext.0 >= -0.02) {
+        let (l0, r0) = room;
+        if line.kids.is_empty() && !force || (!force && if ltr { ext.1 <= r0 + 0.02 } else { ext.0 >= l0 - 0.02 }) {
             return;
         }
-        let st = line.st.clone();
+        let ext = if line.kids.is_empty() { if ltr { (l0, l0) } else { (r0, r0) } } else { ext };
+        let mut st = line.st.clone();
+        if st.emphasis.is_some() {
+            Rc::make_mut(&mut st).emphasis = None
+        }
         // Les sauts de ligne et les espaces qui se suivent ne valent qu'une espace
         let mut tx: Vec<char> = vec![];
         for c in t.chars() {
@@ -2225,6 +2242,9 @@ impl L<'_> {
                         let n = t.gl.len();
                         if ltr {
                             let mut m = (0..n).take_while(|i| a + t.pos[i + 1] <= hi + 0.02).count();
+                            while m > 0 && m < n && t.gl[m].cl > 0 && (t.gl[m].cl == t.gl[m - 1].cl || t.text.get(t.gl[m].cl as usize).is_some_and(|c| joins(*c))) {
+                                m -= 1
+                            }
                             if m == 0 && !*started {
                                 m = 1.min(n)
                             }
@@ -2271,11 +2291,11 @@ impl L<'_> {
             }
             *kids = out
         }
-        let (lo, hi) = if ltr { (0.0, cw - ew) } else { (ew, cw) };
-        if !(force && ext.1 <= cw - ew) {
+        let (lo, hi) = if ltr { (l0, r0 - ew) } else { (l0 + ew, r0) };
+        if !(force && if ltr { ext.1 <= hi } else { ext.0 >= lo }) {
             cut(&mut line.kids, 0.0, lo, hi, ltr, &mut end, &mut started)
         } else {
-            end = ext.1
+            end = if ltr { ext.1 } else { ext.0 }
         }
         let tm = self.fmet(&st);
         // Même ligne de base que la ligne

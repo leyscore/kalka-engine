@@ -350,6 +350,9 @@ pub struct L<'a> {
     pub sizes: RefCell<Vec<(usize, f32, f32)>>,
     /// Lignes encore visibles (line-clamp)
     pub clamp: std::cell::Cell<Option<u32>>,
+    /// Du contenu suit la dernière ligne permise ; dessiner les points de suspension
+    pub clamp_more: std::cell::Cell<bool>,
+    pub clamp_dots: std::cell::Cell<bool>,
     pub tables: RefCell<HashMap<usize, Rc<crate::table::Info>>>,
     pub cbor: RefCell<HashMap<usize, [f32; 4]>>,
     /// Ligne de base de la rangée, pour la cellule en cours
@@ -408,6 +411,8 @@ impl<'a> L<'a> {
             anchors: RefCell::default(),
             sizes: RefCell::default(),
             clamp: Default::default(),
+            clamp_more: Default::default(),
+            clamp_dots: Default::default(),
             tables: Default::default(),
             cbor: Default::default(),
             cell_asc: Default::default(),
@@ -1051,7 +1056,9 @@ impl<'a> L<'a> {
             return dup(f);
         }
         let mut bfc = Bfc::default();
+        let clamp = self.clamp.replace(None);
         let f = Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut bfc, 0.0, 0.0));
+        self.clamp.set(clamp);
         self.cache.borrow_mut().insert(key, dup(&f));
         f
     }
@@ -1065,9 +1072,19 @@ impl<'a> L<'a> {
         use Disp::*;
         match st.display {
             WebkitBox | WebkitInlineBox if st.line_clamp.is_some() && st.box_orient_v => {
-                let o = self.clamp.replace(st.line_clamp);
-                let f = self.block(b, cs, bfc, bx, by);
-                self.clamp.set(o);
+                let o = (self.clamp.replace(st.line_clamp), self.clamp_more.replace(false), self.clamp_dots.replace(false));
+                let save = bfc.clone();
+                let mut f = self.block(b, cs, bfc, bx, by);
+                if self.clamp_more.get() {
+                    // Second passage, avec les points de suspension
+                    *bfc = save;
+                    self.clamp.set(st.line_clamp);
+                    self.clamp_dots.set(true);
+                    f = self.block(b, cs, bfc, bx, by)
+                }
+                self.clamp.set(o.0);
+                self.clamp_more.set(o.1);
+                self.clamp_dots.set(o.2);
                 f
             }
             _ if st.display.is_flex() => self.flex(b, cs),
@@ -1384,6 +1401,7 @@ impl<'a> L<'a> {
         let mut at_top = !root && self.no_edge(b, cs.mp, a.bs);
         let mut base: Option<(f32, f32)> = None;
         let mut brk_after = false;
+        let mut stop: Option<(f32, Option<(f32, f32)>)> = None;
         let (mut nob, mut nob_after, mut imposed) = (false, false, false);
         let mut seq: Vec<crate::brk::Seq> = vec![];
         let fr = frag.map(|f| (f.0, f.1 + top));
@@ -1419,9 +1437,7 @@ impl<'a> L<'a> {
                 asm.v.push((start + if rtl { cw - (i - x0) - f.is(wm) } else { i - x0 }, top + bb - y0, f));
                 continue;
             }
-            if self.clamp.get() == Some(0) {
-                break;
-            }
+            let clamp0 = self.clamp.get();
             let ks = &k.st;
             let kax = Ax::of(st);
             let mut kcs = self.child_cs(st, ks, cw, hdef, cs.ah.map(|h| (h - top).max(0.0)));
@@ -1645,8 +1661,18 @@ impl<'a> L<'a> {
                 s = fend;
                 s.add(ma[kax.be])
             }
+            if self.clamp.get() == Some(0) {
+                if clamp0 != Some(0) {
+                    stop = Some((y, base))
+                } else if h > 0.0 {
+                    self.clamp_more.set(true)
+                }
+            }
         }
         let _ = after_clr;
+        if let Some((y, base)) = stop {
+            return (y, base, Strut::default());
+        }
         if at_top {
             // Tout est traversé : rien à rendre, la marge est dans celle du bloc
             return (y, base, Strut::default());
