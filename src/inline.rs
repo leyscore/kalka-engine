@@ -1103,7 +1103,16 @@ impl L<'_> {
                     let s = sides(b.st.wm);
                     let fw = self.layout_new(k, &c).is(b.st.wm) + ma[s[1]] + ma[s[3]];
                     let empty = !o.content && w == 0.0;
-                    if o.pend.is_empty() && (empty || w + fw <= lim(&o)) {
+                    // Les espaces de fin de ligne ne comptent pas
+                    let mut sp = 0.0;
+                    if let Some(Li { it: t, b: z, k: LK::Text(_), .. }) = o.li.last() {
+                        let mut e = *z;
+                        while e > f.it[*t].a && soft(&f.it[*t].st, f.tx[e - 1]) {
+                            e -= 1
+                        }
+                        sp = f.px[*z] - f.px[e]
+                    }
+                    if o.pend.is_empty() && (empty || w - sp + fw <= lim(&o)) {
                         let (x, fy, fr) = self.float(k, &b.st, cw, hdef, bfc, x0, y, None);
                         o.placed.push((x, fy, fr, i));
                         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
@@ -1579,11 +1588,11 @@ impl L<'_> {
             Rect::new(x0, y0, (z.r() - x0).max(0.0), (z.b() - y0).max(0.0))
         };
         r = r.inset(bo);
-        let rel = self.rel_offset(&st, if wm.vertical() { hdef.unwrap_or(0.0) } else { cw }, if wm.vertical() { Some(cw) } else { hdef }, dir);
+        let rel = self.rel_offset(&st, if wm.vertical() { hdef.unwrap_or(0.0) } else { cw }, if wm.vertical() { Some(cw) } else { hdef }, wm, dir);
         Some((r, st, rel))
     }
     /// Décalage d'une boîte en position relative.
-    pub fn rel_offset(&self, st: &Style, w: f32, h: Option<f32>, dir: Dir) -> (f32, f32) {
+    pub fn rel_offset(&self, st: &Style, w: f32, h: Option<f32>, wm: Wm, dir: Dir) -> (f32, f32) {
         if st.pos != Pos::Relative {
             return (0.0, 0.0);
         }
@@ -1594,12 +1603,16 @@ impl L<'_> {
         let (l, r) = (g(&st.inset[3], Some(w)), g(&st.inset[1], Some(w)));
         let (t, b) = (g(&st.inset[0], h), g(&st.inset[2], h));
         let x = match (l, r) {
-            (Some(l), Some(r)) => if dir == Dir::Rtl && !st.wm.vertical() { -r } else { l },
+            (Some(l), Some(r)) => if if wm.vertical() { matches!(wm, Wm::Vrl | Wm::Srl) } else { dir == Dir::Rtl } { -r } else { l },
             (Some(l), _) => l,
             (_, Some(r)) => -r,
             _ => 0.0,
         };
-        (x, t.or(b.map(|b| -b)).unwrap_or(0.0))
+        let y = match (t, b) {
+            (Some(t), Some(b)) => if wm.vertical() && (dir == Dir::Rtl) != (wm == Wm::Slr) { -b } else { t },
+            _ => t.or(b.map(|b| -b)).unwrap_or(0.0),
+        };
+        (x, y)
     }
     #[allow(clippy::too_many_arguments)]
     fn balance(&self, b: &Bx, f0: &Rc<Ifc>, f1: Option<&Rc<Ifc>>, cw: f32, hdef: Option<f32>, bfc: &Bfc, x0: f32, y0: f32) -> Option<f32> {
@@ -2068,17 +2081,15 @@ impl L<'_> {
                     let h = fr.bs(wm);
                     let asc = if let K::Sym(_) = bx.k {
                         self.fmet(&bx.st).0
-                    } else if wm.vertical() && matches!(b.st.orient, TextOrient::Mixed | TextOrient::Upright) && !matches!(wm, Wm::Srl | Wm::Slr) {
-                        let t = h + o + u;
-                        t - (t / 2.0) - o
                     } else {
+                        let none = if central(&b.st) { let t = h + o + u; t - (t / 2.0) - o } else { h + u };
                         let ortho = bx.st.wm.vertical() != wm.vertical();
                         match fr.base {
                             Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && bx.ctl.is_none()) && bx.st.contain & 2 == 0 => {
                                 let v = if matches!(bx.st.display, Disp::InlineBlock | Disp::InlineListItem) { z.1 } else { z.0 };
                                 if wm == Wm::Vlr { h - v } else { v }
                             }
-                            _ => h + u,
+                            _ => none,
                         }
                     };
                     let e = if let K::Sym(_) = bx.k { self.lead(&bx.st) } else { (asc + o, h - asc + u) };

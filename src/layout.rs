@@ -1070,7 +1070,23 @@ impl<'a> L<'a> {
             return Cs { aw: w, ah: avail_h.or(h), pw: w, ph: h, mp: w, ..Cs::new(w, h) };
         }
         let vp = if p.wm.vertical() { self.vw } else { self.vh };
-        let aw = avail_h.or(h).unwrap_or(vp);
+        let aw = h.unwrap_or_else(|| {
+            // Hauteur inconnue : la fenêtre, bornée par les limites fixes du parent
+            let v = p.wm.vertical();
+            let a = Ax::of(p);
+            let g = |s: &Size| match s {
+                Size::Len(l) if !l.has_pct() => Some(if p.border_box { (l.get(0.0) - p.border[a.bs].width() - p.border[a.be].width() - p.padding[a.bs].get(w) - p.padding[a.be].get(w)).max(0.0) } else { l.get(0.0) }),
+                _ => None,
+            };
+            let mut z = g(sz(p, !v)).unwrap_or(f32::MAX);
+            if let Some(m) = g(sz_max(p, !v)) {
+                z = z.min(m)
+            }
+            if let Some(m) = g(sz_min(p, !v)) {
+                z = z.max(m)
+            }
+            z.min(vp)
+        });
         Cs { aw, ah: Some(w), pw: h.unwrap_or(vp), ph: Some(w), mp: w, shrink: true, ..Cs::new(aw, Some(w)) }
     }
     /// Met en page une boîte qui ouvre son propre contexte.

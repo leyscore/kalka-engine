@@ -187,7 +187,14 @@ impl<'a> Builder<'a> {
             if (s.wm, s.dir) != (b.st.wm, b.st.dir) && s.contain == 0 && b.st.contain == 0 && s.display != Disp::None {
                 let t = Rc::make_mut(&mut b.st);
                 t.wm = s.wm;
-                t.dir = s.dir
+                t.dir = s.dir;
+                for k in b.kids.iter_mut().filter(|k| k.anon && k.node.is_none()) {
+                    let mut x = clone(k);
+                    let t = Rc::make_mut(&mut x.st);
+                    t.wm = s.wm;
+                    t.dir = s.dir;
+                    *k = Rc::new(x)
+                }
             }
         }
         Some(Rc::new(b))
@@ -565,7 +572,25 @@ impl<'a> Builder<'a> {
         let kids = if st.display.is_flex() || st.display.is_grid() {
             self.item_kids(&st, kids)
         } else if matches!(st.display, Table | InlineTable | RowGroup | HeaderGroup | FooterGroup | Row) {
-            self.table_kids(&st, st.display, kids)
+            let mut kids = self.table_kids(&st, st.display, kids);
+            if matches!(st.display, Table | InlineTable) {
+                // Le sens d'écriture du tableau s'impose à ses groupes et à ses rangées
+                fn same(k: &mut B, st: &Style) {
+                    if !matches!(k.st.display, RowGroup | HeaderGroup | FooterGroup | Row | Column | ColumnGroup) {
+                        return;
+                    }
+                    if (k.st.wm, k.st.dir) != (st.wm, st.dir) || k.kids.iter().any(|c| c.st.display == Row && (c.st.wm, c.st.dir) != (st.wm, st.dir)) {
+                        let mut b = clone(k);
+                        let s = Rc::make_mut(&mut b.st);
+                        s.wm = st.wm;
+                        s.dir = st.dir;
+                        b.kids.iter_mut().for_each(|c| same(c, st));
+                        *k = Rc::new(b)
+                    }
+                }
+                kids.iter_mut().for_each(|k| same(k, &st))
+            }
+            kids
         } else if matches!(st.display, Column | ColumnGroup) {
             kids.into_iter().filter(|k| k.st.display == Column).collect()
         } else {

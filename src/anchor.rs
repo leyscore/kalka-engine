@@ -76,7 +76,7 @@ impl Search<'_, '_> {
         let (mut x, mut y) = (x, y);
         let own = !matches!(f.k, FK::Text(_) | FK::Line | FK::Bare | FK::Col(..));
         if own && st.pos == Pos::Relative && !top {
-            let o = self.l.rel_offset(st, f.w, None, Dir::Ltr);
+            let o = self.l.rel_offset(st, f.w, None, Wm::Htb, Dir::Ltr);
             x += o.0;
             y += o.1
         }

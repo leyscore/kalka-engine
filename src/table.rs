@@ -637,7 +637,7 @@ impl L<'_> {
             kc.mp = w;
             let f = self.layout_new(k, &kc);
             let h = f.bs(wm);
-            let base = matches!(k.st.valign, VAlign::Baseline | VAlign::Sub | VAlign::Super | VAlign::TextTop | VAlign::TextBottom | VAlign::Len(_));
+            let base = matches!(k.st.valign, VAlign::Baseline | VAlign::Sub | VAlign::Super | VAlign::TextTop | VAlign::TextBottom | VAlign::Len(_)) && k.st.wm.vertical() == v;
             let (kb, kp) = (self.border(k), self.padding(k, w));
             let asc = f.base.map(|b| b.0).unwrap_or(h - kb[a.be] - kp[a.be]);
             if base && c.rs >= 1 && k.st.wm.vertical() == v {

@@ -43,6 +43,7 @@ struct Env {
     cb: Rect,
     cbh: bool,
     cdir: Dir,
+    cwm: Wm,
     port: Rect,
     /// Boîte positionnée ou contexte courant
     cur: usize,
@@ -237,7 +238,7 @@ impl<'a> Painter<'a> {
     }
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, port: vp, cur: 0, lbase: 0.0, base: clip.clone(), cols: Rc::default() };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, lbase: 0.0, base: clip.clone(), cols: Rc::default() };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y) {
@@ -300,7 +301,7 @@ impl<'a> Painter<'a> {
         if !b.wrap.is_empty() && !(p.bx.is_none() && matches!(p.k, FK::Bare)) {
             // Bloc sorti d'une boîte en ligne : il garde le décalage et les effets de cette boîte
             for w in b.wrap.iter().filter(|w| w.st.pos == Pos::Relative) {
-                let o = self.l.rel_offset(&w.st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cdir);
+                let o = self.l.rel_offset(&w.st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
                 x += o.0;
                 y += o.1;
                 env.shift(&self.cur_m(), o)
@@ -315,7 +316,7 @@ impl<'a> Painter<'a> {
             }
         }
         if st.pos == Pos::Relative && !b.oof() {
-            let o = self.l.rel_offset(st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cdir);
+            let o = self.l.rel_offset(st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
             x += o.0;
             y += o.1;
             env.shift(&self.cur_m(), o)
@@ -512,6 +513,7 @@ impl<'a> Painter<'a> {
             env.cb = Rect::new(x + f.bor[3] + f.pad[3], y + f.bor[0] + f.pad[0], (f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3]).max(0.0), (f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]).max(0.0));
             env.cbh = !st.height.is_auto() && !st.height.intrinsic() || st.is_abs() || f.bx.as_ref().is_some_and(|b| self.parents.get(&b.id).is_some_and(|p| p.2));
             env.cdir = st.dir;
+            env.cwm = st.wm;
             if f.bx.as_ref().is_some_and(|b| !b.anon) {
                 env.persp = st.perspective.map(|d| {
                     let (ox, oy) = (x + st.porigin.0.raw(f.w), y + st.porigin.1.raw(f.h));
