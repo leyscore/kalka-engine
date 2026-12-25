@@ -40,7 +40,7 @@ ruby{display:ruby}
 rt{display:ruby-text;font-size:50%;text-align:start;text-emphasis:none;line-height:normal}
 a:any-link{color:-webkit-link;text-decoration:underline;cursor:pointer}
 hr{display:block;overflow:hidden;border:1px inset;margin-block:.5em;margin-inline:auto;color:gray}
-table{display:table;border-spacing:2px;border-collapse:separate;box-sizing:border-box;text-indent:0;border-color:gray}
+table{display:table;border-spacing:2px;border-collapse:separate;box-sizing:border-box;text-indent:0}
 thead{display:table-header-group;vertical-align:middle;border-color:inherit}
 tbody{display:table-row-group;vertical-align:middle;border-color:inherit}
 tfoot{display:table-footer-group;vertical-align:middle;border-color:inherit}
@@ -48,7 +48,7 @@ table>tr{vertical-align:middle}
 col{display:table-column}
 colgroup{display:table-column-group}
 tr{display:table-row;vertical-align:inherit;border-color:inherit}
-td,th{display:table-cell;vertical-align:inherit;padding:1px;border-color:gray}
+td,th{display:table-cell;vertical-align:inherit;padding:1px}
 th{font-weight:bold;text-align:-internal-center}
 caption{display:table-caption;text-align:-webkit-center}
 [dir=rtl i]{direction:rtl}

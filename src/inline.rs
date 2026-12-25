@@ -845,15 +845,22 @@ impl L<'_> {
         if keys.is_empty() {
             keys.push((LineBreak::Auto, WordBreak::Normal, false))
         }
-        let s: String = f.tx.iter().collect();
+        // Des caractères combinés se coupent comme leur texte
+        let mut tx = f.tx.clone();
+        for it in f.it.iter().filter(|i| i.k == IK::Atom && i.bx.src.1 == u32::MAX) {
+            if let Some(K::Text(t)) = it.bx.kids.first().map(|k| &k.k) {
+                tx[it.a] = t.iter().copied().find(|c| !c.is_whitespace()).unwrap_or(' ')
+            }
+        }
+        let s: String = tx.iter().collect();
         let mut at = Vec::with_capacity(n + 1);
         let mut o = 0;
-        for c in &f.tx {
+        for c in &tx {
             at.push(o);
             o += c.len_utf8()
         }
         at.push(o);
-        let ascii = f.tx.iter().all(|c| *c < '\u{80}');
+        let ascii = tx.iter().all(|c| *c < '\u{80}');
         let mut maps: Vec<Vec<bool>> = vec![];
         for k in &keys {
             let mut v = vec![false; n + 1];
@@ -873,7 +880,7 @@ impl L<'_> {
                 });
                 op.content_locale = Some(&loc);
                 // Le dictionnaire d'ICU coupe comme Chromium, sauf en khmer où le modèle appris est plus proche
-                let khmer = f.tx.iter().any(|c| ('\u{1780}'..='\u{17ff}').contains(c));
+                let khmer = tx.iter().any(|c| ('\u{1780}'..='\u{17ff}').contains(c));
                 let sg = if khmer { icu_segmenter::LineSegmenter::new_auto(op) } else { icu_segmenter::LineSegmenter::new_dictionary(op) };
                 for p in sg.segment_str(&s) {
                     if let Ok(i) = at.binary_search(&p) {
@@ -892,9 +899,9 @@ impl L<'_> {
             }
         }
         // Un atome qui n'est ni du ruby ni un caractère
-        let atom = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Atom && !matches!(f.it[ci[i]].bx.st.display, Disp::Ruby | Disp::BlockRuby);
+        let atom = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Atom && f.it[ci[i]].bx.src.1 != u32::MAX && !matches!(f.it[ci[i]].bx.st.display, Disp::Ruby | Disp::BlockRuby);
         for i in 1..n {
-            let (p, c) = (f.tx[i - 1], f.tx[i]);
+            let (p, c) = (tx[i - 1], tx[i]);
             let e = |i: usize| if ci[i] == NO { None } else { own(ci[i]) };
             // Entre deux boîtes en ligne, la boîte commune décide aussi
             let common = || {
@@ -936,14 +943,14 @@ impl L<'_> {
             } else if sp(c) {
                 st.ws == WsCollapse::BreakSpaces && st.line_break == LineBreak::Anywhere
             } else if st.line_break != LineBreak::Anywhere && st.word_break != WordBreak::BreakAll && ('!'..='~').contains(&p) && ('!'..='~').contains(&c) {
-                ascii_break(i.checked_sub(2).map(|j| f.tx[j]), p, c)
+                ascii_break(i.checked_sub(2).map(|j| tx[j]), p, c)
             } else if atom(i - 1) || atom(i) {
                 // Une boîte se sépare de tout, sauf des caractères qui collent
                 let o = if atom(i) { p } else { c };
                 atom(i - 1) && atom(i) || !(matches!(o, '\u{2060}' | '\u{feff}' | '\u{200d}' | '\u{202f}' | '\u{2007}' | '\u{2011}' | '\u{34f}') || joins(o))
             } else if st.line_break == LineBreak::Anywhere {
                 f.gb[i]
-            } else if !k0.1 && matches!(p, '\u{201d}' | '\u{2019}') && i > 1 && wide(f.tx[i - 2]) && wide(c) || !k0.1 && matches!(c, '\u{201c}' | '\u{2018}') && wide(p) && i + 1 < n && wide(f.tx[i + 1]) {
+            } else if !k0.1 && matches!(p, '\u{201d}' | '\u{2019}') && i > 1 && wide(tx[i - 2]) && wide(c) || !k0.1 && matches!(c, '\u{201c}' | '\u{2018}') && wide(p) && i + 1 < n && wide(tx[i + 1]) {
                 // Guillemets entourés d'idéogrammes
                 true
             } else {
@@ -2186,7 +2193,7 @@ impl L<'_> {
                 VAlign::TextBottom => p.tm.1 - e.1,
                 VAlign::Middle => {
                     let xh = self.f.primary(ps).xh();
-                    (e.0 - e.1) / 2.0 - if central(ps) { 0.0 } else { q(xh / 2.0) }
+                    (e.0 - e.1) / 2.0 - q(xh / 2.0)
                 }
                 VAlign::Len(l) => -l.get(self.lh(own)),
                 _ => 0.0,

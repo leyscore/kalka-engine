@@ -154,7 +154,7 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
                 let w = if b.trim().is_empty() { 1 } else { int(b).unwrap_or(1) };
                 if w > 0 {
                     d(&mut o, "border-width", &format!("{w}px"));
-                    d(&mut o, "border-style", "outset")
+                    d(&mut o, "border-style", if a("bordercolor").is_some() { "solid" } else { "outset" })
                 }
             }
             if low("rules").is_some_and(|r| matches!(&*r, "none" | "groups" | "rows" | "cols" | "all")) {
@@ -206,10 +206,8 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
                     };
                     if !s.is_empty() {
                         d(&mut o, "border-width", "1px");
-                        d(&mut o, "border-style", s)
-                    }
-                    if let Some(c) = dom.attr(t, "bordercolor").and_then(color) {
-                        d(&mut o, "border-color", &c)
+                        d(&mut o, "border-style", if s == "inset" && dom.attr(t, "bordercolor").is_some() { "solid" } else { s });
+                        d(&mut o, "border-color", "inherit")
                     }
                 } else if (r == Some("rows") && nm == "tr") || (r == Some("groups") && matches!(nm, "tbody" | "thead" | "tfoot")) {
                     d(&mut o, "border-block-width", "1px");

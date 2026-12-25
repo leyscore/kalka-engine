@@ -2109,7 +2109,7 @@ impl<'a> Painter<'a> {
         let run = |l: &mut Layer, h: &H, c: &Clip, p: &Paint, col: &Color| {
             for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                 let ch = t.text.get(g.cl as usize).copied().unwrap_or(' ');
-                if matches!(ch, ' ' | '\n' | '\t' | '\u{a0}' | '\u{200b}' | '\u{ad}') && ch != '\u{ad}' {
+                if matches!(ch, '\n' | '\t' | '\u{200b}') {
                     continue;
                 }
                 let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));

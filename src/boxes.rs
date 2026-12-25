@@ -188,6 +188,10 @@ impl<'a> Builder<'a> {
                 let mut s = Style::child_of(p, &self.c.init);
                 s.display = d;
                 s.orig_inline = d.inline_level();
+                if d == Disp::Block && matches!(p.ubidi, UBidi::Override | UBidi::IsolateOverride) {
+                    // Le sens forcé d'un bloc vaut pour tout son texte
+                    s.ubidi = p.ubidi
+                }
                 (p.clone(), Rc::new(s))
             })
             .1
@@ -198,6 +202,9 @@ impl<'a> Builder<'a> {
         Rc::new(self.bx(None, st, K::Box, kids))
     }
     pub fn text(&self, st: &Rc<Style>, t: &str) -> B {
+        if st.combine && matches!(st.wm, Wm::Vrl | Wm::Vlr) && !t.trim().is_empty() {
+            return self.combined(st, t, u32::MAX as usize);
+        }
         Rc::new(self.bx(None, st.clone(), K::Text(Rc::new(t.chars().collect())), vec![]))
     }
 
@@ -451,6 +458,10 @@ impl<'a> Builder<'a> {
             match &self.c.dom.nodes[c].kind {
                 Kind::Text(t) if !t.is_empty() => {
                     let s: &Rc<Style> = tst.get_or_init(|| self.anon_style(st, Disp::Inline));
+                    if st.combine && matches!(st.wm, Wm::Vrl | Wm::Vlr) && !t.trim_matches([' ', '\t', '\n', '\r', '\u{c}']).is_empty() {
+                        o.push(self.combined(s, t, c));
+                        continue;
+                    }
                     let mut b = self.bx(None, s.clone(), K::Text(Rc::new(t.chars().collect())), vec![]);
                     b.fl = fl.as_ref().map(|f| self.anon_style(f, Disp::Inline));
                     b.src = (c as u32, 0);
@@ -461,6 +472,45 @@ impl<'a> Builder<'a> {
             }
         }
         o
+    }
+    /// `text-combine-upright` : un morceau de texte couché dans un carré d'un cadratin, serré s'il est trop large.
+    fn combined(&self, p: &Rc<Style>, t: &str, n: NodeId) -> B {
+        let mut s = (**p).clone();
+        s.display = Disp::InlineBlock;
+        s.wm = Wm::Htb;
+        s.combine = false;
+        s.letter = LP::ZERO;
+        s.indent = Style::clone(&self.c.init).indent;
+        s.nowrap = true;
+        s.line_height = Lh::Num(1.0);
+        s.talign = TAlign::Start;
+        s.dir = Dir::Ltr;
+        let fs = s.font_size;
+        let mut v: Vec<char> = vec![];
+        for c in t.chars() {
+            let c = if matches!(c, '\t' | '\n' | '\r' | '\u{c}') { ' ' } else { c };
+            if !(c == ' ' && p.ws == WsCollapse::Collapse && v.last().is_none_or(|l| *l == ' ')) {
+                v.push(c)
+            }
+        }
+        while p.ws == WsCollapse::Collapse && v.last() == Some(&' ') {
+            v.pop();
+        }
+        let w: f32 = self.c.fonts.shape(&v, 0, v.len(), &s, false).iter().map(|g| g.adv).sum();
+        s.width = Size::Len(LP::Px(w));
+        s.height = Size::Len(LP::Px(fs));
+        let e = Size::Len(LP::Px((fs - w) / 2.0));
+        s.margin[1] = e.clone();
+        s.margin[3] = e;
+        if w > fs * 1.1 {
+            s.transform = Rc::new(vec![Tf::Scale(fs * 1.1 / w, 1.0, 1.0)])
+        }
+        let s = Rc::new(s);
+        let mut b = self.bx(None, self.anon_style(&s, Disp::Inline), K::Text(Rc::new(t.chars().collect())), vec![]);
+        b.src = (n as u32, 0);
+        let mut o = self.bx(None, s, K::Box, vec![Rc::new(b)]);
+        o.src = (u32::MAX, u32::MAX);
+        Rc::new(o)
     }
     fn elem(&self, n: NodeId, fl: &Option<Rc<Style>>) -> Vec<B> {
         let Some(st) = self.c.styles[n].clone() else { return vec![] };
