@@ -65,6 +65,25 @@ impl Clip {
         }
         c
     }
+    /// Réduit une ligne de couverture qui commence au bord gauche de la découpe.
+    fn thin(&self, y: i32, row: &mut [u8]) {
+        let mut n = self.m.as_ref();
+        while let Some(k) = n {
+            let m = &k.mask;
+            n = k.next.as_ref();
+            let (x0, x1) = (self.r[0].max(m.x), self.r[2].min(m.x + m.w));
+            if y < m.y || y >= m.y + m.h || x0 >= x1 {
+                return row.fill(0);
+            }
+            let (a, b) = ((x0 - self.r[0]) as usize, (x1 - self.r[0]) as usize);
+            row[..a].fill(0);
+            row[b..].fill(0);
+            let i = ((y - m.y) * m.w + x0 - m.x) as usize;
+            for (c, v) in row[a..b].iter_mut().zip(&m.a[i..]) {
+                *c = ((*c as u32 * *v as u32 + 127) / 255) as u8
+            }
+        }
+    }
     /// Découpe par un tracé.
     pub fn path(&self, m: &H, p: &Path, eo: bool) -> Clip {
         if self.empty() {
@@ -243,7 +262,15 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
     }
     let (w, h) = ((bx[2] - bx[0]) as usize, (bx[3] - bx[1]) as usize);
     let st = w + 2;
-    let mut acc = vec![0f32; st * h];
+    // Mémoire de travail gardée d'un tracé à l'autre, toujours rendue à zéro
+    thread_local! {
+        static ACC: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(vec![]) };
+    }
+    let mut own = ACC.with(|a| std::mem::take(&mut *a.borrow_mut()));
+    if own.len() < st * h {
+        own.resize(st * h, 0.0)
+    }
+    let acc = &mut own[..st * h];
     let (ox, oy) = (bx[0] as f64, bx[1] as f64);
     let (fw, fh) = (w as f64, h as f64);
     for e in l {
@@ -339,17 +366,37 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
     let mut a = vec![0u8; w * h];
     for y in 0..h {
         let mut s = 0f32;
-        for x in 0..w {
-            s += acc[y * st + x];
+        let mut last = 0u8;
+        let line = &mut acc[y * st..(y + 1) * st];
+        let row = &mut a[y * w..(y + 1) * w];
+        let mut x = 0;
+        while x < w {
+            let d = line[x];
+            if d == 0.0 {
+                // Rien ne change jusqu'au prochain bord
+                let e = line[x..w].iter().position(|v| *v != 0.0).map_or(w, |n| x + n);
+                if last != 0 {
+                    row[x..e].fill(last)
+                }
+                x = e;
+                continue;
+            }
+            s += d;
             let v = s.abs();
             let v = if eo {
-                let t = v % 2.0;
+                let t = if v < 2.0 { v } else { v % 2.0 };
                 if t > 1.0 { 2.0 - t } else { t }
             } else {
                 v.min(1.0)
             };
-            a[y * w + x] = (v * 255.0 + 0.5) as u8
+            last = (v * 255.0 + 0.5) as u8;
+            row[x] = last;
+            x += 1
         }
+        line.fill(0.0)
+    }
+    if own.len() <= 4 << 20 {
+        ACC.with(|a| *a.borrow_mut() = own)
     }
     Mask { x: bx[0], y: bx[1], w: w as i32, h: h as i32, a }
 }
@@ -415,34 +462,72 @@ impl Layer {
     /// Peint à travers un masque.
     pub fn mask(&mut self, m: &Mask, clip: &Clip, p: &Paint, blend: Blend) {
         let c = clip.cut(self.bounds()).cut([m.x, m.y, m.x + m.w, m.y + m.h]);
-        self.spans(&c, p, blend, |x, y| m.a[((y - m.y) * m.w + x - m.x) as usize] as u32)
+        self.spans(&c, p, blend, |y, row| {
+            let i = ((y - m.y) * m.w + c.r[0] - m.x) as usize;
+            row.copy_from_slice(&m.a[i..i + row.len()])
+        })
     }
+    /// Même chose pour un masque décalé dont chaque valeur passe par une table.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mask_lut(&mut self, m: &Mask, at: (i32, i32), t: &[u8; 256], clip: &Clip, p: &Paint, blend: Blend) {
+        let (mx, my) = (m.x + at.0, m.y + at.1);
+        let c = clip.cut(self.bounds()).cut([mx, my, mx + m.w, my + m.h]);
+        self.spans(&c, p, blend, |y, row| {
+            let i = ((y - my) * m.w + c.r[0] - mx) as usize;
+            for (d, s) in row.iter_mut().zip(&m.a[i..]) {
+                *d = t[*s as usize]
+            }
+        })
+    }
+    /// Peint ligne par ligne ; `cov` remplit la couverture d'une ligne de la découpe.
     #[inline]
-    fn spans(&mut self, c: &Clip, p: &Paint, blend: Blend, cov: impl Fn(i32, i32) -> u32) {
+    fn spans(&mut self, c: &Clip, p: &Paint, blend: Blend, cov: impl Fn(i32, &mut [u8])) {
         if c.empty() {
             return;
         }
+        let n = (c.r[2] - c.r[0]) as usize;
+        let mut row = vec![0u8; n];
         for y in c.r[1]..c.r[3] {
-            let o = ((y - self.y) * self.w - self.x) as isize;
-            for x in c.r[0]..c.r[2] {
-                let v = cov(x, y);
-                if v == 0 {
+            cov(y, &mut row);
+            c.thin(y, &mut row);
+            let o = (((y - self.y) * self.w + c.r[0] - self.x) * 4) as usize;
+            let line = &mut self.px[o..o + n * 4];
+            let mut i = 0;
+            while i < n {
+                // Saute vite ce qui est vide
+                if row[i] == 0 {
+                    i += 1;
+                    while i + 16 <= n && row[i..i + 16] == [0; 16] {
+                        i += 16
+                    }
                     continue;
                 }
-                let v = if c.m.is_some() { c.cov(x, y, v) } else { v };
-                if v == 0 {
-                    continue;
+                let v = row[i];
+                let j = i + row[i..].iter().position(|x| *x != v).unwrap_or(n - i);
+                let d = &mut line[i * 4..j * 4];
+                match p {
+                    Paint::Solid(s) if blend == Blend::Normal => {
+                        if v == 255 && s[3] == 255 {
+                            d.chunks_exact_mut(4).for_each(|d| d.copy_from_slice(s))
+                        } else if s[3] > 0 {
+                            d.chunks_exact_mut(4).for_each(|d| over(d, *s, v as u32))
+                        }
+                    }
+                    _ => {
+                        for (k, d) in d.chunks_exact_mut(4).enumerate() {
+                            let s = match p {
+                                Paint::Solid(s) => *s,
+                                Paint::Sh(f) => f.at(c.r[0] as f32 + (i + k) as f32 + 0.5, y as f32 + 0.5),
+                            };
+                            if blend != Blend::Normal {
+                                mixpx(d, s, v as u32, blend)
+                            } else if s[3] > 0 {
+                                over(d, s, v as u32)
+                            }
+                        }
+                    }
                 }
-                let s = match p {
-                    Paint::Solid(s) => *s,
-                    Paint::Sh(f) => f.at(x as f32 + 0.5, y as f32 + 0.5),
-                };
-                if s[3] == 0 && blend == Blend::Normal {
-                    continue;
-                }
-                let i = ((o + x as isize) * 4) as usize;
-                let d = &mut self.px[i..i + 4];
-                if blend == Blend::Normal { over(d, s, v) } else { mixpx(d, s, v, blend) }
+                i = j
             }
         }
     }
@@ -460,7 +545,7 @@ impl Layer {
                 return;
             }
         }
-        self.spans(&c, p, blend, |_, _| 255)
+        self.spans(&c, p, blend, |_, row| row.fill(255))
     }
     pub fn fill(&mut self, m: &H, path: &Path, eo: bool, clip: &Clip, p: &Paint, blend: Blend) {
         let c = clip.cut(self.bounds());
@@ -603,21 +688,36 @@ fn kernel(s: f32) -> Vec<f32> {
 pub fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f32, sy: f32) {
     let run = |src: &[[f32; N]], dst: &mut [[f32; N]], n: usize, m: usize, step: usize, across: usize, s: f32| {
         if s < 12.0 {
+            // Une ligne entière à la fois : le processeur calcule plusieurs pixels d'un coup
             let k = kernel(s);
             let r = k.len() / 2;
-            for j in 0..m {
-                for i in 0..n {
-                    let mut a = [0f32; N];
-                    let lo = i.saturating_sub(r);
-                    let hi = (i + r).min(n - 1);
-                    for t in lo..=hi {
-                        let c = k[t + r - i];
-                        let p = &src[j * across + t * step];
-                        for z in 0..N {
-                            a[z] += p[z] * c
+            let add = |d: &mut [[f32; N]], s: &[[f32; N]], c: f32| {
+                for (d, s) in d.as_flattened_mut().iter_mut().zip(s.as_flattened()) {
+                    *d += s * c
+                }
+            };
+            dst.as_flattened_mut().fill(0.0);
+            if step == 1 {
+                for j in 0..m {
+                    let (d, s) = (&mut dst[j * across..j * across + n], &src[j * across..j * across + n]);
+                    for (t, c) in k.iter().enumerate() {
+                        // d[i] += s[i + t - r] * c
+                        if t < r {
+                            let o = r - t;
+                            if o < n {
+                                add(&mut d[o..], &s[..n - o], *c)
+                            }
+                        } else if t - r < n {
+                            add(&mut d[..n - (t - r)], &s[t - r..], *c)
                         }
                     }
-                    dst[j * across + i * step] = a
+                }
+            } else {
+                for i in 0..n {
+                    let d = &mut dst[i * step..i * step + m];
+                    for t in i.saturating_sub(r)..=(i + r).min(n - 1) {
+                        add(d, &src[t * step..t * step + m], k[t + r - i])
+                    }
                 }
             }
         } else {
@@ -713,6 +813,33 @@ fn erf(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.3275911 * x.abs());
     let y = 1.0 - (((((1.061405427 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * (-x * x).exp();
     if x < 0.0 { -y } else { y }
+}
+/// Masque dont le milieu ne change pas : on le garde réduit, puis on l'étire à la taille voulue.
+/// `cut` : colonne et ligne répétées ; `more` : combien de fois en plus.
+pub fn stretch(m: &Mask, cut: (i32, i32), more: (i32, i32), at: (i32, i32), b: [i32; 4]) -> Mask {
+    let (x, y) = (m.x + at.0, m.y + at.1);
+    let c = [x.max(b[0]), y.max(b[1]), (x + m.w + more.0).min(b[2]), (y + m.h + more.1).min(b[3])];
+    if m.a.is_empty() || c[0] >= c[2] || c[1] >= c[3] {
+        return Mask { x: b[0], y: b[1], ..Mask::default() };
+    }
+    let (w, h) = ((c[2] - c[0]) as usize, (c[3] - c[1]) as usize);
+    let mut a = vec![0u8; w * h];
+    let small = |v: i32, cut: i32, more: i32| if v <= cut { v } else { (v - more).max(cut) };
+    for (j, d) in a.chunks_exact_mut(w).enumerate() {
+        let sy = small(c[1] + j as i32 - y, cut.1, more.1);
+        let s = &m.a[(sy * m.w) as usize..((sy + 1) * m.w) as usize];
+        // Début, milieu répété, fin
+        let (x0, x1) = (c[0] - x, c[2] - x);
+        let p = (cut.0 - x0).clamp(0, x1 - x0) as usize;
+        let q = (cut.0 + more.0 - x0).clamp(p as i32, x1 - x0) as usize;
+        d[..p].copy_from_slice(&s[x0 as usize..x0 as usize + p]);
+        d[p..q].fill(s[cut.0 as usize]);
+        if q < w {
+            let o = (x0 + q as i32 - more.0) as usize;
+            d[q..].copy_from_slice(&s[o..o + w - q])
+        }
+    }
+    Mask { x: c[0], y: c[1], w: w as i32, h: h as i32, a }
 }
 /// Ombre floue d'un rectangle droit.
 pub fn rect_shadow(r: &Rect, sg: f32, b: [i32; 4]) -> Mask {

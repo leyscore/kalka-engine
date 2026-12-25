@@ -1327,6 +1327,37 @@ impl<'a> Painter<'a> {
             return out.mask(&k, &c, &solid(&h.color), Blend::Normal);
         }
         let e = (sg * 3.0).ceil() as i32 + 2;
+        if m.0[1] == 0.0 && m.0[3] == 0.0 && m.affine() && m.0[0] > 0.0 && m.0[4] > 0.0 && sg < 100.0 {
+            // Le milieu de l'ombre est uni : on floute une petite boîte, gardée pour les suivantes
+            let (kx, ky) = (m.0[0], m.0[4]);
+            let (a, b) = (m.at(q.r.x, q.r.y), m.at(q.r.r(), q.r.b()));
+            let rad = q.rad.map(|r| (r.0 * kx, r.1 * ky));
+            let side = |v: [f32; 4]| v.iter().fold(0f32, |a, b| a.max(*b)).ceil() as i32 + e;
+            let (nx, ny) = (side(rad.map(|r| r.0)), side(rad.map(|r| r.1)));
+            let (x, y) = (a.0.floor(), a.1.floor());
+            let (bw, bh) = (b.0 - a.0, b.1 - a.1);
+            let more = (((bw - 2.0 * nx as f32).floor() as i32 - 4).max(0), ((bh - 2.0 * ny as f32).floor() as i32 - 4).max(0));
+            let r = Rect::new(a.0 - x, a.1 - y, bw - more.0 as f32, bh - more.1 as f32);
+            let mut key = [0u32; 16];
+            let v = [r.x, r.y, r.w, r.h, sg].into_iter().chain(rad.iter().flat_map(|r| [r.0, r.1])).map(|v| (v * 256.0).round() as u32);
+            key.iter_mut().zip(v).for_each(|(k, v)| *k = v);
+            key[13] = q.shape[0].to_bits() ^ q.shape[1].to_bits().rotate_left(8);
+            key[14] = q.shape[2].to_bits() ^ q.shape[3].to_bits().rotate_left(8);
+            let kept = self.g.shadows.borrow().get(&key).cloned();
+            let k = kept.unwrap_or_else(|| {
+                let s = RRect { r, rad, shape: q.shape };
+                let k = Rc::new(blur_mask(&cover(&H::ID, &s.path(), false, [-e, -e, r.r().ceil() as i32 + e, r.b().ceil() as i32 + e]), sg, sg));
+                let mut t = self.g.shadows.borrow_mut();
+                if t.len() > 500 {
+                    t.clear()
+                }
+                t.insert(key, k.clone());
+                k
+            });
+            let cut = (nx + 1 - k.x, ny + 1 - k.y);
+            let k = stretch(&k, cut, more, (x as i32, y as i32), c.r);
+            return out.mask(&k, &c, &solid(&h.color), Blend::Normal);
+        }
         let k = cover(m, &q.path(), false, [c.r[0] - e, c.r[1] - e, c.r[2] + e, c.r[3] + e]);
         let k = blur_mask(&k, sg, sg);
         out.mask(&k, &c, &solid(&h.color), Blend::Normal)

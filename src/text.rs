@@ -13,6 +13,8 @@ type GKey = (usize, u32, u8, u8, [u32; 4]);
 #[derive(Default)]
 pub struct Glyphs {
     masks: RefCell<HashMap<GKey, Rc<Mask>>>,
+    /// Ombres de boîtes arrondies, sans leur milieu
+    pub shadows: RefCell<HashMap<[u32; 16], Rc<Mask>>>,
     luts: RefCell<HashMap<u8, Rc<[u8; 256]>>>,
     bits: RefCell<HashMap<(usize, u32, u32), Option<Rc<(Rc<crate::res::Bitmap>, f32, f32, f32)>>>>,
 }
@@ -145,14 +147,8 @@ impl Glyphs {
         if c.cut(r).cut(l.bounds()).empty() {
             return;
         }
-        let a = match p {
-            Paint::Solid(s) => {
-                let t = self.lut(*s);
-                k.a.iter().map(|v| t[*v as usize]).collect()
-            }
-            _ => k.a.clone(),
-        };
-        l.mask(&Mask { x: r[0], y: r[1], w: k.w, h: k.h, a }, c, p, blend)
+        let t = if let Paint::Solid(s) = p { self.lut(*s) } else { Rc::new(std::array::from_fn(|i| i as u8)) };
+        l.mask_lut(&k, (ix, iy), &t, c, p, blend)
     }
     #[allow(clippy::too_many_arguments)]
     fn bitmap(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, blend: Blend) -> bool {
