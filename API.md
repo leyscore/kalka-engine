@@ -1,0 +1,61 @@
+# Bibliothèque `moteur`
+
+`git clone /mnt/project-files/moteur-rust/moteur.bundle` ; exemples dans `examples/` : `une.rs` (une page), `vif.rs` et `edits.rs` (modifications), `lire.rs` (styles et lettres), `svg.rs` (export du texte), `seul.rs` (un seul élément).
+
+```rust
+// Dans un fil avec une grande pile : std::thread::Builder::new().stack_size(moteur::STACK)
+let e = moteur::Engine::new(|url| documents.get(url).cloned()); // Option<Vec<u8>>
+let mut p = moteur::Page::open(&e, html, "kalka://cadre/12", 390.0, 844.0);
+p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie ; RGBA prémultiplié, transparent hors du dessin
+```
+
+## Moteur et page
+
+- `Engine` : un par fil, avec ses pages. Les fichiers de police du système et les polices de page décodées sont partagés entre tous les fils.
+  - `moteur::builtin(octets)` ajoute une police livrée avec l'app, avant la première page.
+  - `e.provide(url, octets)` : ressource arrivée après coup. `e.sweep()` : oublie images et polices inutilisées.
+- Lecture : `root`, `children`, `parent`, `name`, `attr`, `text`, `query`, `query_all`, `html`, `missing` (adresses sans réponse), `content_size`.
+- `set_ground(rgba)` : couleur sous la page, utile aux verres dépolis et aux fusions. `resize(w, h)`.
+
+## Modifier
+
+- `keep(true)` sur la page en cours d'édition : prépare les modifications rapides (plus de mémoire, à éteindre avec `keep(false)`).
+- `set_attr`, `remove_attr`, `set_style(nœud, "propriété", "valeur")`, `set_text`, `insert_html(parent, avant, html)`, `remove`, `move_to(nœud, parent, avant)`. Rien n'est recalculé avant `update`.
+- `update()` : applique tout d'un coup et rend les zones de la page à repeindre. Toujours l'appeler avant `paint` ou une lecture.
+- Les numéros de nœuds ne changent pas quand d'autres nœuds sont ajoutés ou retirés.
+
+## Places
+
+- `boxes()` : ordre de peinture ; `node`, `kind` (`Element`, `Pseudo`, `Text`), `rect` avant transformation, `matrix` vers la page (3 × 3, par lignes), `clip`. Un élément sur plusieurs lignes ou colonnes donne plusieurs morceaux. `visibility: hidden` n'y est pas.
+- `rects(nœud)` : les rectangles d'un élément dans la page, transformations comprises.
+- `ink()` : étendue dessinée, ombres comprises, sans le fond de page.
+- `hit(x, y)`, `hit_all(x, y)` : du plus haut au plus bas, `pointer-events: none` respecté.
+- `lines(nœud) -> Vec<Trait>` : où est chaque lettre d'un élément ou d'un nœud texte. Un `Trait` par ligne, par nœud texte et par sens d'écriture.
+  - `node`, `from`, `to` : nœud texte et caractères (comptés en `char`) couverts.
+  - `rect`, `matrix` : place avant transformation, puis matrice vers la page.
+  - `xs` : `to - from + 1` positions du curseur, à partir du début du rectangle ; elles décroissent quand `rtl`. `vertical` : elles suivent la hauteur.
+  - Une ligne vide donne un morceau sans caractère ; un élément sans texte donne la place du curseur.
+
+## Styles
+
+- `style(nœud, "propriété") -> Option<String>` : valeur calculée, comme `getComputedStyle` (`None` : propriété inconnue ou élément sans boîte). `styles(nœud, &["…", "…"])` : plusieurs d'un coup.
+- Différences voulues : les marges et positions `auto` restent `auto`, les pistes de grille restent comme écrites.
+
+## Export
+
+- `text_runs() -> Vec<Ligne>` : tout le texte, dans l'ordre de peinture, un élément par morceau de ligne de même style.
+  - `node`, `text` (après `text-transform` et blancs réduits), `rect`, `baseline`, `matrix`, `clip`, `family` (réellement utilisée), `size`, `weight`, `italic`, `color`, `letter_spacing`, `underline`, `overline`, `strike` (couleur du trait s'il y en a un), `shape`.
+  - `after` : ce morceau vient après les `after` premières boîtes de `boxes()`.
+  - `letters` : `font` (petit numéro), `glyph`, `x`, `y`, `advance`, `axes` (matrice 2 × 2 de la lettre), `text` représenté.
+- `letter(font, glyph) -> Option<Forme>` : `Contour { path, bold }` ou `Image { png, rect }` pour les emojis en couleur, en 1/1000 de corps, y vers le bas. Le penché synthétique est dans le contour ; `bold` est l'épaisseur d'un trait à ajouter autour (0 le plus souvent).
+- `font_family(font)`. Les numéros de police ne valent que pour cette page.
+- `ink_of(nœud) -> [x, y, largeur, hauteur]` : étendue d'un seul élément avec ce qu'il contient. Largeur nulle s'il ne dessine rien.
+- `paint_node(nœud, x, y, w, h, zoom, &mut rgba)` : peint un seul élément, à sa place dans la page, mêmes mesures que `paint`. Ni le reste de la page, ni les découpes, l'opacité, les filtres et les masques de ses parents. Leurs transformations restent.
+
+## Limites connues
+
+- Le texte d'un `<text>` SVG n'a pas de `lines`, et un élément à l'intérieur d'un SVG ne se peint pas seul : prendre le `<svg>`.
+- Texte caché par des points de suspension : ses lettres sont au bord du texte visible.
+- Le contenu d'un champ de saisie n'a pas de nœud texte : `text_runs` donne le champ lui-même.
+- `ink` et `ink_of` peuvent oublier quelques pixels de soulignés très décalés, d'accents d'emphase et de SVG qui débordent : ajouter une petite marge.
+- Seul, un verre dépoli (`backdrop-filter`) n'a rien à flouter derrière lui.
