@@ -72,6 +72,8 @@ pub struct Bx {
     pub letter: bool,
     /// Racine du document
     pub root: bool,
+    /// Élément qui porte ce pseudo-élément
+    pub of: Option<NodeId>,
     pub ifc: OnceCell<Rc<crate::inline::Ifc>>,
 }
 impl Bx {
@@ -129,7 +131,7 @@ impl<'a> Builder<'a> {
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
         *n += 1;
-        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, ifc: OnceCell::new() }
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, ifc: OnceCell::new() }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
         let mut s = Style::child_of(p, &self.c.init);
@@ -335,7 +337,13 @@ impl<'a> Builder<'a> {
         let r = self.wrap(None, n, st, kids, fls);
         self.path.borrow_mut().pop();
         self.leave(me);
-        r
+        r.into_iter()
+            .map(|b| {
+                let mut x = clone(&b);
+                x.of = Some(n);
+                Rc::new(x)
+            })
+            .collect()
     }
     fn with_fl(&self, b: B, f: &Rc<Style>) -> B {
         if !matches!(b.k, K::Text(_)) {
@@ -1306,7 +1314,7 @@ pub fn clone(b: &B) -> Bx {
         marker: b.marker.clone(),
         legend: b.legend,
         letter: b.letter,
-        root: b.root,
+        root: b.root, of: b.of,
         ifc: OnceCell::new(),
     }
 }

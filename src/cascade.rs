@@ -36,6 +36,7 @@ pub struct Tree {
     special: Vec<u32>,
     frames: HashMap<Rc<str>, Frames>,
     counters: HashMap<Rc<str>, Vec<Decl>>,
+    tries: HashMap<Rc<str>, Vec<Decl>>,
 }
 #[derive(Clone)]
 pub struct M {
@@ -466,6 +467,9 @@ impl<'a> Cascade<'a> {
                 }
                 Item::Keyframes { name, frames } => {
                     t.frames.insert(name, Rc::new(frames));
+                }
+                Item::PositionTry { name, decls } => {
+                    t.tries.insert(name, decls);
                 }
                 Item::CounterStyle { name, decls } => {
                     t.counters.insert(name, decls);
@@ -1564,6 +1568,45 @@ impl<'a> Cascade<'a> {
         }
         adjust(&mut st, parent, is_root);
         st
+    }
+    /// Applique une déclaration à un style déjà calculé.
+    pub fn set(&self, st: &mut Style, name: &str, v: &[T]) {
+        let mx = |s: &Style| self.fonts.metrics(s);
+        let cx = self.cx(&self.init, &mx, false);
+        if let [T::Ident(i)] = trim(v) {
+            if matches!(&**i, "unset" | "initial" | "revert" | "revert-layer") {
+                let i = self.init.clone();
+                match name {
+                    "left" => st.inset[3] = Size::Auto,
+                    "right" => st.inset[1] = Size::Auto,
+                    "top" => st.inset[0] = Size::Auto,
+                    "bottom" => st.inset[2] = Size::Auto,
+                    "inset" => st.inset = i.inset.clone(),
+                    "width" => st.width = i.width.clone(),
+                    "height" => st.height = i.height.clone(),
+                    "min-width" => st.min_w = i.min_w.clone(),
+                    "min-height" => st.min_h = i.min_h.clone(),
+                    "max-width" => st.max_w = i.max_w.clone(),
+                    "max-height" => st.max_h = i.max_h.clone(),
+                    "margin-left" => st.margin[3] = i.margin[3].clone(),
+                    "margin-right" => st.margin[1] = i.margin[1].clone(),
+                    "margin-top" => st.margin[0] = i.margin[0].clone(),
+                    "margin-bottom" => st.margin[2] = i.margin[2].clone(),
+                    _ => {}
+                }
+                return;
+            }
+        }
+        props::apply(st, name, v, &cx);
+    }
+    /// Déclarations d'une règle @position-try.
+    pub fn fallback(&self, st: &mut Style, name: &str, el: Option<NodeId>) {
+        let r = el.map(|e| self.root_of(e));
+        let d = r.and_then(|r| self.trees.get(&r)).and_then(|t| t.tries.get(name)).or_else(|| self.trees.get(&0).and_then(|t| t.tries.get(name)));
+        for d in d.into_iter().flatten() {
+            let v = if d.has_var { self.subst(&d.value, &st.vars, None, 0) } else { None };
+            self.set(st, &d.name, v.as_deref().unwrap_or(&d.value))
+        }
     }
     pub fn counter_style(&self, name: &str) -> Option<&Vec<Decl>> {
         self.trees.values().find_map(|t| t.counters.get(name))

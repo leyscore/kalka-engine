@@ -29,7 +29,7 @@ impl Contour {
                 }
                 for e in v {
                     let (p, q) = if e[1] <= e[3] { ((e[0], e[1]), (e[2], e[3])) } else { ((e[2], e[3]), (e[0], e[1])) };
-                    if q.1 < a || p.1 > b {
+                    if q.1 <= a + 1e-3 || p.1 >= b - 1e-3 || q.1 - p.1 < 1e-4 {
                         continue;
                     }
                     let at = |y: f32| if q.1 == p.1 { p.0 } else { p.0 + (q.0 - p.0) * (y - p.1) / (q.1 - p.1) };

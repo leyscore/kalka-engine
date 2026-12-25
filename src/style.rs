@@ -866,6 +866,11 @@ pub struct Style {
     pub anchor_name: Rc<Vec<Rc<str>>>,
     pub pos_anchor: Option<Rc<str>>,
     pub pos_area: Option<(u8, u8)>,
+    pub anchor_scope: Rc<Vec<Rc<str>>>,
+    /// position-try-fallbacks et position-try-order
+    pub pos_try: (Rc<Vec<Vec<Rc<str>>>>, u8),
+    /// position-visibility : 1 no-overflow, 2 anchors-visible, 4 anchors-valid, 8 always
+    pub pos_vis: u8,
     /// Fonctions anchor() gardées pour la mise en page : (propriété, jetons)
     pub anchored: Rc<Vec<(Rc<str>, Rc<Vec<T>>)>>,
     pub box_orient_v: bool,
@@ -1114,6 +1119,9 @@ impl Default for Style {
             anchor_name: Rc::default(),
             pos_anchor: None,
             pos_area: None,
+            anchor_scope: Rc::default(),
+            pos_try: Default::default(),
+            pos_vis: 0,
             anchored: Rc::default(),
             box_orient_v: false,
             box_flex: 0.0,
@@ -1163,7 +1171,7 @@ impl Style {
             preserve3d, backface_hidden, filter, backdrop, blend, isolate, bg, bgc, mask, mask_border, clip_path, clip, bshadow, outline, outline_off,
             outline_auto, deco, valign, content, c_reset, c_inc, c_set, tfixed, col_count, col_width, col_rule, row_rule, col_fill_auto, col_span,
             br_before, br_after, br_inside, fit, opos, contain, ctype, cname, ci_size, content_vis, ubidi, anims, shape, shape_margin, shape_thresh,
-            will_sc, line_clamp, text_overflow, box_trim, resize, gutter, sb_width, appearance, field_content, initial_letter, anchor_name, pos_anchor, pos_area,
+            will_sc, line_clamp, text_overflow, box_trim, resize, gutter, sb_width, appearance, field_content, initial_letter, anchor_name, pos_anchor, pos_area, anchor_scope, pos_try, pos_vis,
             anchored, box_orient_v, box_flex, box_pack, box_align, box_reverse, box_deco_clone, stop_color, stop_op, flood, flood_op, taint, lighting, x, y, cx, cy, r,
             rx, ry, d, mask_lum, vec_effect, alt_base, offset_path, offset_dist, offset_rot, offset_anchor, rule_break);
     }

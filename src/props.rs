@@ -1771,6 +1771,29 @@ pub fn physical(n: &str, st: &Style) -> Option<String> {
 }
 
 
+fn try_order(s: &str) -> Option<u8> {
+    Some(match s {
+        "normal" => 0,
+        "most-width" => 1,
+        "most-height" => 2,
+        "most-inline-size" => 3,
+        "most-block-size" => 4,
+        _ => return None,
+    })
+}
+/// Chaque repli : nom de règle, retournements, ou zone (mots réunis par une espace).
+fn try_list(v: &[T]) -> Option<Vec<Vec<Rc<str>>>> {
+    split_comma(v)
+        .iter()
+        .map(|p| {
+            let w: Vec<Rc<str>> = no_ws(p).iter().map(|t| t.ident().map(|i| i.into())).collect::<Option<_>>()?;
+            if w.is_empty() {
+                return None;
+            }
+            if w.iter().all(|x| x.starts_with("--") || x.starts_with("flip-")) { Some(w) } else { Some(vec![w.join(" ").into()]) }
+        })
+        .collect()
+}
 fn has_anchor(t: &[T]) -> bool {
     t.iter().any(|x| match x {
         T::Func(n, a) => &**n == "anchor" || &**n == "anchor-size" || has_anchor(a),
@@ -1812,6 +1835,10 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         l.push((name.into(), Rc::new(v.to_vec())));
         return Some(());
     }
+    if !st.anchored.is_empty() && st.anchored.iter().any(|x| &*x.0 == name || (name == "inset" && matches!(&*x.0, "left" | "right" | "top" | "bottom"))) {
+        Rc::make_mut(&mut st.anchored).retain(|x| &*x.0 != name && !(name == "inset" && matches!(&*x.0, "left" | "right" | "top" | "bottom")))
+    }
+    let s = &*st;
     match name {
         "color" => {
             let c = if ids == Some("currentcolor") { cx.parent.color } else { cx.color(&Style { color: cx.parent.color, ..s.clone() }, one?)? };
@@ -3620,7 +3647,37 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             set!(initial_letter = Some((a, b)))
         }
         "anchor-name" => set!(anchor_name = Rc::new(layer_idents(&nw).into_iter().filter(|x| &**x != "none").collect())),
-        "position-anchor" => set!(pos_anchor = one?.ident().filter(|x| x.starts_with("--")).map(|x| x.into())),
+        "anchor-scope" => set!(anchor_scope = Rc::new(layer_idents(&nw).into_iter().filter(|x| &**x != "none").collect())),
+        "position-anchor" => set!(pos_anchor = one?.ident().filter(|x| *x != "normal").map(|x| x.into())),
+        "position-try-fallbacks" => {
+            if ids == Some("none") {
+                return set!(pos_try.0 = Rc::default());
+            }
+            let l = try_list(v)?;
+            set!(pos_try.0 = Rc::new(l))
+        }
+        "position-try-order" => set!(pos_try.1 = try_order(ids?)?),
+        "position-try" => {
+            if ids == Some("none") {
+                return set!(pos_try = Default::default());
+            }
+            let k = nw.first()?.ident().and_then(try_order);
+            let l = try_list(if k.is_some() { &nw[1..] } else { v })?;
+            set!(pos_try = (Rc::new(l), k.unwrap_or(0)))
+        }
+        "position-visibility" => {
+            let mut b = 0;
+            for t in &nw {
+                b |= match t.ident()? {
+                    "always" => 8,
+                    "no-overflow" => 1,
+                    "anchors-visible" => 2,
+                    "anchors-valid" => 4,
+                    _ => return None,
+                }
+            }
+            set!(pos_vis = b)
+        }
         "position-area" | "inset-area" => {
             if ids == Some("none") {
                 return set!(pos_area = None);
@@ -3870,7 +3927,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         | "scroll-snap-type" | "scroll-snap-align" | "scroll-margin" | "scroll-padding" | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "view-transition-name" | "timeline-scope"
         | "interpolate-size" | "animation-timeline" | "font-language-override" | "math-depth" | "math-style" | "math-shift" | "color-adjust" | "speak" | "size" | "page"
-        | "column-rule-break" | "position-try-fallbacks" | "position-try" | "position-visibility" | "hyphenate-limit-chars" | "overlay" | "offset-position" => Some(()),
+        | "column-rule-break" | "hyphenate-limit-chars" | "overlay" | "offset-position" => Some(()),
         _ => None,
     }
 }

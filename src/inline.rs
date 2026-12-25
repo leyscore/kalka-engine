@@ -1241,7 +1241,13 @@ impl L<'_> {
                     if wm.flipped() {
                         o2.ax = 2
                     }
-                    let (x, y, k) = self.absolute(&o2, rect, &ist);
+                    let seen = || {
+                        asm.v.iter().map(|(li, lb, f)| {
+                            let (x, y) = Asm::phys(wm, st.dir, *li, *lb, f.is(wm), f.bs(wm), 0.0, 0.0);
+                            (x, y, f.clone())
+                        }).collect::<Vec<_>>()
+                    };
+                    let Some((x, y, k)) = self.absolute(&o2, rect, &ist, &seen) else { continue };
                     let (x, y) = (x + rel.0, y + rel.1);
                     // Retour en coordonnées logiques (la conversion est son propre inverse)
                     let (wi, wb) = (k.is(wm), k.bs(wm));

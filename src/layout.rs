@@ -1947,30 +1947,31 @@ impl<'a> L<'a> {
     }
     /// Met en page un positionné dans le rectangle donné et l'ajoute au fragment.
     pub fn put_oof(&self, f: &mut Frag, o: &Oof, cb: Rect, cst: &Style) {
-        let (x, y, k) = self.absolute(o, cb, cst);
+        let r = self.absolute(o, cb, cst, &|| f.kids.iter().map(|k| (k.x, k.y, k.f.clone())).collect());
+        let Some((x, y, k)) = r else { return };
         for z in k.oof.borrow_mut().drain(..) {
             f.oof.borrow_mut().push(Oof { x: z.x + x, y: z.y + y, ..z })
         }
         f.kids.push(Kid { x, y, f: k })
     }
-    pub fn absolute(&self, o: &Oof, cb: Rect, cst: &Style) -> (f32, f32, Rc<Frag>) {
-        let (cb, ast) = crate::anchor::resolve(self, o, cb);
-        let bst;
-        let b: &B = match ast {
-            Some(s) => {
-                let mut x = crate::boxes::clone(&o.bx);
-                x.st = Rc::new(s);
-                x.id |= 1 << 43;
-                bst = Rc::new(x);
-                &bst
-            }
-            None => &o.bx,
-        };
+    /// None quand l'élément ne doit pas se voir (position-visibility).
+    pub fn absolute(&self, o: &Oof, cb: Rect, cst: &Style, seen: crate::anchor::Seen) -> Option<(f32, f32, Rc<Frag>)> {
+        if crate::anchor::concerned(&o.bx) {
+            return crate::anchor::absolute(self, o, cb, cst, seen);
+        }
+        let r = self.place_abs(&o.bx, o, cb, cst, &Default::default());
+        Some((r.0, r.1, r.2))
+    }
+    pub fn place_abs(&self, b: &B, o: &Oof, cb: Rect, cst: &Style, pl: &crate::anchor::Place) -> (f32, f32, Rc<Frag>, bool) {
         let st = &b.st;
         let cis = if cst.wm.vertical() { cb.h } else { cb.w };
         let v = st.wm.vertical();
+        // Alignements propres : axe en ligne du conteneur = justify-self
+        let (jx, jy) = if cst.wm.vertical() { (st.as_, st.js) } else { (st.js, st.as_) };
+        let zero = |hz: bool| pl.area.is_some() || (pl.anchor.is_some() && (if hz { jx } else { jy }).k == Al::AnchorCenter);
         let ins = |i: usize, base: f32| match &st.inset[i] {
             Size::Len(l) => Some(l.get(base)),
+            _ if zero(i % 2 == 1) => Some(0.0),
             _ => None,
         };
         let (l, r, t, bt) = (ins(3, cb.w), ins(1, cb.w), ins(0, cb.h), ins(2, cb.h));
@@ -1990,10 +1991,8 @@ impl<'a> L<'a> {
         };
         let aw = avail(l, r, sx, o.ax, cb.w);
         let ah = avail(t, bt, sy, o.ay, cb.h);
-        // Alignements propres : axe en ligne du conteneur = justify-self
-        let (jx, jy) = if cst.wm.vertical() { (st.as_, st.js) } else { (st.js, st.as_) };
         let table = matches!(st.display, Disp::Table);
-        let stretch = |a: Align, i: Option<f32>, j: Option<f32>| i.is_some() && j.is_some() && matches!(a.k, Al::Normal | Al::Auto | Al::Stretch) && !b.is_repl() && (!table || a.k == Al::Stretch) && !matches!(b.ctl, Some(_));
+        let stretch = |a: Align, i: Option<f32>, j: Option<f32>| i.is_some() && j.is_some() && (a.k == Al::Stretch || (pl.area.is_none() && matches!(a.k, Al::Normal | Al::Auto))) && !b.is_repl() && (!table || a.k == Al::Stretch) && !matches!(b.ctl, Some(_));
         let (stx, sty) = (stretch(jx, l, r), stretch(jy, t, bt));
         let (ai, ab, pi, pb, sti, stb) = if v { (ah, aw, cb.h, cb.w, sty, stx) } else { (aw, ah, cb.w, cb.h, stx, sty) };
         let mut cs = Cs { aw: ai, ah: Some(ab), pw: pi, ph: Some(pb), mp: cis, shrink: !sti, stretch: sti, hstretch: false, ..Cs::new(ai, Some(ab)) };
@@ -2009,7 +2008,8 @@ impl<'a> L<'a> {
         let f = self.layout_new(b, &cs);
         let pos = |a: Option<f32>, z: Option<f32>, s: f32, al: u8, size: f32, w: f32, i0: usize, i1: usize, start_first: bool, ali: Align, cb_end_first: bool| -> f32 {
             let (m0, m1) = (ma[i0], ma[i1]);
-            let (a0, a1) = (st.margin[i0].is_auto(), st.margin[i1].is_auto());
+            let z0 = zero(i0 == 3);
+            let (a0, a1) = (st.margin[i0].is_auto() && !z0, st.margin[i1].is_auto() && !z0);
             match (a, z) {
                 (None, None) => match al {
                     0 => s + m0,
@@ -2030,6 +2030,58 @@ impl<'a> L<'a> {
                         }
                         (true, false) => a + free,
                         (false, true) => a + m0,
+                        _ if pl.on && (z0 || !matches!(ali.k, Al::Normal | Al::Auto | Al::Stretch)) => {
+                            let hz = i0 == 3;
+                            let (o, lo, hi) = if hz { (cb.x, pl.limit.x, pl.limit.r()) } else { (cb.y, pl.limit.y, pl.limit.b()) };
+                            // 0 début, 1 milieu, 2 fin, 3 centré sur l'ancre
+                            let own = Ax::new(st.wm, st.dir);
+                            let own_first = if hz { !(own.is == 1 || own.bs == 1) } else { !(own.is == 2 || own.bs == 2) };
+                            let k = match ali.k {
+                                Al::AnchorCenter if pl.anchor.is_some() => 3,
+                                Al::Center | Al::AnchorCenter => 1,
+                                Al::End | Al::FlexEnd | Al::LastBaseline => if start_first { 2 } else { 0 },
+                                Al::SelfEnd => if own_first { 2 } else { 0 },
+                                Al::SelfStart => if own_first { 0 } else { 2 },
+                                Al::Right if hz => 2,
+                                Al::Left if hz => 0,
+                                Al::Normal | Al::Auto if pl.area.is_some() => {
+                                    let fixed = (!st.inset[i0].is_auto(), !st.inset[i1].is_auto());
+                                    let bits = pl.area.map(|p| if hz { p.0 } else { p.1 }).unwrap();
+                                    match (fixed, bits) {
+                                        ((true, false), _) => 0,
+                                        ((false, true), _) => 2,
+                                        (_, 1 | 3) => 2,
+                                        (_, 4 | 6) => 0,
+                                        _ => 3,
+                                    }
+                                }
+                                _ => if start_first { 0 } else { 2 },
+                            };
+                            let v = match k {
+                                0 => a + m0,
+                                1 => a + m0 + free / 2.0,
+                                2 => a + m0 + free,
+                                _ => {
+                                    let r = pl.anchor.unwrap();
+                                    let c = if hz { r.x + r.w / 2.0 } else { r.y + r.h / 2.0 };
+                                    c - o - (w + m0 + m1) / 2.0 + m0
+                                }
+                            };
+                            // Débordement : on reste d'abord dans la zone, sinon dans la limite d'origine
+                            let (mut p, tw) = (v - m0, w + m0 + m1);
+                            let (z0, z1) = (a, size - z);
+                            if ali.safe && tw > z1 - z0 {
+                                if start_first { z0 + m0 } else { z1 - tw + m0 }
+                            } else {
+                                if k == 3 && tw <= z1 - z0 {
+                                    p = p.min(z1 - tw).max(z0)
+                                } else if tw > z1 - z0 {
+                                    let (l0, l1) = ((lo - o).min(z0), (hi - o).max(z1));
+                                    p = if tw <= l1 - l0 { p.min(l1 - tw).max(l0) } else if start_first { l0 } else { l1 - tw }
+                                }
+                                p + m0
+                            }
+                        }
                         _ => {
                             let e = |k: Al| match k {
                                 Al::Center | Al::AnchorCenter => 1,
@@ -2061,7 +2113,10 @@ impl<'a> L<'a> {
         let y_first = !(ax.is == 2 || ax.bs == 2);
         let x = pos(l, r, sx, o.ax, cb.w, f.w, 3, 1, x_first, jx, !x_first);
         let y = pos(t, bt, sy, o.ay, cb.h, f.h, 0, 2, y_first, jy, !y_first);
-        (q(cb.x + x), q(cb.y + y), f)
+        // Tient-il dans la place laissée par ses bords ?
+        let fit = |a: Option<f32>, z: Option<f32>, p: f32, w: f32, m0: f32, m1: f32, size: f32| p - m0 >= a.unwrap_or(0.0).min(size) - 0.02 && p + w + m1 <= size - z.unwrap_or(0.0) + 0.02;
+        let fits = !pl.on || (fit(l, r, x, f.w, ma[3], ma[1], cb.w) && fit(t, bt, y, f.h, ma[0], ma[2], cb.h));
+        (q(cb.x + x), q(cb.y + y), f, fits)
     }
 }
 impl Style {
@@ -2123,7 +2178,7 @@ pub fn share(b: &Bx) -> B {
         marker: None,
         legend: b.legend,
         letter: b.letter,
-        root: b.root,
+        root: b.root, of: b.of,
         ifc: Default::default(),
     };
     c.kids = b.kids.clone();
