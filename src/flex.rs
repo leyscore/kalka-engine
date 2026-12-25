@@ -541,34 +541,54 @@ impl L<'_> {
                 (s.is_auto() || matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content)) && (d.row || !(hd.is_some() && t.shrink > 0.0 && !sz_min(&t.b.st, !v).is_auto()))
             };
             let _ = cv;
+            let orig: Vec<Rc<Frag>> = asm.v.iter().map(|k| k.2.clone()).collect();
             let mut end = 0f32;
             if d.row {
                 let mut lo: Vec<usize> = (0..lines.len()).collect();
                 lo.sort_by(|a, b| marks[*a].0.total_cmp(&marks[*b].0));
                 let mut dl = 0f32;
                 let mut after = false;
-                for (n, li) in lo.into_iter().enumerate() {
+                let mut nob = false;
+                let mut seq: Vec<(f32, bool, bool)> = vec![];
+                let mut early: Vec<usize> = vec![];
+                let marks0 = marks.clone();
+                let mut n = 0;
+                while n < lo.len() {
+                    let li = lo[n];
                     let l = lines[li].clone();
-                    let (s0, e0) = (marks[li].0, marks[li].1);
-                    if (after || items[l.clone()].iter().any(|t| forced(t.b.st.br_before))) && (n > 0 || within(fr, s0 + dl) > 0.0) && fr.1 + s0 + dl > 0.01 && within(fr, s0 + dl) > 0.0 {
+                    let (s0, e0) = (marks0[li].0, marks0[li].1);
+                    let must = after || early.contains(&n) || items[l.clone()].iter().any(|t| edge(&t.b, true).0);
+                    let stay = nob || items[l.clone()].iter().any(|t| edge(&t.b, true).1);
+                    nob = items[l.clone()].iter().any(|t| edge(&t.b, false).1);
+                    if must && within(fr, s0 + dl) > 0.0 {
                         dl = Self::next_col(fr, s0 + dl) - s0
                     }
-                    after = items[l.clone()].iter().any(|t| forced(t.b.st.br_after));
+                    after = items[l.clone()].iter().any(|t| edge(&t.b, false).0);
                     let mut ex = e0 + dl;
+                    let mut first = f32::MAX;
                     for (z, p) in put.iter().enumerate().filter(|p| p.1.0 == li) {
                         let t = &items[p.1];
                         let y0 = p.2 + dl;
-                        let old = asm.v[z].2.clone();
+                        let old = orig[z].clone();
                         let str_ = t.al.k == Al::Stretch && sz(&t.b.st, !v).is_auto() && !t.auto[2] && !t.auto[3];
                         let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.cross, auto(t), str_, &old, &|b, at| relay(t, b, at));
                         ex = ex.max(y + f.bs(wm) + t.m[3]);
+                        first = first.min(y);
                         asm.v[z].1 = top + y;
                         asm.v[z].2 = f
                     }
                     marks[li].0 = s0 + dl;
                     dl = ex - e0;
                     marks[li].1 = ex;
-                    end = end.max(ex)
+                    end = end.max(ex);
+                    seq.push((first.max(marks[li].0), stay, must));
+                    if let Some(j) = back(&seq, fr).filter(|j| !early.contains(j)) {
+                        early.push(j);
+                        seq.clear();
+                        (n, dl, after, nob, end) = (0, 0.0, false, false, 0.0);
+                        continue;
+                    }
+                    n += 1
                 }
                 end = end.max(content_h + dl)
             } else {
@@ -577,24 +597,42 @@ impl L<'_> {
                     zs.sort_by(|a, b| put[*a].2.total_cmp(&put[*b].2));
                     let mut dl = 0f32;
                     let mut after = false;
-                    for z in zs {
+                    let mut nob = false;
+                    let mut seq: Vec<(f32, bool, bool)> = vec![];
+                    let mut early: Vec<usize> = vec![];
+                    let m0 = marks[li].2.clone();
+                    let mut n = 0;
+                    while n < zs.len() {
+                        let z = zs[n];
                         let (_, i, bb) = put[z];
                         let t = &items[i];
                         let mut y0 = bb + dl;
-                        if (after || forced(t.b.st.br_before)) && within(fr, y0) > 0.0 {
+                        let (eb, ea) = (edge(&t.b, true), edge(&t.b, false));
+                        let must = after || eb.0 || early.contains(&n);
+                        let stay = nob || eb.1;
+                        nob = ea.1;
+                        if must && within(fr, y0) > 0.0 {
                             y0 = Self::next_col(fr, y0)
                         }
-                        after = forced(t.b.st.br_after);
-                        let old = asm.v[z].2.clone();
+                        after = ea.0;
+                        let old = orig[z].clone();
                         let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.main, auto(t), true, &old, &|b, at| relay(t, b, at));
                         let i0 = i - lines[li].start;
                         if let Some(m) = marks[li].2.get_mut(i0) {
-                            m.0 += y - bb;
-                            m.1 += y + f.bs(wm) - bb - t.main
+                            m.0 = m0[i0].0 + y - bb;
+                            m.1 = m0[i0].1 + y + f.bs(wm) - bb - t.main
                         }
                         dl = y + f.bs(wm) - bb - t.main;
                         asm.v[z].1 = top + y;
-                        asm.v[z].2 = f
+                        asm.v[z].2 = f;
+                        seq.push((y, stay, must));
+                        if let Some(j) = back(&seq, fr).filter(|j| !early.contains(j)) {
+                            early.push(j);
+                            seq.clear();
+                            (n, dl, after, nob) = (0, 0.0, false, false);
+                            continue;
+                        }
+                        n += 1
                     }
                     end = end.max(content_h + dl)
                 }

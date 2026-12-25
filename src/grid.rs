@@ -795,10 +795,16 @@ impl L<'_> {
             let mut dl = 0f32;
             let n = rp.len();
             let mut grown = vec![0f32; n + 1];
-            for r in 0..n {
-                let at = |f: fn(&Style) -> BreakK, i: i32| pl.items.iter().any(|g| (if i == 0 { g.s[0] } else { g.s[0] + g.n[0] }) as usize == r && crate::brk::forced(f(&g.b.st)));
+            let orig: Vec<(f32, Rc<Frag>)> = asm.v.iter().map(|k| (k.1, k.2.clone())).collect();
+            let mut seq: Vec<(f32, bool, bool)> = vec![];
+            let mut early: Vec<usize> = vec![];
+            let mut r = 0;
+            while r < n {
+                let at = |i: i32| pl.items.iter().filter(|g| (if i == 0 { g.s[0] } else { g.s[0] + g.n[0] }) as usize == r).map(|g| crate::brk::edge(&g.b, i == 0)).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1));
+                let (eb, ea) = (at(0), at(1));
+                let must = eb.0 || ea.0 || early.contains(&r);
                 let s0 = rp0[r].0;
-                if (at(|s| s.br_before, 0) || at(|s| s.br_after, 1)) && crate::brk::within(fr, s0 + dl) > 0.0 {
+                if must && crate::brk::within(fr, s0 + dl) > 0.0 {
                     dl = Self::next_col(fr, s0 + dl) - s0
                 }
                 let mine: Vec<usize> = (0..pl.items.len()).filter(|z| pl.items[*z].s[0] as usize == r).collect();
@@ -808,8 +814,8 @@ impl L<'_> {
                         let k = &g.b;
                         let (_, aw) = area(&cp, g.s[1] as usize, g.n[1] as usize);
                         let (_, ah) = area(&rp0, g.s[0] as usize, g.n[0] as usize);
-                        let old = asm.v[*z].2.clone();
-                        let y0 = asm.v[*z].1 - top + dl;
+                        let old = orig[*z].1.clone();
+                        let y0 = orig[*z].0 - top + dl;
                         let sub_ = k.st.display.is_grid() && k.st.trows.subgrid;
                         let auto = sz(&k.st, !v).is_auto() && !sub_;
                         let str_ = self_al(k, false).k == Al::Stretch && !k.st.margin[a.bs].is_auto() && !k.st.margin[a.be].is_auto();
@@ -834,14 +840,24 @@ impl L<'_> {
                     let k = &g.b;
                     let mb = kid_ma(k, cw)[a.be];
                     let over = y + f.bs(wm) + mb - (rp0[e - 1].0 + rp0[e - 1].1 + dl);
-                    if f.bs(wm) > asm.v[z].2.bs(wm) + 0.01 || y > asm.v[z].1 - top + dl + 0.01 {
+                    if f.bs(wm) > orig[z].1.bs(wm) + 0.01 || y > orig[z].0 - top + dl + 0.01 {
                         grown[e - 1] = grown[e - 1].max(over)
                     }
                     asm.v[z].1 = top + y;
                     asm.v[z].2 = f
                 }
-                rp[r].1 += grown[r].max(0.0);
-                dl += grown[r].max(0.0)
+                rp[r].1 = rp0[r].1 + grown[r].max(0.0);
+                dl += grown[r].max(0.0);
+                seq.push((rp[r].0, eb.1 || ea.1, must));
+                if let Some(j) = crate::brk::back(&seq, fr).filter(|j| !early.contains(j)) {
+                    early.push(j);
+                    seq.clear();
+                    grown.fill(0.0);
+                    dl = 0.0;
+                    r = 0;
+                    continue;
+                }
+                r += 1
             }
             // Les enfants étirés sur plusieurs rangées suivent
             for (z, g) in pl.items.iter().enumerate().filter(|g| g.1.n[0] > 1) {
