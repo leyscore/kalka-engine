@@ -369,6 +369,12 @@ pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f3
     for (i, st, nb, p, _) in r {
         let b = mk(st.clone(), i);
         let (x, y, f, fits) = l.place_abs(&b, o, nb, cst, &p);
+        // L'ordre de dessin suit le numéro d'origine
+        let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
+        let mut own = crate::boxes::clone(base);
+        own.st = st.clone();
+        f.bx = Some(Rc::new(own));
+        let f = Rc::new(f);
         if fits || only {
             return (fits || base.st.pos_vis & 1 == 0).then_some(()).and_then(|_| visible(&e, &st)).map(|_| (x, y, f));
         }

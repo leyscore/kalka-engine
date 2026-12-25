@@ -768,7 +768,7 @@ impl L<'_> {
                 let own = ka.is == i0 || ka.bs == i0;
                 ma[i0]
                     + match k {
-                        Al::Center => room / 2.0,
+                        Al::Center | Al::AnchorCenter => room / 2.0,
                         Al::End | Al::FlexEnd | Al::LastBaseline => room,
                         Al::SelfStart => if own { 0.0 } else { room },
                         Al::SelfEnd => if own { room } else { 0.0 },
@@ -834,7 +834,7 @@ impl L<'_> {
             });
             let (sx, sw, sy, sh) = if any && Self::abs_cb(st, &FK::Box, false) { (x, aw, y, ah) } else { (start, cw, top, ih) };
             let at = |al: Align| match al.k {
-                Al::Center => 1u8,
+                Al::Center | Al::AnchorCenter => 1u8,
                 Al::End | Al::FlexEnd | Al::SelfEnd | Al::LastBaseline => 2,
                 Al::Right if !st.rtl() => 2,
                 Al::Left if st.rtl() => 2,

@@ -469,7 +469,7 @@ impl L<'_> {
                         k = Al::Start
                     }
                     match k {
-                        Al::Center => room / 2.0,
+                        Al::Center | Al::AnchorCenter => room / 2.0,
                         Al::FlexEnd => if rev_c { 0.0 } else { room },
                         Al::End => room,
                         Al::FlexStart | Al::Stretch => if rev_c { room } else { 0.0 },
@@ -542,7 +542,7 @@ impl L<'_> {
             }
             let alk = if ks.as_.k == Al::Auto { d.ai.k } else { ks.as_.k };
             let mut c = match alk {
-                Al::Center => 1,
+                Al::Center | Al::AnchorCenter => 1,
                 Al::FlexEnd | Al::LastBaseline => 2,
                 Al::End | Al::SelfEnd => if rev_c { 0 } else { 2 },
                 Al::Start | Al::SelfStart => if rev_c { 2 } else { 0 },
