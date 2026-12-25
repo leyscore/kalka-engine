@@ -47,6 +47,8 @@ struct Env {
     port: Rect,
     /// Boîte positionnée ou contexte courant
     cur: usize,
+    /// Dans l'élément à dessiner (toujours vrai pour une page entière)
+    inside: bool,
     lbase: f32,
     /// Découpe sans celle des colonnes, et colonnes traversées : (découpe, rectangle).
     /// Les décalages et transformations déplacent les colonnes avec le contenu.
@@ -165,6 +167,8 @@ pub struct Probe {
     grow: std::cell::Cell<f32>,
     /// Aspect de chaque dessin, pour savoir quoi repeindre après une modification
     looks: Option<RefCell<Vec<(Look, *const Frag)>>>,
+    /// Ne rien noter sur les fragments
+    pub still: bool,
 }
 /// Un dessin réduit à une empreinte : deux empreintes égales donnent les mêmes pixels.
 #[derive(Clone, Copy, Debug)]
@@ -248,6 +252,9 @@ impl Probe {
         l.borrow_mut().push((Look { sig: h.finish(), skin, node, own, all: own, deep: deep as u8 | (reads as u8) << 1 }, Rc::as_ptr(f)))
     }
     fn link(&self, f: &Rc<Frag>, p: &Rc<Frag>) {
+        if self.still {
+            return;
+        }
         let (f1, p1) = (Rc::as_ptr(f), Rc::as_ptr(p));
         let (run, old) = f.up.get();
         if run != self.run {
@@ -285,7 +292,7 @@ impl Probe {
     fn add(&self, f: *const Frag, r: Rect) {
         // Les fragments vivent aussi longtemps que l'arbre parcouru, ou dans `made`
         let (i, (run, p)) = unsafe { (&(*f).ink, (*f).up.get()) };
-        if r.empty() || i.get().has(&r) || run != self.run {
+        if self.still || r.empty() || i.get().has(&r) || run != self.run {
             return;
         }
         i.set(i.get().union(&r));
@@ -323,6 +330,18 @@ pub struct Painter<'a> {
     /// Zone de la page à peindre : le reste est écarté sans être parcouru
     pub zone: std::cell::Cell<Option<Rect>>,
     pub back_blur: f32,
+    /// Un seul élément à dessiner
+    pub solo: Option<Solo>,
+}
+/// Un élément à dessiner seul : lui et ses descendants, et la découpe de l'image.
+pub struct Solo {
+    pub nodes: std::collections::HashSet<usize>,
+    pub clip: Clip,
+}
+impl Solo {
+    fn has(&self, f: &Frag) -> bool {
+        f.bx.as_ref().is_some_and(|b| self.nodes.contains(&b.node.or(b.of).unwrap_or(b.src.0 as usize)))
+    }
 }
 
 pub fn is_ctx(st: &Style, item: bool, inline: bool) -> bool {
@@ -444,7 +463,7 @@ impl<'a> Painter<'a> {
         let blends = l.c.styles.iter().flatten().any(|s| s.blend != Blend::Normal);
         let backs = l.c.styles.iter().flatten().chain(l.c.pseudo.values()).any(|s| !s.backdrop.is_empty());
         let back_blur = l.c.styles.iter().flatten().chain(l.c.pseudo.values()).flat_map(|s| s.backdrop.iter()).map(|f| if let Filter::Blur(b) = f { *b * 3.0 } else { 0.0 }).fold(0.0, f32::max);
-        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur }
+        Painter { l, res, g, parents, escaped: RefCell::default(), ord, canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None }
     }
 
     /// Efface les restes du dessin précédent.
@@ -467,10 +486,10 @@ impl<'a> Painter<'a> {
     }
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, lbase: 0.0, base: clip.clone(), cols: Rc::default() };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, base: clip.clone(), cols: Rc::default() };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
-            if let Some(s) = self.find(f, c, x, y) {
+            if let Some(s) = self.find(f, c, x, y).filter(|s| self.solo.as_ref().is_none_or(|o| o.has(&s.0))) {
                 let (x, y, f) = f.kids.first().map(|k| (x + k.x, y + k.y, &k.f)).unwrap_or((x, y, f));
                 let r = Rect::new(x, y, f.w, f.h);
                 let mm = m.mul(&self.tf(f, &Rect::new(x, y, f.w, f.h)).h());
@@ -507,6 +526,19 @@ impl<'a> Painter<'a> {
                 return;
             }
         }
+        let mut enter = None;
+        if let Some(s) = self.solo.as_ref().filter(|s| !env.inside && s.has(f)) {
+            // Les découpes de ses parents ne comptent pas
+            let mut e = env.clone();
+            e.inside = true;
+            e.base = s.clip.clone();
+            e.clip = s.clip.clone();
+            if !e.cols.is_empty() {
+                e.refit(&self.cur_m(), self.probe.is_some())
+            }
+            enter = Some(e)
+        }
+        let env = enter.as_ref().unwrap_or(env);
         let same = f.bx.as_ref().zip(p.bx.as_ref()).is_some_and(|(a, b)| a.id == b.id) && matches!(p.k, FK::Bare);
         let mut lone = None;
         // Insécable : peint en entier, sans découpe, dans la colonne où il commence
@@ -543,7 +575,7 @@ impl<'a> Painter<'a> {
                 y += o.1;
                 env.shift(&self.cur_m(), o, self.probe.is_some())
             }
-            if let Some(w) = b.wrap.iter().rev().find(|w| !b.oof() && (is_ctx(&w.st, false, true) || w.st.pos == Pos::Relative)) {
+            if let Some(w) = b.wrap.iter().rev().filter(|w| self.solo.as_ref().is_none_or(|s| w.node.is_some_and(|n| s.nodes.contains(&n)))).find(|w| !b.oof() && (is_ctx(&w.st, false, true) || w.st.pos == Pos::Relative)) {
                 let mut g = Frag::new(None, w.st.clone(), FK::Bare);
                 g.w = f.w;
                 g.h = f.h;
@@ -646,7 +678,7 @@ impl<'a> Painter<'a> {
     /// Range le décor et les enfants d'un fragment. `flow` : il partage la liste de son parent.
     fn collect(&self, f: &Rc<Frag>, x: f32, y: f32, env: &Env, sub: &mut Sub, zs: &mut Vec<ZItem>, flow: bool) {
         let st = &f.st;
-        let vis = st.vis == Vis::Visible && !f.hide;
+        let vis = st.vis == Vis::Visible && !f.hide && env.inside;
         let id = f.bx.as_ref().map(|b| b.id).unwrap_or(0);
         let mut env = env.clone();
         let own = matches!(f.k, FK::Box | FK::Repl | FK::Inline(..));
@@ -1065,8 +1097,12 @@ impl<'a> Painter<'a> {
         Some(M4::translate(px - ax, py - ay, 0.0).mul(&M4::rotate(0.0, 0.0, 1.0, a)))
     }
     fn ctx(&self, out: &mut Layer, c: Ctx, pm: &M4) {
-        let Ctx { f, x, y, env } = c;
+        let Ctx { f, x, y, mut env } = c;
         let st = f.st.clone();
+        if let Some(s) = self.solo.as_ref().filter(|_| !env.inside) {
+            env.clip = s.clip.clone();
+            env.base = s.clip.clone()
+        }
         if self.depth.get() > 300 || (env.clip.empty() && self.probe.is_none()) {
             return;
         }
@@ -1081,11 +1117,19 @@ impl<'a> Painter<'a> {
         if m.0.iter().any(|v| !v.is_finite()) {
             return;
         }
-        if st.backface_hidden && m.back_facing() {
+        if st.backface_hidden && m.back_facing() && env.inside {
             return;
         }
         let h = m.h();
         if h.0[0] * h.0[4] - h.0[1] * h.0[3] == 0.0 && h.affine() {
+            return;
+        }
+        if !env.inside {
+            // Autour de l'élément dessiné seul : ni découpe ni effet
+            self.depth.set(self.depth.get() + 1);
+            let c = env.clip.clone();
+            self.inside(out, &f, x, y, &env, &m, c.clone(), c);
+            self.depth.set(self.depth.get() - 1);
             return;
         }
         let r = Rect::new(x, y, f.w, f.h);

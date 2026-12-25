@@ -11,7 +11,7 @@ use crate::html::{parse_html, parse_xml};
 use crate::layout::{Ax, Frag, FK, Kept, L};
 use crate::read::{self, Forme, Ligne, Trait};
 use crate::style::{TAlign, WsCollapse};
-use crate::paint::{Kind, Look, Painter, Placed, Probe, Written};
+use crate::paint::{Kind, Look, Painter, Placed, Probe, Solo, Written};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
 use crate::text::Glyphs;
@@ -406,6 +406,41 @@ impl Page {
     /// Le fond de la page, qui couvre tout, n'y compte pas.
     pub fn ink(&self) -> [f32; 4] {
         self.ink.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)).arr()
+    }
+    /// Le peintre d'un seul élément, avec ce qu'il contient.
+    fn solo(&self, n: Node, clip: Clip) -> Option<(&View, Painter<'_>)> {
+        let v = self.view.as_ref()?;
+        let mut nodes = std::collections::HashSet::new();
+        self.dom.walk_tree(n, &mut |x| {
+            nodes.insert(x);
+        });
+        let mut p = Painter::new(&v._l, &v._kit.res, &v._kit.glyphs, &v._root, 0);
+        p.solo = Some(Solo { nodes, clip });
+        Some((v, p))
+    }
+    /// Étendue dessinée d'un seul élément avec ce qu'il contient, sans les découpes ni les effets de ses parents.
+    /// Un élément qui ne dessine rien donne une largeur et une hauteur nulles.
+    pub fn ink_of(&self, n: Node) -> [f32; 4] {
+        let all = 1 << 28;
+        let clip = Clip { r: [-all, -all, all, all], m: None };
+        let Some((v, mut p)) = self.solo(n, clip.clone()) else { return [0.0; 4] };
+        let mut b = Probe::new(false);
+        b.still = true;
+        p.probe = Some(b);
+        p.page(&mut Layer::new([0; 4]), &v.frag, 0.0, 0.0, &H::ID, &clip);
+        p.probe.take().and_then(|b| b.ink.get()).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)).arr()
+    }
+    /// Peint un seul élément avec ce qu'il contient, à sa place dans la page : ni le reste de la page, ni les découpes,
+    /// l'opacité, les filtres et les masques de ses parents. Leurs transformations restent. Mêmes mesures que `paint`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_node(&self, n: Node, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
+        let r = [x, y, x + w as i32, y + h as i32];
+        let clip = Clip { r, m: None };
+        let Some((v, p)) = self.solo(n, clip.clone()) else { return px.fill(0) };
+        let mut l = Layer::new(r);
+        p.page(&mut l, &v.frag, 0.0, 0.0, &H::sc(scale, scale), &clip);
+        let k = l.px.len().min(px.len());
+        px[..k].copy_from_slice(&l.px[..k])
     }
     /// Largeur et hauteur du contenu, débordement compris.
     pub fn content_size(&self) -> (f32, f32) {
