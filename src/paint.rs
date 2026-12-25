@@ -136,9 +136,14 @@ pub enum Kind {
 #[derive(Default)]
 pub struct Probe {
     pub placed: RefCell<Vec<Placed>>,
+    /// Morceaux de texte et lignes vides : fragment, place avant transformation, matrice
+    pub texts: RefCell<Vec<(Rc<Frag>, f32, f32, H, u32)>>,
+    /// Textes parcourus pour une colonne qui ne les montre pas
+    out: RefCell<std::collections::HashSet<(usize, u32, u32)>>,
     /// Étendue dessinée, sans la marge de sécurité du texte
     pub ink: std::cell::Cell<Option<Rect>>,
-    up: RefCell<HashMap<*const Frag, *const Frag>>,
+    /// Numéro de ce parcours
+    run: u32,
     more: RefCell<HashMap<*const Frag, Vec<*const Frag>>>,
     made: RefCell<Vec<Rc<Frag>>>,
     /// Débordement des flous en cours, en pixels de la page
@@ -162,7 +167,9 @@ pub struct Look {
 impl Probe {
     /// `looks` : noter aussi l'aspect de chaque dessin.
     pub fn new(looks: bool) -> Probe {
-        Probe { looks: looks.then(RefCell::default), ..Probe::default() }
+        thread_local!(static RUN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        RUN.set(RUN.get().wrapping_add(1).max(1));
+        Probe { run: RUN.get(), looks: looks.then(RefCell::default), ..Probe::default() }
     }
     pub fn looks(&self) -> Vec<Look> {
         // Les fragments vivent encore : l'arbre parcouru et `made` les tiennent
@@ -170,7 +177,7 @@ impl Probe {
     }
     /// Un groupe (opacité, filtre, transformation, rang) agit même s'il ne dessine rien lui-même.
     fn group(&self, f: &Rc<Frag>, r: &Rect, m: &H) {
-        let Some(l) = &self.looks else { return };
+        let Some(l) = self.looks.as_ref().filter(|_| is_ctx(&f.st, false, true) || f.st.z != ZIndex::Auto) else { return };
         use std::hash::{Hash, Hasher};
         let mut h = crate::hash::Quick::default();
         Rc::as_ptr(&f.st).hash(&mut h);
@@ -205,10 +212,9 @@ impl Probe {
         (r.w.to_bits(), r.h.to_bits()).hash(&mut h);
         match &f.k {
             FK::Text(t) => {
-                t.text.hash(&mut h);
                 t.sym.hash(&mut h);
                 t.pos.iter().for_each(|p| p.to_bits().hash(&mut h));
-                t.gl.iter().for_each(|g| g.id.hash(&mut h))
+                t.gl.iter().for_each(|g| (g.id, t.text.get(g.cl as usize)).hash(&mut h))
             }
             FK::Inline(a, b) => (*a, *b).hash(&mut h),
             _ => {}
@@ -228,19 +234,15 @@ impl Probe {
     }
     fn link(&self, f: &Rc<Frag>, p: &Rc<Frag>) {
         let (f1, p1) = (Rc::as_ptr(f), Rc::as_ptr(p));
-        let mut up = self.up.borrow_mut();
-        let old = match up.get(&f1) {
-            Some(o) => *o,
-            None => {
-                up.insert(f1, p1);
-                f.ink.set(Rect::NONE);
-                return;
-            }
-        };
+        let (run, old) = f.up.get();
+        if run != self.run {
+            f.up.set((self.run, p1));
+            f.ink.set(Rect::NONE);
+            return;
+        }
         if old == p1 {
             return;
         }
-        drop(up);
         // Un même fragment sert dans plusieurs colonnes : il compte pour chaque parent
         let mut m = self.more.borrow_mut();
         let v = m.entry(f1).or_default();
@@ -252,12 +254,11 @@ impl Probe {
     }
     fn add(&self, f: *const Frag, r: Rect) {
         // Les fragments vivent aussi longtemps que l'arbre parcouru, ou dans `made`
-        let i = unsafe { &(*f).ink };
-        if r.empty() || i.get().has(&r) || !self.up.borrow().contains_key(&f) {
+        let (i, (run, p)) = unsafe { (&(*f).ink, (*f).up.get()) };
+        if r.empty() || i.get().has(&r) || run != self.run {
             return;
         }
         i.set(i.get().union(&r));
-        let p = self.up.borrow()[&f];
         self.add(p, r);
         for p in self.more.borrow().get(&f).into_iter().flatten() {
             self.add(*p, r)
@@ -561,6 +562,15 @@ impl<'a> Painter<'a> {
         }
         self.collect(f, x, y, &env, sub, zs, true)
     }
+    /// Pour un parcours à blanc : note un texte que la colonne en cours ne montre pas.
+    fn beyond(&self, f: &Rc<Frag>, x: f32, y: f32, env: &Env) {
+        let Some(b) = self.probe.as_ref().filter(|_| !env.cols.is_empty()) else { return };
+        let v = f.st.wm.vertical();
+        let (cx, cy) = (x + f.w / 2.0, y + f.h / 2.0);
+        if env.cols.iter().any(|(_, t)| if v { cx < t.x || cx >= t.r() } else { cy < t.y || cy >= t.b() }) {
+            b.out.borrow_mut().insert((Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits()));
+        }
+    }
     fn item(&self, f: &Rc<Frag>, x: f32, y: f32, env: Env, ctx: Option<bool>, zs: &mut Vec<ZItem>) {
         let z = if let ZIndex::N(n) = f.st.z { n } else { 0 };
         let o = f.bx.as_ref().and_then(|b| self.ord.get(&b.id)).copied().unwrap_or(0);
@@ -625,11 +635,16 @@ impl<'a> Painter<'a> {
                             _ => r.lines.push((env.line, a, a + w)),
                         }
                     }
+                    self.beyond(f, x, y, &env);
                     sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), env.decos.clone(), env.lbase, env.line))
                 }
                 return;
             }
             FK::Line => {
+                if vis && f.void.is_some() && self.probe.is_some() {
+                    self.beyond(f, x, y, &env);
+                    sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), Rc::default(), 0.0, 0))
+                }
                 env.line = Rc::as_ptr(f) as usize;
                 env.lbase = {
                 let v = st.wm.vertical();
@@ -793,6 +808,14 @@ impl<'a> Painter<'a> {
     /// Note ce que chaque dessin couvrirait.
     fn note(&self, b: &Probe, v: &[Op], m: &H) {
         for o in v {
+            if let Op::Text(f, x, y, ..) = o {
+                if b.out.borrow().is_empty() || !b.out.borrow().contains(&(Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits())) {
+                    b.texts.borrow_mut().push((f.clone(), *x, *y, *m, b.placed.borrow().len() as u32));
+                }
+                if matches!(f.k, FK::Line) {
+                    continue;
+                }
+            }
             // `e` : dessin hors du rectangle ; `loose` : marge de sécurité, absente de l'étendue annoncée
             let (f, x, y, c, e, loose) = match o {
                 Op::Sub(s) => {
@@ -825,11 +848,18 @@ impl<'a> Painter<'a> {
                     let r = f.bars.iter().map(|b| b.0).chain(f.rules.iter().map(|r| r.0)).fold(Rect::new(*x, *y, f.w, f.h), |a, z| a.union(&z.off(*x, *y)));
                     (f, *x, *y, c, r, 20.0)
                 }
-                Op::Text(f, x, y, c, ..) => {
+                Op::Text(f, x, y, c, ds, ..) => {
                     let st = &f.st;
+                    // Un trait épais, décalé ou allongé dépasse du texte
+                    let line = ds.iter().fold(0f32, |a, d| {
+                        let len = d.run.as_ref().map_or(0.0, |r| r.borrow().lines.iter().map(|l| l.2 - l.1).sum::<f32>().max(r.borrow().len).max(f.w) * 2.0);
+                        let v = |l: &LP| l.raw(len).abs();
+                        let o = d.st.deco.thick.iter().flatten().map(v).chain(d.st.deco.inset.iter().flatten().map(v)).chain(d.st.under_off.iter().map(v)).sum::<f32>();
+                        a.max(o)
+                    });
                     let r = Rect::new(*x, *y, f.w, f.h);
                     let e = st.tshadow.iter().filter(|s| !s.color.is_clear()).fold(r, |a, s| a.union(&r.grow(s.blur * 1.5).off(s.x, s.y)));
-                    (f, *x, *y, c, e, st.font_size * 2.0 + 20.0)
+                    (f, *x, *y, c, e, st.font_size * 2.0 + 20.0 + line)
                 }
                 Op::Repl(f, x, y, c) => {
                     let free = f.st.ovx == Overflow::Visible && matches!(&f.bx.as_ref().unwrap().k, K::Repl(r) if matches!(r.k, RK::Svg(_)));
@@ -2097,17 +2127,16 @@ impl<'a> Painter<'a> {
             1 => out.fill(lh, &stroke(&e(&r.inset([0.5; 4])), &Stroke::new(1.0), 0.02), false, clip, &p, Blend::Normal),
             2 => out.frect(lh, &r, clip, &p, Blend::Normal),
             _ => {
-                let s = (a * 2.0 / 3.0).trunc() / 2.0 * 1.0;
-                let cy = t.asc - a * 0.36;
-                let (x0, h) = (0.0, s);
-                let rtl = f.st.rtl();
-                let v: [(f32, f32); 3] = if k == 4 {
-                    [(x0, cy - h * 0.4), (x0 + 2.0 * s, cy - h * 0.4), (x0 + s, cy + h * 0.8)]
-                } else if rtl {
-                    [(x0 + s * 1.2, cy - h), (x0 + s * 1.2, cy + h), (x0, cy)]
-                } else {
-                    [(x0, cy - h), (x0 + s * 1.2, cy), (x0, cy + h)]
+                let s = crate::style::q(f.st.font_size * 0.66);
+                let y = t.asc - s;
+                let v: [(f32, f32); 3] = match (k == 3, f.st.rtl()) {
+                    // Ouvert : dans le sens des blocs
+                    (true, _) if f.st.wm == Wm::Vlr => [(0.0, 0.93), (0.5, 0.07), (1.0, 0.93)],
+                    (true, _) => [(0.0, 0.07), (0.5, 0.93), (1.0, 0.07)],
+                    (_, true) => [(1.0, 0.0), (0.14, 0.5), (1.0, 1.0)],
+                    _ => [(0.0, 0.0), (0.86, 0.5), (0.0, 1.0)],
                 };
+                let v = v.map(|p| (p.0 * s, y + p.1 * s));
                 let q = vec![Seg::M(v[0].0, v[0].1), Seg::L(v[1].0, v[1].1), Seg::L(v[2].0, v[2].1), Seg::Z];
                 out.fill(lh, &q, false, clip, &p, Blend::Normal)
             }

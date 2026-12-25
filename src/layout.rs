@@ -98,6 +98,34 @@ impl Strut {
     }
 }
 
+/// Texte d'un bloc après fusion des blancs, et d'où vient chaque caractère.
+#[derive(Default)]
+pub struct Words {
+    pub tx: Vec<char>,
+    /// À partir de ce caractère, numéro dans le nœud texte, puis un par un
+    pub map: Vec<(u32, u32)>,
+}
+impl std::ops::Deref for Words {
+    type Target = Vec<char>;
+    fn deref(&self) -> &Vec<char> {
+        &self.tx
+    }
+}
+impl Words {
+    /// Numéro dans le nœud texte.
+    pub fn from(&self, i: u32) -> u32 {
+        let k = self.map.partition_point(|m| m.0 <= i);
+        if k == 0 { i } else { self.map[k - 1].1 + i - self.map[k - 1].0 }
+    }
+}
+/// Saut de ligne forcé d'une ligne sans texte : sa boîte, son caractère, la place du curseur dans la ligne.
+#[derive(Clone)]
+pub struct Void {
+    pub bx: B,
+    pub text: Rc<Words>,
+    pub at: u32,
+    pub r: Rect,
+}
 #[derive(Clone)]
 pub struct Txt {
     /// Glyphe, position le long de la ligne, décalage
@@ -105,8 +133,9 @@ pub struct Txt {
     pub pos: Rc<Vec<f32>>,
     pub asc: f32,
     pub desc: f32,
-    pub text: Rc<Vec<char>>,
-    /// Premier et dernier caractères dans l'IFC
+    pub text: Rc<Words>,
+    /// Premier et dernier caractères dans `text`
+    pub at: (u32, u32),
     pub rtl: bool,
     pub sym: Option<u8>,
 }
@@ -124,7 +153,7 @@ pub enum FK {
 }
 impl Frag {
     pub fn new(bx: Option<B>, st: Rc<Style>, k: FK) -> Frag {
-        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL) }
+        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), void: None }
     }
 }
 pub struct Kid {
@@ -159,6 +188,9 @@ pub struct Frag {
     pub hide: bool,
     /// Tout ce que peignent ce fragment et ses enfants, dans le repère de la page ; tout si inconnu
     pub ink: Cell<Rect>,
+    /// Parent dans le parcours à blanc dont voici le numéro
+    pub up: Cell<(u32, *const Frag)>,
+    pub void: Option<Box<Void>>,
 }
 impl Frag {
     pub fn is(&self, wm: Wm) -> f32 {
@@ -1264,7 +1296,8 @@ impl<'a> L<'a> {
             end: Strut::default(),
             base_syn: false,
             hide: false,
-            ink: Cell::new(Rect::ALL),
+            ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())),
+        void: None,
         };
         self.sizes_note(b, &f);
         self.place_oof(&mut f, cs.frag);
@@ -1320,6 +1353,15 @@ impl<'a> L<'a> {
                     }
                     match crate::brk::lonely(&log, st.orphans as usize, st.widows as usize, crate::brk::within(fr, 0.0) == 0.0) {
                         Some(i) if !early.contains(&i) && early.len() < 6 => {
+                            // Ce qui manquait à la première ligne repoussée, avant de déplacer les autres
+                            let lines: Vec<(f32, f32)> = asm.v.iter().filter(|v| matches!(v.2.k, FK::Line)).map(|v| (v.1, v.2.bs(st.wm))).collect();
+                            if let Some(j) = (1..log.len().min(lines.len())).find(|j| log[*j]).filter(|_| early.is_empty()) {
+                                let c = crate::brk::col_at(fr, lines[j - 1].0);
+                                let need = lines[j - 1].0 + lines[j - 1].1 + lines[j].1 - (c.1 + c.2 - fr.1);
+                                if need > 0.02 {
+                                    self.short.set(self.short.get().min(need))
+                                }
+                            }
                             early.push(i);
                             *bfc = save.clone().unwrap();
                             asm.v.clear();
@@ -1511,12 +1553,12 @@ impl<'a> L<'a> {
         let (a, d) = self.fmet(&m.st);
         let fa = self.f.primary(&m.st).asc;
         let t = (fa * 2.0 / 3.0).trunc();
-        let w = if k >= 3 { t } else { ((t + 1.0) / 2.0).trunc() + 2.0 };
+        let w = if k >= 3 { q(m.st.font_size * 0.66) } else { ((t + 1.0) / 2.0).trunc() + 2.0 };
         let v = m.st.wm.vertical();
         Rc::new(Frag {
             bx: Some(m.clone()),
             st: m.st.clone(),
-            k: FK::Text(Txt { gl: Rc::default(), pos: Rc::default(), asc: a, desc: d, text: Rc::default(), rtl: m.st.rtl(), sym: Some(k) }),
+            k: FK::Text(Txt { gl: Rc::default(), pos: Rc::default(), asc: a, desc: d, text: Rc::default(), at: (0, 0), rtl: m.st.rtl(), sym: Some(k) }),
             w: if v { a + d } else { w },
             h: if v { w } else { a + d },
             kids: vec![],
@@ -1530,7 +1572,8 @@ impl<'a> L<'a> {
             end: Strut::default(),
             base_syn: false,
             hide: false,
-            ink: Cell::new(Rect::ALL),
+            ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())),
+        void: None,
         })
     }
     /// Pousse une position au début de la colonne suivante.
@@ -2377,7 +2420,7 @@ impl<'a> L<'a> {
                     ka.v.push((0.0, -c0, bare(dup(&f))));
                     let (kk, _) = ka.finish(colw, ch);
                     let (pw, ph) = if wm.vertical() { (ch, colw) } else { (colw, ch) };
-                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL) };
+                    let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], bars: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())) };
                     // Chaque positionné part de la colonne où tombe sa place
                     let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
                     for o in &oofs {
@@ -3006,7 +3049,8 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
         end: f.end,
         base_syn: f.base_syn,
         hide: f.hide,
-        ink: Cell::new(Rect::ALL),
+        ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())),
+        void: f.void.clone(),
     })
 }
 /// Le même fragment s'il ne porte plus rien à placer, sinon une copie : ses positionnés vont à qui le reçoit.
@@ -3037,6 +3081,7 @@ pub fn share(b: &Bx) -> B {
         letter: b.letter,
         root: b.root, of: b.of, shell: b.shell, mark: b.mark,
         ifc: Default::default(),
+        src: b.src,
     };
     c.kids = b.kids.clone();
     Rc::new(c)

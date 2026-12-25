@@ -31,7 +31,9 @@ pub struct It {
 const NO: usize = usize::MAX;
 pub struct Ifc {
     pub tx: Vec<char>,
-    pub rtx: Rc<Vec<char>>,
+    pub rtx: Rc<Words>,
+    /// Voir `Words::map`
+    map: Vec<(u32, u32)>,
     pub it: Vec<It>,
     /// Coupure possible avant le caractère : 1 oui, 2 avec un trait d'union
     pub brk: Vec<u8>,
@@ -349,7 +351,8 @@ impl Bld<'_, '_> {
                         self.word = t.last().is_some_and(|c| c.is_alphanumeric());
                         t
                     };
-                    self.text(k, st, t)
+                    let from = if t.len() == k.text().unwrap().len() { None } else { Some(origins(&st, k.text().unwrap(), t.len())) };
+                    self.text(k, st, t, from)
                 }
                 K::Br => {
                     let st = self.st(k);
@@ -394,7 +397,19 @@ impl Bld<'_, '_> {
             }
         }
     }
-    fn text(&mut self, k: &B, st: Rc<Style>, t: &[char]) {
+    /// Le prochain caractère vient du numéro `s` du nœud texte.
+    fn from(&mut self, s: u32) {
+        let i = self.f.tx.len() as u32;
+        let m = &mut self.f.map;
+        while m.last().is_some_and(|l| l.0 >= i) {
+            m.pop();
+        }
+        if m.last().is_none_or(|l| l.1 + i - l.0 != s) {
+            m.push((i, s))
+        }
+    }
+    fn text(&mut self, k: &B, st: Rc<Style>, t: &[char], from: Option<Vec<u32>>) {
+        let src = |i: usize| k.src.1 + from.as_ref().map_or(i as u32, |f| f[i]);
         use WsCollapse::*;
         let mut a = self.f.tx.len();
         let mut i = 0;
@@ -421,7 +436,8 @@ impl Bld<'_, '_> {
                             self.f.tx.pop();
                         }
                         flush(self, &mut a);
-                        for _ in 0..nl {
+                        for z in (s..i).filter(|z| t[*z] == '\n') {
+                            self.from(src(z));
                             self.brk(k, st.clone());
                         }
                         a = self.f.tx.len();
@@ -437,15 +453,20 @@ impl Bld<'_, '_> {
                         }
                     }
                     if !self.sp {
+                        self.from(src(s));
                         self.f.tx.push(if st.ttransform.1 { '\u{3000}' } else { ' ' });
                         self.sp = true;
                         self.word = false
                     }
                     continue;
                 }
-                PreserveSpaces if matches!(c, '\t' | '\n') => self.f.tx.push(' '),
+                PreserveSpaces if matches!(c, '\t' | '\n') => {
+                    self.from(src(i));
+                    self.f.tx.push(' ')
+                }
                 Preserve | BreakSpaces if c == '\n' || (c == '\r' && false) => {
                     flush(self, &mut a);
+                    self.from(src(i));
                     self.brk(k, st.clone());
                     a = self.f.tx.len();
                     i += 1;
@@ -453,6 +474,7 @@ impl Bld<'_, '_> {
                 }
                 Preserve | BreakSpaces if c == '\t' => {
                     flush(self, &mut a);
+                    self.from(src(i));
                     self.f.tx.push('\t');
                     self.push(IK::Tab, a, k, st.clone());
                     a = self.f.tx.len();
@@ -461,7 +483,10 @@ impl Bld<'_, '_> {
                     i += 1;
                     continue;
                 }
-                _ => self.f.tx.push(if c == ' ' && st.ttransform.1 { '\u{3000}' } else { c }),
+                _ => {
+                    self.from(src(i));
+                    self.f.tx.push(if c == ' ' && st.ttransform.1 { '\u{3000}' } else { c })
+                }
             }
             self.sp = false;
             self.f.empty = false;
@@ -469,6 +494,16 @@ impl Bld<'_, '_> {
         }
         flush(self, &mut a)
     }
+}
+/// D'où vient chaque caractère d'un texte dont la casse a changé la longueur (« ß » donne « SS »).
+fn origins(st: &Style, t: &[char], n: usize) -> Vec<u32> {
+    let mut o = vec![];
+    for (i, c) in t.iter().enumerate() {
+        let k = transform(st, std::slice::from_ref(c), &mut (i > 0 && t[i - 1].is_alphanumeric())).len();
+        o.extend(std::iter::repeat_n(i as u32, k))
+    }
+    o.resize(n, t.len().saturating_sub(1) as u32);
+    o
 }
 fn ctls(st: &Style) -> Option<(Vec<char>, Vec<char>)> {
     let r = st.rtl();
@@ -570,7 +605,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false))).clone()
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -584,7 +619,7 @@ impl L<'_> {
         self.levels(b, &mut f);
         self.shape_all(&mut f);
         self.breaks(&mut f, &b.st);
-        f.rtx = Rc::new(f.tx.clone());
+        f.rtx = Rc::new(Words { tx: f.tx.clone(), map: std::mem::take(&mut f.map) });
         f
     }
     fn levels(&self, b: &Bx, f: &mut Ifc) {
@@ -2145,8 +2180,8 @@ impl L<'_> {
         let shift_of = |v: &VAlign, p: &Node, e: (f32, f32), own: &Style| -> f32 {
             let ps = &p.st;
             match v {
-                VAlign::Sub => (ps.font_size / 5.0 + 1.0).trunc(),
-                VAlign::Super => -(ps.font_size / 3.0 + 1.0).trunc(),
+                VAlign::Sub => q(ps.font_size / 5.0 + 1.0),
+                VAlign::Super => -q(ps.font_size / 3.0 + 1.0),
                 VAlign::TextTop => e.0 - p.tm.0,
                 VAlign::TextBottom => p.tm.1 - e.1,
                 VAlign::Middle => {
@@ -2220,6 +2255,7 @@ impl L<'_> {
         let mut leaves: Vec<Leaf> = vec![];
         // Dans l'ordre du document, pas dans l'ordre visuel
         let (mut oof, mut oof_n) = (vec![], vec![]);
+        let mut void = None;
         let mut before = false;
         for n in &order {
             let x = &li[*n];
@@ -2280,7 +2316,7 @@ impl L<'_> {
                     }
                     pos.push(p);
                     let tm = self.fmet(&it.st);
-                    let t = Txt { gl, pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: tx.map(Rc::new).unwrap_or_else(|| f.rtx.clone()), rtl: it.lev % 2 == 1, sym: None };
+                    let t = Txt { gl, pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: tx.map(|t| Rc::new(Words { tx: t, map: f.rtx.map.clone() })).unwrap_or_else(|| f.rtx.clone()), at: (x.a as u32, x.b as u32), rtl: it.lev % 2 == 1, sym: None };
                     let fr = Frag::new(Some(it.bx.clone()), it.st.clone(), FK::Text(t));
                     (nodes[nd].by - tm.0, tm.0 + tm.1, Some(Rc::new(fr)), 0.0, x.w)
                 }
@@ -2320,6 +2356,13 @@ impl L<'_> {
                     let left = sd == s[3];
                     (0.0, 0.0, None, if left { m } else { 0.0 }, x.w - m)
                 }
+                LK::Br => {
+                    if void.is_none() && !li.iter().any(|x| matches!(x.k, LK::Text(_)) && x.b > x.a) {
+                        let tm = nodes[nd].tm;
+                        void = Some((x.it, xs[*n], nodes[nd].by - tm.0, tm.0 + tm.1))
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             let mut path = vec![];
@@ -2334,6 +2377,11 @@ impl L<'_> {
         let (kids, _) = self.nest(&leaves, 0, &nodes, a, cw, h, wm, 0.0, 0.0);
         let mut fr = Frag::new(None, root.clone(), FK::Line);
         fr.base = Some((a, a));
+        fr.void = void.map(|(i, x, y, th)| {
+            let (x, y) = line_phys(wm, x, a + y, 0.0, th, cw, h);
+            let r = if wm.vertical() { Rect::new(x, y, th, 0.0) } else { Rect::new(x, y, 0.0, th) };
+            Box::new(Void { bx: f.it[i].bx.clone(), text: f.rtx.clone(), at: f.it[i].a as u32, r })
+        });
         (fr.w, fr.h) = if wm.vertical() { (h, cw) } else { (cw, h) };
         // Positionnés trouvés dans les atomes : ils remontent avec la ligne
         for k in &kids {
@@ -2498,6 +2546,9 @@ impl L<'_> {
                                 m = 1.min(n)
                             }
                             if m > 0 {
+                                if !t.rtl && m < n {
+                                    t.at.1 = t.gl[m].cl
+                                }
                                 t.gl = Rc::new(t.gl[..m].to_vec());
                                 t.pos = Rc::new(t.pos[..=m].to_vec());
                                 f.w = t.pos[m];
@@ -2510,6 +2561,9 @@ impl L<'_> {
                             let s = (0..n).find(|i| a + t.pos[*i] >= lo - 0.02).unwrap_or(n);
                             if s < n {
                                 let p0 = t.pos[s];
+                                if t.rtl && s > 0 {
+                                    t.at.1 = t.at.1.min(t.gl[s - 1].cl)
+                                }
                                 t.gl = Rc::new(t.gl[s..].to_vec());
                                 t.pos = Rc::new(t.pos[s..].iter().map(|p| p - p0).collect());
                                 f.w -= p0;
@@ -2557,7 +2611,7 @@ impl L<'_> {
                 pos.push(pos.last().unwrap() + x.adv)
             }
             let w = *pos.last().unwrap();
-            let tb = Txt { gl: Rc::new(g), pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: Rc::new(tx.clone()), rtl: rl, sym: None };
+            let tb = Txt { gl: Rc::new(g), pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: Rc::new(Words { tx: tx.clone(), map: vec![] }), at: (0, 0), rtl: rl, sym: None };
             let mut f = Frag::new(None, st.clone(), FK::Text(tb));
             f.w = w;
             f.h = tm.0 + tm.1;

@@ -926,9 +926,12 @@ impl Fonts {
         }
         names.extend(FALLBACK);
         names.extend(["noto color emoji", "apple color emoji", "segoe ui emoji"]);
+        // Comme Chromium : le dessin ordinaire, épaissi ou penché au besoin
+        let mut plain = st.clone();
+        (plain.weight, plain.fstyle) = (400.0, FontStyle::Normal);
         let e = self.sys(|m| {
             let ok = |v: &Vec<Entry>| -> Option<Entry> {
-                let e = Self::best(v, st).into_iter().next()?;
+                let e = Self::best(v, &plain).into_iter().next()?;
                 FontRef::from_index(e.data, e.index).ok()?.charmap().map(c).filter(|g| g.to_u32() != 0)?;
                 Some(e)
             };

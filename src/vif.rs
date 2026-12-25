@@ -8,7 +8,9 @@ use crate::dom::{Dom, Kind as NK, Ns};
 use crate::fonts::{Fonts, Store};
 use crate::geom::*;
 use crate::html::{parse_html, parse_xml};
-use crate::layout::{Frag, Kept, L};
+use crate::layout::{Ax, Frag, FK, Kept, L};
+use crate::read::{self, Trait};
+use crate::style::{TAlign, WsCollapse};
 use crate::paint::{Kind, Look, Painter, Placed, Probe};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
@@ -166,6 +168,7 @@ struct Edits {
 pub struct Page {
     view: Option<View>,
     placed: Vec<Placed>,
+    texts: Vec<(Rc<Frag>, f32, f32, H, u32)>,
     ink: Option<Rect>,
     dom: Rc<Dom>,
     kit: Rc<Kit>,
@@ -189,7 +192,7 @@ impl Page {
         Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
     }
     fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
-        let mut p = Page { view: None, placed: vec![], ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
+        let mut p = Page { view: None, placed: vec![], texts: vec![], ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
         p.rebuild();
         p
     }
@@ -212,13 +215,13 @@ impl Page {
     fn measure(&mut self) {
         self.given = self.kit.res.version.get();
         self.edits = Edits::default();
-        (self.placed, self.ink, self.looks) = match &mut self.view {
+        (self.placed, self.texts, self.ink, self.looks) = match &mut self.view {
             Some(v) => {
                 let p = v.probe(self.keep);
                 let l = p.looks();
-                (p.placed.into_inner(), p.ink.get(), l)
+                (p.placed.into_inner(), p.texts.into_inner(), p.ink.get(), l)
             }
-            None => (vec![], None, vec![]),
+            None => (vec![], vec![], None, vec![]),
         };
     }
     /// Prépare la page à être modifiée souvent : la première modification va alors aussi vite que les suivantes.
@@ -439,6 +442,122 @@ impl Page {
     /// Morceaux d'un élément : x, y, largeur, hauteur dans la page, transformations comprises.
     pub fn rects(&self, n: Node) -> Vec<[f32; 4]> {
         self.placed.iter().filter(|p| p.node == n && p.kind == Kind::Element).map(|p| p.rect.map(&p.m).arr()).collect()
+    }
+    /// Les lignes de texte d'un élément (ou d'un nœud texte), dans l'ordre du document : un morceau par ligne,
+    /// par nœud texte et par sens d'écriture. Une ligne vide donne un morceau sans caractère, à la place du curseur.
+    pub fn lines(&self, n: Node) -> Vec<Trait> {
+        let mut rank: HashMap<Node, usize> = HashMap::default();
+        self.dom.walk_tree(n, &mut |x| {
+            let k = rank.len();
+            rank.insert(x, k);
+        });
+        let mut o: Vec<Trait> = vec![];
+        for (f, x, y, m, _) in &self.texts {
+            let vertical = f.st.wm.vertical();
+            if let Some(v) = &f.void {
+                let src = v.bx.src.0;
+                let (node, at) = if src != u32::MAX { (src as usize, v.text.from(v.at)) } else if let Some(b) = v.bx.node { (b, 0) } else { continue };
+                if rank.contains_key(&node) {
+                    o.push(Trait { node, from: at, to: at, rect: v.r.off(*x, *y).arr(), matrix: m.0, xs: vec![0.0], rtl: f.st.rtl(), vertical })
+                }
+                continue;
+            }
+            if f.bx.as_ref().is_none_or(|b| !rank.contains_key(&(b.src.0 as usize))) {
+                continue;
+            }
+            let Some((node, from, to, xs, rtl)) = read::edges(f) else { continue };
+            o.push(Trait { node: node as usize, from, to, rect: [*x, *y, f.w, f.h], matrix: m.0, xs, rtl, vertical })
+        }
+        o.sort_by_key(|t| (rank[&t.node], t.from, t.to));
+        // Les blancs effacés vont au morceau d'avant, ou au premier ; un saut de ligne n'est à personne
+        let mut i = 0;
+        while i < o.len() {
+            let node = o[i].node;
+            let e = i + o[i..].iter().take_while(|t| t.node == node).count();
+            if let NK::Text(t) = &self.dom.nodes[node].kind {
+                let c: Vec<char> = t.chars().collect();
+                let keep = self.dom.parent(node).and_then(|p| self.styled(p)).is_some_and(|s| !matches!(s.ws, WsCollapse::Collapse | WsCollapse::PreserveSpaces));
+                let nl = |k: u32| keep && c.get(k as usize) == Some(&'\n');
+                let mut at = 0;
+                for j in i..e {
+                    let to = o[j].from;
+                    if j > i {
+                        let p = &mut o[j - 1];
+                        while at < to && !nl(at) {
+                            p.xs.push(*p.xs.last().unwrap());
+                            at += 1;
+                            p.to = at
+                        }
+                        if at < to && nl(at) {
+                            at += 1
+                        }
+                    }
+                    let t = &mut o[j];
+                    if at < to {
+                        let a = t.xs[0];
+                        t.xs.splice(0..0, std::iter::repeat_n(a, (to - at) as usize));
+                        t.from = at
+                    }
+                    at = t.to
+                }
+                let p = &mut o[e - 1];
+                while (at as usize) < c.len() && !nl(at) {
+                    p.xs.push(*p.xs.last().unwrap());
+                    at += 1;
+                    p.to = at
+                }
+            }
+            i = e
+        }
+        if o.is_empty() {
+            o.extend(self.caret(n))
+        }
+        o
+    }
+    /// Place du curseur dans un élément sans texte.
+    fn caret(&self, n: Node) -> Option<Trait> {
+        let v = self.view.as_ref()?;
+        let st = self.styled(n)?;
+        let p = self.placed.iter().find(|p| p.node == n && p.kind == Kind::Element)?;
+        let f = read::find(&v.frag, n)?;
+        if matches!(f.k, FK::Repl) {
+            return None;
+        }
+        let e: [f32; 4] = std::array::from_fn(|i| f.bor[i] + f.pad[i]);
+        let r = Rect::new(p.rect.x + e[3], p.rect.y + e[0], (p.rect.w - e[1] - e[3]).max(0.0), (p.rect.h - e[0] - e[2]).max(0.0));
+        let (wm, ax) = (st.wm, Ax::of(st));
+        let vertical = wm.vertical();
+        let (a, d) = v._l.fmet(st);
+        let half = ((v._l.lh(st) - a - d) / 2.0).max(0.0);
+        // Où commence la ligne : 0 à gauche (ou en haut), 1 au bout
+        let end = matches!(ax.is, 1 | 2) as u8 as f32;
+        let k = match st.talign {
+            TAlign::Center | TAlign::WCenter | TAlign::ICenter => 0.5,
+            TAlign::Left | TAlign::WLeft => 0.0,
+            TAlign::Right | TAlign::WRight => 1.0,
+            TAlign::End => 1.0 - end,
+            _ => end,
+        };
+        let rect = if vertical {
+            [if wm.flipped() { r.r() - half - a - d } else { r.x + half }, r.y + r.h * k, a + d, 0.0]
+        } else {
+            [r.x + r.w * k, r.y + half, 0.0, a + d]
+        };
+        Some(Trait { node: n, from: 0, to: 0, rect, matrix: p.m.0, xs: vec![0.0], rtl: st.rtl(), vertical })
+    }
+    fn styled(&self, n: Node) -> Option<&crate::style::Style> {
+        self.view.as_ref()?._c.styles.get(n)?.as_deref()
+    }
+    /// Valeur calculée d'une propriété, écrite comme `getComputedStyle` : longueurs en pixels, couleurs résolues.
+    /// `width` et `height` donnent la taille réelle. Rien si le moteur ne connaît pas ce nom ou n'affiche pas l'élément.
+    pub fn style(&self, n: Node, name: &str) -> Option<String> {
+        self.styles(n, &[name]).pop()?
+    }
+    /// Plusieurs valeurs d'un coup, plus vite qu'une à une.
+    pub fn styles(&self, n: Node, names: &[&str]) -> Vec<Option<String>> {
+        let Some(st) = self.styled(n) else { return vec![None; names.len()] };
+        let f = self.view.as_ref().and_then(|v| read::find(&v.frag, n));
+        names.iter().map(|x| read::value(st, f.as_deref(), x)).collect()
     }
     /// HTML d'un nœud, balise comprise.
     pub fn html(&self, n: Node) -> String {

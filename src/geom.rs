@@ -218,6 +218,13 @@ impl Rect {
     }
     /// Plus petit rectangle droit qui contient ce rectangle transformé.
     pub fn map(&self, m: &H) -> Rect {
+        let h = &m.0;
+        if h[1] == 0.0 && h[3] == 0.0 && h[6] == 0.0 && h[7] == 0.0 && h[8] == 1.0 {
+            // Agrandissement et déplacement seuls
+            let (a, b) = (h[0] * self.x + h[2], h[0] * self.r() + h[2]);
+            let (c, d) = (h[4] * self.y + h[5], h[4] * self.b() + h[5]);
+            return Rect { x: a.min(b), y: c.min(d), w: a.max(b) - a.min(b), h: c.max(d) - c.min(d) };
+        }
         let p = [(self.x, self.y), (self.r(), self.y), (self.x, self.b()), (self.r(), self.b())].map(|p| m.at3(p.0, p.1));
         if p.iter().any(|p| p.2 <= 1e-4) {
             return Rect::ALL;

@@ -29,6 +29,7 @@ mod page;
 mod paint;
 mod props;
 mod raster;
+mod read;
 mod res;
 mod shapes;
 mod stroke;
@@ -42,6 +43,7 @@ mod tile;
 mod vif;
 pub use fonts::builtin;
 pub use paint::Kind;
+pub use read::Trait;
 pub use vif::{Boite, Engine, Node, Page, STACK};
 #[doc(hidden)]
 pub use page::{Tools, disk, shot};

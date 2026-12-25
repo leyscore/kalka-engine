@@ -219,6 +219,9 @@ macro_rules! kw {
             pub fn of(i: &str) -> Option<$n> {
                 match i { $($s $(| $s2)* => Some($n::$v),)* _ => None }
             }
+            pub fn name(self) -> &'static str {
+                match self { $($n::$v => $s),* }
+            }
         }
     };
 }

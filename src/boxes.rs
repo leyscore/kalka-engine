@@ -82,6 +82,8 @@ pub struct Bx {
     /// Puce d'un élément de liste
     pub mark: bool,
     pub ifc: OnceCell<Rc<crate::inline::Ifc>>,
+    /// Nœud texte du document et premier caractère pris, u32::MAX sinon
+    pub src: (u32, u32),
 }
 impl Bx {
     pub fn inline_level(&self) -> bool {
@@ -176,7 +178,7 @@ impl<'a> Builder<'a> {
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
         *n += 1;
-        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, mark: false, ifc: OnceCell::new() }
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, mark: false, ifc: OnceCell::new(), src: (u32::MAX, 0) }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
         self.anons
@@ -451,6 +453,7 @@ impl<'a> Builder<'a> {
                     let s: &Rc<Style> = tst.get_or_init(|| self.anon_style(st, Disp::Inline));
                     let mut b = self.bx(None, s.clone(), K::Text(Rc::new(t.chars().collect())), vec![]);
                     b.fl = fl.as_ref().map(|f| self.anon_style(f, Disp::Inline));
+                    b.src = (c as u32, 0);
                     o.push(Rc::new(b))
                 }
                 Kind::Element(_) => o.extend(self.elem(c, fl)),
@@ -806,7 +809,10 @@ impl<'a> Builder<'a> {
             ListStyle::Symbols(k, l) => counter::symbols(k, l, v) + " ",
             ListStyle::Name(n) => match counter::marker(self.c, n, v) {
                 counter::Marker::Sym(k) => {
-                    let (a, b) = if inside { (-1.0, fs) } else { (0.0, (asc * 2.0 / 3.0).trunc() + 8.0) };
+                    // Un triangle mesure 0,66 fois le texte
+                    let (a, b) = if k >= 3 {
+                        if inside { (0.0, q(fs * 0.4)) } else { (0.0, q(fs * 0.66) + 8.0) }
+                    } else if inside { (-1.0, fs) } else { (0.0, (asc * 2.0 / 3.0).trunc() + 8.0) };
                     let a_ = crate::layout::Ax::of(&ms);
                     ms.margin[a_.is] = Size::Len(LP::Px(a));
                     ms.margin[a_.ie] = Size::Len(LP::Px(b));
@@ -890,7 +896,9 @@ impl<'a> Builder<'a> {
                     let inl = s.display == Disp::Inline;
                     let st = Rc::new(s);
                     let ist = self.anon_style(&st, Disp::Inline);
-                    let tb = Rc::new(self.bx(None, ist, K::Text(Rc::new(t[a..b].to_vec())), vec![]));
+                    let mut tb = self.bx(None, ist, K::Text(Rc::new(t[a..b].to_vec())), vec![]);
+                    tb.src = (k.src.0, k.src.1 + a as u32);
+                    let tb = Rc::new(tb);
                     let mut l = self.bx(None, st, if inl { K::Inline } else { K::Box }, vec![tb]);
                     l.letter = true;
                     let mut rep = vec![];
@@ -903,6 +911,7 @@ impl<'a> Builder<'a> {
                     if b < t.len() {
                         let mut x = clone(&k);
                         x.k = K::Text(Rc::new(t[b..].to_vec()));
+                        x.src.1 += b as u32;
                         rep.push(Rc::new(x))
                     }
                     kids.splice(i..=i, rep);
@@ -1571,6 +1580,7 @@ pub fn clone(b: &B) -> Bx {
         letter: b.letter,
         root: b.root, of: b.of, shell: b.shell, mark: b.mark,
         ifc: OnceCell::new(),
+        src: b.src,
     }
 }
 /// Texte fait seulement de blancs qui s'effacent.
