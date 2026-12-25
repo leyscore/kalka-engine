@@ -388,14 +388,14 @@ pub fn sz_max(st: &Style, v: bool) -> &Size {
 pub fn bfc_root(b: &Bx) -> bool {
     use Disp::*;
     let s = &b.st;
-    b.root || s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
+    b.root || s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || s.col_height.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
         || s.col_span || s.line_clamp.is_some() || is_fieldset(b) || s.ctype != 0
 }
 pub fn is_fieldset(b: &Bx) -> bool {
     b.kids.first().is_some_and(|k| k.legend)
 }
 pub fn multicol(s: &Style) -> bool {
-    (s.col_count.is_some() || s.col_width.is_some()) && matches!(s.display, Disp::Block | Disp::ListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption)
+    (s.col_count.is_some() || s.col_width.is_some() || s.col_height.is_some()) && matches!(s.display, Disp::Block | Disp::ListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption)
 }
 pub fn sum(a: &[f32; 4], i: usize, j: usize) -> f32 {
     a[i] + a[j]
@@ -1865,23 +1865,64 @@ impl<'a> L<'a> {
             (a, b) => a.or(b),
         };
         // Hauteur imposée des colonnes, et rangées de colonnes
-        let rowh = st.col_height;
+        let rowh = st.col_height.or(if st.col_wrap == 1 { hdef } else { None });
         let wrap = (st.col_wrap == 1 || (st.col_wrap == 0 && rowh.is_some())) && rowh.is_some();
         let rgap = if wrap { st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size) } else { 0.0 };
         // Dans des colonnes : une rangée par colonne du dehors
         let ofr2 = cs.frag.map(|f| (f.0, f.1 + top));
         let ofr = cs.frag.filter(|_| rowh.is_none() && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + top));
+        // Rangées de hauteur imposée : début de la rangée en cours
+        let rs = std::cell::Cell::new(0f32);
+        let rfr = cs.frag.filter(|_| wrap && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + top));
+        let after = |s: f32, h: f32| -> f32 {
+            let c = s + (h + rgap).max(1.0);
+            let Some(fr) = rfr else { return c };
+            let e = Self::next_col(fr, (s + h.max(1.0) - 0.03).max(0.0));
+            if c >= e - 0.02 || c + h > e + 0.02 { e } else { c }
+        };
+        // La rangée où tombe y
+        let row_of = |y: f32, h: f32| -> f32 {
+            let mut s = rs.get();
+            for _ in 0..4000 {
+                let n = after(s, h);
+                if n > y + 0.01 {
+                    break;
+                }
+                s = n
+            }
+            s
+        };
         // Rangée r d'un morceau posé en y0 : place, hauteur, et la dernière possible ?
         let row_at = |y0: f32, r: usize| -> (f32, f32, bool) {
             const INF: f32 = 1e7;
             let left = limit.map(|l| (l - y0).max(0.0));
             if let Some(h) = rowh {
                 return if wrap {
-                    // Les rangées suivent un pas fixe depuis le haut du bloc
-                    let p = h + rgap;
-                    let i = ((y0 + 0.01) / p).floor().max(0.0);
-                    let off = (y0 - i * p).max(0.0);
-                    if off >= h - 0.01 { ((i + 1.0 + r as f32) * p, h, false) } else if r == 0 { (y0, h - off, false) } else { ((i + r as f32) * p, h, false) }
+                    // Les rangées suivent un pas fixe ; coupées par les colonnes du dehors, elles passent à la suivante
+                    let hh = h.max(1.0);
+                    let mut s = row_of(y0, h);
+                    let mut y = y0.max(s);
+                    if y >= s + hh - 0.01 {
+                        s = after(s, h);
+                        y = s
+                    }
+                    let mut r = r;
+                    if rfr.is_none() && r > 0 {
+                        return (s + r as f32 * (h + rgap).max(1.0), hh, false);
+                    }
+                    loop {
+                        let e = s + hh;
+                        let z = rfr.map(|f| Self::next_col(f, y)).unwrap_or(e).min(e);
+                        if r == 0 {
+                            return (y, z - y, false);
+                        }
+                        r -= 1;
+                        y = z;
+                        if y >= e - 0.01 {
+                            s = after(s, h);
+                            y = s
+                        }
+                    }
                 } else { (y0, left.map(|l| l.min(h)).unwrap_or(h), true) };
             }
             let Some(fr) = ofr else { return (y0, left.unwrap_or(INF), true) };
@@ -1949,6 +1990,7 @@ impl<'a> L<'a> {
         let mut y = 0f32;
         let mut base = None;
         let mut bars = vec![];
+        let mut thru: Vec<(usize, Vec<(f32, f32)>, usize)> = vec![];
         let ns = segs.len();
         let mut s = Strut::default();
         for (si, (kids, span)) in segs.into_iter().enumerate() {
@@ -2000,7 +2042,7 @@ impl<'a> L<'a> {
                                 return (k, hb, f);
                             }
                             // Rangées de même hauteur : aller tout droit à la bonne
-                            k = if wrap { ((u - 1) / nn).max(k + 1) } else { k + 1 }
+                            k = if wrap && k > 0 && rfr.is_none() { ((u - 1) / nn).max(k + 1) } else { k + 1 }
                         }
                     };
                     (k, hb, f) = fill(y);
@@ -2069,7 +2111,7 @@ impl<'a> L<'a> {
                 let endc = used.max(kr * nn + 1);
                 let rest = (self.extent(&f, wm, true) - col(kr * nn).0).max(0.0).min(h);
                 let one = endc <= kr * nn + 1;
-                let last_h = if rowh.is_some() && (wrap || !balance) && si + 1 == ns { lastr.1 } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
+                let last_h = if rowh.is_some() && (wrap || !balance) && si + 1 == ns { if rowh.is_some_and(|h| h < 1.0) { 0.0 } else { lastr.1 } } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
                 let seg_h = row_at(y, kr).0 - y + last_h;
                 if base.is_none() {
                     base = f.base.map(|x| (x.0 + top + y, x.1 + top + y))
@@ -2118,7 +2160,13 @@ impl<'a> L<'a> {
                     if g.ax[0].vis == 0 {
                         g.ax[0].vis = 3
                     }
-                    bars.extend(crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2)))
+                    let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2));
+                    if gs.gaps.ax[0].brk == 1 {
+                        // Filets sans interruption : ils traversent les éléments qui couvrent toutes les colonnes
+                        l.retain(|b| b.ax == 1);
+                        thru.push((nc, rows, used))
+                    }
+                    bars.extend(l)
                 }
                 y += seg_h
             }
@@ -2128,6 +2176,14 @@ impl<'a> L<'a> {
                 y += s.sum();
                 let c = Cs { stretch: true, ..self.child_cs(st, &sp.st, cw, None, None) };
                 let mut f = self.layout_new(&sp, &c);
+                if let Some(h) = rowh.filter(|_| wrap) {
+                    // Pas la place dans la rangée : la suivante
+                    let s0 = row_of(y, h);
+                    if y > s0 + 0.01 && y + f.bs(wm) > s0 + h + 0.01 {
+                        y = after(s0, h)
+                    }
+                    rs.set(row_of(y, h))
+                }
                 if let Some(fr) = ofr {
                     let h = f.bs(wm);
                     let auto = sz(&sp.st, !wm.vertical()).is_auto();
@@ -2154,6 +2210,27 @@ impl<'a> L<'a> {
             }
         }
         y += s.sum();
+        if let Some(nc) = thru.iter().map(|t| t.0).max() {
+            let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
+            let (mut rows, mut it) = (vec![], vec![]);
+            for (c, r, u) in thru {
+                it.extend((0..u).map(|i| (i % c, 1, rows.len() + i / c, 1)));
+                rows.extend(r)
+            }
+            let mut gs = (**st).clone();
+            let g = Rc::make_mut(&mut gs.gaps);
+            if g.ax[0].vis == 0 {
+                g.ax[0].vis = 3
+            }
+            let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2));
+            for b in &mut l {
+                if let Some(k) = rows.iter().position(|r| r.0 == b.a).filter(|k| *k > 0) {
+                    b.a = rows[k - 1].0 + rows[k - 1].1
+                }
+            }
+            l.retain(|b| b.ax == 0);
+            if st.gaps.over { bars.extend(l) } else { bars.splice(0..0, l); }
+        }
         let h = self.bsize(b, cs, w, y.max(0.0) + top + bot);
         if let Some(m) = &b.marker {
             let mut hh = h;

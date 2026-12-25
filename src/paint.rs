@@ -402,10 +402,6 @@ impl<'a> Painter<'a> {
             if st.outline.width() > 0.0 || st.outline_auto {
                 sub.outl.push(Op::Outline(f.clone(), x, y, env.clip.clone()))
             }
-            if !f.bars.is_empty() || !f.rules.is_empty() && !is_fieldset(f.bx.as_ref().unwrap()) {
-                let op = Op::Rules(f.clone(), x, y, env.clip.clone());
-                sub.bgs.push(op)
-            }
             if ctl.is_some() {
                 sub.inl.push(Op::Ctl(f.clone(), x, y, env.clip.clone()))
             }
@@ -528,6 +524,9 @@ impl<'a> Painter<'a> {
                 }
             }
         }
+        if vis && own && (!f.bars.is_empty() || !f.rules.is_empty() && !is_fieldset(f.bx.as_ref().unwrap())) {
+            sub.bgs.push(Op::Rules(f.clone(), x, y, env.clip.clone()))
+        }
         env.cur = id;
         for k in &f.kids {
             self.child(f, k, x, y, &env, sub, zs)
@@ -594,12 +593,17 @@ impl<'a> Painter<'a> {
                     }
                 }
                 Op::Rules(f, x, y, c) => {
+                    let tone = |s| match s {
+                        BStyle::Inset => BStyle::Ridge,
+                        BStyle::Outset => BStyle::Groove,
+                        s => s,
+                    };
                     for (r, b, v) in &f.bars {
-                        border::bar(out, m, &snap(&r.off(*x, *y)), b.s, &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)
+                        border::bar(out, m, &snap(&r.off(*x, *y)), tone(b.s), &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)
                     }
                     for (r, v) in &f.rules {
                         let b = if *v == !f.st.wm.vertical() { &f.st.col_rule } else { &f.st.row_rule };
-                        border::bar(out, m, &snap(&r.off(*x, *y)), b.s, &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)
+                        border::bar(out, m, &snap(&r.off(*x, *y)), tone(b.s), &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)
                     }
                 }
                 Op::Text(f, x, y, c, d, lb, ln) => self.text(out, f, *x, *y, m, c, d, *lb, *ln),

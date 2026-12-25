@@ -74,6 +74,8 @@ pub struct Cross {
     /// Un espace part d'ici ; son filet se voit
     pub open: bool,
     pub deco: bool,
+    /// Coupure de colonne qui tombe dedans
+    pub at: Option<f32>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Line {
@@ -148,8 +150,10 @@ pub fn bars(st: &Style, ax: usize, l: &[Line]) -> Vec<Bar> {
                     _ => 0.0,
                 }
             };
+            // Bout qui donne sur une coupure de colonne : le filet va jusqu'à elle
+            let end = if j + 1 < n { l.x[j].at } else { None };
             let a = l.segs[i].a + off(if i > 0 { Some(l.x[i - 1]) } else { l.ends[0] }, 0);
-            let z = l.segs[j].b - off(if j + 1 < n { Some(l.x[j]) } else { l.ends[1] }, 1);
+            let z = end.unwrap_or(l.segs[j].b) - off(if j + 1 < n { Some(l.x[j]) } else { l.ends[1] }, 1);
             if z > a {
                 out.push(Bar { ax, a, b: z, pos: l.pos, st: b.clone() })
             }
@@ -229,7 +233,7 @@ pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2],
                 .map(|(j, o)| {
                     let s = [o.segs[k], o.segs[k + 1]];
                     let w = li.segs[j + 1].a - li.segs[j].b;
-                    Cross { w, rw: border(st, 1 - ax, o.i, o.n).width(), open: s.iter().any(|s| !s.shut), deco: !o.cut && s.iter().any(|s| s.show && !s.shut || none && s.shut) }
+                    Cross { at: if ax == 0 { cut(li.segs[j].b, li.segs[j + 1].a) } else { None }, w, rw: border(st, 1 - ax, o.i, o.n).width(), open: s.iter().any(|s| !s.shut), deco: !o.cut && s.iter().any(|s| s.show && !s.shut || none && s.shut) }
                 })
                 .collect()
         }
@@ -253,7 +257,7 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
         let near = |o: Option<usize>| -> Option<Cross> {
             let o = o.filter(|o| *o < nl)?;
             let (a, b) = cross(k, o);
-            Some(Cross { w: b - a, rw: border(st, la, k.min(o), nl - 1).width(), open: true, deco: !(row && cut(a, b).is_some()) })
+            Some(Cross { at: None, w: b - a, rw: border(st, la, k.min(o), nl - 1).width(), open: true, deco: !(row && cut(a, b).is_some()) })
         };
         let (mut p, mut n) = (near(k.checked_sub(1)), near(Some(k + 1)));
         let rev = nl > 1 && lines[0].0 > lines[nl - 1].0;
@@ -294,7 +298,7 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
             }
             for g in m {
                 segs.push(Seg { a: at, b: g.0, show: true, shut: false });
-                x.push(Cross { w: g.1 - g.0, rw: border(st, ia, g.2, ng).width(), open: true, deco: true });
+                x.push(Cross { at: None, w: g.1 - g.0, rw: border(st, ia, g.2, ng).width(), open: true, deco: true });
                 at = g.1
             }
         }

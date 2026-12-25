@@ -804,7 +804,9 @@ impl L<'_> {
                 let (eb, ea) = (at(0), at(1));
                 let must = eb.0 || ea.0 || early.contains(&r);
                 let s0 = rp0[r].0;
-                let g0 = if r > 0 { (s0 - rp0[r - 1].0 - rp0[r - 1].1).max(0.0).min(gap[0]) } else { 0.0 };
+                let g0 = if r > 0 { (s0 - rp0[r - 1].0 - rp0[r - 1].1).max(0.0).min(if sub.ax[0].is_some() { f32::MAX } else { gap[0] }) } else { 0.0 };
+                // Un élément à cheval sur cet espace le porte jusque dans la colonne suivante
+                let g0 = if pl.items.iter().any(|g| (g.s[0] as usize) < r && r < (g.s[0] + g.n[0]) as usize) { 0.0 } else { g0 };
                 let mut dl_ = dl;
                 crate::brk::skip_gap(fr, s0, g0, must, false, &mut dl_);
                 dl = dl_;
@@ -876,6 +878,8 @@ impl L<'_> {
             }
             if dl.abs() > 0.01 && hdef.is_none() && cs.fh.is_none() {
                 h = self.bsize(b, cs, w, ih + dl + top + bot)
+            } else if dl < -0.01 && sub.ax[0].is_some() {
+                h += dl
             }
         }
         let ih = (h - top - bot).max(0.0);
