@@ -193,7 +193,9 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
         2 => Rect::new(oa.x, oa.b() - w[2], oa.w, w[2]),
         _ => Rect::new(oa.x, oa.y, w[3], oa.h),
     };
+    let mut done = [false; 4];
     for k in order {
+        done[k] = true;
         let (p, n) = ((k + 3) % 4, (k + 1) % 4);
         // Biseau utile seulement si le voisin diffère
         let differs = |j: usize| w[j] > 0.0 && (c[j].srgb() != c[k].srgb() || st[j] != st[k] || c[k].srgb()[3] < 1.0 || matches!(st[k], BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge | BStyle::Double));
@@ -225,6 +227,25 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
                 let (a, b) = (ext(v[0], v[3]), ext(v[1], v[2]));
                 v[3] = a;
                 v[2] = b
+            }
+            // Un côté opaque couvre tout le coin quand son voisin, opaque, se peint après lui : le biseau du second suffit
+            let plain = |j: usize| w[j] > 0.0 && c[j].srgb()[3] == 1.0 && matches!(st[j], BStyle::Solid | BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge);
+            let over = |j: usize| sq && plain(k) && plain(j) && !done[j];
+            if over(p) {
+                match k {
+                    0 => v[3].0 = oa.x,
+                    1 => v[3].1 = oa.y,
+                    2 => v[3].0 = oa.r(),
+                    _ => v[3].1 = oa.b(),
+                }
+            }
+            if over(n) {
+                match k {
+                    0 => v[2].0 = oa.r(),
+                    1 => v[2].1 = oa.b(),
+                    2 => v[2].0 = oa.x,
+                    _ => v[2].1 = oa.y,
+                }
             }
             let same_c = |j: usize| w[j] > 0.0 && c[j].srgb() == c[k].srgb() && c[k].srgb()[3] == 1.0 && st[j] == st[k];
             // Pas de couture entre deux côtés identiques et opaques
