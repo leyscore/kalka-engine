@@ -3671,11 +3671,21 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     ch = Some(cx.px(s, &nw[k + 1]).filter(|x| *x >= 0.0)?)
                 }
             }
-            for x in &nw[..cut.unwrap_or(nw.len())] {
+            let l = &nw[..cut.unwrap_or(nw.len())];
+            if l.is_empty() || l.len() > 2 {
+                return None;
+            }
+            for x in l {
                 if x.is("auto") {
-                } else if let T::Num(..) = x {
+                } else if matches!(x, T::Num(..)) && (cx.int(s, x) != Some(0) || cx.px(s, x).is_none()) {
+                    if c.is_some() {
+                        return None;
+                    }
                     c = Some(cx.int(s, x).filter(|x| *x > 0)? as u32)
                 } else {
+                    if w.is_some() {
+                        return None;
+                    }
                     w = Some(cx.px(s, x).filter(|x| *x >= 0.0)?)
                 }
             }

@@ -542,7 +542,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        if vis && own && (!f.bars.is_empty() || !f.rules.is_empty() && !is_fieldset(f.bx.as_ref().unwrap())) {
+        if vis && (own || !f.bars.is_empty()) && (!f.bars.is_empty() || !f.rules.is_empty() && !is_fieldset(f.bx.as_ref().unwrap())) {
             sub.bgs.push(Op::Rules(f.clone(), x, y, env.clip.clone()))
         }
         env.cur = id;

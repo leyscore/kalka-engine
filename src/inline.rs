@@ -1752,7 +1752,9 @@ impl L<'_> {
                         while t > c && f.tx[t - 1] == ' ' && !matches!(st.ws, WsCollapse::BreakSpaces) && !(st.nowrap && !soft(st, ' ')) {
                             t -= 1
                         }
-                        let (full, sp) = (f.px[e] - f.px[c], f.px[e] - f.px[t]);
+                        let full = f.px[e] - f.px[c];
+                        // Sans l'espace, la dernière lettre perd son crénage avec lui
+                        let sp = if t > c && t < e && (f.uns[t] || f.uns[c]) { full - self.piece(&f, it, c, t).1 } else { f.px[e] - f.px[t] };
                         cur += cq(full);
                         if t > c { tc = sp } else { tc += sp }
                         line = l0 + cq(f.px[e] - f.px[a]);

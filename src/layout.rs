@@ -372,6 +372,8 @@ pub struct L<'a> {
     pub line_brk: RefCell<(Vec<usize>, Vec<bool>)>,
     /// Plus petite hauteur qui a manqué à un enfant à garder avec le précédent
     pub short: std::cell::Cell<f32>,
+    /// Une ligne orpheline est restée faute de place avant elle
+    pub viol: std::cell::Cell<bool>,
     /// Bande de colonnes de la boîte qui pose ses positionnés
     oof_frag: std::cell::Cell<Option<(f32, f32)>>,
 }
@@ -427,6 +429,7 @@ impl<'a> L<'a> {
             item_tail: Default::default(),
             line_brk: Default::default(),
             short: std::cell::Cell::new(f32::MAX),
+            viol: Default::default(),
             oof_frag: Default::default(),
         }
     }
@@ -1115,8 +1118,8 @@ impl<'a> L<'a> {
             _ if st.display.is_grid() => self.grid(b, cs),
             Table | InlineTable => self.table(b, cs),
             Ruby | BlockRuby => self.ruby(b, cs),
-            _ if multicol(st) => self.columns(b, cs),
             _ if is_fieldset(b) => self.fieldset(b, cs),
+            _ if multicol(st) => self.columns(b, cs),
             _ => self.block(b, cs, bfc, bx, by),
         }
     }
@@ -1191,6 +1194,10 @@ impl<'a> L<'a> {
                     let r = self.lines(b, cw, hpct, bfc, x0, y0, fr, start, top, (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1), asm);
                     let log = self.line_brk.replace(old).1;
                     let Some(fr) = fr else { break r };
+                    let top_ = crate::brk::within(fr, 0.0) == 0.0;
+                    if top_ && (1..log.len()).find(|i| log[*i]).is_some_and(|i| i < st.orphans as usize) {
+                        self.viol.set(true)
+                    }
                     match crate::brk::lonely(&log, st.orphans as usize, st.widows as usize, crate::brk::within(fr, 0.0) == 0.0) {
                         Some(i) if !early.contains(&i) && early.len() < 6 => {
                             early.push(i);
@@ -1889,7 +1896,8 @@ impl<'a> L<'a> {
         }
         .max(1);
         let colw = q(((cw - gap * (n - 1) as f32) / n as f32).max(0.0));
-        let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0));
+        // La hauteur d'une case n'est qu'un minimum
+        let hdef = self.bsize_def(b, cs).filter(|_| st.display != Disp::Cell).map(|h| (h - top - bot).max(0.0));
         let hmax = {
             let m = self.clamp_bs(b, 1e7, cs, None);
             if m < 1e6 { Some((m - top - bot).max(0.0)) } else { None }
@@ -2016,7 +2024,7 @@ impl<'a> L<'a> {
                             z.margin[a.be] = Size::Len(LP::ZERO)
                         }
                         x.st = Rc::new(z);
-                        if !(x.kids.is_empty() && i + 1 == m && m > 1 && given.is_none()) {
+                        if !(x.kids.is_empty() && i > 0 && m > 1 && given.is_none()) {
                             cur.push(Rc::new(x))
                         }
                         if let Some(sp) = sp {
@@ -2078,7 +2086,7 @@ impl<'a> L<'a> {
         let mut y = 0f32;
         let mut base = None;
         let mut bars = vec![];
-        let mut thru: Vec<(usize, Vec<(f32, f32)>, usize)> = vec![];
+        let mut thru: Vec<(usize, Vec<(f32, f32)>, Vec<(usize, usize, usize, usize)>)> = vec![];
         let ns = segs.len();
         let mut s = Strut::default();
         for (si, (kids, span)) in segs.into_iter().enumerate() {
@@ -2127,11 +2135,12 @@ impl<'a> L<'a> {
                             }
                             v.push(r.1);
                             let hb = crate::brk::band(&v);
+                            self.viol.set(false);
                             let f = run(Some(hb));
                             let u = count(&f, hb, false);
-                            let low = !r.2 && k < 400 && rfr.is_none() && {
+                            let low = !r.2 && k < 400 && !crate::brk::avoid(st.br_before) && rfr.is_none() && {
                                 let n = row_at(y, k + 1);
-                                n.1 > r.1 + 0.02 && self.tallest(&f, wm) > r.1 + 0.02
+                                n.1 > r.1 + 0.02 && (self.viol.get() || self.tallest(&f, wm, 0.0) > r.1 + 0.02)
                             };
                             if low {
                                 k += 1;
@@ -2171,11 +2180,11 @@ impl<'a> L<'a> {
                 if balance {
                     let done = if k > 0 { crate::brk::col_n(hb, k * nn).0 } else { 0.0 };
                     let (tot, tall) = if k > 0 {
-                        ((self.extent(&f, wm, true, Some(hb)) - done).max(0.0), 0.0)
+                        ((self.extent(&f, wm, true, Some(hb)) - done).max(0.0), self.tallest(&f, wm, done))
                     } else {
                         let whole = run(None);
                         let t = self.extent(&whole, wm, true, None);
-                        (t, self.tallest(&whole, wm).min(t))
+                        (t, self.tallest(&whole, wm, 0.0).min(t))
                     };
                     let mut lo = (tot / n as f32).max(tall).ceil().max(1.0);
                     let mut most = (k + 1) * nn;
@@ -2269,12 +2278,12 @@ impl<'a> L<'a> {
                 }
                 if crate::gaps::any(st) {
                     let nr = kr + 1;
-                    let nc = if nr > 1 && (wrap || !lastr.2) { nn } else { used.max(nn) };
+                    let nc = if wrap || !lastr.2 { nn } else { used.saturating_sub(k * nn).max(nn) };
                     let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
                     // Le dernier filet va jusqu'au bas d'un bloc de hauteur connue
                     let low = if si + 1 == ns && !wrap && hdef.is_some() { row_at(y, kr).1.max(last_h) } else { last_h };
                     let rows: Vec<(f32, f32)> = (0..nr).map(|r| { let a = row_at(y, r); (a.0, if r < kr { a.1 } else { low }) }).collect();
-                    let it: Vec<_> = (0..used).map(|i| (i % nc, 1, i / nc, 1)).collect();
+                    let it: Vec<_> = (0..used).map(|i| (place(i).0, 1, (i / nn).min(kr), 1)).collect();
                     let mut gs = (**st).clone();
                     let g = Rc::make_mut(&mut gs.gaps);
                     if g.ax[0].brk == 0 {
@@ -2290,7 +2299,7 @@ impl<'a> L<'a> {
                     if gs.gaps.ax[0].brk == 1 {
                         // Filets sans interruption : ils traversent les éléments qui couvrent toutes les colonnes
                         l.retain(|b| b.ax == 1);
-                        thru.push((nc, rows, used))
+                        thru.push((nc, rows, it))
                     }
                     bars.extend(l)
                 }
@@ -2311,6 +2320,9 @@ impl<'a> L<'a> {
                     rs.set(row_of(y, h))
                 }
                 if let Some(fr) = ofr {
+                    if y > 0.0 && crate::brk::edge(&sp, true).0 && crate::brk::within(fr, y) > 0.0 {
+                        y = Self::next_col(fr, y)
+                    }
                     let h = f.bs(wm);
                     let auto = sz(&sp.st, !wm.vertical()).is_auto();
                     let (y2, g) = self.lay_brk(&sp, wm, fr, y, h, auto, false, &f, &|b, at| self.layout_new(&sp, &Cs { frag: at, fh: if auto { b } else { None }, ..c }));
@@ -2339,8 +2351,8 @@ impl<'a> L<'a> {
         if let Some(nc) = thru.iter().map(|t| t.0).max() {
             let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
             let (mut rows, mut it) = (vec![], vec![]);
-            for (c, r, u) in thru {
-                it.extend((0..u).map(|i| (i % c, 1, rows.len() + i / c, 1)));
+            for (_, r, u) in thru {
+                it.extend(u.iter().map(|i| (i.0, 1, rows.len() + i.2, 1)));
                 rows.extend(r)
             }
             let mut gs = (**st).clone();
@@ -2421,16 +2433,20 @@ impl<'a> L<'a> {
         v
     }
     /// Plus haut morceau insécable.
-    fn tallest(&self, f: &Frag, wm: Wm) -> f32 {
+    fn tallest(&self, f: &Frag, wm: Wm, from: f32) -> f32 {
         let mut m = 0f32;
         // Suite d'insécables que rien ne permet de séparer
         let (mut run, mut tied) = (0f32, false);
         for k in &f.kids {
+            let at = from - if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
             let solid = match &k.f.k {
                 FK::Line | FK::Repl => true,
                 FK::Box => k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm)),
                 _ => false,
             };
+            if solid && at > 0.02 {
+                continue;
+            }
             if solid {
                 let a = Ax::new(wm, Dir::Ltr);
                 let ma = if k.f.bx.as_ref().is_some_and(|b| b.floating()) { self.margin(&k.f.st, 0.0) } else { [0.0; 4] };
@@ -2441,7 +2457,7 @@ impl<'a> L<'a> {
                 m = m.max(run)
             } else if !k.f.st.is_abs() {
                 (run, tied) = (0.0, false);
-                m = m.max(self.tallest(&k.f, wm))
+                m = m.max(self.tallest(&k.f, wm, at))
             }
         }
         m
