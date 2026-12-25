@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
 
-type Toks = Rc<Vec<T>>;
+use crate::vars::{own, Toks};
 type VarMap = HashMap<Rc<str>, Toks>;
 type Frames = Rc<Vec<(Vec<f32>, Rc<Vec<Decl>>)>>;
 
@@ -17,7 +17,12 @@ struct Rule {
     sel: Selector,
     decls: Rc<Vec<Decl>>,
     cond: Vec<Cond>,
-    layer: Vec<u32>,
+    /// Couche, puis la même à l'envers pour !important
+    layer: [Rc<[u32]>; 2],
+    /// A des déclarations ordinaires, importantes
+    has: [bool; 2],
+    /// Id, classes ou balises qu'un ancêtre doit porter, en empreintes
+    need: Vec<u32>,
     scope: Option<Rc<Scope>>,
     /// 0 navigateur, 2 auteur
     origin: u8,
@@ -33,6 +38,7 @@ pub struct Tree {
     id: HashMap<Rc<str>, Vec<u32>>,
     class: HashMap<Rc<str>, Vec<u32>>,
     tag: HashMap<Rc<str>, Vec<u32>>,
+    attr: HashMap<Rc<str>, Vec<u32>>,
     any: Vec<u32>,
     special: Vec<u32>,
     frames: HashMap<Rc<str>, Frames>,
@@ -41,7 +47,7 @@ pub struct Tree {
 }
 #[derive(Clone)]
 pub struct M {
-    key: (u8, i32, Vec<u32>, (u32, u32, u32), i64, u32),
+    key: (u8, i32, Rc<[u32]>, (u32, u32, u32), i64, u32),
     decls: Rc<Vec<Decl>>,
     origin: u8,
     important: bool,
@@ -58,16 +64,16 @@ struct Shared {
     maps: HashMap<Vec<(Option<Rc<str>>, usize, bool)>, Rc<MatchMap>>,
 }
 fn share_kind(d: &[Decl]) -> u8 {
-    fn own(t: &[T]) -> bool {
+    fn wide(t: &[T]) -> bool {
         t.iter().any(|t| match t {
-            T::Func(n, a) => matches!(&**n, "attr" | "sibling-index" | "sibling-count" | "random" | "random-item") || own(a),
-            T::Block(_, a) => own(a),
+            T::Ident(k) => WIDE.iter().any(|w| k.eq_ignore_ascii_case(w)),
+            T::Func(_, a) | T::Block(_, a) => wide(a),
             _ => false,
         })
     }
     if d.iter().any(|d| own(&d.value) || d.name.starts_with("anim") || d.name.starts_with("-webkit-anim")) {
         2
-    } else if d.iter().any(|d| &*d.name == "all" || d.has_var || matches!(trim(&d.value), [T::Ident(k)] if WIDE.iter().any(|w| k.eq_ignore_ascii_case(w)))) {
+    } else if d.iter().any(|d| &*d.name == "all" || wide(&d.value)) {
         1
     } else {
         0
@@ -120,6 +126,8 @@ pub struct Cascade<'a> {
     trees: HashMap<NodeId, Tree>,
     ua: Rc<Tree>,
     pub props: HashMap<Rc<str>, Prop>,
+    /// Une propriété enregistrée ne s'hérite pas
+    own_props: bool,
     pub init: Rc<Style>,
     pub styles: Vec<Option<Rc<Style>>>,
     pub pseudo: HashMap<(NodeId, Rc<str>), Rc<Style>>,
@@ -144,6 +152,10 @@ pub struct Cascade<'a> {
     /// Attributs style déjà lus
     inline: RefCell<HashMap<String, Rc<Vec<Decl>>>>,
     shared: RefCell<Shared>,
+    /// Variables déjà passées d'un parent à ses enfants
+    handed: RefCell<HashMap<(usize, usize), (Vars, Vars)>>,
+    /// Marques des ancêtres du dernier élément vu, un étage par ancêtre
+    above: RefCell<Vec<(NodeId, Box<Bloom>)>>,
 }
 
 /// Le sélecteur distingue les liens visités.
@@ -164,41 +176,90 @@ fn hostish(s: &Selector) -> bool {
     })
 }
 
-impl Tree {
-    fn add(&mut self, r: Rule) {
-        let i = self.rules.len() as u32;
-        let mut k = 0;
-        let mut key: Option<Rc<str>> = None;
-        if r.hostish || r.sel.parts[0].1.iter().any(|x| matches!(x, Simple::Slotted(_) | Simple::Part(_))) {
-            self.special.push(i)
+/// Ce qui range une règle : toute cible porte forcément une de ces marques.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Mark {
+    Tag,
+    Attr,
+    Class,
+    Id,
+}
+fn marks(l: &[Simple]) -> Option<(Mark, Vec<(Mark, Rc<str>)>)> {
+    let mut best: Option<(Mark, Vec<(Mark, Rc<str>)>)> = None;
+    for s in l {
+        let one = |m: Mark, x: &str| Some((m, vec![(m, x.to_ascii_lowercase().into())]));
+        let k = match s {
+            Simple::Id(x) => one(Mark::Id, x),
+            Simple::Class(x) => one(Mark::Class, x),
+            Simple::Tag(x, _) => one(Mark::Tag, x),
+            Simple::Attr { name, .. } if !name.contains('|') => one(Mark::Attr, name),
+            Simple::Is(l) | Simple::Where(l) if !l.is_empty() => {
+                let v: Option<Vec<_>> = l.iter().map(|s| marks(&s.parts[0].1)).collect();
+                v.map(|v| (v.iter().fold(Mark::Id, |a, x| if x.0 < a { x.0 } else { a }), v.into_iter().flat_map(|x| x.1).collect()))
+            }
+            _ => None,
+        };
+        if let Some(k) = k {
+            if best.as_ref().is_none_or(|b| k.0 > b.0 || k.0 == b.0 && k.1.len() < b.1.len()) {
+                best = Some(k)
+            }
         }
-        for s in &r.sel.parts[0].1 {
-            match s {
-                Simple::Slotted(_) | Simple::Part(_) | Simple::Host(_) => {
-                    k = 9;
-                    break;
-                }
-                Simple::Id(x) if k < 3 => {
-                    k = 3;
-                    key = Some(x.to_ascii_lowercase().into())
-                }
-                Simple::Class(x) if k < 2 => {
-                    k = 2;
-                    key = Some(x.to_ascii_lowercase().into())
-                }
-                Simple::Tag(x, _) if k < 1 => {
-                    k = 1;
-                    key = Some(x.to_ascii_lowercase().into())
-                }
+    }
+    best
+}
+fn print(kind: u8, s: &str) -> u32 {
+    use std::hash::Hasher;
+    let mut h = crate::hash::Quick::default();
+    h.write_u8(kind);
+    s.bytes().for_each(|b| h.write_u8(b.to_ascii_lowercase()));
+    (h.finish() >> 20) as u32
+}
+/// Empreintes que doivent porter les ancêtres d'une cible.
+fn needs(s: &Selector, above: bool, v: &mut Vec<u32>) {
+    for (i, (c, l)) in s.parts.iter().enumerate() {
+        if i > 0 && matches!(c, Comb::Next | Comb::Later) {
+            continue;
+        }
+        let up = above || i > 0;
+        for x in l {
+            match x {
+                Simple::Id(x) if up => v.push(print(0, x)),
+                Simple::Class(x) if up => v.push(print(1, x)),
+                Simple::Tag(x, _) if up => v.push(print(2, x)),
+                Simple::Is(l) | Simple::Where(l) if l.len() == 1 => needs(&l[0], up, v),
                 _ => {}
             }
         }
-        match (k, key) {
-            (9, _) => {}
-            (3, Some(x)) => self.id.entry(x).or_default().push(i),
-            (2, Some(x)) => self.class.entry(x).or_default().push(i),
-            (1, Some(x)) => self.tag.entry(x).or_default().push(i),
-            _ => self.any.push(i),
+    }
+}
+/// Marques des ancêtres d'un élément, rangées en bits : absente veut dire absente.
+type Bloom = [u64; 64];
+fn bits(h: u32) -> [(usize, u64); 2] {
+    [h, h >> 13].map(|h| ((h >> 6) as usize % 64, 1 << (h % 64)))
+}
+
+impl Tree {
+    fn add(&mut self, r: Rule) {
+        let i = self.rules.len() as u32;
+        let low = &r.sel.parts[0].1;
+        if r.hostish || low.iter().any(|x| matches!(x, Simple::Slotted(_) | Simple::Part(_))) {
+            self.special.push(i)
+        }
+        if !low.iter().any(|x| matches!(x, Simple::Slotted(_) | Simple::Part(_) | Simple::Host(_))) {
+            match marks(low) {
+                Some((_, l)) => {
+                    for (m, x) in l {
+                        let t = match m {
+                            Mark::Id => &mut self.id,
+                            Mark::Class => &mut self.class,
+                            Mark::Attr => &mut self.attr,
+                            Mark::Tag => &mut self.tag,
+                        };
+                        t.entry(x).or_default().push(i)
+                    }
+                }
+                None => self.any.push(i),
+            }
         }
         self.rules.push(r);
     }
@@ -323,6 +384,7 @@ impl<'a> Cascade<'a> {
             trees: HashMap::default(),
             ua: Rc::default(),
             props: HashMap::default(),
+            own_props: false,
             init: Rc::new(Style::default()),
             styles: vec![],
             pseudo: HashMap::default(),
@@ -344,6 +406,8 @@ impl<'a> Cascade<'a> {
             meta_lang: Cell::new((0..dom.nodes.len()).find(|&n| dom.is_html(n, "meta") && dom.attr(n, "http-equiv").is_some_and(|h| h.eq_ignore_ascii_case("content-language")))),
             inline: RefCell::default(),
             shared: RefCell::default(),
+            handed: RefCell::default(),
+            above: RefCell::default(),
         };
         c.slots();
         c.load();
@@ -353,6 +417,7 @@ impl<'a> Cascade<'a> {
     pub fn forget(&mut self) {
         self.shared = RefCell::default();
         self.inline = RefCell::default();
+        self.handed = RefCell::default();
         self.has_cache = RefCell::default();
         self.nth_cache = RefCell::default()
     }
@@ -543,8 +608,23 @@ impl<'a> Cascade<'a> {
         for (n, d) in pals {
             self.palette(&n, &d)
         }
-        let vars: VarMap = self.props.iter().filter_map(|(n, p)| Some((n.clone(), p.initial.clone()?))).collect();
-        self.init = Rc::new(Style { vars: Rc::new(vars), ..Style::default() });
+        self.own_props = self.props.values().any(|p| !p.inherits);
+        let mut vars = Vars::default();
+        for (n, p) in &self.props {
+            if let Some(i) = &p.initial {
+                vars.set(n, i.clone())
+            }
+        }
+        let mut st = Style { vars, ..Style::default() };
+        let mx = |s: &Style| self.fonts.metrics(s);
+        let base = Rc::new(Style::default());
+        let cx = self.cx(&base, &mx, false);
+        self.type_vars(&mut st, &base, &cx, self.props.keys());
+        for (n, p) in &mut self.props {
+            p.initial = st.vars.get(n).cloned()
+        }
+        let vars = st.vars;
+        self.init = Rc::new(Style { vars, ..Style::default() });
     }
     fn palette(&self, n: &str, d: &[Decl]) {
         let f = |k: &str| d.iter().rev().find(|x| &*x.name == k).map(|x| x.value.clone());
@@ -600,9 +680,17 @@ impl<'a> Cascade<'a> {
             }
         }
         for (sel, decls, cond, layer, scope, order) in raw {
-            let layer = lay.key(&layer);
+            let layer: Rc<[u32]> = lay.key(&layer).into();
+            let layer = [layer.clone(), layer.iter().map(|x| u32::MAX - *x).collect()];
+            let has = [false, true].map(|i| decls.iter().any(|d| d.important == i));
             for s in sel.iter() {
-                t.add(Rule { hostish: hostish(s), links: links(s), sel: s.clone(), decls: decls.clone(), cond: cond.clone(), layer: layer.clone(), scope: scope.clone(), origin, order })
+                let mut need = vec![];
+                if !hostish(s) {
+                    needs(s, false, &mut need);
+                    need.sort_unstable();
+                    need.dedup()
+                }
+                t.add(Rule { has, need, hostish: hostish(s), links: links(s), sel: s.clone(), decls: decls.clone(), cond: cond.clone(), layer: layer.clone(), scope: scope.clone(), origin, order })
             }
         }
         t
@@ -1033,10 +1121,33 @@ impl<'a> Cascade<'a> {
     }
 
     // ------------------------------------------------------------ collecte des règles
+    /// Tient à jour les marques des ancêtres de `n`.
+    fn climb(&self, n: NodeId) {
+        let mut v = self.above.borrow_mut();
+        let p = self.dom.parent_elem(n);
+        while v.last().is_some_and(|l| Some(l.0) != p) {
+            v.pop();
+        }
+        if v.is_empty() {
+            let mut up: Vec<NodeId> = std::iter::successors(p, |&x| self.dom.parent_elem(x)).collect();
+            for x in up.into_iter().rev() {
+                self.mark(x, &mut v)
+            }
+        }
+    }
+    fn mark(&self, x: NodeId, v: &mut Vec<(NodeId, Box<Bloom>)>) {
+        let mut b = v.last().map_or_else(|| Box::new([0; 64]), |l| l.1.clone());
+        let e = self.dom.elem(x).unwrap();
+        for h in e.attr("id").map(|i| print(0, i)).into_iter().chain(self.classes[x].iter().map(|c| print(1, c))).chain([print(2, &e.name)]) {
+            bits(h).iter().for_each(|&(i, m)| b[i] |= m)
+        }
+        v.push((x, b))
+    }
     fn collect(&self, n: NodeId) -> MatchMap {
         let mut out: HashMap<Option<Rc<str>>, Vec<M>> = HashMap::default();
         let e = self.dom.elem(n).unwrap();
         let root = self.root_of(n);
+        self.climb(n);
         self.gather(&self.ua, n, root, 0, 0, &mut out);
         if let Some(t) = self.trees.get(&root) {
             self.gather(t, n, root, 0, 0, &mut out)
@@ -1069,7 +1180,7 @@ impl<'a> Cascade<'a> {
                     absolutize(Rc::make_mut(&mut d.value).as_mut_slice(), &self.url)
                 }
             }
-            own.push(M { key: (1, 0, vec![], (0, 0, 0), 0, 0), decls: Rc::new(h), origin: 1, important: false })
+            own.push(M { key: (1, 0, Rc::new([]), (0, 0, 0), 0, 0), decls: Rc::new(h), origin: 1, important: false })
         }
         if let Some(s) = e.attr("style") {
             let known = self.inline.borrow().get(s).cloned();
@@ -1082,7 +1193,7 @@ impl<'a> Cascade<'a> {
             });
             for imp in [false, true] {
                 if d.iter().any(|x| x.important == imp) {
-                    own.push(M { key: (if imp { 6 } else { 3 }, 0, vec![u32::MAX, u32::MAX], (0, 0, 0), i64::MAX, u32::MAX), decls: d.clone(), origin: 2, important: imp })
+                    own.push(M { key: (if imp { 6 } else { 3 }, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: d.clone(), origin: 2, important: imp })
                 }
             }
         }
@@ -1110,7 +1221,20 @@ impl<'a> Cascade<'a> {
             if let Some(l) = t.tag.get(&*e.name.to_ascii_lowercase()) {
                 cand.extend(l)
             }
+            if !t.attr.is_empty() {
+                for a in &e.attrs {
+                    if let Some(l) = t.attr.get(&*a.0.to_ascii_lowercase()) {
+                        cand.extend(l)
+                    }
+                }
+            }
             cand.extend(&t.any);
+            let above = self.above.borrow();
+            if let Some((_, b)) = above.last() {
+                cand.retain(|&i| t.rules[i as usize].need.iter().all(|&h| bits(h).iter().all(|&(i, m)| b[i] & m != 0)))
+            } else {
+                cand.retain(|&i| t.rules[i as usize].need.is_empty())
+            }
         } else {
             cand.extend(&t.special);
         }
@@ -1160,7 +1284,7 @@ impl<'a> Cascade<'a> {
                 continue;
             }
             for imp in [false, true] {
-                if !r.decls.iter().any(|d| d.important == imp) {
+                if !r.has[imp as usize] {
                     continue;
                 }
                 let rank = match (r.origin, imp) {
@@ -1169,10 +1293,7 @@ impl<'a> Cascade<'a> {
                     (0, true) => 8,
                     _ => 6,
                 };
-                let mut layer = r.layer.clone();
-                if imp {
-                    layer.iter_mut().for_each(|x| *x = u32::MAX - *x)
-                }
+                let layer = r.layer[imp as usize].clone();
                 let ctx = if imp { ctx } else { -ctx };
                 out.entry(r.sel.pseudo.clone()).or_default().push(M { key: (rank, ctx, layer, r.sel.spec, prox, r.order), decls: decls.clone(), origin: r.origin, important: imp })
             }
@@ -1270,7 +1391,7 @@ impl<'a> Cascade<'a> {
         })
     }
     /// style(--x: valeur), seul ou combiné.
-    fn style_query(&self, a: &[T], vars: &VarMap, st: Option<&Rc<Style>>) -> Option<bool> {
+    fn style_query(&self, a: &[T], vars: &Vars, st: Option<&Rc<Style>>) -> Option<bool> {
         if trim(a).first().is_some_and(|x| matches!(x, T::Block('(', _)) || x.is("not")) {
             return cond_expr(a, &mut |x| if let T::Block('(', b) = x { self.style_query(b, vars, st) } else { None });
         }
@@ -1318,7 +1439,7 @@ impl<'a> Cascade<'a> {
         Cx { parent, init: &self.init, root_fs: self.root_fs, root_lh: self.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: self.dom.quirks, metrics: m, svg }
     }
     /// Remplace var(), env(), attr() et if(). None si une référence manque sans valeur de secours.
-    fn subst(&self, t: &[T], vars: &VarMap, el: Option<NodeId>, depth: u32) -> Option<Vec<T>> {
+    fn subst(&self, t: &[T], vars: &Vars, el: Option<NodeId>, depth: u32) -> Option<Vec<T>> {
         if depth > 32 {
             return None;
         }
@@ -1371,21 +1492,32 @@ impl<'a> Cascade<'a> {
     }
 
     /// Variables d'un élément : cascade, références entre elles, cycles.
-    fn variables(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)]) -> Vars {
-        let mut v: VarMap = (*parent.vars).clone();
-        for (n, p) in &self.props {
-            if !p.inherits {
-                match &p.initial {
-                    Some(i) => v.insert(n.clone(), i.clone()),
-                    None => v.remove(n),
-                };
+    /// Ce qu'un enfant reçoit des variables de son parent, avant ses propres règles.
+    fn passed(&self, from: &Vars) -> Vars {
+        if !self.own_props {
+            return from.clone();
+        }
+        if let Some((_, v)) = self.handed.borrow().get(&from.place()) {
+            return v.clone();
+        }
+        let mut v = from.clone();
+        for (n, p) in self.props.iter().filter(|p| !p.1.inherits) {
+            match &p.initial {
+                Some(i) => v.set(n, i.clone()),
+                None => v.remove(n),
             }
         }
-        let reset = |v: &mut VarMap, from: &VarMap, n: &Rc<str>| {
-            match from.get(n) {
-                Some(x) => v.insert(n.clone(), x.clone()),
-                None => v.remove(n),
-            };
+        let mut h = self.handed.borrow_mut();
+        // La clé est une adresse : les variables qui la portent restent en vie avec elle
+        h.insert(from.place(), (from.clone(), v.clone()));
+        h.insert(v.place(), (v.clone(), v.clone()));
+        v
+    }
+    fn variables(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)]) -> Vars {
+        let mut v = self.passed(&parent.vars);
+        let reset = |v: &mut Vars, from: &Vars, n: &Rc<str>| match from.get(n) {
+            Some(x) => v.set(n, x.clone()),
+            None => v.remove(n),
         };
         let mut raw: VarMap = HashMap::default();
         for (_, d) in list(m).filter(|x| x.1.name.starts_with("--")) {
@@ -1464,22 +1596,20 @@ impl<'a> Cascade<'a> {
                 continue;
             }
             if !has_var(x) {
-                v.insert(n, x.clone());
+                v.set(&n, x.clone());
                 continue;
             }
             match self.subst(x, &v, el, 0) {
                 Some(r) => match trim(&r) {
                     [t] if t.is("inherit") || t.is("unset") || t.is("revert") || t.is("revert-layer") => reset(&mut v, &parent.vars, &n),
                     [t] if t.is("initial") => reset(&mut v, &self.init.vars, &n),
-                    _ => {
-                        v.insert(n, Rc::new(r));
-                    }
+                    _ => v.set(&n, Rc::new(r)),
                 },
                 None if self.props.get(&n).is_some_and(|p| p.inherits) => reset(&mut v, &parent.vars, &n),
                 None => reset(&mut v, &self.init.vars, &n),
             }
         }
-        Rc::new(v)
+        v
     }
 
     /// Calcule un style à partir des règles retenues.
@@ -1491,7 +1621,10 @@ impl<'a> Cascade<'a> {
         if !self.containers.is_empty() {
             cx.cq = self.cq_size(el)
         }
-        if list(m).any(|(_, d)| d.name.starts_with("--")) || self.props.values().any(|p| !p.inherits) || over.iter().any(|o| o.0.starts_with("--")) {
+        let named = list(m).any(|(_, d)| d.name.starts_with("--")) || over.iter().any(|o| o.0.starts_with("--"));
+        if !named {
+            st.vars = self.passed(&parent.vars)
+        } else {
             st.vars = self.variables(m, parent, el, over);
             // Les variables typées sont ramenées à leur valeur calculée une fois la police connue
         }
@@ -1511,7 +1644,7 @@ impl<'a> Cascade<'a> {
                     if !mm.important && !snap.iter().any(|s| s.0 == o) {
                         snap.push((o, st.clone()))
                     }
-                    let k = if mm.important { mm.key.2.iter().map(|x| u32::MAX - *x).collect() } else { mm.key.2.clone() };
+                    let k = if mm.important { mm.key.2.iter().map(|x| u32::MAX - *x).collect() } else { mm.key.2.to_vec() };
                     if !lsnap.iter().any(|s| s.0 == o && s.1 == k) {
                         lsnap.push((o, k, st.clone()))
                     }
@@ -1521,7 +1654,7 @@ impl<'a> Cascade<'a> {
                     if k == "revert" {
                         return snap.iter().find(|s| s.0 == o).map(|s| s.1.clone());
                     }
-                    let l: Vec<u32> = if mm.important { mm.key.2.iter().map(|x| u32::MAX - *x).collect() } else { mm.key.2.clone() };
+                    let l: Vec<u32> = if mm.important { mm.key.2.iter().map(|x| u32::MAX - *x).collect() } else { mm.key.2.to_vec() };
                     lsnap.iter().find(|s| s.0 == o && s.1 == l).map(|s| s.2.clone())
                 };
                 if mm.origin != 0 && (d.name.starts_with("background") || d.name.starts_with("border")) {
@@ -1556,18 +1689,21 @@ impl<'a> Cascade<'a> {
                         st.font_size * 16.0 / 13.0
                     }
                 }
-                self.type_vars(&mut st, parent, &cx)
+                // Les valeurs reçues ont déjà leur type
+                if named && !self.props.is_empty() {
+                    let names = list(m).map(|x| &x.1.name).chain(over.iter().map(|o| &o.0)).filter(|n| n.starts_with("--"));
+                    let mut seen = std::collections::HashSet::new();
+                    self.type_vars(&mut st, parent, &cx, names.filter(|n| seen.insert(*n)))
+                }
             }
         }
         st
     }
     /// Variables déclarées avec @property : valeur calculée (longueurs en pixels, nombres) ou rejetée.
-    fn type_vars(&self, st: &mut Style, parent: &Rc<Style>, cx: &Cx) {
-        if self.props.is_empty() {
-            return;
-        }
-        let mut v = (*st.vars).clone();
-        for (n, p) in &self.props {
+    fn type_vars<'b>(&self, st: &mut Style, parent: &Rc<Style>, cx: &Cx, names: impl Iterator<Item = &'b Rc<str>>) {
+        let mut v = st.vars.clone();
+        for n in names {
+            let Some(p) = self.props.get(n) else { continue };
             let Some(x) = v.get(n) else { continue };
             let sy = p.syntax.trim();
             if sy == "*" || sy.contains('|') || sy.contains('+') || sy.contains('#') {
@@ -1586,18 +1722,16 @@ impl<'a> Cascade<'a> {
                 _ => continue,
             };
             match r {
-                Some(r) => {
-                    v.insert(n.clone(), Rc::new(r));
-                }
+                Some(r) => v.set(n, Rc::new(r)),
                 None => {
                     let from = if p.inherits { parent.vars.get(n).cloned() } else { None };
                     if let Some(i) = from.or(p.initial.clone()) {
-                        v.insert(n.clone(), i);
+                        v.set(n, i)
                     }
                 }
             }
         }
-        st.vars = Rc::new(v)
+        st.vars = v
     }
     fn cq_size(&self, el: Option<NodeId>) -> (f32, f32) {
         let (mut w, mut h) = (None, None);
@@ -1619,7 +1753,7 @@ impl<'a> Cascade<'a> {
     #[allow(clippy::too_many_arguments)]
     fn one(&self, st: &mut Style, d: &Decl, pass: u8, cx: &Cx, parent: &Rc<Style>, el: Option<NodeId>, back: &dyn Fn(&str) -> Option<Style>) {
         let name: &str = &d.name;
-        if name != "all" && phase(name) != pass && !(name == "font" && pass == 2) {
+        if name != "all" && phase(name) != pass {
             return;
         }
         let subbed;
@@ -1659,9 +1793,6 @@ impl<'a> Cascade<'a> {
                 return;
             }
         }
-        if name == "font" && pass == 2 {
-            return;
-        }
         if !props::apply(st, name, v, cx) && d.has_var {
             self.unset(st, name, parent)
         }
@@ -1688,6 +1819,7 @@ impl<'a> Cascade<'a> {
             p.lang = self.default_lang().into();
             self.visit(r, &Rc::new(p));
         }
+        self.handed = RefCell::default()
     }
     fn visit(&mut self, n: NodeId, parent: &Rc<Style>) {
         if self.matched[n].is_none() {
@@ -1711,23 +1843,30 @@ impl<'a> Cascade<'a> {
         }
         self.styles[n] = Some(st.clone());
         self.pseudos(n, &ms, &st);
+        let depth = self.above.borrow().len();
         for c in self.flat_children(n) {
             if self.dom.elem(c).is_some() {
+                // Les frères partagent les marques de leurs ancêtres
+                if self.above.borrow().len() == depth && self.dom.parent_elem(c) == Some(n) && (depth > 0 || self.dom.root() == Some(n)) && self.matched[c].is_none() {
+                    self.mark(n, &mut self.above.borrow_mut())
+                }
                 self.visit(c, &st)
             }
         }
+        self.above.borrow_mut().truncate(depth)
     }
     fn pseudos(&mut self, n: NodeId, ms: &MatchMap, st: &Rc<Style>) {
         for (k, m) in ms.iter() {
             if let Some(k) = k {
-                // Règles du navigateur seules : inutiles là où ce pseudo-élément n'existe pas
-                if m.iter().all(|m| m.origin == 0) {
+                // Inutile là où ce pseudo-élément n'existe pas
+                {
                     let tag = &*self.dom.elem(n).unwrap().name;
                     let idle = match &**k {
                         "marker" => !matches!(st.display, Disp::ListItem | Disp::InlineListItem) && tag != "summary",
                         "placeholder" => !matches!(tag, "input" | "textarea"),
                         "details-content" => tag != "details",
                         "backdrop" => true,
+                        "before" | "after" => !m.iter().any(|m| m.decls.iter().any(|d| matches!(&*d.name, "content" | "all"))),
                         _ => false,
                     };
                     if idle {
@@ -1763,6 +1902,8 @@ impl<'a> Cascade<'a> {
         self.classes.resize(n, vec![]);
         self.has_cache = RefCell::default();
         self.nth_cache = RefCell::default();
+        self.above = RefCell::default();
+        self.handed = RefCell::default();
         let class = |n: NodeId| dom.attr(n, "class").map(|c| c.split_ascii_whitespace().map(|x| x.into()).collect()).unwrap_or_default();
         for &n in own {
             self.classes[n] = class(n)
@@ -1871,7 +2012,7 @@ impl<'a> Cascade<'a> {
                 let k = s.kinds.entry(Rc::as_ptr(&m.decls) as usize).or_insert_with(|| (m.decls.clone(), share_kind(&m.decls))).1;
                 kind = kind.max(k)
             }
-            if kind == 2 {
+            if kind == 2 || parent.vars.odd {
                 drop(s);
                 return make();
             }

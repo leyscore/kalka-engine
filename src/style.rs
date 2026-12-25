@@ -653,7 +653,7 @@ impl Border {
     }
 }
 
-pub type Vars = Rc<HashMap<Rc<str>, Rc<Vec<T>>>>;
+pub use crate::vars::Vars;
 
 /// Valeurs rares, partagées tant que personne ne les change.
 #[derive(Debug)]
@@ -986,7 +986,7 @@ fn b0() -> Border {
 impl Default for Style {
     fn default() -> Style {
         Style {
-            vars: Rc::default(),
+            vars: Vars::default(),
             color: Color::BLACK,
             family: Rc::new(vec![Family::Generic("serif")]),
             font_size: 16.0,
@@ -1254,7 +1254,7 @@ impl Style {
     pub fn same_for_kids(&self, o: &Style) -> bool {
         macro_rules! r { ($($f:ident),*) => { $( (Rc::ptr_eq(&self.$f, &o.$f) || self.$f == o.$f) )&&* } }
         macro_rules! v { ($($f:ident),*) => { $( self.$f == o.$f )&&* } }
-        Rc::ptr_eq(&self.vars, &o.vars)
+        self.vars.same(&o.vars)
             && self.display == o.display
             && self.ji == o.ji
             && v!(

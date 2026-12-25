@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 mod thin;
 mod tree;
+mod vars;
 mod anchor;
 mod anim;
 mod border;
