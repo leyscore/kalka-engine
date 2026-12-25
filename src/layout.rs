@@ -342,6 +342,16 @@ impl Asm {
 }
 
 type BKey = (usize, [u32; 12]);
+/// Mises en page gardées d'une version à l'autre de la page.
+#[derive(Default)]
+pub struct Kept {
+    known: Vec<Option<B>>,
+    cache: HashMap<BKey, Rc<Frag>>,
+    mmc: HashMap<usize, (f32, f32)>,
+    tmc: HashMap<(usize, u32), (Strut, bool)>,
+    tables: HashMap<usize, Rc<crate::table::Info>>,
+    cbor: HashMap<usize, [f32; 4]>,
+}
 pub struct L<'a> {
     pub c: &'a Cascade<'a>,
     pub f: &'a Fonts,
@@ -453,6 +463,62 @@ impl<'a> L<'a> {
             }
         }
         go(b, &mut k)
+    }
+    /// Met de côté les calculs, pour la version suivante de la page.
+    pub fn kept(&self) -> Kept {
+        if !self.grid_sub.borrow().is_empty() {
+            return Kept::default();
+        }
+        Kept { known: self.known.take(), cache: self.cache.take(), mmc: self.mmc.take(), tmc: self.tmc.take(), tables: self.tables.take(), cbor: self.cbor.take() }
+    }
+    /// Reprend les calculs des boîtes restées les mêmes sous `root`.
+    pub fn resume(&self, mut o: Kept, root: &B) {
+        self.know(root);
+        let known = self.known.borrow();
+        // Même contenu sous une autre adresse : le parent l'avait recopiée
+        fn alike(a: &B, b: &B, m: &mut HashMap<usize, bool>) -> bool {
+            if Rc::ptr_eq(a, b) {
+                return true;
+            }
+            if let Some(r) = m.get(&b.id) {
+                return *r;
+            }
+            let r = a.id == b.id
+                && a.node == b.node
+                && Rc::ptr_eq(&a.st, &b.st)
+                && a.fl.is_none()
+                && b.fl.is_none()
+                && match (&a.k, &b.k) {
+                    (K::Box, K::Box) | (K::Inline, K::Inline) | (K::Br, K::Br) => true,
+                    (K::Text(x), K::Text(y)) => Rc::ptr_eq(x, y),
+                    (K::Repl(x), K::Repl(y)) => Rc::ptr_eq(x, y),
+                    (K::Sym(x), K::Sym(y)) => x == y,
+                    _ => false,
+                }
+                && a.edges == b.edges
+                && a.ctl == b.ctl
+                && (a.legend, a.letter, a.root, a.of, a.shell, a.mark) == (b.legend, b.letter, b.root, b.of, b.shell, b.mark)
+                && a.wrap.len() == b.wrap.len()
+                && a.kids.len() == b.kids.len()
+                && a.marker.is_some() == b.marker.is_some()
+                && a.wrap.iter().zip(&b.wrap).chain(a.kids.iter().zip(&b.kids)).chain(a.marker.iter().zip(&b.marker)).all(|(a, b)| alike(a, b, m));
+            m.insert(b.id, r);
+            r
+        }
+        let mut seen = HashMap::default();
+        let ok: Vec<bool> = known.iter().enumerate().map(|(i, b)| matches!((b, o.known.get(i)), (Some(b), Some(Some(a))) if alike(a, b, &mut seen))).collect();
+        let ok = |i: usize| ok.get(i).is_some_and(|x| *x);
+        // Une cellule aux bordures fusionnées dépend de ses voisines
+        o.cache.retain(|k, _| ok(k.0) && k.1[7] & 16 == 0 && !o.cbor.contains_key(&k.0));
+        o.mmc.retain(|k, _| ok(*k) && !o.cbor.contains_key(k));
+        o.tmc.retain(|k, _| ok(k.0) && !o.cbor.contains_key(&k.0));
+        o.tables.retain(|k, _| ok(*k));
+        o.cbor.retain(|k, _| ok(*k));
+        *self.cache.borrow_mut() = o.cache;
+        *self.mmc.borrow_mut() = o.mmc;
+        *self.tmc.borrow_mut() = o.tmc;
+        *self.tables.borrow_mut() = o.tables;
+        *self.cbor.borrow_mut() = o.cbor
     }
     /// Oublie tout ce qui ne servait qu'à la mise en page.
     pub fn forget(&self) {

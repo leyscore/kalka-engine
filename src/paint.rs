@@ -143,17 +143,83 @@ pub struct Probe {
     made: RefCell<Vec<Rc<Frag>>>,
     /// Débordement des flous en cours, en pixels de la page
     grow: std::cell::Cell<f32>,
+    /// Aspect de chaque dessin, pour savoir quoi repeindre après une modification
+    looks: Option<RefCell<Vec<(Look, *const Frag)>>>,
+}
+/// Un dessin réduit à une empreinte : deux empreintes égales donnent les mêmes pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub sig: u64,
+    /// La même empreinte sans la taille, pour un fond uni ou vide qui change seulement de taille
+    pub skin: Option<(u64, bool)>,
+    pub node: usize,
+    /// Zone de la page touchée par ce dessin, puis par tout le fragment
+    pub own: Rect,
+    pub all: Rect,
+    /// 1 : agit sur ses descendants (effet, découpe, ordre) ; 2 : relit ou étale ce qu'il y a dessous
+    pub deep: u8,
 }
 impl Probe {
+    /// `looks` : noter aussi l'aspect de chaque dessin.
+    pub fn new(looks: bool) -> Probe {
+        Probe { looks: looks.then(RefCell::default), ..Probe::default() }
+    }
+    pub fn looks(&self) -> Vec<Look> {
+        // Les fragments vivent encore : l'arbre parcouru et `made` les tiennent
+        self.looks.iter().flat_map(|l| l.take()).map(|(l, f)| Look { all: unsafe { (*f).ink.get() }, ..l }).collect()
+    }
+    fn look(&self, o: &Op, f: &Rc<Frag>, r: &Rect, m: &H, c: &Clip, own: Rect) {
+        let Some(l) = &self.looks else { return };
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::hash::Quick::default();
+        let st = &f.st;
+        std::mem::discriminant(o).hash(&mut h);
+        Rc::as_ptr(st).hash(&mut h);
+        for v in [r.x, r.y].iter().chain(&m.0).chain(&f.bor).chain(&f.pad) {
+            v.to_bits().hash(&mut h)
+        }
+        c.r.hash(&mut h);
+        let flat = matches!(o, Op::Deco(..)) && m.0[1] == 0.0 && m.0[3] == 0.0 && m.0[6] == 0.0 && m.0[7] == 0.0 && f.bor == [0.0; 4] && st.bshadow.is_empty() && st.bimage.src == Img::None && st.bg.iter().all(|l| l.image == Img::None) && st.radius.iter().all(|r| r.0.is_zero() && r.1.is_zero()) && !(st.deco.under || st.deco.over || st.deco.through);
+        let skin = flat.then(|| (h.finish(), !st.bgc.is_clear()));
+        (r.w.to_bits(), r.h.to_bits()).hash(&mut h);
+        match &f.k {
+            FK::Text(t) => {
+                t.text.hash(&mut h);
+                t.sym.hash(&mut h);
+                t.pos.iter().for_each(|p| p.to_bits().hash(&mut h));
+                t.gl.iter().for_each(|g| g.id.hash(&mut h))
+            }
+            FK::Inline(a, b) => (*a, *b).hash(&mut h),
+            _ => {}
+        }
+        if let Some(b) = &f.bx {
+            if let K::Repl(r) = &b.k {
+                Rc::as_ptr(r).hash(&mut h)
+            }
+        }
+        if !(f.rules.is_empty() && f.bars.is_empty() && f.cborders.is_empty() && f.cellbg.is_empty()) {
+            Rc::as_ptr(f).hash(&mut h)
+        }
+        let reads = !st.backdrop.is_empty() || !st.filter.is_empty() || !st.mask.is_empty() && has_mask(st);
+        let deep = reads || is_ctx(st, false, true) || st.z != ZIndex::Auto || st.clips() || st.order != 0 || *st.clip_path != ClipPath::None;
+        let node = f.bx.as_ref().and_then(|b| b.node.or(b.of)).unwrap_or(usize::MAX);
+        l.borrow_mut().push((Look { sig: h.finish(), skin, node, own, all: own, deep: deep as u8 | (reads as u8) << 1 }, Rc::as_ptr(f)))
+    }
     fn link(&self, f: &Rc<Frag>, p: &Rc<Frag>) {
         let (f1, p1) = (Rc::as_ptr(f), Rc::as_ptr(p));
-        let old = *self.up.borrow_mut().entry(f1).or_insert(p1);
-        if old == p1 {
-            if f.ink.get() == Rect::ALL {
-                f.ink.set(Rect::NONE)
+        let mut up = self.up.borrow_mut();
+        let old = match up.get(&f1) {
+            Some(o) => *o,
+            None => {
+                up.insert(f1, p1);
+                f.ink.set(Rect::NONE);
+                return;
             }
+        };
+        if old == p1 {
             return;
         }
+        drop(up);
         // Un même fragment sert dans plusieurs colonnes : il compte pour chaque parent
         let mut m = self.more.borrow_mut();
         let v = m.entry(f1).or_default();
@@ -757,6 +823,7 @@ impl<'a> Painter<'a> {
             let k = Rect::new(c.r[0] as f32, c.r[1] as f32, (c.r[2] - c.r[0]) as f32, (c.r[3] - c.r[1]) as f32);
             let g = b.grow.get();
             if !c.empty() {
+                b.look(o, f, &Rect::new(x, y, f.w, f.h), m, c, e.grow(loose).map(m).inter(&k).grow(g + 1.0));
                 let seen = e.map(m).inter(&k);
                 if !seen.empty() {
                     let seen = seen.grow(g);

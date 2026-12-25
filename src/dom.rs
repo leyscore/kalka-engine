@@ -1,5 +1,7 @@
 //! Arbre du document : un simple tableau de nœuds reliés par index.
 
+use std::rc::Rc;
+
 pub type NodeId = usize;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,9 +43,32 @@ pub struct Node {
     pub kind: Kind,
 }
 
-#[derive(Default, Debug)]
+/// Les nœuds, copiés à la première écriture : une page peut montrer l'état d'avant pendant qu'on prépare le suivant.
+#[derive(Clone, Default, Debug)]
+pub struct Nodes(Vec<Rc<Node>>);
+impl Nodes {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &Node> {
+        self.0.iter().map(|n| &**n)
+    }
+}
+impl std::ops::Index<NodeId> for Nodes {
+    type Output = Node;
+    fn index(&self, n: NodeId) -> &Node {
+        &self.0[n]
+    }
+}
+impl std::ops::IndexMut<NodeId> for Nodes {
+    fn index_mut(&mut self, n: NodeId) -> &mut Node {
+        Rc::make_mut(&mut self.0[n])
+    }
+}
+
+#[derive(Clone, Default, Debug)]
 pub struct Dom {
-    pub nodes: Vec<Node>,
+    pub nodes: Nodes,
     pub quirks: bool,
     pub limited_quirks: bool,
     pub xml: bool,
@@ -57,7 +82,7 @@ impl Dom {
         d
     }
     pub fn push(&mut self, kind: Kind) -> NodeId {
-        self.nodes.push(Node { parent: None, children: vec![], kind });
+        self.nodes.0.push(Rc::new(Node { parent: None, children: vec![], kind }));
         self.nodes.len() - 1
     }
     pub fn append(&mut self, parent: NodeId, child: NodeId) {
@@ -128,6 +153,71 @@ impl Dom {
         f(n);
         for &c in &self.nodes[n].children {
             self.walk_tree(c, f)
+        }
+    }
+    /// Le nœud et ceux qui le contiennent, du plus proche à la racine.
+    pub fn ups(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(n), |&x| self.nodes[x].parent)
+    }
+    /// Copie sous `parent` un morceau d'un autre document.
+    pub fn graft(&mut self, from: &Dom, n: NodeId, parent: NodeId, before: Option<NodeId>) -> NodeId {
+        let k = self.push(from.nodes[n].kind.clone());
+        match before {
+            Some(b) => self.insert_before(parent, k, b),
+            None => self.append(parent, k),
+        }
+        for &c in &from.nodes[n].children {
+            self.graft(from, c, k, None);
+        }
+        k
+    }
+    /// HTML d'un nœud, balise comprise.
+    pub fn html(&self, n: NodeId, o: &mut String) {
+        let esc = |s: &str, q: bool, o: &mut String| {
+            for c in s.chars() {
+                match c {
+                    '&' => o.push_str("&amp;"),
+                    '\u{a0}' => o.push_str("&nbsp;"),
+                    '"' if q => o.push_str("&quot;"),
+                    '<' if !q => o.push_str("&lt;"),
+                    '>' if !q => o.push_str("&gt;"),
+                    c => o.push(c),
+                }
+            }
+        };
+        match &self.nodes[n].kind {
+            Kind::Text(t) => {
+                let raw = self.nodes[n].parent.is_some_and(|p| ["style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext"].iter().any(|x| self.is_html(p, x)));
+                if raw && !self.xml { o.push_str(t) } else { esc(t, false, o) }
+            }
+            Kind::Element(e) => {
+                o.push('<');
+                o.push_str(&e.name);
+                for (k, v) in &e.attrs {
+                    o.push(' ');
+                    o.push_str(k);
+                    o.push_str("=\"");
+                    esc(v, true, o);
+                    o.push('"')
+                }
+                o.push('>');
+                const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "frame", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+                if e.ns == Ns::Html && VOID.contains(&e.name.as_str()) {
+                    return;
+                }
+                for &c in &self.nodes[n].children {
+                    self.html(c, o)
+                }
+                o.push_str("</");
+                o.push_str(&e.name);
+                o.push('>')
+            }
+            Kind::Document | Kind::ShadowRoot => {
+                for &c in &self.nodes[n].children {
+                    self.html(c, o)
+                }
+            }
+            _ => {}
         }
     }
     pub fn by_id(&self, id: &str) -> Option<NodeId> {

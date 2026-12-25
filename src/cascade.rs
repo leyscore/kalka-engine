@@ -73,6 +73,35 @@ fn share_kind(d: &[Decl]) -> u8 {
         0
     }
 }
+/// Portée des sélecteurs d'une page : ce qu'une modification peut changer au-delà de l'élément et de ses descendants.
+#[derive(Default)]
+pub struct Reach {
+    /// `:has()`, `@scope` : tout le document
+    pub all: bool,
+    /// Voisins, rang parmi les frères, `:empty` : les frères et leurs descendants
+    pub kin: bool,
+    pub attrs: Vec<Rc<str>>,
+}
+impl Reach {
+    fn selector(&mut self, s: &Selector) {
+        for (c, l) in &s.parts {
+            self.kin |= matches!(c, Comb::Next | Comb::Later);
+            for x in l {
+                match x {
+                    Simple::Attr { name, .. } => self.attrs.push(name.to_ascii_lowercase().into()),
+                    Simple::Has(_) | Simple::Scope | Simple::Host(_) | Simple::Slotted(_) | Simple::Part(_) => self.all = true,
+                    Simple::Nth { of, .. } => {
+                        self.kin = true;
+                        of.iter().flat_map(|l| l.iter()).for_each(|s| self.selector(s))
+                    }
+                    Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => l.iter().for_each(|s| self.selector(s)),
+                    Simple::Pseudo(p) => self.kin |= &**p == "empty",
+                    _ => {}
+                }
+            }
+        }
+    }
+}
 type MatchMap = HashMap<Option<Rc<str>>, Matched>;
 
 pub struct Prop {
@@ -99,6 +128,9 @@ pub struct Cascade<'a> {
     pub has_container: bool,
     pub root_fs: f32,
     root_lh: f32,
+    /// Mesures de la police de la racine, que lisent les unités rex, rch, rcap et ric
+    root_m: [f32; 4],
+    reach: std::cell::OnceCell<Reach>,
     classes: Vec<Vec<Rc<str>>>,
     /// Emplacement (slot) qui reçoit un nœud
     pub slot_of: HashMap<NodeId, NodeId>,
@@ -299,6 +331,8 @@ impl<'a> Cascade<'a> {
             has_container: false,
             root_fs: 16.0,
             root_lh: 18.0,
+            root_m: [8.0, 8.0, 12.0, 16.0],
+            reach: Default::default(),
             classes,
             slot_of: HashMap::default(),
             assigned: HashMap::default(),
@@ -1671,9 +1705,18 @@ impl<'a> Cascade<'a> {
                 Lh::Px(v) => v,
             } / st.zoom;
             let m = self.fonts.metrics(&st);
-            props::ROOT_M.set([m[0] / st.zoom, m[1] / st.zoom, m[2] / st.zoom, m[3] / st.zoom])
+            self.root_m = [m[0] / st.zoom, m[1] / st.zoom, m[2] / st.zoom, m[3] / st.zoom];
+            props::ROOT_M.set(self.root_m)
         }
         self.styles[n] = Some(st.clone());
+        self.pseudos(n, &ms, &st);
+        for c in self.flat_children(n) {
+            if self.dom.elem(c).is_some() {
+                self.visit(c, &st)
+            }
+        }
+    }
+    fn pseudos(&mut self, n: NodeId, ms: &MatchMap, st: &Rc<Style>) {
         for (k, m) in ms.iter() {
             if let Some(k) = k {
                 // Règles du navigateur seules : inutiles là où ce pseudo-élément n'existe pas
@@ -1690,15 +1733,116 @@ impl<'a> Cascade<'a> {
                         continue;
                     }
                 }
-                let s = self.styled(m, &st, n, true, false);
+                let s = self.styled(m, st, n, true, false);
                 self.pseudo.insert((n, k.clone()), s);
             }
         }
-        for c in self.flat_children(n) {
-            if self.dom.elem(c).is_some() {
-                self.visit(c, &st)
+    }
+
+    // ------------------------------------------------------------ après une modification
+    /// Ce que les sélecteurs de la page regardent autour d'un élément.
+    pub fn reach(&self) -> &Reach {
+        self.reach.get_or_init(|| {
+            let mut r = Reach::default();
+            for x in self.trees.values().flat_map(|t| &t.rules) {
+                r.all |= x.scope.is_some();
+                r.selector(&x.sel)
+            }
+            r
+        })
+    }
+    /// Reprend les styles après une modification du document. `deep` : éléments dont les règles sont à revoir,
+    /// avec leurs descendants ; `own` : sans eux ; `moved` : ils ont changé de parent. Rend les éléments dont le style a changé, ou rien s'il faut tout refaire.
+    pub fn revise(&mut self, dom: &'a Dom, deep: &[NodeId], own: &[NodeId], moved: &[NodeId]) -> Option<Vec<NodeId>> {
+        self.dom = dom;
+        props::ROOT_M.set(self.root_m);
+        let n = dom.nodes.len();
+        self.styles.resize(n, None);
+        self.matched.resize(n, None);
+        self.classes.resize(n, vec![]);
+        self.has_cache = RefCell::default();
+        self.nth_cache = RefCell::default();
+        let class = |n: NodeId| dom.attr(n, "class").map(|c| c.split_ascii_whitespace().map(|x| x.into()).collect()).unwrap_or_default();
+        for &n in own {
+            self.classes[n] = class(n)
+        }
+        let mut stale = vec![0u8; n];
+        for &r in deep {
+            if stale[r] < 2 {
+                dom.walk_tree(r, &mut |n| {
+                    stale[n] = 2;
+                    self.classes[n] = class(n)
+                })
             }
         }
+        for &n in own {
+            stale[n] = stale[n].max(1)
+        }
+        let mut todo: Vec<(usize, NodeId)> = deep.iter().chain(own).filter(|&&n| dom.elem(n).is_some()).map(|&n| (dom.ups(n).count(), n)).collect();
+        todo.sort();
+        todo.dedup();
+        let root = dom.root()?;
+        let mut out = vec![];
+        for (_, n) in todo {
+            if stale[n] == 0 || dom.ups(n).last() != Some(0) {
+                continue;
+            }
+            let parent = match dom.parent_elem(n) {
+                Some(p) => self.styles[p].clone()?,
+                None => {
+                    let mut p = (*self.init).clone();
+                    p.lang = self.default_lang().into();
+                    Rc::new(p)
+                }
+            };
+            self.redo(n, &parent, if moved.contains(&n) { 2 } else { 0 }, &mut stale, &mut out)
+        }
+        (!out.contains(&root)).then_some(out)
+    }
+    /// `moved` : 0 parent au même style, 1 même héritage, 2 héritage changé.
+    fn redo(&mut self, n: NodeId, parent: &Rc<Style>, moved: u8, stale: &mut [u8], out: &mut Vec<NodeId>) {
+        let old = self.matched[n].clone();
+        let again = std::mem::take(&mut stale[n]);
+        if again > 0 || old.is_none() {
+            let m = self.intern(self.collect(n));
+            self.matched[n] = Some(m)
+        }
+        let ms = self.matched[n].clone().unwrap();
+        let e = self.dom.elem(n).unwrap();
+        let root = self.dom.root() == Some(n);
+        let alone = !root && (e.name == "bdi" || ["lang", "xml:lang", "dir"].iter().any(|a| e.attr(a).is_some()));
+        let kind = ms.values().flat_map(|l| l.iter()).map(|m| self.kind_of(m)).max().unwrap_or(0);
+        let was = self.styles[n].clone();
+        let keep = was.is_some() && old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &ms)) && moved < 2 && !(moved == 1 && (kind > 0 || alone)) && !(again > 0 && (kind == 2 || alone));
+        let mut next = 0;
+        let st = match (keep, was) {
+            (true, Some(s)) => s,
+            (_, was) => {
+                let empty: Matched = Rc::default();
+                let st = self.styled(ms.get(&None).unwrap_or(&empty), parent, n, false, root);
+                if !was.as_ref().is_some_and(|w| Rc::ptr_eq(w, &st)) {
+                    next = if was.is_some_and(|w| w.same_for_kids(&st)) { 1 } else { 2 }
+                }
+                self.styles[n] = Some(st.clone());
+                for k in old.iter().flat_map(|o| o.keys()).flatten() {
+                    self.pseudo.remove(&(n, k.clone()));
+                }
+                self.pseudos(n, &ms, &st);
+                out.push(n);
+                st
+            }
+        };
+        if next == 0 && again < 2 {
+            return;
+        }
+        for c in self.flat_children(n) {
+            if self.dom.elem(c).is_some() {
+                self.redo(c, &st, next, stale, out)
+            }
+        }
+    }
+    fn kind_of(&self, m: &M) -> u8 {
+        self.shared.borrow_mut().kinds.entry(Rc::as_ptr(&m.decls) as usize).or_insert_with(|| (m.decls.clone(), share_kind(&m.decls))).1
     }
     /// Une seule copie des règles retenues pour les éléments qui ont les mêmes.
     fn intern(&self, m: MatchMap) -> Rc<MatchMap> {

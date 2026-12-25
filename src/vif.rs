@@ -2,17 +2,18 @@
 //!
 //! Un `Engine` vit sur un fil d'exécution avec ses pages. Les octets des polices sont
 //! partagés entre tous les fils. Le fil doit avoir une grande pile (`STACK`).
-use crate::boxes::{B, Builder};
+use crate::boxes::{B, Builder, Carry};
 use crate::cascade::Cascade;
-use crate::dom::{Dom, Kind as NK};
+use crate::dom::{Dom, Kind as NK, Ns};
 use crate::fonts::{Fonts, Store};
 use crate::geom::*;
 use crate::html::{parse_html, parse_xml};
-use crate::layout::{Frag, L};
-use crate::paint::{Kind, Painter, Placed, Probe};
+use crate::layout::{Frag, Kept, L};
+use crate::paint::{Kind, Look, Painter, Placed, Probe};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
 use crate::text::Glyphs;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 pub type Node = usize;
@@ -61,6 +62,7 @@ pub struct Boite {
 struct View {
     painter: Painter<'static>,
     frag: Rc<Frag>,
+    carry: Option<Carry>,
     _root: B,
     _l: Rc<L<'static>>,
     _c: Rc<Cascade<'static>>,
@@ -75,30 +77,65 @@ struct View {
 unsafe fn long<T>(r: &Rc<T>) -> &'static T {
     unsafe { &*Rc::as_ptr(r) }
 }
+/// Ce qu'une version de la page laisse à la suivante.
+struct Past {
+    c: Cascade<'static>,
+    kept: Kept,
+    boxes: Carry,
+    dirty: Vec<bool>,
+    fonts: Rc<Fonts>,
+}
 impl View {
-    fn new(dom: &Rc<Dom>, kit: &Rc<Kit>, url: &str, w: f32, h: f32) -> Option<View> {
-        let fonts = Rc::new(Fonts::new(kit.store.clone()));
-        // Sûreté : `View` garde chaque `Rc`, déclaré après ceux qui l'empruntent
-        let (d, f, k) = unsafe { (long(dom), long(&fonts), long(kit)) };
-        let mut c = Cascade::new(d, f, &k.res, url, w, h);
-        crate::page::build(&mut c, &k.res, 0)?;
-        c.run();
-        c.forget();
+    /// `keep` : garder de quoi refaire vite une petite partie.
+    fn new(dom: &Rc<Dom>, kit: &Rc<Kit>, url: &str, w: f32, h: f32, keep: bool, past: Option<Past>) -> Option<View> {
+        let k = unsafe { long(kit) };
+        let (fonts, mut c, kept, boxes, dirty) = match past {
+            Some(p) => (p.fonts, p.c, p.kept, p.boxes, p.dirty),
+            None => {
+                let fonts = Rc::new(Fonts::new(kit.store.clone()));
+                // Sûreté : `View` garde chaque `Rc`, déclaré après ceux qui l'empruntent
+                let mut c = Cascade::new(unsafe { long(dom) }, unsafe { long(&fonts) }, &k.res, url, w, h);
+                crate::page::build(&mut c, &k.res, 0)?;
+                c.run();
+                (fonts, c, Kept::default(), Carry::default(), vec![true; dom.nodes.len()])
+            }
+        };
+        if !keep {
+            c.forget()
+        }
         let c = Rc::new(c);
         let rc = unsafe { long(&c) };
         let mut l = L::new(rc, w, h);
         l.res = Some(&k.res);
         let l = Rc::new(l);
         let rl = unsafe { long(&l) };
-        let root = Builder::new(rc, &k.res, 0).build()?;
+        let mut b = Builder::new(rc, &k.res, 0);
+        if keep {
+            b.resume(boxes, dirty)
+        }
+        let root = b.build()?;
+        let carry = keep.then(|| b.carry());
+        if keep {
+            l.resume(kept, &root)
+        }
         let (_, _, frag) = crate::page::root_frag(rl, &root);
-        l.forget();
+        if !keep {
+            l.forget()
+        }
         let painter = Painter::new(rl, &k.res, &k.glyphs, &root, 0);
-        Some(View { painter, frag, _root: root, _l: l, _c: c, _fonts: fonts, _kit: kit.clone(), _dom: dom.clone() })
+        Some(View { painter, frag, carry, _root: root, _l: l, _c: c, _fonts: fonts, _kit: kit.clone(), _dom: dom.clone() })
+    }
+    /// Défait la page en gardant ce qui sert à la suivante, et ses fragments : leurs adresses restent ainsi à elles seules.
+    fn past(self) -> Option<(Past, Rc<Frag>)> {
+        let View { painter, frag, carry, _root, _l, _c, _fonts, .. } = self;
+        drop(painter);
+        let kept = _l.kept();
+        drop(_l);
+        Some((Past { c: Rc::try_unwrap(_c).ok()?, kept, boxes: carry?, dirty: vec![], fonts: _fonts }, frag))
     }
     /// Parcours à blanc : ordre de peinture, places et étendues.
-    fn probe(&mut self) -> Probe {
-        self.painter.probe = Some(Probe::default());
+    fn probe(&mut self, looks: bool) -> Probe {
+        self.painter.probe = Some(Probe::new(looks));
         let all = 1 << 28;
         let clip = Clip { r: [-all, -all, all, all], m: None };
         let mut none = Layer::new([0; 4]);
@@ -106,6 +143,24 @@ impl View {
         self.painter.page(&mut none, &self.frag, 0.0, 0.0, &H::ID, &clip);
         self.painter.probe.take().unwrap()
     }
+}
+
+/// Modifications faites depuis le dernier `update`.
+#[derive(Default)]
+struct Edits {
+    any: bool,
+    /// Tout refaire
+    all: bool,
+    /// Repeindre toute la page
+    whole: bool,
+    /// Éléments dont les règles sont à revoir, avec leurs descendants, puis sans eux
+    deep: Vec<Node>,
+    own: Vec<Node>,
+    moved: Vec<Node>,
+    /// Nœuds dont la boîte est à refaire
+    boxes: Vec<Node>,
+    /// Nœuds à repeindre en entier, là où ils étaient et là où ils sont
+    seen: Vec<Node>,
 }
 
 pub struct Page {
@@ -118,29 +173,182 @@ pub struct Page {
     size: (f32, f32),
     missing: Vec<String>,
     ground: [u8; 4],
+    edits: Edits,
+    looks: Vec<Look>,
+    looks_before: Vec<Look>,
+    keep: bool,
+    given: u64,
 }
 impl Page {
     /// Ouvre un document HTML (ou XML s'il commence par « <?xml » ou si l'adresse le dit).
     pub fn open(e: &Engine, html: &str, base: &str, w: f32, h: f32) -> Page {
         let p = base.split(['?', '#']).next().unwrap_or("");
         let xml = html.trim_start().starts_with("<?xml") || [".xhtml", ".xht", ".xml", ".svg"].iter().any(|x| p.ends_with(x));
-        let dom = Rc::new(if xml { parse_xml(html) } else { parse_html(html) });
-        let mut p = Page { view: None, placed: vec![], ink: None, dom, kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4] };
+        Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
+    }
+    fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
+        let mut p = Page { view: None, placed: vec![], ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, given: 0 };
         p.rebuild();
+        p
+    }
+    /// La même page, relue de zéro.
+    #[doc(hidden)]
+    pub fn fresh(&self) -> Page {
+        let mut p = Page::of(&Engine(self.kit.clone()), (*self.dom).clone(), &self.url, self.size.0, self.size.1);
+        p.ground = self.ground;
         p
     }
     fn rebuild(&mut self) {
         self.view = None;
         self.kit.res.missing.borrow_mut().clear();
-        self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1);
-        (self.placed, self.ink) = match &mut self.view {
-            Some(v) => {
-                let p = v.probe();
-                (p.placed.into_inner(), p.ink.get())
-            }
-            None => (vec![], None),
-        };
+        self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, self.keep, None);
+        self.measure();
         self.missing = std::mem::take(&mut *self.kit.res.missing.borrow_mut())
+    }
+    fn measure(&mut self) {
+        self.given = self.kit.res.version.get();
+        self.edits = Edits::default();
+        (self.placed, self.ink, self.looks) = match &mut self.view {
+            Some(v) => {
+                let p = v.probe(self.keep);
+                let l = p.looks();
+                (p.placed.into_inner(), p.ink.get(), l)
+            }
+            None => (vec![], None, vec![]),
+        };
+    }
+    /// Prépare la page à être modifiée souvent : la première modification va alors aussi vite que les suivantes.
+    /// `false` rend la mémoire que cela occupe.
+    pub fn keep(&mut self, on: bool) {
+        if on != self.keep {
+            self.keep = on;
+            let e = std::mem::take(&mut self.edits);
+            self.rebuild();
+            self.edits = Edits { any: e.any, all: e.any, ..Edits::default() }
+        }
+    }
+    /// Applique les modifications et les ressources arrivées. Rend les zones de la page à repeindre (x, y, largeur, hauteur).
+    /// Jusque-là, `paint`, `boxes` et `hit` montrent la page d'avant.
+    pub fn update(&mut self) -> Vec<[f32; 4]> {
+        let late = self.given != self.kit.res.version.get() && self.missing.iter().any(|u| self.kit.res.has(u));
+        if !self.edits.any && !late {
+            return vec![];
+        }
+        let before = self.extent();
+        if late || self.edits.all || !self.keep || !self.partly() {
+            self.keep = true;
+            self.rebuild();
+            return vec![before.union(&self.extent()).arr()];
+        }
+        self.zones(before)
+    }
+    /// Tout ce que la page peut avoir peint, fenêtre comprise.
+    fn extent(&self) -> Rect {
+        let (w, h) = self.content_size();
+        let r = Rect::new(0.0, 0.0, self.size.0.max(w), self.size.1.max(h));
+        self.ink.map_or(r, |i| r.union(&i))
+    }
+    /// Refait seulement ce qui a changé. Faux si la page doit être refaite en entier.
+    fn partly(&mut self) -> bool {
+        let Some(v) = self.view.take() else { return false };
+        let n = self.dom.nodes.len();
+        let root = self.dom.root();
+        let Some((mut p, old)) = v.past() else { return false };
+        // Beaucoup de versions plus tard, les numéros de boîtes se sont espacés : on repart à neuf
+        if p.boxes.next > n * 8 + 4096 || self.edits.deep.iter().chain(&self.edits.own).any(|x| Some(*x) == root && self.edits.own.contains(x)) {
+            return false;
+        }
+        let Some(changed) = p.c.revise(unsafe { long(&self.dom) }, &self.edits.deep, &self.edits.own, &self.edits.moved) else { return false };
+        if changed.iter().any(|&n| p.c.styles[n].as_ref().is_some_and(|s| !s.anchor_name.is_empty())) {
+            return false;
+        }
+        p.dirty = vec![false; n];
+        for &x in changed.iter().chain(&self.edits.boxes) {
+            for u in self.dom.ups(x) {
+                if std::mem::replace(&mut p.dirty[u], true) {
+                    break;
+                }
+            }
+        }
+        self.kit.res.missing.borrow_mut().clear();
+        let e = std::mem::take(&mut self.edits);
+        self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, true, Some(p));
+        let was = std::mem::take(&mut self.looks);
+        self.measure();
+        drop(old);
+        for m in self.kit.res.missing.borrow_mut().drain(..) {
+            if !self.missing.contains(&m) {
+                self.missing.push(m)
+            }
+        }
+        let body = root.and_then(|r| self.dom.nodes[r].children.iter().copied().find(|&c| self.dom.is_html(c, "body")));
+        self.edits = Edits { whole: e.whole || changed.iter().any(|n| Some(*n) == body || Some(*n) == root), seen: e.seen, ..Edits::default() };
+        self.looks_before = was;
+        true
+    }
+    /// Zones où l'aspect diffère entre deux versions.
+    fn zones(&mut self, before: Rect) -> Vec<[f32; 4]> {
+        let e = std::mem::take(&mut self.edits);
+        let old = std::mem::take(&mut self.looks_before);
+        let all = before.union(&self.extent());
+        if e.whole {
+            return vec![all.arr()];
+        }
+        let mut z = Zones(vec![]);
+        let mut count: HashMap<u64, i32> = HashMap::default();
+        for l in &old {
+            *count.entry(l.sig).or_default() += 1
+        }
+        for l in &self.looks {
+            *count.entry(l.sig).or_default() -= 1
+        }
+        let mut sizes: HashMap<(Node, u64), Rect> = HashMap::default();
+        let seen: std::collections::HashSet<Node> = e.seen.iter().copied().collect();
+        for (new, l) in old.iter().map(|l| (false, l)).chain(self.looks.iter().map(|l| (true, l))) {
+            if seen.contains(&l.node) {
+                z.add(l.all);
+                continue;
+            }
+            if count[&l.sig] == 0 {
+                continue;
+            }
+            // Ni fond, ni trait : rien ne se voit
+            if l.deep == 0 && l.skin.is_some_and(|s| !s.1) {
+                continue;
+            }
+            match l.skin {
+                Some((s, _)) if l.deep == 0 => {
+                    if !new {
+                        sizes.insert((l.node, s), l.own);
+                    } else if let Some(o) = sizes.remove(&(l.node, s)) {
+                        // Un fond uni qui grandit : seule la différence se voit
+                        for r in differ(&o, &l.own) {
+                            z.add(r)
+                        }
+                    } else {
+                        z.add(l.own)
+                    }
+                }
+                _ => z.add(if l.deep > 0 { l.all } else { l.own }),
+            }
+        }
+        for r in sizes.into_values() {
+            z.add(r)
+        }
+        // Un flou ou un fond relu répand ce qui change sous lui
+        for _ in 0..4 {
+            let mut more = false;
+            for l in old.iter().chain(&self.looks).filter(|l| l.deep & 2 != 0) {
+                if z.0.iter().any(|r| r.meets(&l.all)) && !z.0.iter().any(|r| r.has(&l.all)) {
+                    z.add(l.all);
+                    more = true
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        z.0.iter().map(|r| r.inter(&all).arr()).filter(|r| r[2] > 0.0 && r[3] > 0.0).collect()
     }
     pub fn resize(&mut self, w: f32, h: f32) {
         if (w, h) != self.size {
@@ -224,6 +432,227 @@ impl Page {
         })
     }
 
+    /// Morceaux d'un élément : x, y, largeur, hauteur dans la page, transformations comprises.
+    pub fn rects(&self, n: Node) -> Vec<[f32; 4]> {
+        self.placed.iter().filter(|p| p.node == n && p.kind == Kind::Element).map(|p| p.rect.map(&p.m).arr()).collect()
+    }
+    /// HTML d'un nœud, balise comprise.
+    pub fn html(&self, n: Node) -> String {
+        let mut s = String::new();
+        self.dom.html(n, &mut s);
+        s
+    }
+
+    // ------------------------------------------------------------ modifications
+    // Chacune change le document tout de suite ; `update` recalcule la page.
+    fn tag(&self, n: Node) -> &str {
+        self.dom.name(n)
+    }
+    /// Une feuille de style, une adresse de base : tout en dépend.
+    fn global(&self, n: Node) -> bool {
+        let mut g = false;
+        self.dom.walk_tree(n, &mut |x| g |= matches!(self.tag(x), "style" | "link" | "base" | "meta" | "script"));
+        g || matches!(self.dom.nodes[n].kind, NK::ProcessingInstruction(_)) || self.dom.ups(n).any(|x| matches!(self.tag(x), "style" | "head"))
+    }
+    /// Un champ de formulaire peut changer l'état des autres, du groupe et du formulaire.
+    fn field(&self, n: Node) -> bool {
+        let mut g = false;
+        self.dom.walk_tree(n, &mut |x| g |= matches!(self.tag(x), "input" | "button" | "select" | "option" | "optgroup" | "textarea" | "fieldset" | "form" | "summary" | "legend"));
+        g
+    }
+    /// Note ce qu'une modification de `n` peut changer. `kids` : sa place ou son contenu, `attr` : un attribut.
+    fn touch(&mut self, n: Node, attr: Option<&str>) {
+        self.edits.any = true;
+        if self.edits.all {
+            return;
+        }
+        let root = self.dom.root();
+        let special = |d: &Dom, x: Node| d.attr(x, "dir").is_some_and(|v| v.eq_ignore_ascii_case("auto")) || d.name(x) == "bdi";
+        let text = attr.is_none() && self.dom.elem(n).is_none();
+        if Some(n) == root || self.global(n) || !self.dom.shadow.is_empty() || self.view.is_none() || (attr == Some("id") && self.url.contains('#')) {
+            self.edits.all = true;
+            return;
+        }
+        let Some(v) = self.view.as_ref().filter(|v| v.carry.is_some()) else { return self.edits.all = true };
+        let r = v._c.reach();
+        let (all, kin, named) = (r.all, r.kin, attr.is_some_and(|a| r.attrs.iter().any(|x| x.eq_ignore_ascii_case(a))));
+        let parent = self.dom.parent(n).filter(|p| self.dom.elem(*p).is_some());
+        if self.dom.ups(n).any(|x| self.dom.elem(x).is_some_and(|e| e.ns == Ns::Svg)) {
+            self.edits.whole = true
+        }
+        if let Some(b) = self.dom.ups(n).find(|&x| special(&self.dom, x)) {
+            if Some(b) == root {
+                self.edits.all = true
+            }
+            self.edits.deep.push(b)
+        }
+        if attr == Some("style") && !named {
+            self.edits.own.push(n)
+        } else if all || self.field(n) {
+            self.edits.deep.extend(root)
+        } else if kin {
+            // Les frères, et ceux du parent s'il devient vide
+            self.edits.deep.extend(parent.and_then(|p| self.dom.parent(p)).filter(|p| self.dom.elem(*p).is_some()).or(parent).or(root))
+        } else if !text {
+            self.edits.deep.push(n)
+        }
+        if let Some(d) = parent.filter(|p| self.tag(*p) == "details") {
+            self.edits.deep.push(d)
+        }
+        self.edits.boxes.push(n);
+        self.edits.boxes.extend(parent);
+        if text {
+            // Un texte se reconnaît à ses lettres ; dans un champ, c'est le champ qui le dessine
+            let f = self.dom.ups(n).skip(1).find(|&x| matches!(self.tag(x), "textarea" | "select" | "button" | "object" | "iframe" | "video"));
+            self.edits.seen.extend(f)
+        } else if attr != Some("style") {
+            self.edits.seen.push(n)
+        }
+    }
+    fn dom_mut(&mut self) -> &mut Dom {
+        Rc::make_mut(&mut self.dom)
+    }
+    pub fn set_attr(&mut self, n: Node, name: &str, value: &str) {
+        self.attribute(n, name, Some(value))
+    }
+    pub fn remove_attr(&mut self, n: Node, name: &str) {
+        self.attribute(n, name, None)
+    }
+    fn attribute(&mut self, n: Node, name: &str, value: Option<&str>) {
+        let Some(e) = self.dom.elem(n) else { return };
+        if e.attr(name) == value {
+            return;
+        }
+        // Avant et après : un sélecteur peut dépendre de l'ancienne valeur
+        self.touch(n, Some(name));
+        if let NK::Element(e) = &mut self.dom_mut().nodes[n].kind {
+            match (e.attrs.iter().position(|a| a.0 == name), value) {
+                (Some(i), Some(v)) => e.attrs[i].1 = v.into(),
+                (Some(i), None) => {
+                    e.attrs.remove(i);
+                }
+                (None, Some(v)) => e.attrs.push((name.into(), v.into())),
+                _ => {}
+            }
+        }
+        self.touch(n, Some(name))
+    }
+    /// Pose une propriété dans l'attribut `style` ; une valeur vide la retire.
+    pub fn set_style(&mut self, n: Node, name: &str, value: &str) {
+        let old = self.dom.attr(n, "style").unwrap_or("").to_string();
+        let mut o = String::new();
+        let mut done = value.trim().is_empty();
+        for d in declarations(&old) {
+            let same = d.split(':').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(name));
+            let d = if !same {
+                d.trim().to_string()
+            } else if done {
+                continue;
+            } else {
+                done = true;
+                format!("{name}: {}", value.trim())
+            };
+            if !d.is_empty() {
+                if !o.is_empty() {
+                    o.push_str("; ")
+                }
+                o.push_str(&d)
+            }
+        }
+        if !done {
+            if !o.is_empty() {
+                o.push_str("; ")
+            }
+            o.push_str(&format!("{name}: {}", value.trim()))
+        }
+        self.attribute(n, "style", (!o.is_empty()).then_some(o.as_str()))
+    }
+    /// Change un texte ; sur un élément, remplace tout son contenu.
+    pub fn set_text(&mut self, n: Node, text: &str) {
+        if let NK::Text(t) = &self.dom.nodes[n].kind {
+            if t == text {
+                return;
+            }
+            if let NK::Text(t) = &mut self.dom_mut().nodes[n].kind {
+                *t = text.into()
+            }
+            return self.touch(n, None);
+        }
+        if self.dom.elem(n).is_none() {
+            return;
+        }
+        if let [c] = self.dom.nodes[n].children[..] {
+            if matches!(self.dom.nodes[c].kind, NK::Text(_)) {
+                return self.set_text(c, text);
+            }
+        }
+        for c in self.dom.nodes[n].children.clone() {
+            self.remove(c)
+        }
+        if !text.is_empty() {
+            let d = self.dom_mut();
+            let c = d.push(NK::Text(text.into()));
+            d.append(n, c);
+            self.touch(c, None)
+        }
+    }
+    /// Ajoute du HTML dans `parent`, avant `before` ou à la fin. Rend les nœuds créés.
+    pub fn insert_html(&mut self, parent: Node, before: Option<Node>, html: &str) -> Vec<Node> {
+        let wrap = match (self.tag(parent), self.dom.elem(parent).map(|e| e.ns)) {
+            (_, Some(Ns::Svg)) if self.tag(parent) != "foreignObject" => "<svg>",
+            ("table", _) => "<table>",
+            ("tbody" | "thead" | "tfoot", _) => "<table><tbody>",
+            ("tr", _) => "<table><tbody><tr>",
+            ("colgroup", _) => "<table><colgroup>",
+            ("select", _) => "<select>",
+            _ => "<body>",
+        };
+        let d = parse_html(&format!("<!DOCTYPE html>{wrap}{html}"));
+        let last = wrap.rsplit('<').next().unwrap_or("").trim_end_matches('>');
+        let mut at = None;
+        d.walk_tree(0, &mut |x| {
+            if at.is_none() && d.name(x) == last {
+                at = Some(x)
+            }
+        });
+        let Some(at) = at else { return vec![] };
+        let mut o = vec![];
+        for &c in &d.nodes[at].children {
+            o.push(self.dom_mut().graft(&d, c, parent, before))
+        }
+        for &c in &o {
+            self.touch(c, None)
+        }
+        o
+    }
+    /// Retire un nœud et son contenu.
+    pub fn remove(&mut self, n: Node) {
+        if self.dom.parent(n).is_none() {
+            return;
+        }
+        self.touch(n, None);
+        self.edits.deep.retain(|x| *x != n);
+        self.edits.boxes.retain(|x| *x != n);
+        self.dom_mut().detach(n)
+    }
+    /// Déplace un nœud dans `parent`, avant `before` ou à la fin.
+    pub fn move_to(&mut self, n: Node, parent: Node, before: Option<Node>) {
+        if before == Some(n) || self.dom.ups(parent).any(|x| x == n) {
+            return;
+        }
+        self.touch(n, None);
+        let d = self.dom_mut();
+        match before {
+            Some(b) => d.insert_before(parent, n, b),
+            None => d.append(parent, n),
+        }
+        if self.dom.elem(n).is_some() {
+            self.edits.deep.push(n);
+            self.edits.moved.push(n)
+        }
+        self.touch(n, None)
+    }
+
     // ------------------------------------------------------------ dessin
     /// Couleur RGBA prémultipliée posée sous la page, transparente au départ. Les verres dépolis
     /// et les fusions qui touchent le fond en dépendent.
@@ -257,5 +686,68 @@ impl Page {
 impl Drop for Page {
     fn drop(&mut self) {
         self.view = None
+    }
+}
+/// Déclarations d'un attribut `style`, sans couper dans une chaîne ou des parenthèses.
+fn declarations(s: &str) -> Vec<&str> {
+    let (mut o, mut from, mut deep, mut quote) = (vec![], 0, 0, None);
+    let mut it = s.char_indices();
+    while let Some((i, c)) = it.next() {
+        match (quote, c) {
+            (_, '\\') => {
+                it.next();
+            }
+            (Some(q), c) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[' | '{') => deep += 1,
+            (None, ')' | ']' | '}') => deep -= 1,
+            (None, ';') if deep <= 0 => {
+                o.push(&s[from..i]);
+                from = i + 1
+            }
+            _ => {}
+        }
+    }
+    o.push(&s[from..]);
+    o
+}
+/// Bandes couvertes par un seul des deux rectangles.
+fn differ(a: &Rect, b: &Rect) -> Vec<Rect> {
+    if a.empty() || b.empty() || !a.meets(b) {
+        return vec![*a, *b];
+    }
+    let (i, u) = (a.inter(b), a.union(b));
+    [Rect::new(u.x, u.y, u.w, i.y - u.y), Rect::new(u.x, i.b(), u.w, u.b() - i.b()), Rect::new(u.x, u.y, i.x - u.x, u.h), Rect::new(i.r(), u.y, u.r() - i.r(), u.h)].into_iter().filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.grow(5.0)).collect()
+}
+/// Zones à repeindre, réunies quand elles se touchent ou deviennent nombreuses.
+struct Zones(Vec<Rect>);
+impl Zones {
+    fn add(&mut self, r: Rect) {
+        if r.empty() || self.0.iter().any(|z| z.has(&r)) {
+            return;
+        }
+        let mut r = r;
+        while let Some(i) = self.0.iter().position(|z| z.meets(&r)) {
+            r = r.union(&self.0.swap_remove(i))
+        }
+        self.0.push(r);
+        if self.0.len() > 24 {
+            // Réunit les deux dont l'union gaspille le moins
+            let v = &self.0;
+            let area = |r: &Rect| r.w * r.h;
+            let mut best = (f32::MAX, 0, 1);
+            for i in 0..v.len() {
+                for j in i + 1..v.len() {
+                    let w = area(&v[i].union(&v[j])) - area(&v[i]) - area(&v[j]);
+                    if w < best.0 {
+                        best = (w, i, j)
+                    }
+                }
+            }
+            let b = self.0.swap_remove(best.2);
+            let a = self.0.swap_remove(best.1);
+            self.add(a.union(&b))
+        }
     }
 }

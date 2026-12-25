@@ -254,15 +254,27 @@ pub struct Res {
     given: RefCell<HashMap<String, Rc<Vec<u8>>>>,
     /// Adresses demandées sans réponse
     pub missing: RefCell<Vec<String>>,
+    /// Avance à chaque contenu reçu
+    pub version: std::cell::Cell<u64>,
 }
 impl Res {
     pub fn new(load: Loader) -> Res {
-        Res { images: RefCell::default(), load, given: RefCell::default(), missing: RefCell::default() }
+        Res { images: RefCell::default(), load, given: RefCell::default(), missing: RefCell::default(), version: Default::default() }
     }
     pub fn give(&self, url: &str, d: Vec<u8>) {
         let same = |u: &str| u.split('#').next() == url.split('#').next();
         self.images.borrow_mut().retain(|u, _| !same(u));
+        self.version.set(self.version.get() + 1);
         self.given.borrow_mut().insert(url.split('#').next().unwrap().into(), Rc::new(d));
+    }
+    pub fn has(&self, url: &str) -> bool {
+        self.given.borrow().contains_key(url.split('#').next().unwrap())
+    }
+    fn miss(&self, u: &str) {
+        let mut m = self.missing.borrow_mut();
+        if !m.iter().any(|x| x == u) {
+            m.push(u.into())
+        }
     }
     /// Oublie les images que plus aucune page n'utilise.
     pub fn sweep(&self) {
@@ -277,16 +289,16 @@ impl Res {
         match g.or_else(|| (self.load)(u)) {
             Some(d) => Some((d, mime_of(u).into())),
             None => {
-                let mut m = self.missing.borrow_mut();
-                if !m.iter().any(|x| x == u) {
-                    m.push(u.into())
-                }
+                self.miss(u);
                 None
             }
         }
     }
     pub fn image(&self, url: &str) -> Option<Rc<Image>> {
         if let Some(i) = self.images.borrow().get(url) {
+            if i.is_none() && !url.starts_with("data:") && !self.has(url) {
+                self.miss(url.split('#').next().unwrap())
+            }
             return i.clone();
         }
         // Coupe les boucles d'images SVG qui se citent elles-mêmes

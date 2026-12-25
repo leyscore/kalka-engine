@@ -126,8 +126,26 @@ pub struct Builder<'a> {
     quote: RefCell<i32>,
     path: RefCell<Vec<usize>>,
     /// Styles des boîtes anonymes, par style du parent
-    anons: RefCell<HashMap<(*const Style, Disp), (Rc<Style>, Rc<Style>)>>,
+    anons: RefCell<Anons>,
     pub depth: u32,
+    /// Boîtes gardées d'une version à l'autre de la page, et éléments à refaire
+    keep: Option<(RefCell<Vec<Option<Made>>>, Vec<bool>)>,
+    /// Emplois des compteurs et des guillemets : `list-item`, puis les autres
+    used: std::cell::Cell<(u32, u32)>,
+}
+type Anons = HashMap<(*const Style, Disp), (Rc<Style>, Rc<Style>)>;
+/// Boîtes d'un élément qui ne dépendent que de lui et de ses descendants.
+struct Made {
+    b: Vec<B>,
+    /// Valeur laissée au compteur des listes, à remettre pour la suite
+    li: Option<i32>,
+}
+/// Ce qu'un constructeur laisse au suivant.
+#[derive(Default)]
+pub struct Carry {
+    pub next: usize,
+    made: Vec<Option<Made>>,
+    anons: Anons,
 }
 
 const QUOTES: &[(&str, [&str; 4])] = &[
@@ -139,7 +157,21 @@ const QUOTES: &[(&str, [&str; 4])] = &[
 
 impl<'a> Builder<'a> {
     pub fn new(c: &'a Cascade<'a>, res: &'a Res, depth: u32) -> Builder<'a> {
-        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), anons: RefCell::default(), depth }
+        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), anons: RefCell::default(), depth, keep: None, used: Default::default() }
+    }
+    /// Reprend les boîtes d'une version précédente, sauf celles des éléments de `dirty`.
+    pub fn resume(&mut self, mut o: Carry, dirty: Vec<bool>) {
+        o.made.resize_with(dirty.len(), || None);
+        self.next = RefCell::new(o.next);
+        self.anons = RefCell::new(o.anons);
+        self.keep = Some((RefCell::new(o.made), dirty))
+    }
+    pub fn carry(self) -> Carry {
+        Carry { next: self.next.into_inner(), made: self.keep.map(|k| k.0.into_inner()).unwrap_or_default(), anons: self.anons.into_inner() }
+    }
+    fn uses(&self, n: &str) {
+        let u = self.used.get();
+        self.used.set(if n == "list-item" { (u.0 + 1, u.1) } else { (u.0, u.1 + 1) })
     }
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
@@ -226,6 +258,12 @@ impl<'a> Builder<'a> {
 
     // ------------------------------------------------------------ compteurs
     fn enter(&self, st: &Style, owner: usize, implicit: Option<(i32, bool)>, pre_reset: Option<(i32, bool)>) {
+        for n in st.c_reset.iter().map(|x| &x.0).chain(st.c_inc.iter().map(|x| &x.0)).chain(st.c_set.iter().map(|x| &x.0)) {
+            self.uses(n)
+        }
+        if implicit.is_some() || pre_reset.is_some() {
+            self.uses("list-item")
+        }
         let mut c = self.counters.borrow_mut();
         let lvl = self.lvl.get();
         let mut reset = |c: &mut HashMap<Rc<str>, Vec<Inst>>, n: &Rc<str>, v: i32, rev: bool| {
@@ -314,6 +352,9 @@ impl<'a> Builder<'a> {
         let mut s = String::new();
         let ist = self.anon_style(st, Disp::Inline);
         for c in l {
+            if matches!(c, Content::OpenQuote | Content::CloseQuote | Content::NoOpen | Content::NoClose) {
+                self.uses("")
+            }
             match c {
                 Content::Str(t) => s.push_str(t),
                 Content::Attr(a) => s.push_str(
@@ -324,10 +365,12 @@ impl<'a> Builder<'a> {
                     .unwrap_or(""),
                 ),
                 Content::Counter(n, sty) => {
+                    self.uses(n);
                     let v = self.counters.borrow().get(n).and_then(|l| l.last()).map(|i| i.val).unwrap_or(0);
                     s.push_str(&counter::text(self.c, sty, v))
                 }
                 Content::Counters(n, sep, sty) => {
+                    self.uses(n);
                     let v: Vec<i32> = self.counters.borrow().get(n).map(|l| l.iter().map(|i| i.val).collect()).unwrap_or_default();
                     let v = if v.is_empty() { vec![0] } else { v };
                     s.push_str(&v.iter().map(|v| counter::text(self.c, sty, *v)).collect::<Vec<_>>().join(sep))
@@ -465,7 +508,25 @@ impl<'a> Builder<'a> {
             // Sans boîte : ses compteurs ne comptent pas, ceux de ses enfants vont au parent
             return self.elem2(n, e, html, nm, st, fl);
         }
+        let used = self.used.get();
         self.enter(&st, owner, implicit, pre);
+        // Une liste repart de zéro : ses numéros ne dépendent pas de ce qui la précède
+        let list = pre.is_some() || st.c_reset.iter().any(|x| &*x.0 == "list-item");
+        if let (Some((made, dirty)), None) = (&self.keep, fl) {
+            if !dirty[n] {
+                if let Some(m) = &made.borrow()[n] {
+                    if let Some(v) = m.li {
+                        if let Some(i) = self.counters.borrow_mut().get_mut("list-item").and_then(|l| l.last_mut()) {
+                            i.val = v
+                        }
+                    }
+                    let r = m.b.clone();
+                    self.used.set(used);
+                    self.leave(n);
+                    return r;
+                }
+            }
+        }
         let saved = isolated.then(|| (self.counters.borrow().clone(), *self.quote.borrow()));
         if isolated {
             self.lvl.set(self.lvl.get() + 1)
@@ -478,6 +539,15 @@ impl<'a> Builder<'a> {
             self.lvl.set(self.lvl.get() - 1);
             *self.counters.borrow_mut() = c;
             *self.quote.borrow_mut() = q
+        }
+        if let (Some((made, _)), None) = (&self.keep, fl) {
+            let now = self.used.get();
+            let whole = now.1 == used.1 && (now.0 == used.0 || (list && implicit.is_none()));
+            let li = (list && whole).then(|| self.counters.borrow().get("list-item").and_then(|l| l.last()).map(|i| i.val)).flatten();
+            made.borrow_mut()[n] = whole.then(|| Made { b: r.clone(), li });
+            if whole {
+                self.used.set(used)
+            }
         }
         r
     }
@@ -706,6 +776,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let inside = st.lst_in || st.display == Disp::InlineListItem;
+        self.uses("list-item");
         let v = self.counters.borrow().get("list-item").and_then(|l| l.last()).map(|i| i.val).unwrap_or(0);
         let fs = ms.font_size;
         let asc = self.c.fonts.primary(&ms).asc;
