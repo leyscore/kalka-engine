@@ -159,6 +159,11 @@ impl Dom {
     pub fn ups(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(n), |&x| self.nodes[x].parent)
     }
+    /// Le nœud est-il dans le document ? Un nœud retiré garde son numéro.
+    pub fn held(&self, n: NodeId) -> bool {
+        let top = self.ups(n).last();
+        top == Some(0) || matches!(top.map(|t| &self.nodes[t].kind), Some(Kind::ShadowRoot))
+    }
     /// Copie sous `parent` un morceau d'un autre document.
     pub fn graft(&mut self, from: &Dom, n: NodeId, parent: NodeId, before: Option<NodeId>) -> NodeId {
         let k = self.push(from.nodes[n].kind.clone());
@@ -221,6 +226,6 @@ impl Dom {
         }
     }
     pub fn by_id(&self, id: &str) -> Option<NodeId> {
-        (0..self.nodes.len()).find(|&n| self.attr(n, "id") == Some(id))
+        (0..self.nodes.len()).find(|&n| self.attr(n, "id") == Some(id) && self.held(n))
     }
 }

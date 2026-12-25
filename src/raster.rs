@@ -833,7 +833,9 @@ pub fn stretch(m: &Mask, cut: (i32, i32), more: (i32, i32), at: (i32, i32), b: [
         let p = (cut.0 - x0).clamp(0, x1 - x0) as usize;
         let q = (cut.0 + more.0 - x0).clamp(p as i32, x1 - x0) as usize;
         d[..p].copy_from_slice(&s[x0 as usize..x0 as usize + p]);
-        d[p..q].fill(s[cut.0 as usize]);
+        if q > p {
+            d[p..q].fill(s[cut.0 as usize])
+        }
         if q < w {
             let o = (x0 + q as i32 - more.0) as usize;
             d[q..].copy_from_slice(&s[o..o + w - q])

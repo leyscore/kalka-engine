@@ -177,6 +177,8 @@ pub struct Page {
     looks: Vec<Look>,
     looks_before: Vec<Look>,
     keep: bool,
+    /// Toujours refaire la page entière
+    tangled: bool,
     given: u64,
 }
 impl Page {
@@ -187,7 +189,7 @@ impl Page {
         Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
     }
     fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
-        let mut p = Page { view: None, placed: vec![], ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, given: 0 };
+        let mut p = Page { view: None, placed: vec![], ink: None, dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], keep: false, tangled: false, given: 0 };
         p.rebuild();
         p
     }
@@ -202,6 +204,8 @@ impl Page {
         self.view = None;
         self.kit.res.missing.borrow_mut().clear();
         self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, self.keep, None);
+        // Un ancrage ou une taille de conteneur relie des éléments éloignés
+        self.tangled = self.view.as_ref().is_some_and(|v| v._c.has_container || v._c.styles.iter().flatten().any(|s| !s.anchor_name.is_empty()));
         self.measure();
         self.missing = std::mem::take(&mut *self.kit.res.missing.borrow_mut())
     }
@@ -235,7 +239,7 @@ impl Page {
             return vec![];
         }
         let before = self.extent();
-        if late || self.edits.all || !self.keep || !self.partly() {
+        if late || self.edits.all || !self.keep || self.tangled || !self.partly() {
             self.keep = true;
             self.rebuild();
             return vec![before.union(&self.extent()).arr()];
@@ -477,7 +481,7 @@ impl Page {
         let r = v._c.reach();
         let (all, kin, named) = (r.all, r.kin, attr.is_some_and(|a| r.attrs.iter().any(|x| x.eq_ignore_ascii_case(a))));
         let parent = self.dom.parent(n).filter(|p| self.dom.elem(*p).is_some());
-        if self.dom.ups(n).any(|x| self.dom.elem(x).is_some_and(|e| e.ns == Ns::Svg)) {
+        if attr == Some("id") || self.dom.ups(n).any(|x| self.dom.elem(x).is_some_and(|e| e.ns == Ns::Svg)) {
             self.edits.whole = true
         }
         if let Some(b) = self.dom.ups(n).find(|&x| special(&self.dom, x)) {

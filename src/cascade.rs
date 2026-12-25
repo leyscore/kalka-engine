@@ -1029,7 +1029,7 @@ impl<'a> Cascade<'a> {
     }
     fn radio_group(&self, n: NodeId) -> bool {
         let name = self.dom.attr(n, "name");
-        (0..self.dom.nodes.len()).any(|x| self.dom.is_html(x, "input") && self.dom.attr(x, "checked").is_some() && (x == n || (name.is_some() && self.dom.attr(x, "name") == name)))
+        (0..self.dom.nodes.len()).any(|x| self.dom.is_html(x, "input") && self.dom.held(x) && self.dom.attr(x, "checked").is_some() && (x == n || (name.is_some() && self.dom.attr(x, "name") == name)))
     }
 
     // ------------------------------------------------------------ collecte des règles
@@ -1778,13 +1778,16 @@ impl<'a> Cascade<'a> {
         for &n in own {
             stale[n] = stale[n].max(1)
         }
+        for &n in moved {
+            stale[n] = 3
+        }
         let mut todo: Vec<(usize, NodeId)> = deep.iter().chain(own).filter(|&&n| dom.elem(n).is_some()).map(|&n| (dom.ups(n).count(), n)).collect();
         todo.sort();
         todo.dedup();
         let root = dom.root()?;
         let mut out = vec![];
         for (_, n) in todo {
-            if stale[n] == 0 || dom.ups(n).last() != Some(0) {
+            if stale[n] == 0 || !dom.held(n) {
                 continue;
             }
             let parent = match dom.parent_elem(n) {
@@ -1795,7 +1798,7 @@ impl<'a> Cascade<'a> {
                     Rc::new(p)
                 }
             };
-            self.redo(n, &parent, if moved.contains(&n) { 2 } else { 0 }, &mut stale, &mut out)
+            self.redo(n, &parent, 0, &mut stale, &mut out)
         }
         (!out.contains(&root)).then_some(out)
     }
@@ -1803,6 +1806,7 @@ impl<'a> Cascade<'a> {
     fn redo(&mut self, n: NodeId, parent: &Rc<Style>, moved: u8, stale: &mut [u8], out: &mut Vec<NodeId>) {
         let old = self.matched[n].clone();
         let again = std::mem::take(&mut stale[n]);
+        let moved = if again == 3 { 2 } else { moved };
         if again > 0 || old.is_none() {
             let m = self.intern(self.collect(n));
             self.matched[n] = Some(m)

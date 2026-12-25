@@ -168,12 +168,33 @@ impl Probe {
         // Les fragments vivent encore : l'arbre parcouru et `made` les tiennent
         self.looks.iter().flat_map(|l| l.take()).map(|(l, f)| Look { all: unsafe { (*f).ink.get() }, ..l }).collect()
     }
+    /// Un groupe (opacité, filtre, transformation, rang) agit même s'il ne dessine rien lui-même.
+    fn group(&self, f: &Rc<Frag>, r: &Rect, m: &H) {
+        let Some(l) = &self.looks else { return };
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::hash::Quick::default();
+        Rc::as_ptr(&f.st).hash(&mut h);
+        r.arr().iter().chain(&m.0).for_each(|v| v.to_bits().hash(&mut h));
+        let reads = !f.st.backdrop.is_empty() || !f.st.filter.is_empty() || has_mask(&f.st);
+        let node = f.bx.as_ref().and_then(|b| b.node.or(b.of)).unwrap_or(usize::MAX);
+        l.borrow_mut().push((Look { sig: h.finish(), skin: None, node, own: Rect::NONE, all: Rect::NONE, deep: 1 | (reads as u8) << 1 }, Rc::as_ptr(f)))
+    }
     fn look(&self, o: &Op, f: &Rc<Frag>, r: &Rect, m: &H, c: &Clip, own: Rect) {
         let Some(l) = &self.looks else { return };
         use std::hash::{Hash, Hasher};
         let mut h = crate::hash::Quick::default();
         let st = &f.st;
         std::mem::discriminant(o).hash(&mut h);
+        if let Op::Text(.., d, base, line) = o {
+            (base.to_bits(), *line).hash(&mut h);
+            for d in d.iter() {
+                (Rc::as_ptr(&d.st), d.base.map(|b| b.to_bits())).hash(&mut h);
+                for r in d.run.iter().map(|r| r.borrow()) {
+                    r.len.to_bits().hash(&mut h);
+                    r.lines.iter().for_each(|l| (l.0, l.1.to_bits(), l.2.to_bits()).hash(&mut h))
+                }
+            }
+        }
         Rc::as_ptr(st).hash(&mut h);
         for v in [r.x, r.y].iter().chain(&m.0).chain(&f.bor).chain(&f.pad) {
             v.to_bits().hash(&mut h)
@@ -971,6 +992,7 @@ impl<'a> Painter<'a> {
         let r = Rect::new(x, y, f.w, f.h);
         let mut clip = if env.cols.is_empty() { env.clip.clone() } else { env.base.clone() };
         if let Some(b) = &self.probe {
+            b.group(&f, &r, &h);
             match &*st.clip_path {
                 ClipPath::Shape(s, k) => {
                     let rf = self.refbox(&f, *k, &r);
