@@ -1,0 +1,1291 @@
+//! Arbre des boîtes : contenu généré, compteurs, boîtes anonymes.
+use crate::cascade::{input_type, Cascade};
+use crate::counter;
+use crate::dom::*;
+use crate::res::{Image, Res};
+use crate::style::*;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub type B = Rc<Bx>;
+
+#[derive(Clone)]
+pub enum RK {
+    Img(Rc<Image>),
+    /// Élément <svg> du document
+    Svg(NodeId),
+    Frame(Rc<crate::page::Page>),
+    Empty,
+    /// Image de couleur ou dégradé dans content
+    Paint(Img),
+}
+#[derive(Clone)]
+pub struct Repl {
+    pub k: RK,
+    pub w: Option<f32>,
+    pub h: Option<f32>,
+    pub ratio: Option<f32>,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ctl {
+    Text,
+    Area,
+    Button,
+    Select,
+    List,
+    Check,
+    Radio,
+    Range,
+    Color,
+    Progress,
+    Meter,
+    File,
+}
+#[derive(Clone)]
+pub enum K {
+    Box,
+    Inline,
+    Text(Rc<Vec<char>>),
+    Br,
+    Repl(Rc<Repl>),
+    /// Puce dessinée
+    Sym(u8),
+}
+pub struct Bx {
+    pub id: usize,
+    pub node: Option<NodeId>,
+    pub anon: bool,
+    pub st: Rc<Style>,
+    /// Style sur la première ligne, s'il change
+    pub fl: Option<Rc<Style>>,
+    pub k: K,
+    pub kids: Vec<B>,
+    /// Bords de début et de fin présents (boîte en ligne coupée par un bloc)
+    pub edges: (bool, bool),
+    /// Boîtes en ligne qui contenaient ce bloc
+    pub wrap: Vec<B>,
+    pub ctl: Option<(Ctl, f32, Option<f32>)>,
+    pub marker: Option<B>,
+    pub legend: bool,
+    /// Lettrine
+    pub letter: bool,
+    pub ifc: OnceCell<Rc<crate::inline::Ifc>>,
+}
+impl Bx {
+    pub fn inline_level(&self) -> bool {
+        !matches!(self.k, K::Box | K::Repl(_)) || self.st.display.inline_level()
+    }
+    pub fn oof(&self) -> bool {
+        !matches!(self.k, K::Text(_) | K::Br) && self.st.is_abs()
+    }
+    pub fn floating(&self) -> bool {
+        !matches!(self.k, K::Text(_) | K::Br) && self.st.float != FloatK::None && !self.st.is_abs()
+    }
+    pub fn text(&self) -> Option<&Rc<Vec<char>>> {
+        if let K::Text(t) = &self.k { Some(t) } else { None }
+    }
+    pub fn is_repl(&self) -> bool {
+        matches!(self.k, K::Repl(_))
+    }
+    /// Contient-elle des lignes de texte ?
+    pub fn has_lines(&self) -> bool {
+        self.kids.first().is_some_and(|k| k.is_line_content()) || self.kids.iter().any(|k| k.is_line_content())
+    }
+    fn is_line_content(&self) -> bool {
+        !self.oof() && !self.floating() && self.inline_level()
+    }
+}
+
+/// Une instance de compteur : (nom, parent propriétaire, valeur, à l'envers)
+struct Inst {
+    owner: usize,
+    val: i32,
+    rev: bool,
+}
+pub struct Builder<'a> {
+    pub c: &'a Cascade<'a>,
+    pub res: &'a Res,
+    next: RefCell<usize>,
+    counters: RefCell<HashMap<Rc<str>, Vec<Inst>>>,
+    quote: RefCell<i32>,
+    path: RefCell<Vec<usize>>,
+    pub depth: u32,
+}
+
+const QUOTES: &[(&str, [&str; 4])] = &[
+    ("fr", ["« ", " »", "‹ ", " ›"]), ("de", ["„", "“", "‚", "‘"]), ("es", ["“", "”", "‘", "’"]), ("it", ["“", "”", "‘", "’"]), ("ja", ["「", "」", "『", "』"]),
+    ("ru", ["«", "»", "„", "“"]), ("pl", ["„", "”", "‚", "’"]), ("sv", ["”", "”", "’", "’"]), ("fi", ["”", "”", "’", "’"]), ("da", ["“", "”", "‘", "’"]),
+    ("nl", ["“", "”", "‘", "’"]), ("zh-hant", ["「", "」", "『", "』"]), ("zh", ["“", "”", "‘", "’"]), ("cs", ["„", "“", "‚", "‘"]), ("hu", ["„", "”", "»", "«"]),
+    ("uk", ["«", "»", "„", "“"]), ("no", ["«", "»", "‘", "’"]), ("el", ["«", "»", "“", "”"]),
+];
+
+impl<'a> Builder<'a> {
+    pub fn new(c: &'a Cascade<'a>, res: &'a Res, depth: u32) -> Builder<'a> {
+        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), depth }
+    }
+    fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
+        let mut n = self.next.borrow_mut();
+        *n += 1;
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: vec![], ctl: None, marker: None, legend: false, letter: false, ifc: OnceCell::new() }
+    }
+    fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
+        let mut s = Style::child_of(p, &self.c.init);
+        s.display = d;
+        s.orig_inline = d.inline_level();
+        Rc::new(s)
+    }
+    fn anon(&self, p: &Rc<Style>, d: Disp, kids: Vec<B>) -> B {
+        let st = self.anon_style(p, d);
+        Rc::new(self.bx(None, st, K::Box, kids))
+    }
+    pub fn text(&self, st: &Rc<Style>, t: &str) -> B {
+        Rc::new(self.bx(None, st.clone(), K::Text(Rc::new(t.chars().collect())), vec![]))
+    }
+
+    pub fn build(&self) -> Option<B> {
+        let r = self.c.dom.root()?;
+        let st = self.c.styles[r].clone()?;
+        if st.display == Disp::None {
+            return None;
+        }
+        let v = self.elem(r, &None);
+        v.into_iter().next()
+    }
+
+    // ------------------------------------------------------------ compteurs
+    fn enter(&self, st: &Style, owner: usize, implicit: Option<(i32, bool)>, pre_reset: Option<(i32, bool)>) {
+        let mut c = self.counters.borrow_mut();
+        let mut reset = |c: &mut HashMap<Rc<str>, Vec<Inst>>, n: &Rc<str>, v: i32, rev: bool| {
+            let l = c.entry(n.clone()).or_default();
+            if l.last().is_some_and(|i| i.owner == owner) {
+                l.pop();
+            }
+            l.push(Inst { owner, val: v, rev })
+        };
+        let li: Rc<str> = "list-item".into();
+        for (n, v, rev) in st.c_reset.iter() {
+            if *n == li && pre_reset.is_some() {
+                continue;
+            }
+            reset(&mut c, n, *v, *rev)
+        }
+        if let Some((v, rev)) = pre_reset {
+            reset(&mut c, &li, v, rev)
+        }
+        let mut inc: Vec<(Rc<str>, i32)> = st.c_inc.iter().cloned().collect();
+        if let Some((v, abs)) = implicit {
+            if !inc.iter().any(|x| x.0 == li) && !abs {
+                inc.push((li.clone(), v))
+            }
+        }
+        for (n, v) in inc {
+            let l = c.entry(n.clone()).or_default();
+            if l.is_empty() {
+                l.push(Inst { owner, val: 0, rev: false })
+            }
+            let i = l.last_mut().unwrap();
+            i.val = i.val.saturating_add(if implicit.is_some() && n == li && i.rev && !st.c_inc.iter().any(|x| x.0 == li) { -v } else { v })
+        }
+        if let Some((v, true)) = implicit {
+            let l = c.entry(li.clone()).or_default();
+            if l.is_empty() {
+                l.push(Inst { owner, val: 0, rev: false })
+            }
+            l.last_mut().unwrap().val = v
+        }
+        for (n, v) in st.c_set.iter() {
+            let l = c.entry(n.clone()).or_default();
+            if l.is_empty() {
+                l.push(Inst { owner, val: 0, rev: false })
+            }
+            l.last_mut().unwrap().val = *v
+        }
+    }
+    /// Referme les compteurs créés par les enfants d'un élément.
+    fn leave(&self, owner: usize) {
+        for l in self.counters.borrow_mut().values_mut() {
+            while l.last().is_some_and(|i| i.owner == owner) {
+                l.pop();
+            }
+        }
+    }
+    fn quotes(&self, st: &Style, d: i32, open: bool) -> String {
+        let d = d.max(0) as usize;
+        if let Some(q) = &st.quotes {
+            if q.is_empty() {
+                return String::new();
+            }
+            let p = &q[d.min(q.len() - 1)];
+            return if open { p.0.to_string() } else { p.1.to_string() };
+        }
+        let l = st.lang.to_ascii_lowercase();
+        let q = QUOTES.iter().find(|x| l == x.0 || l.starts_with(&format!("{}-", x.0))).map(|x| x.1).unwrap_or(["“", "”", "‘", "’"]);
+        q[(d.min(1)) * 2 + !open as usize].to_string()
+    }
+    fn image_box(&self, st: &Rc<Style>, i: &Img, node: Option<NodeId>) -> Option<B> {
+        let (r, dens) = self.img(i, 1.0)?;
+        let k = 1.0 / dens;
+        let r = Repl { w: r.w.map(|w| w * k * st.zoom), h: r.h.map(|w| w * k * st.zoom), ..r };
+        Some(Rc::new(self.bx(node, st.clone(), K::Repl(Rc::new(r)), vec![])))
+    }
+    fn img(&self, i: &Img, d: f32) -> Option<(Repl, f32)> {
+        match i {
+            Img::Url(u) => self.res.image(u).map(|i| (repl(i), d)),
+            Img::Dense(i, k) => self.img(i, d * k),
+            Img::None => None,
+            x => Some((Repl { k: RK::Paint(x.clone()), w: None, h: None, ratio: None }, d)),
+        }
+    }
+    fn content(&self, st: &Rc<Style>, l: &[Content], el: Option<NodeId>) -> Vec<B> {
+        let mut o: Vec<B> = vec![];
+        let mut s = String::new();
+        let ist = self.anon_style(st, Disp::Inline);
+        for c in l {
+            match c {
+                Content::Str(t) => s.push_str(t),
+                Content::Attr(a) => s.push_str(el.and_then(|e| self.c.dom.attr(e, a)).unwrap_or("")),
+                Content::Counter(n, sty) => {
+                    let v = self.counters.borrow().get(n).and_then(|l| l.last()).map(|i| i.val).unwrap_or(0);
+                    s.push_str(&counter::text(self.c, sty, v))
+                }
+                Content::Counters(n, sep, sty) => {
+                    let v: Vec<i32> = self.counters.borrow().get(n).map(|l| l.iter().map(|i| i.val).collect()).unwrap_or_default();
+                    let v = if v.is_empty() { vec![0] } else { v };
+                    s.push_str(&v.iter().map(|v| counter::text(self.c, sty, *v)).collect::<Vec<_>>().join(sep))
+                }
+                Content::OpenQuote => {
+                    let mut q = self.quote.borrow_mut();
+                    s.push_str(&self.quotes(st, *q, true));
+                    *q += 1
+                }
+                Content::CloseQuote => {
+                    let mut q = self.quote.borrow_mut();
+                    if *q > 0 {
+                        *q -= 1;
+                        s.push_str(&self.quotes(st, *q, false))
+                    }
+                }
+                Content::NoOpen => *self.quote.borrow_mut() += 1,
+                Content::NoClose => {
+                    let mut q = self.quote.borrow_mut();
+                    *q = (*q - 1).max(0)
+                }
+                Content::Image(i) => {
+                    if !s.is_empty() {
+                        o.push(self.text(&ist, &std::mem::take(&mut s)))
+                    }
+                    o.extend(self.image_box(&ist, i, None))
+                }
+            }
+        }
+        if !s.is_empty() {
+            o.push(self.text(&ist, &s))
+        }
+        o
+    }
+    fn pseudo(&self, n: NodeId, name: &str, fl: &Option<Rc<Style>>) -> Vec<B> {
+        let Some(st) = self.c.pseudo.get(&(n, name.into())).cloned() else { return vec![] };
+        if st.display == Disp::None {
+            return vec![];
+        }
+        let ContentV::List(l) = &*st.content else { return vec![] };
+        let owner = *self.path.borrow().last().unwrap();
+        let li = st.display == Disp::ListItem;
+        self.enter(&st, owner, li.then_some((1, false)), None);
+        let me = usize::MAX - 1 - n * 2 - (name == "after") as usize;
+        self.path.borrow_mut().push(me);
+        let mut kids = self.content(&st, l, Some(n));
+        let fls = fl.as_ref().map(|f| self.c.with_parent(n, Some(name), f));
+        if let Some(f) = &fls {
+            kids = kids.into_iter().map(|k| self.with_fl(k, f)).collect()
+        }
+        let r = self.wrap(None, n, st, kids, fls);
+        self.path.borrow_mut().pop();
+        self.leave(me);
+        r
+    }
+    fn with_fl(&self, b: B, f: &Rc<Style>) -> B {
+        if !matches!(b.k, K::Text(_)) {
+            return b;
+        }
+        let mut x = clone(&b);
+        x.fl = Some(self.anon_style(f, Disp::Inline));
+        Rc::new(x)
+    }
+
+    // ------------------------------------------------------------ éléments
+    fn children(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Vec<B> {
+        let mut o = vec![];
+        let tst = OnceCell::new();
+        for c in self.c.flat_children(n) {
+            match &self.c.dom.nodes[c].kind {
+                Kind::Text(t) if !t.is_empty() => {
+                    let s: &Rc<Style> = tst.get_or_init(|| self.anon_style(st, Disp::Inline));
+                    let mut b = self.bx(None, s.clone(), K::Text(Rc::new(t.chars().collect())), vec![]);
+                    b.fl = fl.as_ref().map(|f| self.anon_style(f, Disp::Inline));
+                    o.push(Rc::new(b))
+                }
+                Kind::Element(_) => o.extend(self.elem(c, fl)),
+                _ => {}
+            }
+        }
+        o
+    }
+    fn elem(&self, n: NodeId, fl: &Option<Rc<Style>>) -> Vec<B> {
+        let Some(st) = self.c.styles[n].clone() else { return vec![] };
+        if st.display == Disp::None {
+            return vec![];
+        }
+        let dom = self.c.dom;
+        let e = dom.elem(n).unwrap();
+        let html = e.ns == Ns::Html;
+        let nm = e.name.as_str();
+        // Compteurs
+        let owner = *self.path.borrow().last().unwrap();
+        let isolated = st.contain & 16 != 0;
+        let mut implicit = None;
+        if st.display == Disp::ListItem || st.display == Disp::InlineListItem {
+            implicit = Some((1, false))
+        }
+        let mut pre = None;
+        if html {
+            if nm == "li" {
+                if let Some(v) = e.attr("value").and_then(crate::hints::int) {
+                    implicit = Some((v, true))
+                }
+            } else if nm == "ol" {
+                let rev = e.attr("reversed").is_some();
+                let start = e.attr("start").and_then(crate::hints::int);
+                pre = Some(if rev {
+                    let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| s.display == Disp::ListItem)).count() as i32;
+                    (start.unwrap_or(k) + 1, true)
+                } else {
+                    (start.unwrap_or(1) - 1, false)
+                });
+                if st.c_reset.iter().any(|x| &*x.0 != "list-item") && !st.c_reset.iter().any(|x| &*x.0 == "list-item") {
+                    pre = None
+                }
+            }
+        }
+        // Compteur inversé posé en CSS : part du nombre d'éléments
+        let st = if st.c_reset.iter().any(|x| x.2 && x.1 == i32::MIN) {
+            let mut s = (*st).clone();
+            let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| s.display == Disp::ListItem)).count() as i32;
+            s.c_reset = Rc::new(s.c_reset.iter().map(|x| if x.2 && x.1 == i32::MIN { (x.0.clone(), k + 1, true) } else { x.clone() }).collect());
+            Rc::new(s)
+        } else {
+            st
+        };
+        self.enter(&st, owner, implicit, pre);
+        let saved = isolated.then(|| (std::mem::take(&mut *self.counters.borrow_mut()), *self.quote.borrow()));
+        self.path.borrow_mut().push(n);
+        let r = self.elem2(n, e, html, nm, st, fl);
+        self.path.borrow_mut().pop();
+        self.leave(n);
+        if let Some((c, q)) = saved {
+            *self.counters.borrow_mut() = c;
+            *self.quote.borrow_mut() = q
+        }
+        r
+    }
+    fn elem2(&self, n: NodeId, e: &Elem, html: bool, nm: &str, st: Rc<Style>, fl: &Option<Rc<Style>>) -> Vec<B> {
+        let dom = self.c.dom;
+        if st.display == Disp::Contents {
+            if (html && matches!(nm, "br" | "wbr" | "meter" | "progress" | "canvas" | "embed" | "object" | "audio" | "iframe" | "img" | "video" | "frame" | "frameset" | "input" | "textarea" | "select")) || (e.ns == Ns::Svg && nm == "svg") {
+                return vec![];
+            }
+            let f = fl.as_ref().map(|f| self.c.with_parent(n, None, f));
+            let mut k = self.pseudo(n, "before", &f);
+            k.extend(self.children(n, &st, &f));
+            k.extend(self.pseudo(n, "after", &f));
+            return k;
+        }
+        // content: url() sur un élément
+        if let ContentV::List(l) = &*st.content {
+            if let [Content::Image(i)] = &l[..] {
+                if let Some(b) = self.image_box(&st, i, Some(n)) {
+                    return vec![b];
+                }
+            }
+        }
+        if e.ns == Ns::Svg {
+            if nm != "svg" {
+                return vec![];
+            }
+            let r = crate::svg::intrinsic(dom, n, &st);
+            return vec![Rc::new(self.bx(Some(n), st, K::Repl(Rc::new(Repl { k: RK::Svg(n), w: r.0, h: r.1, ratio: r.2 })), vec![]))];
+        }
+        if html {
+            if let Some(r) = self.special(n, e, nm, &st, fl) {
+                return r;
+            }
+        }
+        let fls = self.first_line(n, &st, fl);
+        let mut kids = self.pseudo(n, "before", &fls);
+        kids.extend(self.children(n, &st, &fls));
+        kids.extend(self.pseudo(n, "after", &fls));
+        if html && nm == "fieldset" {
+            let i = kids.iter().position(|k| k.node.is_some_and(|x| dom.is_html(x, "legend")) && !k.oof() && !k.floating());
+            if let Some(i) = i {
+                let mut l = clone(&kids.remove(i));
+                l.legend = true;
+                let mut s = (*l.st).clone();
+                s.display = s.display.blockify();
+                l.st = Rc::new(s);
+                kids.insert(0, Rc::new(l))
+            }
+        }
+        self.wrap(Some(n), n, st, kids, fls)
+    }
+    /// Style de première ligne vu par les enfants d'un élément.
+    fn first_line(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Option<Rc<Style>> {
+        let block = matches!(st.display, Disp::Block | Disp::ListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption);
+        let inh = match fl {
+            Some(f) if st.display == Disp::Inline || (block && st.display != Disp::InlineBlock && st.float == FloatK::None && !st.is_abs()) => Some(self.c.with_parent(n, None, f)),
+            _ => None,
+        };
+        if block {
+            if let Some(p) = self.c.pseudo.get(&(n, "first-line".into())) {
+                return Some(match &inh {
+                    Some(i) => self.c.with_parent(n, Some("first-line"), i),
+                    None => p.clone(),
+                });
+            }
+        }
+        inh
+    }
+    /// Crée la boîte d'un élément autour de ses enfants.
+    fn wrap(&self, node: Option<NodeId>, el: NodeId, st: Rc<Style>, kids: Vec<B>, fl: Option<Rc<Style>>) -> Vec<B> {
+        use Disp::*;
+        if st.display == Inline {
+            return self.inline_box(node, st, kids, fl);
+        }
+        if st.display == Ruby || st.display == BlockRuby || st.display == RubyText {
+            let kids = self.block_kids(&st, kids);
+            let mut b = self.bx(node, st, K::Box, kids);
+            b.fl = fl;
+            return vec![Rc::new(b)];
+        }
+        let mut kids = kids;
+        if let Some(f) = self.c.pseudo.get(&(el, "first-letter".into())) {
+            if node.is_some() && matches!(st.display, Block | ListItem | InlineBlock | FlowRoot | Cell | Caption) {
+                let f = f.clone();
+                self.first_letter(&mut kids, &f, 0);
+            }
+        }
+        let mut marker = None;
+        if matches!(st.display, ListItem | InlineListItem) {
+            if let Some(m) = self.marker(node, el, &st) {
+                if st.lst_in || st.display == InlineListItem {
+                    kids.insert(0, m)
+                } else {
+                    marker = Some(m)
+                }
+            }
+        }
+        let kids = if st.display.is_flex() || st.display.is_grid() {
+            self.item_kids(&st, kids)
+        } else if matches!(st.display, Table | InlineTable | RowGroup | HeaderGroup | FooterGroup | Row) {
+            self.table_kids(&st, st.display, kids)
+        } else if matches!(st.display, Column | ColumnGroup) {
+            kids.into_iter().filter(|k| k.st.display == Column).collect()
+        } else {
+            self.block_kids(&st, kids)
+        };
+        let mut b = self.bx(node, st, K::Box, kids);
+        b.marker = marker;
+        b.fl = fl;
+        vec![Rc::new(b)]
+    }
+    /// Une boîte en ligne ; les blocs qu'elle contient la coupent en morceaux.
+    fn inline_box(&self, node: Option<NodeId>, st: Rc<Style>, kids: Vec<B>, fl: Option<Rc<Style>>) -> Vec<B> {
+        let kids = self.fix_parts(&st, kids);
+        let is_blk = |k: &B| !k.inline_level() && !k.oof() && !k.floating();
+        let mut whole = self.bx(node, st.clone(), K::Inline, vec![]);
+        whole.fl = fl;
+        if !kids.iter().any(is_blk) {
+            whole.kids = kids;
+            return vec![Rc::new(whole)];
+        }
+        let shell = Rc::new(whole);
+        let mut o: Vec<B> = vec![];
+        let mut cur: Vec<B> = vec![];
+        let mut first = true;
+        let mut piece = |cur: &mut Vec<B>, first: &mut bool, last: bool, o: &mut Vec<B>| {
+            let mut x = clone(&shell);
+            x.id = {
+                let mut n = self.next.borrow_mut();
+                *n += 1;
+                *n
+            };
+            x.kids = std::mem::take(cur);
+            x.edges = (*first, last);
+            *first = false;
+            o.push(Rc::new(x))
+        };
+        for k in kids {
+            if is_blk(&k) {
+                piece(&mut cur, &mut first, false, &mut o);
+                let mut b = clone(&k);
+                b.wrap.push(shell.clone());
+                o.push(Rc::new(b))
+            } else {
+                cur.push(k)
+            }
+        }
+        piece(&mut cur, &mut first, true, &mut o);
+        o
+    }
+    fn marker(&self, node: Option<NodeId>, el: NodeId, st: &Rc<Style>) -> Option<B> {
+        let ms = match node.and_then(|_| self.c.pseudo.get(&(el, "marker".into()))) {
+            Some(m) => {
+                let mut m = (**m).clone();
+                if matches!(m.display, Disp::None) {
+                    return None;
+                }
+                m.display = Disp::InlineBlock;
+                m
+            }
+            None => {
+                let mut s = Style::child_of(st, &self.c.init);
+                s.display = Disp::InlineBlock;
+                s.ubidi = UBidi::Isolate;
+                s.numeric = Rc::new(vec![(*b"tnum", 1)]);
+                s.ttransform = (0, false, false);
+                s
+            }
+        };
+        let mut ms = ms;
+        ms.indent = (LP::ZERO, false, false);
+        ms.talign = TAlign::Start;
+        ms.ws = WsCollapse::Preserve;
+        ms.nowrap = true;
+        ms.pos = Pos::Static;
+        let normal = !matches!(&*ms.content, ContentV::List(_));
+        if matches!(&*ms.content, ContentV::None) {
+            return None;
+        }
+        let inside = st.lst_in || st.display == Disp::InlineListItem;
+        let v = self.counters.borrow().get("list-item").and_then(|l| l.last()).map(|i| i.val).unwrap_or(0);
+        let fs = ms.font_size;
+        let asc = self.c.fonts.primary(&ms).asc;
+        if !normal {
+            let ContentV::List(l) = &*ms.content.clone() else { unreachable!() };
+            let st = Rc::new(ms);
+            let k = self.content(&st, l, Some(el));
+            let k = self.block_kids(&st, k);
+            return Some(Rc::new(self.bx(None, st, K::Box, k)));
+        }
+        if let Some((mut r, d)) = self.img(&st.lst_img, 1.0) {
+            r.w = r.w.map(|w| w / d);
+            r.h = r.h.map(|w| w / d);
+            if r.w.is_none() && r.h.is_none() {
+                r.w = Some(asc / 2.0);
+                r.h = Some(asc / 2.0)
+            }
+            ms.margin[if st.rtl() { 3 } else { 1 }] = Size::Len(LP::Px(7.0));
+            return Some(Rc::new(self.bx(None, Rc::new(ms), K::Repl(Rc::new(r)), vec![])));
+        }
+        let t = match &st.lst {
+            ListStyle::None => return None,
+            ListStyle::Str(s) => s.to_string(),
+            ListStyle::Symbols(k, l) => counter::symbols(k, l, v) + " ",
+            ListStyle::Name(n) => match counter::marker(self.c, n, v) {
+                counter::Marker::Sym(k) => {
+                    let (a, b) = if inside { (-1.0, fs) } else { (0.0, (asc * 2.0 / 3.0).trunc() + 8.0) };
+                    let a_ = crate::layout::Ax::of(&ms);
+                    ms.margin[a_.is] = Size::Len(LP::Px(a));
+                    ms.margin[a_.ie] = Size::Len(LP::Px(b));
+                    ms.display = Disp::Inline;
+                    return Some(Rc::new(self.bx(None, Rc::new(ms), K::Sym(k), vec![])));
+                }
+                counter::Marker::Text(t) => t,
+            },
+        };
+        let st = Rc::new(ms);
+        let ist = self.anon_style(&st, Disp::Inline);
+        let k = vec![self.text(&ist, &t)];
+        Some(Rc::new(self.bx(None, st, K::Box, k)))
+    }
+    /// Sépare la première lettre du premier texte.
+    fn first_letter(&self, kids: &mut Vec<B>, f: &Rc<Style>, depth: u32) -> bool {
+        for i in 0..kids.len() {
+            let k = kids[i].clone();
+            if k.oof() || k.floating() {
+                continue;
+            }
+            match &k.k {
+                K::Text(t) => {
+                    let ws = |c: char| matches!(c, ' ' | '\n' | '\t' | '\r');
+                    let Some(a) = t.iter().position(|&c| !ws(c)) else { continue };
+                    let punct = |c: char| {
+                        use unicode_script::UnicodeScript;
+                        !c.is_alphanumeric() && !c.is_whitespace() && c.script() == unicode_script::Script::Common && (c.is_ascii_punctuation() || matches!(c as u32, 0xa1 | 0xa7 | 0xab | 0xb6 | 0xb7 | 0xbb | 0xbf | 0x2010..=0x2027 | 0x2030..=0x205e | 0x3001..=0x3003 | 0x3008..=0x3011 | 0x3014..=0x301f | 0xff01..=0xff0f | 0xff1a..=0xff20))
+                            && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
+                    };
+                    let mut b = a;
+                    while b < t.len() && punct(t[b]) {
+                        b += 1
+                    }
+                    if b < t.len() && !ws(t[b]) {
+                        b += 1;
+                        while b < t.len() && (unicode_normalization::char::is_combining_mark(t[b]) || matches!(t[b] as u32, 0xFE00..=0xFE0F | 0x200D)) {
+                            b += 1
+                        }
+                        while b < t.len() && punct(t[b]) {
+                            b += 1
+                        }
+                    }
+                    if b == a {
+                        return true;
+                    }
+                    let st = if f.float != FloatK::None { f.clone() } else { f.clone() };
+                    let ist = self.anon_style(&st, Disp::Inline);
+                    let tb = Rc::new(self.bx(None, ist, K::Text(Rc::new(t[a..b].to_vec())), vec![]));
+                    let mut s = (*st).clone();
+                    if s.float == FloatK::None && s.initial_letter.is_none() {
+                        s.display = Disp::Inline
+                    }
+                    let inl = s.display == Disp::Inline;
+                    let mut l = self.bx(None, Rc::new(s), if inl { K::Inline } else { K::Box }, vec![tb]);
+                    l.letter = true;
+                    let mut rep = vec![];
+                    if a > 0 {
+                        let mut x = clone(&k);
+                        x.k = K::Text(Rc::new(t[..a].to_vec()));
+                        rep.push(Rc::new(x))
+                    }
+                    rep.push(Rc::new(l));
+                    if b < t.len() {
+                        let mut x = clone(&k);
+                        x.k = K::Text(Rc::new(t[b..].to_vec()));
+                        rep.push(Rc::new(x))
+                    }
+                    kids.splice(i..=i, rep);
+                    return true;
+                }
+                K::Br | K::Repl(_) => return true,
+                K::Sym(_) => continue,
+                K::Inline => {
+                    let mut x = clone(&k);
+                    if self.first_letter(&mut x.kids, f, depth + 1) {
+                        kids[i] = Rc::new(x);
+                        return true;
+                    }
+                }
+                K::Box => {
+                    if !matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) || k.ctl.is_some() {
+                        return true;
+                    }
+                    let mut x = clone(&k);
+                    if self.first_letter(&mut x.kids, f, depth + 1) {
+                        kids[i] = Rc::new(x);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    // ------------------------------------------------------------ boîtes anonymes
+    /// Enveloppe les morceaux de tableau isolés.
+    fn fix_parts(&self, st: &Rc<Style>, kids: Vec<B>) -> Vec<B> {
+        if !kids.iter().any(|k| k.st.display.table_part() && matches!(k.k, K::Box)) {
+            return kids;
+        }
+        let mut o = vec![];
+        let mut run: Vec<B> = vec![];
+        let part = |k: &B| matches!(k.k, K::Box) && k.st.display.table_part();
+        let inline = st.display == Disp::Inline;
+        let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
+            let mut tail = vec![];
+            while run.last().is_some_and(|k| !part(k)) {
+                tail.push(run.pop().unwrap())
+            }
+            if !run.is_empty() {
+                let d = if inline { Disp::InlineTable } else { Disp::Table };
+                let ts = self.anon_style(st, d);
+                let k = self.table_kids(&ts, d, std::mem::take(run));
+                o.push(Rc::new(self.bx(None, ts, K::Box, k)))
+            }
+            tail.reverse();
+            o.extend(tail)
+        };
+        for k in kids {
+            if part(&k) || (!run.is_empty() && blank(&k)) {
+                run.push(k)
+            } else {
+                flush(&mut run, &mut o);
+                o.push(k)
+            }
+        }
+        flush(&mut run, &mut o);
+        o
+    }
+    fn block_kids(&self, st: &Rc<Style>, kids: Vec<B>) -> Vec<B> {
+        let kids = self.fix_parts(st, kids);
+        let blk = |k: &B| !k.inline_level() && !k.oof() && !k.floating();
+        if !kids.iter().any(blk) {
+            // Rien que du blanc et des flottants : pas de ligne
+            let real = kids.iter().any(|k| !k.oof() && !k.floating() && !blank(k));
+            if !real && kids.iter().all(|k| k.oof() || k.floating() || blank(k)) && kids.iter().any(|k| k.oof() || k.floating()) {
+                return kids.into_iter().filter(|k| !blank(k)).collect();
+            }
+            if !real {
+                return vec![];
+            }
+            return kids;
+        }
+        let mut o: Vec<B> = vec![];
+        let mut run: Vec<B> = vec![];
+        let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
+            if run.is_empty() {
+                return;
+            }
+            let r = std::mem::take(run);
+            if r.iter().all(|k| k.oof() || k.floating() || blank(k)) {
+                o.extend(r.into_iter().filter(|k| !blank(k)))
+            } else {
+                o.push(self.anon(st, Disp::Block, r))
+            }
+        };
+        for k in kids {
+            if blk(&k) {
+                flush(&mut run, &mut o);
+                o.push(k)
+            } else if run.is_empty() && (k.oof() || k.floating()) {
+                o.push(k)
+            } else {
+                run.push(k)
+            }
+        }
+        flush(&mut run, &mut o);
+        o
+    }
+    fn item_kids(&self, st: &Rc<Style>, kids: Vec<B>) -> Vec<B> {
+        let kids = self.fix_parts(st, kids);
+        let mut o: Vec<B> = vec![];
+        let mut run: Vec<B> = vec![];
+        let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
+            let r = std::mem::take(run);
+            if !r.is_empty() && !r.iter().all(blank) {
+                o.push(self.anon(st, Disp::Block, r))
+            }
+        };
+        for k in kids {
+            if matches!(k.k, K::Text(_) | K::Br | K::Sym(_)) || (matches!(k.k, K::Inline) && k.node.is_none() && k.st.display == Disp::Inline) {
+                run.push(k)
+            } else {
+                flush(&mut run, &mut o);
+                o.push(k)
+            }
+        }
+        flush(&mut run, &mut o);
+        o
+    }
+    fn table_kids(&self, st: &Rc<Style>, d: Disp, kids: Vec<B>) -> Vec<B> {
+        use Disp::*;
+        let table = matches!(d, Table | InlineTable);
+        let ok = |k: &B| {
+            matches!(k.k, K::Box)
+                && match d {
+                    Row => k.st.display == Cell,
+                    RowGroup | HeaderGroup | FooterGroup => k.st.display == Row,
+                    _ => matches!(k.st.display, RowGroup | HeaderGroup | FooterGroup | Row | Caption | Column | ColumnGroup),
+                }
+        };
+        let mut o: Vec<B> = vec![];
+        let mut run: Vec<B> = vec![];
+        let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
+            let r = std::mem::take(run);
+            if r.iter().all(|k| blank(k) || k.oof()) {
+                o.extend(r.into_iter().filter(|k| k.oof()));
+                return;
+            }
+            if d == Row {
+                let cs = self.anon_style(st, Cell);
+                let k = self.block_kids(&cs, r);
+                o.push(Rc::new(self.bx(None, cs, K::Box, k)))
+            } else {
+                let rs = self.anon_style(st, Row);
+                let k = self.table_kids(&rs, Row, r);
+                o.push(Rc::new(self.bx(None, rs, K::Box, k)))
+            }
+        };
+        for k in kids {
+            if ok(&k) {
+                flush(&mut run, &mut o);
+                o.push(k)
+            } else if run.is_empty() && (blank(&k) || k.oof()) {
+                if k.oof() {
+                    o.push(k)
+                }
+            } else {
+                run.push(k)
+            }
+        }
+        flush(&mut run, &mut o);
+        if table {
+            // Les rangées directes vont dans un groupe anonyme
+            let mut p: Vec<B> = vec![];
+            let mut rows: Vec<B> = vec![];
+            let fl = |rows: &mut Vec<B>, p: &mut Vec<B>| {
+                if !rows.is_empty() {
+                    p.push(self.anon(st, RowGroup, std::mem::take(rows)))
+                }
+            };
+            for k in o {
+                if k.st.display == Row && matches!(k.k, K::Box) {
+                    rows.push(k)
+                } else {
+                    fl(&mut rows, &mut p);
+                    p.push(k)
+                }
+            }
+            fl(&mut rows, &mut p);
+            return p;
+        }
+        o
+    }
+
+    // ------------------------------------------------------------ éléments HTML particuliers
+    fn special(&self, n: NodeId, e: &Elem, nm: &str, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Option<Vec<B>> {
+        let dom = self.c.dom;
+        let z = st.zoom;
+        let num = |k: &str| e.attr(k).and_then(crate::hints::dim).and_then(|d| d.strip_suffix("px").and_then(|v| v.parse::<f32>().ok()));
+        let rep = |r: Repl| {
+            let r = Repl { w: r.w.map(|w| w * z), h: r.h.map(|h| h * z), ..r };
+            Some(vec![Rc::new(self.bx(Some(n), st.clone(), K::Repl(Rc::new(r)), vec![]))])
+        };
+        let empty = |w: Option<f32>, h: Option<f32>, ratio: Option<f32>| Repl { k: RK::Empty, w, h, ratio };
+        match nm {
+            "br" => {
+                let mut b = self.bx(Some(n), st.clone(), K::Br, vec![]);
+                b.fl = fl.as_ref().map(|f| self.c.with_parent(n, None, f));
+                Some(vec![Rc::new(b)])
+            }
+            "wbr" => Some(vec![self.text(st, "\u{200b}")]),
+            "img" | "input" if nm == "img" || input_type(e) == "image" => {
+                let src = self.source(n, e);
+                if let Some((u, d)) = &src {
+                    if let Some(i) = self.res.image(&crate::res::join(&self.c.url, u)) {
+                        let mut r = repl(i);
+                        r.w = r.w.map(|w| w / d);
+                        r.h = r.h.map(|w| w / d);
+                        return rep(r);
+                    }
+                }
+                // Image absente : texte de remplacement
+                let alt = e.attr("alt").unwrap_or("");
+                let sized = !st.width.is_auto() || !st.height.is_auto();
+                if (src.is_none() && e.attr("alt").is_none()) || (alt.is_empty() && e.attr("alt").is_some()) || !sized {
+                    if alt.is_empty() && !sized && src.is_some() && e.attr("alt").is_none() {
+                        return rep(empty(Some(16.0), Some(16.0), None));
+                    }
+                    if alt.is_empty() {
+                        return if sized && (e.attr("alt").is_none() || dom.quirks) { rep(empty(Some(0.0), Some(0.0), None)) } else { rep(empty(Some(0.0), Some(0.0), None)) };
+                    }
+                    let ist = self.anon_style(st, Disp::Inline);
+                    return Some(self.wrap(Some(n), n, st.clone(), vec![self.text(&ist, alt)], None));
+                }
+                let mut s = (**st).clone();
+                if s.display == Disp::Inline {
+                    s.display = Disp::InlineBlock
+                }
+                s.ovx = Overflow::Hidden;
+                s.ovy = Overflow::Hidden;
+                let s = Rc::new(s);
+                let mut bs = Style::child_of(&s, &self.c.init);
+                bs.display = Disp::Block;
+                for b in bs.border.iter_mut() {
+                    *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
+                }
+                bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
+                bs.border_box = true;
+                bs.height = Size::Len(LP::Pct(100.0));
+                bs.width = Size::Len(LP::Pct(100.0));
+                let bs = Rc::new(bs);
+                let ist = self.anon_style(&bs, Disp::Inline);
+                let mut icon = Style::child_of(&bs, &self.c.init);
+                icon.display = Disp::Inline;
+                let ic = Rc::new(self.bx(None, Rc::new(icon), K::Repl(Rc::new(empty(Some(16.0), Some(16.0), None))), vec![]));
+                let inner = Rc::new(self.bx(None, bs, K::Box, vec![ic, self.text(&ist, alt)]));
+                Some(vec![Rc::new(self.bx(Some(n), s, K::Box, vec![inner]))])
+            }
+            "canvas" => {
+                let (w, h) = (e.attr("width").and_then(crate::hints::int).filter(|v| *v >= 0).unwrap_or(300) as f32, e.attr("height").and_then(crate::hints::int).filter(|v| *v >= 0).unwrap_or(150) as f32);
+                rep(empty(Some(w), Some(h), (h > 0.0).then_some(w / h)))
+            }
+            "video" => {
+                if let Some(i) = e.attr("poster").and_then(|p| self.res.image(&crate::res::join(&self.c.url, p))) {
+                    return rep(repl(i));
+                }
+                rep(empty(Some(300.0), Some(150.0), Some(2.0)))
+            }
+            "audio" => rep(empty(Some(300.0), Some(54.0), None)),
+            "iframe" | "frame" | "object" | "embed" => {
+                let mut r = empty(Some(300.0), Some(150.0), None);
+                let u = match nm {
+                    "object" => e.attr("data"),
+                    _ => e.attr("src"),
+                };
+                let doc = e.attr("srcdoc").filter(|_| nm == "iframe").map(|s| s.to_string());
+                if let Some(u) = u.filter(|u| !u.is_empty() && doc.is_none()) {
+                    let u = crate::res::join(&self.c.url, u);
+                    if matches!(nm, "object" | "embed") {
+                        if let Some(i) = self.res.image(&u) {
+                            return rep(repl(i));
+                        }
+                    }
+                    match crate::res::fetch(&u) {
+                        Some((d, m)) if self.depth < 4 && !m.starts_with("image/") => {
+                            let s = crate::cascade::css_text(d);
+                            r.k = RK::Frame(Rc::new(crate::page::Page::lazy(s, u, m.contains("xml") || m.contains("xhtml"), self.depth + 1)))
+                        }
+                        Some(_) => {
+                            if let Some(i) = self.res.image(&u) {
+                                if nm == "iframe" {
+                                    r.k = RK::Img(i)
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    if nm == "object" && matches!(r.k, RK::Empty) {
+                        return None;
+                    }
+                } else if nm == "object" {
+                    return None;
+                }
+                if let Some(s) = doc {
+                    if self.depth < 4 {
+                        r.k = RK::Frame(Rc::new(crate::page::Page::lazy(s, self.c.url.clone(), false, self.depth + 1)))
+                    }
+                }
+                rep(r)
+            }
+            "input" | "textarea" | "select" | "button" | "progress" | "meter" => self.control(n, e, nm, st),
+            "details" => {
+                let open = e.attr("open").is_some();
+                let mut kids = self.pseudo(n, "before", &None);
+                let ch = self.c.flat_children(n);
+                let sum = ch.iter().copied().find(|&c| dom.is_html(c, "summary"));
+                if let Some(s) = sum {
+                    kids.extend(self.elem(s, &None))
+                } else {
+                    let mut s = Style::child_of(st, &self.c.init);
+                    s.display = Disp::ListItem;
+                    s.lst_in = true;
+                    s.lst = ListStyle::Name(if open { "disclosure-open" } else { "disclosure-closed" }.into());
+                    let s = Rc::new(s);
+                    let ist = self.anon_style(&s, Disp::Inline);
+                    let mut k = vec![self.text(&ist, "Details")];
+                    if let Some(m) = self.marker(None, n, &s) {
+                        k.insert(0, m)
+                    }
+                    kids.push(Rc::new(self.bx(None, s, K::Box, k)))
+                }
+                if open {
+                    let cst = self.c.pseudo.get(&(n, "details-content".into())).cloned().unwrap_or(self.anon_style(st, Disp::Block));
+                    let ist = self.anon_style(&cst, Disp::Inline);
+                    let mut k = vec![];
+                    for c in ch {
+                        if Some(c) == sum {
+                            continue;
+                        }
+                        match &dom.nodes[c].kind {
+                            Kind::Text(t) => k.push(self.text(&ist, t)),
+                            Kind::Element(_) => k.extend(self.elem(c, &None)),
+                            _ => {}
+                        }
+                    }
+                    kids.extend(self.wrap(None, n, cst, k, None).into_iter().map(|b| b))
+                }
+                kids.extend(self.pseudo(n, "after", &None));
+                Some(self.wrap(Some(n), n, st.clone(), kids, None))
+            }
+            "frameset" => rep(empty(num("width"), None, None)),
+            _ => None,
+        }
+    }
+    /// Adresse et densité de l'image choisie (src, srcset, picture).
+    fn source(&self, n: NodeId, e: &Elem) -> Option<(String, f32)> {
+        let dom = self.c.dom;
+        let pick = |s: &str, sizes: Option<&str>| -> Option<(String, f32)> {
+            let mut best: Option<(String, f32)> = None;
+            let sup = |_: &str, _: &[crate::css::T]| true;
+            let env = crate::css::Env { width: self.c.vw, height: self.c.vh, supports: &sup };
+            let mut sw = self.c.vw;
+            if let Some(z) = sizes {
+                for p in crate::css::split_comma(&crate::css::tokenize(z)) {
+                    let p = crate::css::trim(p);
+                    let Some((l, m)) = p.split_last() else { continue };
+                    let st = Style::default();
+                    let m0 = |_: &Style| [8.0, 8.0, 12.0, 16.0, 18.0];
+                    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: self.c.vw, vh: self.c.vh, cq: (0.0, 0.0), quirks: false, metrics: &m0, svg: false };
+                    if crate::css::trim(m).is_empty() || crate::css::media_query(m, &env) {
+                        if let Some(v) = cx.px(&st, l) {
+                            sw = v
+                        }
+                        break;
+                    }
+                }
+            }
+            let mut rest = s.trim_start_matches([' ', '\n', '\t', ',']);
+            while !rest.is_empty() {
+                let e = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
+                let mut u = &rest[..e];
+                rest = &rest[e..];
+                let mut d = 1.0;
+                if u.ends_with(',') {
+                    u = u.trim_end_matches(',')
+                } else {
+                    let c = rest.find(',').unwrap_or(rest.len());
+                    for x in rest[..c].split_ascii_whitespace() {
+                        if let Some(v) = x.strip_suffix('x').and_then(|v| v.parse::<f32>().ok()) {
+                            d = v
+                        } else if let Some(v) = x.strip_suffix('w').and_then(|v| v.parse::<f32>().ok()) {
+                            d = v / sw
+                        }
+                    }
+                    rest = &rest[c..]
+                }
+                let better = match &best {
+                    None => true,
+                    Some((_, b)) => (*b < 1.0 && d > *b) || (d >= 1.0 && d < *b),
+                };
+                if better {
+                    best = Some((u.to_string(), d))
+                }
+                rest = rest.trim_start_matches([' ', '\n', '\t', ','])
+            }
+            best
+        };
+        if let Some(p) = dom.parent_elem(n).filter(|&p| dom.is_html(p, "picture")) {
+            for &c in &dom.nodes[p].children {
+                if c == n {
+                    break;
+                }
+                let Some(s) = dom.elem(c).filter(|s| s.name == "source") else { continue };
+                if s.attr("type").is_some_and(|t| !matches!(t, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml" | "image/bmp")) {
+                    continue;
+                }
+                let sup = |_: &str, _: &[crate::css::T]| true;
+                let env = crate::css::Env { width: self.c.vw, height: self.c.vh, supports: &sup };
+                if s.attr("media").is_some_and(|m| !crate::css::media_query(&crate::css::tokenize(m), &env)) {
+                    continue;
+                }
+                if let Some(r) = s.attr("srcset").and_then(|x| pick(x, s.attr("sizes"))) {
+                    return Some(r);
+                }
+            }
+        }
+        if let Some(r) = e.attr("srcset").and_then(|x| pick(x, e.attr("sizes"))) {
+            return Some(r);
+        }
+        e.attr("src").filter(|s| !s.trim().is_empty()).map(|s| (s.to_string(), 1.0))
+    }
+    fn control(&self, n: NodeId, e: &Elem, nm: &str, st: &Rc<Style>) -> Option<Vec<B>> {
+        let dom = self.c.dom;
+        let z = st.zoom;
+        let f = self.c.fonts.primary(st);
+        let ch = self.c.fonts.metrics(st)[1];
+        let lh = match st.line_height {
+            Lh::Normal => f.asc + f.desc + f.gap.round(),
+            Lh::Num(k) => k * st.font_size,
+            Lh::Px(v) => v,
+        };
+        // Largeur moyenne d'un caractère, comme dans la table OS/2
+        let avg = f.face.avg.map(|a| a * f.size).unwrap_or(ch);
+        let ph = || self.c.pseudo.get(&(n, "placeholder".into())).cloned();
+        let block = |st: &Rc<Style>, pre: bool, wrap: bool| {
+            let mut s = Style::child_of(st, &self.c.init);
+            s.display = Disp::Block;
+            if pre {
+                s.ws = WsCollapse::Preserve
+            }
+            s.nowrap = !wrap;
+            Rc::new(s)
+        };
+        let make = |ctl: Ctl, w: f32, h: Option<f32>, kids: Vec<B>| {
+            let mut s = (**st).clone();
+            if s.display == Disp::Inline {
+                s.display = Disp::InlineBlock
+            }
+            let mut b = self.bx(Some(n), Rc::new(s), K::Box, kids);
+            b.ctl = Some((ctl, w, h));
+            Some(vec![Rc::new(b)])
+        };
+        let line = |s: &Rc<Style>, t: &str| {
+            let ist = self.anon_style(s, Disp::Inline);
+            let k = if t.is_empty() { vec![] } else { vec![self.text(&ist, t)] };
+            Rc::new(self.bx(None, s.clone(), K::Box, k))
+        };
+        match nm {
+            "button" => {
+                let mut kids = self.pseudo(n, "before", &None);
+                kids.extend(self.children(n, st, &None));
+                kids.extend(self.pseudo(n, "after", &None));
+                let mut s = (**st).clone();
+                if s.display == Disp::Inline {
+                    s.display = Disp::InlineBlock
+                }
+                let mut v = self.wrap(Some(n), n, Rc::new(s), kids, None);
+                let b = v.pop()?;
+                let mut b = clone(&b);
+                b.ctl = Some((Ctl::Button, 0.0, None));
+                Some(vec![Rc::new(b)])
+            }
+            "textarea" => {
+                let num = |k: &str, d: i32| e.attr(k).and_then(crate::hints::int).filter(|v| *v > 0).unwrap_or(d) as f32;
+                let (cols, rows) = (num("cols", 20), num("rows", 2));
+                let t = dom.text_of(n);
+                let (s, t) = if t.is_empty() && e.attr("placeholder").is_some() {
+                    let mut s = ph().map(|s| (*s).clone()).unwrap_or(Style::child_of(st, &self.c.init));
+                    s.display = Disp::Block;
+                    (Rc::new(s), e.attr("placeholder").unwrap().to_string())
+                } else {
+                    (block(st, st.ws != WsCollapse::Collapse, !st.nowrap), t)
+                };
+                make(Ctl::Area, (cols * avg).ceil() + 15.0 * z, Some(rows * lh), vec![line(&s, &t)])
+            }
+            "select" => {
+                let mut opts = vec![];
+                dom.walk_tree(n, &mut |x| {
+                    if dom.is_html(x, "option") {
+                        opts.push(x)
+                    }
+                });
+                let label = |x: NodeId| -> String {
+                    let t = dom.attr(x, "label").filter(|l| !l.is_empty()).map(|s| s.to_string()).unwrap_or(dom.text_of(x));
+                    t.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+                };
+                let size = e.attr("size").and_then(crate::hints::int).unwrap_or(0);
+                if e.attr("multiple").is_some() || size > 1 {
+                    let rows = if size > 0 { size } else { 4 } as f32;
+                    let kids: Vec<B> = self.children(n, st, &None).into_iter().filter(|k| !matches!(k.k, K::Text(_))).collect();
+                    let rh = (lh + 1.0).max(st.font_size * 1.2);
+                    return make(Ctl::List, 0.0, Some((rows * rh).round()), kids);
+                }
+                let sel = opts.iter().rev().copied().find(|&o| dom.attr(o, "selected").is_some()).or(opts.first().copied());
+                let w = opts.iter().map(|&o| self.width(st, &label(o))).fold(0.0, f32::max);
+                let s = block(st, true, false);
+                make(Ctl::Select, w.ceil(), None, vec![line(&s, &sel.map(label).unwrap_or_default())])
+            }
+            "progress" => make(Ctl::Progress, 0.0, None, vec![]),
+            "meter" => make(Ctl::Meter, 0.0, None, vec![]),
+            _ => {
+                let t = input_type(e);
+                let v = e.attr("value").unwrap_or("");
+                match t.as_str() {
+                    "checkbox" => make(Ctl::Check, 0.0, None, vec![]),
+                    "radio" => make(Ctl::Radio, 0.0, None, vec![]),
+                    "range" => make(Ctl::Range, 0.0, None, vec![]),
+                    "color" => make(Ctl::Color, 0.0, None, vec![]),
+                    "submit" | "reset" | "button" => {
+                        let d = match t.as_str() {
+                            "submit" => "Submit",
+                            "reset" => "Reset",
+                            _ => "",
+                        };
+                        let v = if e.attr("value").is_some() { v } else { d };
+                        let ist = self.anon_style(st, Disp::Inline);
+                        let mut k = vec![];
+                        if !v.is_empty() {
+                            k.push(self.text(&ist, v))
+                        }
+                        make(Ctl::Button, 0.0, if v.is_empty() { Some(lh) } else { None }, k)
+                    }
+                    "file" => {
+                        let s = block(st, true, false);
+                        let mut bs = Style::child_of(st, &self.c.init);
+                        bs.display = Disp::InlineBlock;
+                        bs.appearance = true;
+                        for b in bs.border.iter_mut() {
+                            *b = Border { w: 2.0, s: BStyle::Outset, c: Some(crate::color::Color::BLACK) }
+                        }
+                        bs.bgc = crate::color::Color::rgb8(239, 239, 239);
+                        bs.padding = [LP::Px(1.0), LP::Px(6.0), LP::Px(1.0), LP::Px(6.0)];
+                        bs.margin[1] = Size::Len(LP::Px(4.0));
+                        let bs = Rc::new(bs);
+                        let ist = self.anon_style(&bs, Disp::Inline);
+                        let mut b = self.bx(None, bs, K::Box, vec![self.text(&ist, "Choose File")]);
+                        b.ctl = Some((Ctl::Button, 0.0, None));
+                        let ist = self.anon_style(&s, Disp::Inline);
+                        let inner = self.bx(None, s, K::Box, vec![Rc::new(b), self.text(&ist, "No file chosen")]);
+                        make(Ctl::File, 253.0 * z, None, vec![Rc::new(inner)])
+                    }
+                    _ => {
+                        let size = e.attr("size").and_then(crate::hints::int).filter(|v| *v > 0).unwrap_or(20) as f32;
+                        let (s, txt) = if v.is_empty() && e.attr("placeholder").is_some() && !matches!(t.as_str(), "date" | "time" | "month" | "week" | "datetime-local") {
+                            let mut s = ph().map(|s| (*s).clone()).unwrap_or(Style::child_of(st, &self.c.init));
+                            s.display = Disp::Block;
+                            s.nowrap = true;
+                            (Rc::new(s), e.attr("placeholder").unwrap().replace(['\n', '\r'], ""))
+                        } else {
+                            let d = match t.as_str() {
+                                "date" if v.is_empty() => "mm/dd/yyyy".to_string(),
+                                "time" if v.is_empty() => "--:-- --".to_string(),
+                                "month" if v.is_empty() => "--------- ----".to_string(),
+                                "week" if v.is_empty() => "Week --, ----".to_string(),
+                                "datetime-local" if v.is_empty() => "mm/dd/yyyy --:-- --".to_string(),
+                                "password" => "•".repeat(v.chars().count()),
+                                _ => v.replace(['\n', '\r'], ""),
+                            };
+                            (block(st, true, false), d)
+                        };
+                        // Les polices aux chiffres plus larges que la moyenne élargissent le champ
+                        let mut w = (size * avg).ceil();
+                        let mx = f.face.xmax.map(|a| (a * f.size).round()).unwrap_or(0.0);
+                        if mx > 0.0 && f.face.avg.is_some() {
+                            w += mx - avg
+                        }
+                        make(Ctl::Text, w, Some(lh), vec![line(&s, &txt)])
+                    }
+                }
+            }
+        }
+    }
+    pub fn width(&self, st: &Style, t: &str) -> f32 {
+        let c: Vec<char> = t.chars().collect();
+        self.c.fonts.shape(&c, 0, c.len(), st, false).iter().map(|g| g.adv).sum()
+    }
+}
+pub fn repl(i: Rc<Image>) -> Repl {
+    let (w, h, ratio) = match &*i {
+        Image::Bitmap(b) => (Some(b.w as f32), Some(b.h as f32), (b.h > 0).then_some(b.w as f32 / b.h as f32)),
+        Image::Svg(s) => s.size(),
+    };
+    Repl { k: RK::Img(i), w, h, ratio }
+}
+pub fn clone(b: &B) -> Bx {
+    Bx {
+        id: b.id,
+        node: b.node,
+        anon: b.anon,
+        st: b.st.clone(),
+        fl: b.fl.clone(),
+        k: b.k.clone(),
+        kids: b.kids.clone(),
+        edges: b.edges,
+        wrap: b.wrap.clone(),
+        ctl: b.ctl,
+        marker: b.marker.clone(),
+        legend: b.legend,
+        letter: b.letter,
+        ifc: OnceCell::new(),
+    }
+}
+/// Texte fait seulement de blancs qui s'effacent.
+pub fn blank(k: &B) -> bool {
+    match &k.k {
+        K::Text(t) => match k.st.ws {
+            WsCollapse::Collapse => t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')),
+            WsCollapse::PreserveBreaks => t.iter().all(|c| matches!(c, ' ' | '\t')),
+            _ => false,
+        },
+        _ => false,
+    }
+}

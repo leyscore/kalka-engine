@@ -116,6 +116,11 @@ impl<'a> Tokenizer<'a> {
             }
         }
     }
+    /// La déclaration en cours est-elle unicode-range ?
+    fn in_range_decl(&self) -> bool {
+        let st = self.s[..self.i].iter().rposition(|c| matches!(c, ';' | '{' | '}')).map(|x| x + 1).unwrap_or(0);
+        self.s[st..self.i].iter().collect::<String>().to_ascii_lowercase().contains("unicode-range")
+    }
     fn number(&mut self) -> (f32, bool) {
         let st = self.i;
         let mut int = true;
@@ -310,6 +315,15 @@ impl<'a> Tokenizer<'a> {
                 } else {
                     T::Num(v, int)
                 }
+            }
+            'U' | 'u' if self.at(1) == '+' && (self.at(2).is_ascii_hexdigit() || self.at(2) == '?') && self.in_range_decl() => {
+                let mut n = String::from("U+");
+                self.i += 2;
+                while self.at(0).is_ascii_hexdigit() || matches!(self.at(0), '?' | '-') {
+                    n.push(self.at(0));
+                    self.i += 1
+                }
+                T::Ident(n.into())
             }
             _ if self.starts_ident(0) => {
                 let n = self.name();
@@ -517,6 +531,7 @@ pub struct Parser<'a> {
     pub out: Vec<Item>,
     pub anon: u32,
     pub ns: Vec<(String, String)>,
+    pub base: String,
 }
 
 #[derive(Clone, Default)]
@@ -529,7 +544,10 @@ struct Ctx {
 
 impl<'a> Parser<'a> {
     pub fn sheet(&mut self, css: &str, layer: Vec<Rc<str>>, cond: Vec<Cond>) {
-        let t = tokenize(css);
+        let mut t = tokenize(css);
+        if !self.base.is_empty() {
+            crate::cascade::absolutize(&mut t, &self.base);
+        }
         self.rules(&t, &Ctx { layer, cond, ..Default::default() }, true);
     }
     fn rules(&mut self, t: &[T], cx: &Ctx, top: bool) {
@@ -871,6 +889,9 @@ pub fn supports(t: &[T], env: &Env) -> bool {
     .unwrap_or(false)
 }
 
+pub fn media_query(t: &[T], env: &Env) -> bool {
+    media(t, env)
+}
 fn media(t: &[T], env: &Env) -> bool {
     let t = trim(t);
     if t.is_empty() {

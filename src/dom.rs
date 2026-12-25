@@ -123,6 +123,13 @@ impl Dom {
             self.walk(s, f)
         }
     }
+    /// Comme `walk`, sans entrer dans les arbres d'ombre.
+    pub fn walk_tree(&self, n: NodeId, f: &mut dyn FnMut(NodeId)) {
+        f(n);
+        for &c in &self.nodes[n].children {
+            self.walk_tree(c, f)
+        }
+    }
     pub fn by_id(&self, id: &str) -> Option<NodeId> {
         (0..self.nodes.len()).find(|&n| self.attr(n, "id") == Some(id))
     }

@@ -1,0 +1,1796 @@
+//! Cascade : choix des règles, héritage, variables, animations.
+use crate::copy;
+use crate::css::*;
+use crate::dom::*;
+use crate::fonts::Fonts;
+use crate::props::{self, Cx};
+use crate::style::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+type Toks = Rc<Vec<T>>;
+type VarMap = HashMap<Rc<str>, Toks>;
+type Frames = Rc<Vec<(Vec<f32>, Rc<Vec<Decl>>)>>;
+
+struct Rule {
+    sel: Selector,
+    decls: Rc<Vec<Decl>>,
+    cond: Vec<Cond>,
+    layer: Vec<u32>,
+    scope: Option<Rc<Scope>>,
+    /// 0 navigateur, 2 auteur
+    origin: u8,
+    order: u32,
+    /// Peut viser un hôte vu depuis son arbre d'ombre
+    hostish: bool,
+}
+/// Règles d'un arbre (document ou arbre d'ombre), rangées par id, classe ou balise.
+#[derive(Default)]
+pub struct Tree {
+    rules: Vec<Rule>,
+    id: HashMap<Rc<str>, Vec<u32>>,
+    class: HashMap<Rc<str>, Vec<u32>>,
+    tag: HashMap<Rc<str>, Vec<u32>>,
+    any: Vec<u32>,
+    special: Vec<u32>,
+    frames: HashMap<Rc<str>, Frames>,
+    counters: HashMap<Rc<str>, Vec<Decl>>,
+}
+#[derive(Clone)]
+pub struct M {
+    key: (u8, i32, Vec<u32>, (u32, u32, u32), i64, u32),
+    decls: Rc<Vec<Decl>>,
+    origin: u8,
+    important: bool,
+}
+type Matched = Rc<Vec<M>>;
+type MatchMap = HashMap<Option<Rc<str>>, Matched>;
+
+pub struct Prop {
+    pub inherits: bool,
+    pub initial: Option<Toks>,
+    pub syntax: String,
+}
+
+pub struct Cascade<'a> {
+    pub dom: &'a Dom,
+    pub fonts: &'a Fonts,
+    pub vw: f32,
+    pub vh: f32,
+    pub url: String,
+    trees: HashMap<NodeId, Tree>,
+    ua: Tree,
+    pub props: HashMap<Rc<str>, Prop>,
+    pub init: Rc<Style>,
+    pub styles: Vec<Option<Rc<Style>>>,
+    pub pseudo: HashMap<(NodeId, Rc<str>), Rc<Style>>,
+    matched: Vec<Option<Rc<MatchMap>>>,
+    pub containers: HashMap<NodeId, (f32, f32)>,
+    pub has_container: bool,
+    root_fs: f32,
+    root_lh: f32,
+    classes: Vec<Vec<Rc<str>>>,
+    /// Emplacement (slot) qui reçoit un nœud
+    pub slot_of: HashMap<NodeId, NodeId>,
+    pub assigned: HashMap<NodeId, Vec<NodeId>>,
+    hosts: HashMap<NodeId, NodeId>,
+    has_cache: RefCell<HashMap<(usize, NodeId), bool>>,
+    nth_cache: RefCell<HashMap<(NodeId, bool, bool), i32>>,
+    pub target: Option<NodeId>,
+    meta_lang: Cell<Option<NodeId>>,
+}
+
+fn hostish(s: &Selector) -> bool {
+    s.parts.iter().any(|p| {
+        p.1.iter().any(|x| match x {
+            Simple::Host(_) | Simple::Scope => true,
+            Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => l.iter().any(hostish),
+            _ => false,
+        })
+    })
+}
+
+impl Tree {
+    fn add(&mut self, r: Rule) {
+        let i = self.rules.len() as u32;
+        let mut k = 0;
+        let mut key: Option<Rc<str>> = None;
+        if r.hostish || r.sel.parts[0].1.iter().any(|x| matches!(x, Simple::Slotted(_) | Simple::Part(_))) {
+            self.special.push(i)
+        }
+        for s in &r.sel.parts[0].1 {
+            match s {
+                Simple::Slotted(_) | Simple::Part(_) | Simple::Host(_) => {
+                    k = 9;
+                    break;
+                }
+                Simple::Id(x) if k < 3 => {
+                    k = 3;
+                    key = Some(x.to_ascii_lowercase().into())
+                }
+                Simple::Class(x) if k < 2 => {
+                    k = 2;
+                    key = Some(x.to_ascii_lowercase().into())
+                }
+                Simple::Tag(x, _) if k < 1 => {
+                    k = 1;
+                    key = Some(x.to_ascii_lowercase().into())
+                }
+                _ => {}
+            }
+        }
+        match (k, key) {
+            (9, _) => {}
+            (3, Some(x)) => self.id.entry(x).or_default().push(i),
+            (2, Some(x)) => self.class.entry(x).or_default().push(i),
+            (1, Some(x)) => self.tag.entry(x).or_default().push(i),
+            _ => self.any.push(i),
+        }
+        self.rules.push(r);
+    }
+}
+
+/// Rend absolues les adresses d'une feuille de style.
+pub fn absolutize(t: &mut [T], base: &str) {
+    for x in t {
+        match x {
+            T::Url(u) if !u.starts_with('#') => *u = crate::res::join(base, u).into(),
+            T::Func(n, a) => {
+                let a = Rc::make_mut(a);
+                if &**n == "image-set" || &**n == "-webkit-image-set" {
+                    for y in a.iter_mut() {
+                        if let T::Str(s) = y {
+                            *y = T::Url(s.clone())
+                        }
+                    }
+                }
+                if &**n == "src" {
+                    if let Some(T::Str(s)) = a.first() {
+                        *x = T::Url(crate::res::join(base, s).into());
+                        continue;
+                    }
+                }
+                absolutize(a, base)
+            }
+            T::Block(_, a) => absolutize(Rc::make_mut(a).as_mut_slice(), base),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct Layers {
+    order: Vec<Vec<Rc<str>>>,
+}
+impl Layers {
+    fn key(&mut self, p: &[Rc<str>]) -> Vec<u32> {
+        let mut k = vec![];
+        for i in 1..=p.len() {
+            let n = match self.order.iter().position(|x| x == &p[..i]) {
+                Some(n) => n,
+                None => {
+                    self.order.push(p[..i].to_vec());
+                    self.order.len() - 1
+                }
+            };
+            k.push(n as u32)
+        }
+        // Hors couche : après toutes les couches
+        k.push(u32::MAX);
+        k
+    }
+}
+
+pub fn css_text(d: Vec<u8>) -> String {
+    if d.starts_with(&[0xFF, 0xFE]) || d.starts_with(&[0xFE, 0xFF]) {
+        let le = d[0] == 0xFF;
+        let u: Vec<u16> = d[2..].chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+        return String::from_utf16_lossy(&u);
+    }
+    match String::from_utf8(d) {
+        Ok(s) => s.trim_start_matches('\u{feff}').to_string(),
+        Err(e) => e.into_bytes().iter().map(|&b| b as char).collect(),
+    }
+}
+
+const NO_METRICS: &dyn Fn(&Style) -> [f32; 5] = &|_| [8.0, 8.0, 12.0, 16.0, 18.0];
+const WIDE: [&str; 5] = ["inherit", "initial", "unset", "revert", "revert-layer"];
+
+impl<'a> Cascade<'a> {
+    pub fn new(dom: &'a Dom, fonts: &'a Fonts, url: &str, vw: f32, vh: f32) -> Cascade<'a> {
+        let classes = dom
+            .nodes
+            .iter()
+            .map(|n| match &n.kind {
+                Kind::Element(e) => e.attr("class").map(|c| c.split_ascii_whitespace().map(|x| x.into()).collect()).unwrap_or_default(),
+                _ => vec![],
+            })
+            .collect();
+        let base = (0..dom.nodes.len()).filter(|&n| dom.is_html(n, "base")).find_map(|n| dom.attr(n, "href")).map(|h| crate::res::join(url, h)).unwrap_or(url.to_string());
+        let mut c = Cascade {
+            dom,
+            fonts,
+            vw,
+            vh,
+            url: base,
+            trees: HashMap::new(),
+            ua: Tree::default(),
+            props: HashMap::new(),
+            init: Rc::new(Style::default()),
+            styles: vec![],
+            pseudo: HashMap::new(),
+            matched: vec![],
+            containers: HashMap::new(),
+            has_container: false,
+            root_fs: 16.0,
+            root_lh: 18.0,
+            classes,
+            slot_of: HashMap::new(),
+            assigned: HashMap::new(),
+            hosts: dom.shadow.iter().map(|(h, s)| (*s, *h)).collect(),
+            has_cache: RefCell::default(),
+            nth_cache: RefCell::default(),
+            target: url.split_once('#').and_then(|x| dom.by_id(x.1)),
+            meta_lang: Cell::new((0..dom.nodes.len()).find(|&n| dom.is_html(n, "meta") && dom.attr(n, "http-equiv").is_some_and(|h| h.eq_ignore_ascii_case("content-language")))),
+        };
+        c.slots();
+        c.load();
+        c
+    }
+    fn slots(&mut self) {
+        for (&host, &sr) in &self.dom.shadow {
+            let mut slots = vec![];
+            self.dom.walk_tree(sr, &mut |n| {
+                if self.dom.is_html(n, "slot") {
+                    slots.push(n)
+                }
+            });
+            for &c in &self.dom.nodes[host].children {
+                let name = match &self.dom.nodes[c].kind {
+                    Kind::Element(e) => e.attr("slot").unwrap_or(""),
+                    Kind::Text(_) => "",
+                    _ => continue,
+                };
+                if let Some(&s) = slots.iter().find(|&&s| self.dom.attr(s, "name").unwrap_or("") == name) {
+                    self.slot_of.insert(c, s);
+                    self.assigned.entry(s).or_default().push(c);
+                }
+            }
+        }
+    }
+    pub fn supported(&self, n: &str, v: &[T]) -> bool {
+        let i = Style::default();
+        let mut st = i.clone();
+        let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: 800.0, vh: 600.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false };
+        if let [t] = trim(v) {
+            if WIDE.iter().any(|k| t.is(k)) {
+                let p = props::physical(n, &i);
+                return names_of(p.as_deref().unwrap_or(n)).iter().all(|n| copy::copy(&mut st, &i, n));
+            }
+        }
+        props::apply(&mut st, n, v, &cx)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn parse_sheet(&self, css: &str, base: &str, anon: &mut u32, layer: Vec<Rc<str>>, cond: Vec<Cond>, depth: u32, out: &mut Vec<Item>) {
+        let sup = |n: &str, v: &[T]| self.supported(n, v);
+        let mut p = Parser { env: Env { width: self.vw, height: self.vh, supports: &sup }, out: vec![], anon: *anon, ns: vec![], base: base.to_string() };
+        p.sheet(css, layer.clone(), cond.clone());
+        *anon = p.anon;
+        for it in p.out {
+            match it {
+                Item::Import { url, layer: l, cond: c } => {
+                    let mut nl = layer.clone();
+                    if let Some(l) = l {
+                        nl.extend(l);
+                        out.push(Item::LayerOrder(nl.clone()))
+                    }
+                    let mut nc = cond.clone();
+                    nc.extend(c);
+                    let u = crate::res::join(base, &url);
+                    if depth < 8 {
+                        if let Some((d, _)) = crate::res::fetch(&u) {
+                            self.parse_sheet(&css_text(d), &u, anon, nl, nc, depth + 1, out)
+                        }
+                    }
+                }
+                x => out.push(x),
+            }
+        }
+    }
+    /// Feuilles de style d'un arbre, dans l'ordre du document : (texte, adresse de base).
+    fn sheets(&self, r: NodeId) -> Vec<(String, String)> {
+        let dom = self.dom;
+        let mut src: Vec<(String, String)> = vec![];
+        let wrap = |e: &Elem, c: String| match e.attr("media") {
+            Some(m) if !m.trim().is_empty() => format!("@media {m}{{{c}\n}}"),
+            _ => c,
+        };
+        dom.walk_tree(r, &mut |n| {
+            if let Kind::ProcessingInstruction(p) = &dom.nodes[n].kind {
+                if !p.starts_with("xml-stylesheet") || p.contains("text/xsl") {
+                    return;
+                }
+                let Some(h) = p.split("href=").nth(1).filter(|h| h.len() > 1) else { return };
+                let q = h.chars().next().unwrap();
+                let h = h[1..].split(q).next().unwrap_or("");
+                let u = crate::res::join(&self.url, &crate::html::decode_entities(h, true, &[]));
+                match h.strip_prefix('#') {
+                    Some(id) => {
+                        if let Some(e) = dom.by_id(id) {
+                            src.push((dom.text_of(e), self.url.clone()))
+                        }
+                    }
+                    None => {
+                        if let Some((d, _)) = crate::res::fetch(&u) {
+                            src.push((css_text(d), u))
+                        }
+                    }
+                }
+                return;
+            }
+            let Some(e) = dom.elem(n) else { return };
+            if e.name == "style" && matches!(e.ns, Ns::Html | Ns::Svg) {
+                let ty = e.attr("type").unwrap_or("").trim();
+                if ty.is_empty() || ty.eq_ignore_ascii_case("text/css") {
+                    src.push((wrap(e, dom.text_of(n)), self.url.clone()))
+                }
+            } else if e.name == "link" && e.ns == Ns::Html {
+                let rel = e.attr("rel").unwrap_or("").to_ascii_lowercase();
+                let has = |k: &str| rel.split_ascii_whitespace().any(|x| x == k);
+                if has("stylesheet") && !has("alternate") && e.attr("disabled").is_none() {
+                    if let Some(h) = e.attr("href").filter(|h| !h.is_empty()) {
+                        let u = crate::res::join(&self.url, h);
+                        if let Some((d, m)) = crate::res::fetch(&u) {
+                            if m.is_empty() || m.contains("css") || dom.quirks {
+                                src.push((wrap(e, css_text(d)), u))
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        src
+    }
+    fn load(&mut self) {
+        let mut anon = 0;
+        let mut ua = vec![];
+        self.parse_sheet(include_str!("ua.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
+        self.parse_sheet(include_str!("ua-svg.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
+        let mut order = 0;
+        self.ua = Self::install(ua, 0, &mut order);
+        let mut roots: Vec<NodeId> = vec![0];
+        roots.extend(self.dom.shadow.values().copied());
+        roots.sort();
+        let mut faces: Vec<Vec<Decl>> = vec![];
+        let mut pals = vec![];
+        for r in roots {
+            let mut items = vec![];
+            for (css, u) in self.sheets(r) {
+                self.parse_sheet(&css, &u, &mut anon, vec![], vec![], 0, &mut items)
+            }
+            for i in &items {
+                match i {
+                    Item::FontFace(d) => faces.push(d.clone()),
+                    Item::FontPalette { name, decls } => pals.push((name.clone(), decls.clone())),
+                    Item::Property { name, decls } => {
+                        let f = |n: &str| decls.iter().rev().find(|d| &*d.name == n).map(|d| d.value.clone());
+                        let Some(T::Str(sy)) = f("syntax").and_then(|v| trim(&v).first().cloned()) else { continue };
+                        let Some(inh) = f("inherits").and_then(|v| trim(&v).first().cloned()) else { continue };
+                        let ini = f("initial-value");
+                        if ini.is_none() && sy.trim() != "*" {
+                            continue;
+                        }
+                        self.props.insert(name.clone(), Prop { inherits: inh.is("true"), initial: ini, syntax: sy.to_string() });
+                    }
+                    Item::Style { cond, .. } if !cond.is_empty() => self.has_container = true,
+                    _ => {}
+                }
+            }
+            let t = Self::install(items, 2, &mut order);
+            self.trees.insert(r, t);
+        }
+        let get = |u: &str| crate::res::fetch(u).map(|x| x.0);
+        for f in &faces {
+            self.fonts.add_face(f, &get)
+        }
+        for (n, d) in pals {
+            self.palette(&n, &d)
+        }
+        let vars: VarMap = self.props.iter().filter_map(|(n, p)| Some((n.clone(), p.initial.clone()?))).collect();
+        self.init = Rc::new(Style { vars: Rc::new(vars), ..Style::default() });
+    }
+    fn palette(&self, n: &str, d: &[Decl]) {
+        let f = |k: &str| d.iter().rev().find(|x| &*x.name == k).map(|x| x.value.clone());
+        let fams: Vec<String> = f("font-family")
+            .and_then(|v| props::parse_family(&v))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|x| if let Family::Name(n) = x { Some(n.to_string()) } else { None })
+            .collect();
+        let base = match f("base-palette").and_then(|v| trim(&v).first().cloned()) {
+            Some(T::Num(v, _)) => v as u16,
+            Some(t) if t.is("light") => 0x8001,
+            Some(t) if t.is("dark") => 0x8002,
+            _ => 0,
+        };
+        let mut over = vec![];
+        if let Some(v) = f("override-colors") {
+            let st = Style::default();
+            let cx = Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false };
+            for p in split_comma(&v) {
+                let p = no_ws(p);
+                if let (Some(T::Num(i, _)), Some(c)) = (p.first(), p.get(1).and_then(|t| cx.color(&st, t))) {
+                    over.push((*i as u16, c.srgb()))
+                }
+            }
+        }
+        self.fonts.add_palette(n, &fams, base, over)
+    }
+    fn install(items: Vec<Item>, origin: u8, order: &mut u32) -> Tree {
+        let mut t = Tree::default();
+        let mut lay = Layers::default();
+        let mut raw = vec![];
+        for i in items {
+            match i {
+                Item::Style { sel, decls, cond, layer, scope } => {
+                    lay.key(&layer);
+                    *order += 1;
+                    raw.push((sel, decls, cond, layer, scope, *order))
+                }
+                Item::LayerOrder(l) => {
+                    lay.key(&l);
+                }
+                Item::Keyframes { name, frames } => {
+                    t.frames.insert(name, Rc::new(frames));
+                }
+                Item::CounterStyle { name, decls } => {
+                    t.counters.insert(name, decls);
+                }
+                _ => {}
+            }
+        }
+        for (sel, decls, cond, layer, scope, order) in raw {
+            let layer = lay.key(&layer);
+            for s in sel.iter() {
+                t.add(Rule { hostish: hostish(s), sel: s.clone(), decls: decls.clone(), cond: cond.clone(), layer: layer.clone(), scope: scope.clone(), origin, order })
+            }
+        }
+        t
+    }
+
+    // ------------------------------------------------------------ correspondance des sélecteurs
+    fn root_of(&self, mut n: NodeId) -> NodeId {
+        while let Some(p) = self.dom.parent(n) {
+            n = p
+        }
+        n
+    }
+    fn siblings(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let p = self.dom.parent(n);
+        p.into_iter().flat_map(|p| self.dom.nodes[p].children.iter().copied()).filter(|&c| self.dom.elem(c).is_some())
+    }
+    fn prev(&self, n: NodeId) -> Option<NodeId> {
+        let mut r = None;
+        for s in self.siblings(n) {
+            if s == n {
+                return r;
+            }
+            r = Some(s)
+        }
+        None
+    }
+    fn any(&self, l: &[Selector], n: NodeId, sc: NodeId) -> bool {
+        l.iter().any(|s| s.pseudo.is_none() && self.matches(s, 0, n, sc))
+    }
+    /// Le sélecteur (à partir du composé i) correspond-il à n ?
+    pub fn matches(&self, s: &Selector, i: usize, n: NodeId, sc: NodeId) -> bool {
+        if !s.parts[i].1.iter().all(|x| self.simple(x, n, sc)) {
+            return false;
+        }
+        if i + 1 == s.parts.len() {
+            return true;
+        }
+        // Un arbre d'ombre remonte jusqu'à son hôte pour « :host x »
+        let up = |n: NodeId| -> Option<NodeId> {
+            let p = self.dom.parent(n)?;
+            match self.dom.nodes[p].kind {
+                Kind::Element(_) => Some(p),
+                Kind::ShadowRoot if p == sc && hostish(s) => self.hosts.get(&p).copied(),
+                _ => None,
+            }
+        };
+        match s.parts[i + 1].0 {
+            Comb::Child => up(n).is_some_and(|p| self.matches(s, i + 1, p, sc)),
+            Comb::Desc => {
+                let mut c = n;
+                while let Some(p) = up(c) {
+                    if self.matches(s, i + 1, p, sc) {
+                        return true;
+                    }
+                    c = p
+                }
+                false
+            }
+            Comb::Next => self.prev(n).is_some_and(|p| self.matches(s, i + 1, p, sc)),
+            Comb::Later => self.siblings(n).take_while(|&x| x != n).any(|x| self.matches(s, i + 1, x, sc)),
+        }
+    }
+    fn lang(&self, n: NodeId) -> String {
+        let mut c = Some(n);
+        while let Some(x) = c {
+            if let Some(l) = self.dom.elem(x).and_then(|e| e.attr("xml:lang").or(e.attr("lang"))) {
+                return l.to_string();
+            }
+            c = self.dom.parent(x).or_else(|| self.hosts.get(&x).copied())
+        }
+        self.default_lang()
+    }
+    fn default_lang(&self) -> String {
+        let c = self.meta_lang.get().and_then(|m| self.dom.attr(m, "content")).unwrap_or("").trim();
+        if c.contains(',') { String::new() } else { c.to_string() }
+    }
+    /// Vrai si l'élément se lit de droite à gauche d'après ses attributs.
+    pub fn dir_of(&self, n: NodeId) -> bool {
+        let mut c = Some(n);
+        while let Some(x) = c {
+            if let Some(e) = self.dom.elem(x) {
+                match e.attr("dir").map(|d| d.to_ascii_lowercase()).as_deref() {
+                    Some("rtl") => return true,
+                    Some("ltr") => return false,
+                    Some("auto") => return self.auto_dir(x).unwrap_or(false),
+                    _ if e.name == "bdi" && e.ns == Ns::Html => return self.auto_dir(x).unwrap_or(false),
+                    _ => {}
+                }
+            }
+            c = self.dom.parent(x).or_else(|| self.hosts.get(&x).copied())
+        }
+        false
+    }
+    fn auto_dir(&self, n: NodeId) -> Option<bool> {
+        let e = self.dom.elem(n)?;
+        if e.name == "input" {
+            return strong(e.attr("value").unwrap_or(""));
+        }
+        let kids = match self.assigned.get(&n) {
+            Some(a) if e.name == "slot" => a,
+            _ => &self.dom.nodes[n].children,
+        };
+        for &c in kids {
+            let r = match &self.dom.nodes[c].kind {
+                Kind::Text(t) => strong(t),
+                Kind::Element(e) if !matches!(e.name.as_str(), "bdi" | "script" | "style" | "textarea") && e.attr("dir").is_none() => self.auto_dir(c),
+                _ => None,
+            };
+            if r.is_some() {
+                return r;
+            }
+        }
+        None
+    }
+    fn nth(&self, n: NodeId, of_type: bool, last: bool) -> i32 {
+        if let Some(&r) = self.nth_cache.borrow().get(&(n, of_type, last)) {
+            return r;
+        }
+        let mut l: Vec<NodeId> = self.siblings(n).collect();
+        if l.is_empty() {
+            return 1;
+        }
+        if last {
+            l.reverse()
+        }
+        let mut c = self.nth_cache.borrow_mut();
+        let mut counts: HashMap<(&str, Ns2), i32> = HashMap::new();
+        for (i, &x) in l.iter().enumerate() {
+            let v = if of_type {
+                let e = self.dom.elem(x).unwrap();
+                let k = counts.entry((e.name.as_str(), e.ns as u8)).or_insert(0);
+                *k += 1;
+                *k
+            } else {
+                i as i32 + 1
+            };
+            c.insert((x, of_type, last), v);
+        }
+        c[&(n, of_type, last)]
+    }
+    fn simple(&self, s: &Simple, n: NodeId, sc: NodeId) -> bool {
+        let Some(e) = self.dom.elem(n) else { return false };
+        // Un hôte n'est visible depuis son arbre d'ombre que par :host
+        if self.dom.shadow.get(&n) == Some(&sc) && !matches!(s, Simple::Host(_) | Simple::Scope | Simple::Is(_) | Simple::Where(_) | Simple::Not(_) | Simple::Has(_)) {
+            return false;
+        }
+        let html = e.ns == Ns::Html && !self.dom.xml;
+        match s {
+            Simple::Any => true,
+            Simple::Tag(raw, lower) => {
+                if html {
+                    **lower == *e.name
+                } else {
+                    **raw == *e.name
+                }
+            }
+            Simple::Ns(None) => e.ns == Ns::Other,
+            Simple::Ns(Some(u)) => {
+                (match e.ns {
+                    Ns::Html => "http://www.w3.org/1999/xhtml",
+                    Ns::Svg => "http://www.w3.org/2000/svg",
+                    Ns::MathMl => "http://www.w3.org/1998/Math/MathML",
+                    Ns::Other => "\0",
+                }) == &**u
+            }
+            Simple::Id(i) => e.attr("id").is_some_and(|x| if self.dom.quirks { x.eq_ignore_ascii_case(i) } else { x == &**i }),
+            Simple::Class(c) => self.classes[n].iter().any(|x| if self.dom.quirks { x.eq_ignore_ascii_case(c) } else { x == c }),
+            Simple::Attr { name, op, val, ci } => {
+                let v = match name.strip_prefix("*|") {
+                    Some(l) => e.attrs.iter().find(|a| a.0.rsplit(':').next() == Some(l)),
+                    None => {
+                        let nm = name.strip_prefix('|').unwrap_or(name);
+                        e.attrs.iter().find(|a| if html { a.0.eq_ignore_ascii_case(nm) } else { a.0 == nm })
+                    }
+                };
+                let Some((_, v)) = v else { return false };
+                const CI: &[&str] = &[
+                    "type", "align", "dir", "lang", "media", "method", "rel", "shape", "valign", "bgcolor", "checked", "charset", "color", "disabled", "enctype", "face", "frame", "hreflang", "http-equiv", "language", "multiple",
+                    "nowrap", "rules", "scope", "selected", "target", "text", "vlink", "link", "clear", "compact", "noshade", "axis", "codetype", "declare", "defer", "direction", "nohref", "noresize", "readonly", "rev", "scrolling",
+                    "valuetype", "accept", "accept-charset", "alink",
+                ];
+                if ci.unwrap_or(html && CI.contains(&&*name.to_ascii_lowercase())) {
+                    attr_op(*op, &v.to_ascii_lowercase(), &val.to_ascii_lowercase())
+                } else {
+                    attr_op(*op, v, val)
+                }
+            }
+            Simple::Is(l) | Simple::Where(l) => self.any(l, n, sc),
+            Simple::Not(l) => !self.any(l, n, sc),
+            Simple::Has(l) => {
+                let k = (Rc::as_ptr(l) as *const () as usize, n);
+                if let Some(&r) = self.has_cache.borrow().get(&k) {
+                    return r;
+                }
+                let r = l.iter().any(|(c, s)| self.has(*c, s, n));
+                self.has_cache.borrow_mut().insert(k, r);
+                r
+            }
+            Simple::Nth { a, b, last, of_type, of } => {
+                let i = match of {
+                    Some(l) => {
+                        if !self.any(l, n, sc) {
+                            return false;
+                        }
+                        let sib: Vec<NodeId> = self.siblings(n).filter(|&x| self.any(l, x, sc)).collect();
+                        let i = sib.iter().position(|&x| x == n).unwrap_or(0);
+                        (if *last { sib.len().max(1) - i } else { i + 1 }) as i32
+                    }
+                    None => self.nth(n, *of_type, *last),
+                };
+                if *a == 0 { i == *b } else { (i - b) % a == 0 && (i - b) / a >= 0 }
+            }
+            Simple::Pseudo(p) => self.pseudo_class(p, n, e),
+            Simple::Lang(l) => {
+                let g = self.lang(n).to_ascii_lowercase();
+                l.iter().any(|w| lang_match(&g, &w.to_ascii_lowercase()))
+            }
+            Simple::Dir(rtl) => self.dir_of(n) == *rtl,
+            Simple::Scope => n == sc || (matches!(self.dom.nodes[sc].kind, Kind::Document) && self.dom.root() == Some(n)) || self.dom.shadow.get(&n) == Some(&sc),
+            Simple::Host(l) => self.dom.shadow.get(&n) == Some(&sc) && l.as_ref().is_none_or(|l| self.any(l, n, self.root_of(n))),
+            Simple::Slotted(_) | Simple::Part(_) => true,
+            Simple::Never => false,
+        }
+    }
+    fn has(&self, c: Comb, s: &Selector, n: NodeId) -> bool {
+        let test = |x: NodeId| self.dom.elem(x).is_some() && self.has_match(s, 0, x, n, c);
+        fn walk(d: &Dom, n: NodeId, f: &dyn Fn(NodeId) -> bool) -> bool {
+            d.nodes[n].children.iter().any(|&c| f(c) || walk(d, c, f))
+        }
+        match c {
+            Comb::Desc | Comb::Child => walk(self.dom, n, &test),
+            _ => self.siblings(n).skip_while(|&x| x != n).skip(1).any(|x| test(x) || (s.parts.len() > 1 && walk(self.dom, x, &test))),
+        }
+    }
+    /// Comme `matches`, mais le dernier composé doit être relié à l'ancre par le combinateur donné.
+    fn has_match(&self, s: &Selector, i: usize, n: NodeId, anchor: NodeId, lead: Comb) -> bool {
+        if !s.parts[i].1.iter().all(|x| if matches!(x, Simple::Scope) { n == anchor } else { self.simple(x, n, anchor) }) {
+            return false;
+        }
+        let ups = |n: NodeId| std::iter::successors(self.dom.parent_elem(n), |&x| self.dom.parent_elem(x));
+        let befores = |n: NodeId| self.siblings(n).take_while(move |&x| x != n);
+        if i + 1 == s.parts.len() {
+            return match lead {
+                Comb::Desc => ups(n).any(|x| x == anchor) || n == anchor,
+                Comb::Child => self.dom.parent(n) == Some(anchor),
+                Comb::Next => self.prev(n) == Some(anchor),
+                Comb::Later => befores(n).any(|x| x == anchor),
+            };
+        }
+        let go = |p: NodeId| self.has_match(s, i + 1, p, anchor, lead);
+        match s.parts[i + 1].0 {
+            Comb::Child => self.dom.parent_elem(n).is_some_and(go),
+            Comb::Desc => ups(n).any(go),
+            Comb::Next => self.prev(n).is_some_and(go),
+            Comb::Later => befores(n).any(go),
+        }
+    }
+    pub fn disabled(&self, n: NodeId) -> bool {
+        let e = self.dom.elem(n).unwrap();
+        if !matches!(e.name.as_str(), "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset") {
+            return false;
+        }
+        if e.attr("disabled").is_some() {
+            return true;
+        }
+        let mut c = n;
+        while let Some(p) = self.dom.parent_elem(c) {
+            if self.dom.attr(p, "disabled").is_some() {
+                if self.dom.is_html(p, "optgroup") && e.name == "option" {
+                    return true;
+                }
+                let first_legend = self.dom.is_html(c, "legend") && self.siblings(c).find(|&x| self.dom.is_html(x, "legend")) == Some(c);
+                if self.dom.is_html(p, "fieldset") && !first_legend {
+                    return true;
+                }
+            }
+            c = p
+        }
+        false
+    }
+    fn pseudo_class(&self, p: &str, n: NodeId, e: &Elem) -> bool {
+        let html = e.ns == Ns::Html;
+        let nm = e.name.as_str();
+        let form = html && matches!(nm, "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset");
+        let ty = || input_type(e);
+        match p {
+            "root" => self.dom.root() == Some(n),
+            "empty" => !self.dom.nodes[n].children.iter().any(|&c| match &self.dom.nodes[c].kind {
+                Kind::Element(_) => true,
+                Kind::Text(t) => !t.is_empty(),
+                _ => false,
+            }),
+            "link" | "any-link" | "-webkit-any-link" => (html && matches!(nm, "a" | "area") && e.attr("href").is_some()) || (e.ns == Ns::Svg && nm == "a" && (e.attr("href").is_some() || e.attr("xlink:href").is_some())),
+            "enabled" => form && !self.disabled(n),
+            "disabled" => form && self.disabled(n),
+            "checked" => {
+                html && match nm {
+                    "input" => matches!(ty().as_str(), "checkbox" | "radio") && e.attr("checked").is_some(),
+                    "option" => e.attr("selected").is_some() || self.default_option(n),
+                    _ => false,
+                }
+            }
+            "indeterminate" => html && ((nm == "progress" && e.attr("value").is_none()) || (nm == "input" && ty() == "radio" && !self.radio_group(n))),
+            "default" => html && ((nm == "input" && matches!(ty().as_str(), "checkbox" | "radio") && e.attr("checked").is_some()) || (nm == "option" && e.attr("selected").is_some()) || self.default_button(n)),
+            "required" => html && matches!(nm, "input" | "select" | "textarea") && e.attr("required").is_some(),
+            "optional" => html && matches!(nm, "input" | "select" | "textarea") && e.attr("required").is_none(),
+            "read-write" => {
+                let field = match nm {
+                    "input" => !matches!(ty().as_str(), "checkbox" | "radio" | "range" | "color" | "file" | "submit" | "image" | "reset" | "button" | "hidden"),
+                    "textarea" => true,
+                    _ => false,
+                };
+                html && if field { e.attr("readonly").is_none() && !self.disabled(n) } else { self.editable(n) }
+            }
+            "read-only" => !self.pseudo_class("read-write", n, e),
+            "placeholder-shown" => html && matches!(nm, "input" | "textarea") && e.attr("placeholder").is_some() && e.attr("value").unwrap_or("").is_empty() && self.dom.text_of(n).is_empty(),
+            "valid" | "invalid" => html && matches!(nm, "input" | "select" | "textarea" | "form" | "fieldset" | "button") && self.invalid(n) == (p == "invalid"),
+            "in-range" | "out-of-range" => html && nm == "input" && (e.attr("min").is_some() || e.attr("max").is_some()) && self.invalid(n) == (p == "out-of-range"),
+            "target" => self.target == Some(n),
+            "target-within" => std::iter::successors(self.target, |&x| self.dom.parent(x)).any(|x| x == n),
+            "open" => html && matches!(nm, "details" | "dialog") && e.attr("open").is_some(),
+            "defined" => !(html && nm.contains('-')) || e.attr("is").is_some(),
+            _ => false,
+        }
+    }
+    fn invalid(&self, n: NodeId) -> bool {
+        let e = self.dom.elem(n).unwrap();
+        let req = e.attr("required").is_some();
+        match e.name.as_str() {
+            "form" | "fieldset" => {
+                let mut r = false;
+                self.dom.walk_tree(n, &mut |x| {
+                    if x != n && self.dom.elem(x).is_some_and(|e| matches!(e.name.as_str(), "input" | "select" | "textarea")) && self.invalid(x) {
+                        r = true
+                    }
+                });
+                r
+            }
+            "textarea" => req && self.dom.text_of(n).is_empty(),
+            "input" => {
+                if self.disabled(n) || e.attr("readonly").is_some() {
+                    return false;
+                }
+                let t = input_type(e);
+                let v = e.attr("value").unwrap_or("");
+                if req && t == "checkbox" {
+                    return e.attr("checked").is_none();
+                }
+                if req && t == "radio" {
+                    return !self.radio_group(n);
+                }
+                if v.is_empty() {
+                    return req;
+                }
+                match t.as_str() {
+                    "email" => !v.contains('@') || v.starts_with('@') || v.ends_with('@'),
+                    "url" => !v.contains(':'),
+                    "number" => {
+                        let Ok(x) = v.parse::<f64>() else { return false };
+                        let lim = |k: &str| e.attr(k).and_then(|m| m.parse::<f64>().ok());
+                        lim("min").is_some_and(|m| x < m) || lim("max").is_some_and(|m| x > m)
+                    }
+                    _ => false,
+                }
+            }
+            "select" => {
+                let mut v = None;
+                self.dom.walk_tree(n, &mut |x| {
+                    if self.dom.is_html(x, "option") && (v.is_none() || self.dom.attr(x, "selected").is_some()) {
+                        v = Some(self.dom.attr(x, "value").map(|s| s.to_string()).unwrap_or(self.dom.text_of(x)))
+                    }
+                });
+                req && v.is_none_or(|v| v.is_empty())
+            }
+            _ => false,
+        }
+    }
+    fn editable(&self, n: NodeId) -> bool {
+        std::iter::successors(Some(n), |&x| self.dom.parent_elem(x)).find_map(|x| self.dom.attr(x, "contenteditable")).is_some_and(|v| v != "false")
+    }
+    fn default_button(&self, n: NodeId) -> bool {
+        let sub = |x: NodeId| self.dom.elem(x).is_some_and(|e| (e.name == "button" && !matches!(e.attr("type"), Some("button" | "reset"))) || (e.name == "input" && matches!(input_type(e).as_str(), "submit" | "image")));
+        if !sub(n) {
+            return false;
+        }
+        let Some(f) = std::iter::successors(self.dom.parent_elem(n), |&x| self.dom.parent_elem(x)).find(|&x| self.dom.is_html(x, "form")) else { return false };
+        let mut first = None;
+        self.dom.walk_tree(f, &mut |y| {
+            if first.is_none() && sub(y) {
+                first = Some(y)
+            }
+        });
+        first == Some(n)
+    }
+    /// Première option d'une liste fermée sans choix.
+    pub fn default_option(&self, n: NodeId) -> bool {
+        let Some(s) = std::iter::successors(self.dom.parent_elem(n), |&x| self.dom.parent_elem(x)).find(|&x| self.dom.is_html(x, "select")) else { return false };
+        if self.dom.attr(s, "multiple").is_some() || self.dom.attr(s, "size").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1) > 1 {
+            return false;
+        }
+        let mut first = None;
+        let mut any = false;
+        self.dom.walk_tree(s, &mut |y| {
+            if self.dom.is_html(y, "option") {
+                first.get_or_insert(y);
+                any |= self.dom.attr(y, "selected").is_some()
+            }
+        });
+        !any && first == Some(n)
+    }
+    fn radio_group(&self, n: NodeId) -> bool {
+        let name = self.dom.attr(n, "name");
+        (0..self.dom.nodes.len()).any(|x| self.dom.is_html(x, "input") && self.dom.attr(x, "checked").is_some() && (x == n || (name.is_some() && self.dom.attr(x, "name") == name)))
+    }
+
+    // ------------------------------------------------------------ collecte des règles
+    fn collect(&self, n: NodeId) -> MatchMap {
+        let mut out: HashMap<Option<Rc<str>>, Vec<M>> = HashMap::new();
+        let e = self.dom.elem(n).unwrap();
+        let root = self.root_of(n);
+        self.gather(&self.ua, n, root, 0, 0, &mut out);
+        if let Some(t) = self.trees.get(&root) {
+            self.gather(t, n, root, 0, 0, &mut out)
+        }
+        // Règles venues de l'arbre d'ombre porté par l'élément
+        if let Some(&sr) = self.dom.shadow.get(&n) {
+            if let Some(t) = self.trees.get(&sr) {
+                self.gather(t, n, sr, 1, 1, &mut out)
+            }
+        }
+        if let Some(&s) = self.slot_of.get(&n) {
+            let r = self.root_of(s);
+            if let Some(t) = self.trees.get(&r) {
+                self.gather(t, n, r, 1, 2, &mut out)
+            }
+        }
+        if e.attr("part").is_some() {
+            if let Some(&h) = self.hosts.get(&root) {
+                let r = self.root_of(h);
+                if let Some(t) = self.trees.get(&r) {
+                    self.gather(t, n, r, -1, 3, &mut out)
+                }
+            }
+        }
+        let own = out.entry(None).or_default();
+        let mut h = crate::hints::hints(self.dom, n);
+        if !h.is_empty() {
+            for d in &mut h {
+                if &*d.name == "background-image" {
+                    absolutize(Rc::make_mut(&mut d.value).as_mut_slice(), &self.url)
+                }
+            }
+            own.push(M { key: (1, 0, vec![], (0, 0, 0), 0, 0), decls: Rc::new(h), origin: 1, important: false })
+        }
+        if let Some(s) = e.attr("style") {
+            let mut t = tokenize(s);
+            absolutize(&mut t, &self.url);
+            let d = Rc::new(decls(&t));
+            for imp in [false, true] {
+                if d.iter().any(|x| x.important == imp) {
+                    own.push(M { key: (if imp { 6 } else { 3 }, 0, vec![u32::MAX, u32::MAX], (0, 0, 0), i64::MAX, u32::MAX), decls: d.clone(), origin: 2, important: imp })
+                }
+            }
+        }
+        out.into_iter()
+            .map(|(k, mut v)| {
+                v.sort_by(|a, b| a.key.cmp(&b.key));
+                (k, Rc::new(v))
+            })
+            .collect()
+    }
+    /// mode : 0 même arbre, 1 hôte vu de son ombre, 2 ::slotted, 3 ::part
+    fn gather(&self, t: &Tree, n: NodeId, sc: NodeId, ctx: i32, mode: u8, out: &mut HashMap<Option<Rc<str>>, Vec<M>>) {
+        let e = self.dom.elem(n).unwrap();
+        let mut cand: Vec<u32> = vec![];
+        if mode == 0 {
+            if let Some(l) = e.attr("id").and_then(|i| t.id.get(&*i.to_ascii_lowercase())) {
+                cand.extend(l)
+            }
+            for c in &self.classes[n] {
+                if let Some(l) = t.class.get(&*c.to_ascii_lowercase()) {
+                    cand.extend(l)
+                }
+            }
+            if let Some(l) = t.tag.get(&*e.name.to_ascii_lowercase()) {
+                cand.extend(l)
+            }
+            cand.extend(&t.any);
+        } else {
+            cand.extend(&t.special);
+        }
+        cand.sort();
+        cand.dedup();
+        for i in cand {
+            let r = &t.rules[i as usize];
+            let low = &r.sel.parts[0].1;
+            let mut prox = i64::MIN;
+            let hit = match mode {
+                1 => r.hostish && !low.iter().any(|x| matches!(x, Simple::Slotted(_) | Simple::Part(_))) && self.matches(&r.sel, 0, n, sc),
+                2 => {
+                    let Some(l) = low.iter().find_map(|x| if let Simple::Slotted(l) = x { Some(l) } else { None }) else { continue };
+                    self.any(l, n, self.root_of(n)) && self.matches(&r.sel, 0, self.slot_of[&n], sc)
+                }
+                3 => {
+                    let Some(l) = low.iter().find_map(|x| if let Simple::Part(l) = x { Some(l) } else { None }) else { continue };
+                    let have = |p: &str| e.attr("part").unwrap_or("").split_ascii_whitespace().any(|x| x == p);
+                    l.iter().all(|p| have(p)) && self.hosts.get(&self.root_of(n)).is_some_and(|&h| self.matches(&r.sel, 0, h, sc))
+                }
+                _ => match &r.scope {
+                    None => self.matches(&r.sel, 0, n, sc),
+                    Some(s) => match self.scoped(&r.sel, s, n, sc) {
+                        Some(d) => {
+                            prox = -d;
+                            true
+                        }
+                        None => false,
+                    },
+                },
+            };
+            if !hit || !r.cond.iter().all(|c| self.container(c, n, r.sel.pseudo.is_some())) {
+                continue;
+            }
+            for imp in [false, true] {
+                if !r.decls.iter().any(|d| d.important == imp) {
+                    continue;
+                }
+                let rank = match (r.origin, imp) {
+                    (0, false) => 0,
+                    (_, false) => 3,
+                    (0, true) => 8,
+                    _ => 6,
+                };
+                let mut layer = r.layer.clone();
+                if imp {
+                    layer.iter_mut().for_each(|x| *x = u32::MAX - *x)
+                }
+                let ctx = if imp { ctx } else { -ctx };
+                out.entry(r.sel.pseudo.clone()).or_default().push(M { key: (rank, ctx, layer, r.sel.spec, prox, r.order), decls: r.decls.clone(), origin: r.origin, important: imp })
+            }
+        }
+    }
+    /// Distance à la racine de portée (@scope) la plus proche qui convient.
+    fn scoped(&self, sel: &Selector, s: &Scope, n: NodeId, sc: NodeId) -> Option<i64> {
+        let mut c = Some(n);
+        let mut d = 0;
+        while let Some(x) = c {
+            self.dom.elem(x)?;
+            let is_root = if s.start.is_empty() { self.dom.root() == Some(x) || self.dom.shadow.get(&x) == Some(&sc) } else { self.any(&s.start, x, sc) };
+            if is_root {
+                let limited = std::iter::successors(Some(n), |&z| if z == x { None } else { self.dom.parent(z) }).any(|z| self.any(&s.end, z, x));
+                if !limited && self.matches(sel, 0, n, x) {
+                    return Some(d);
+                }
+            }
+            d += 1;
+            c = self.dom.parent(x)
+        }
+        None
+    }
+    pub fn flat_parent(&self, n: NodeId) -> Option<NodeId> {
+        if let Some(&s) = self.slot_of.get(&n) {
+            return Some(s);
+        }
+        let p = self.dom.parent(n)?;
+        match self.dom.nodes[p].kind {
+            Kind::ShadowRoot => self.hosts.get(&p).copied(),
+            Kind::Element(_) => Some(p),
+            _ => None,
+        }
+    }
+    fn container(&self, c: &Cond, n: NodeId, pseudo: bool) -> bool {
+        let Cond::Container(name, q) = c;
+        let s = to_text(q);
+        let has = |k: &str| s.contains(k);
+        let both = has("aspect") || has("orientation");
+        let (w, h, i, b) = (has("width"), has("height"), has("inline-size"), has("block-size"));
+        let mut p = if pseudo { Some(n) } else { self.flat_parent(n) };
+        while let Some(x) = p {
+            p = self.flat_parent(x);
+            let Some(st) = self.styles.get(x).and_then(|s| s.clone()) else { continue };
+            if name.as_ref().is_some_and(|n| !st.cname.contains(n)) {
+                continue;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            let v = st.wm.vertical();
+            let ni = both || i || if v { h } else { w };
+            let nb = both || b || if v { w } else { h };
+            if (ni && st.ctype == 0) || (nb && st.ctype != 2) {
+                continue;
+            }
+            return self.cond_q(q, &st, self.containers.get(&x).copied()).unwrap_or(false);
+        }
+        false
+    }
+    fn cond_q(&self, q: &[T], st: &Rc<Style>, sz: Option<(f32, f32)>) -> Option<bool> {
+        cond_expr(q, &mut |t| match t {
+            T::Block('(', a) => {
+                let sz = sz?;
+                let (w, h) = (sz.0 / st.zoom, sz.1 / st.zoom);
+                let (i, b) = if st.wm.vertical() { (h, w) } else { (w, h) };
+                let mx = |s: &Style| self.fonts.metrics(s);
+                let cx = self.cx(st, &mx, false);
+                feature(
+                    a,
+                    &mut |n| {
+                        Some(match n {
+                            "width" => Fv::Len(w),
+                            "height" => Fv::Len(h),
+                            "inline-size" => Fv::Len(i),
+                            "block-size" => Fv::Len(b),
+                            "aspect-ratio" => Fv::Ratio(w / h),
+                            "orientation" => Fv::Id(if h >= w { "portrait" } else { "landscape" }),
+                            _ => return None,
+                        })
+                    },
+                    &|v, u| cx.px(st, &T::Dim(v, u.into())),
+                )
+            }
+            T::Func(n, a) if &**n == "style" => self.style_query(a, &st.vars, Some(st)),
+            _ => None,
+        })
+    }
+    /// style(--x: valeur), seul ou combiné.
+    fn style_query(&self, a: &[T], vars: &VarMap, st: Option<&Rc<Style>>) -> Option<bool> {
+        if trim(a).first().is_some_and(|x| matches!(x, T::Block('(', _)) || x.is("not")) {
+            return cond_expr(a, &mut |x| if let T::Block('(', b) = x { self.style_query(b, vars, st) } else { None });
+        }
+        let k = a.iter().position(|x| matches!(x, T::Colon));
+        let head = trim(&a[..k.unwrap_or(a.len())]);
+        let name = head.first()?.ident()?;
+        let same = |x: &[T], y: &[T]| to_text(trim(x)) == to_text(trim(y));
+        let cur = vars.get(name);
+        if name.starts_with("--") {
+            let ini = self.props.get(name).and_then(|p| p.initial.clone());
+            return Some(match k {
+                None => cur.is_some_and(|c| ini.is_none_or(|i| !same(&i, c))),
+                Some(k) => {
+                    let v = trim(&a[k + 1..]);
+                    if let [t] = v {
+                        if t.is("initial") {
+                            return Some(match (cur, ini) {
+                                (None, None) => true,
+                                (Some(c), Some(i)) => same(c, &i),
+                                _ => false,
+                            });
+                        }
+                    }
+                    let v = self.subst(v, vars, None, 0)?;
+                    let col = |t: &[T]| {
+                        let mx = |s: &Style| self.fonts.metrics(s);
+                        let s = st.cloned().unwrap_or(self.init.clone());
+                        let r = if let [x] = trim(t) { self.cx(&s, &mx, false).color(&s, x).map(|c| c.rgba8()) } else { None };
+                        r
+                    };
+                    let typed = self.props.get(name).is_some_and(|p| p.syntax.contains("<color>"));
+                    cur.is_some_and(|c| same(c, &v) || (typed && col(c).is_some() && col(c) == col(&v)))
+                }
+            });
+        }
+        let st = st?;
+        let mut t = (**st).clone();
+        let mx = |s: &Style| self.fonts.metrics(s);
+        let cx = self.cx(st, &mx, false);
+        Some(props::apply(&mut t, name, trim(&a[k? + 1..]), &cx) && format!("{t:?}") == format!("{:?}", **st))
+    }
+
+    // ------------------------------------------------------------ valeurs
+    fn cx<'b>(&'b self, parent: &'b Style, m: &'b dyn Fn(&Style) -> [f32; 5], svg: bool) -> Cx<'b> {
+        Cx { parent, init: &self.init, root_fs: self.root_fs, root_lh: self.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: self.dom.quirks, metrics: m, svg }
+    }
+    /// Remplace var(), env(), attr() et if(). None si une référence manque sans valeur de secours.
+    fn subst(&self, t: &[T], vars: &VarMap, el: Option<NodeId>, depth: u32) -> Option<Vec<T>> {
+        if depth > 32 {
+            return None;
+        }
+        let mut o = Vec::with_capacity(t.len());
+        for x in t {
+            match x {
+                T::Func(n, a) if matches!(&**n, "var" | "env" | "attr") => {
+                    let k = a.iter().position(|x| matches!(x, T::Comma));
+                    let head = no_ws(&a[..k.unwrap_or(a.len())]);
+                    let name = head.first()?.ident()?;
+                    let v = match &**n {
+                        "var" => vars.get(name).map(|v| (**v).clone()),
+                        "env" => match name {
+                            "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left" => Some(vec![T::Dim(0.0, "px".into())]),
+                            _ => None,
+                        },
+                        _ => attr_value(el.and_then(|e| self.dom.attr(e, name)), head.get(1), k.is_none()),
+                    };
+                    match v {
+                        Some(v) => o.extend(self.subst(&v, vars, el, depth + 1)?),
+                        None => o.extend(self.subst(&a[k? + 1..], vars, el, depth + 1)?),
+                    }
+                }
+                T::Func(n, a) if &**n == "if" => {
+                    for br in a.split(|x| matches!(x, T::Semi)) {
+                        let Some(c) = br.iter().position(|x| matches!(x, T::Colon)) else { continue };
+                        let cond = trim(&br[..c]);
+                        let sup = |n: &str, v: &[T]| self.supported(n, v);
+                        let env = Env { width: self.vw, height: self.vh, supports: &sup };
+                        let ok = cond.first().is_some_and(|t| t.is("else"))
+                            || cond_expr(cond, &mut |t| match t {
+                                T::Func(f, a) if &**f == "media" => Some(media_query(a, &env) || media_query(&[T::Block('(', a.clone())], &env)),
+                                T::Func(f, a) if &**f == "supports" => Some(supports(a, &env) || supports(&[T::Block('(', a.clone())], &env)),
+                                T::Func(f, a) if &**f == "style" => self.style_query(a, vars, None),
+                                _ => None,
+                            })
+                            .unwrap_or(false);
+                        if ok {
+                            o.extend(self.subst(trim(&br[c + 1..]), vars, el, depth + 1)?);
+                            break;
+                        }
+                    }
+                }
+                T::Func(n, a) if has_var(a) => o.push(T::Func(n.clone(), Rc::new(self.subst(a, vars, el, depth + 1)?))),
+                T::Block(c, a) if has_var(a) => o.push(T::Block(*c, Rc::new(self.subst(a, vars, el, depth + 1)?))),
+                x => o.push(x.clone()),
+            }
+        }
+        Some(o)
+    }
+
+    /// Variables d'un élément : cascade, références entre elles, cycles.
+    fn variables(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)]) -> Vars {
+        let mut v: VarMap = (*parent.vars).clone();
+        for (n, p) in &self.props {
+            if !p.inherits {
+                match &p.initial {
+                    Some(i) => v.insert(n.clone(), i.clone()),
+                    None => v.remove(n),
+                };
+            }
+        }
+        let reset = |v: &mut VarMap, from: &VarMap, n: &Rc<str>| {
+            match from.get(n) {
+                Some(x) => v.insert(n.clone(), x.clone()),
+                None => v.remove(n),
+            };
+        };
+        let mut raw: VarMap = HashMap::new();
+        for (_, d) in list(m).filter(|x| x.1.name.starts_with("--")) {
+            if let [T::Ident(k)] = trim(&d.value) {
+                let k = k.to_ascii_lowercase();
+                if WIDE.contains(&k.as_str()) {
+                    raw.remove(&d.name);
+                    if k == "inherit" {
+                        reset(&mut v, &parent.vars, &d.name)
+                    } else if k == "initial" {
+                        reset(&mut v, &self.init.vars, &d.name)
+                    }
+                    continue;
+                }
+            }
+            raw.insert(d.name.clone(), d.value.clone());
+        }
+        for (n, x) in over {
+            if n.starts_with("--") {
+                raw.insert(n.clone(), x.clone());
+            }
+        }
+        // Une variable prise dans un cycle devient invalide
+        fn refs(t: &[T], r: &mut Vec<Rc<str>>) {
+            for x in t {
+                match x {
+                    T::Func(f, a) => {
+                        if &**f == "var" {
+                            if let Some(T::Ident(i)) = trim(a).first() {
+                                r.push(i.clone())
+                            }
+                        }
+                        refs(a, r)
+                    }
+                    T::Block(_, a) => refs(a, r),
+                    _ => {}
+                }
+            }
+        }
+        let deps: HashMap<Rc<str>, Vec<Rc<str>>> = raw
+            .iter()
+            .filter(|(_, t)| has_var(t))
+            .map(|(n, t)| {
+                let mut r = vec![];
+                refs(t, &mut r);
+                (n.clone(), r)
+            })
+            .collect();
+        fn order(n: &Rc<str>, deps: &HashMap<Rc<str>, Vec<Rc<str>>>, seen: &mut HashMap<Rc<str>, bool>, stack: &mut Vec<Rc<str>>, out: &mut Vec<Rc<str>>, bad: &mut Vec<Rc<str>>) {
+            match seen.get(n) {
+                Some(true) => return,
+                Some(false) => {
+                    let i = stack.iter().position(|x| x == n).unwrap();
+                    bad.extend(stack[i..].iter().cloned());
+                    return;
+                }
+                None => {}
+            }
+            seen.insert(n.clone(), false);
+            stack.push(n.clone());
+            for r in deps.get(n).into_iter().flatten() {
+                order(r, deps, seen, stack, out, bad)
+            }
+            stack.pop();
+            seen.insert(n.clone(), true);
+            out.push(n.clone())
+        }
+        let (mut seen, mut out, mut bad) = (HashMap::new(), vec![], vec![]);
+        for n in raw.keys() {
+            order(n, &deps, &mut seen, &mut vec![], &mut out, &mut bad)
+        }
+        for n in out {
+            let Some(x) = raw.get(&n) else { continue };
+            if bad.contains(&n) {
+                reset(&mut v, &self.init.vars, &n);
+                continue;
+            }
+            if !has_var(x) {
+                v.insert(n, x.clone());
+                continue;
+            }
+            match self.subst(x, &v, el, 0) {
+                Some(r) => {
+                    v.insert(n, Rc::new(r));
+                }
+                None if self.props.get(&n).is_some_and(|p| p.inherits) => reset(&mut v, &parent.vars, &n),
+                None => reset(&mut v, &self.init.vars, &n),
+            }
+        }
+        Rc::new(v)
+    }
+
+    /// Calcule un style à partir des règles retenues.
+    fn compute(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)]) -> Style {
+        let e = el.and_then(|e| self.dom.elem(e));
+        let mut st = Style::child_of(parent, &self.init);
+        let mx = |s: &Style| self.fonts.metrics(s);
+        let mut cx = self.cx(parent, &mx, e.is_some_and(|e| e.ns == Ns::Svg));
+        if !self.containers.is_empty() {
+            cx.cq = self.cq_size(el)
+        }
+        if list(m).any(|(_, d)| d.name.starts_with("--")) || self.props.values().any(|p| !p.inherits) || over.iter().any(|o| o.0.starts_with("--")) {
+            st.vars = self.variables(m, parent, el, over);
+            // Les variables typées sont ramenées à leur valeur calculée une fois la police connue
+        }
+        if let Some(l) = e.and_then(|e| e.attr("xml:lang").or(e.attr("lang"))) {
+            st.lang = l.into()
+        }
+        let rv = list(m).any(|(_, d)| matches!(trim(&d.value), [t] if t.is("revert") || t.is("revert-layer")));
+        for pass in 0..3 {
+            let mut snap: Vec<(u8, Style)> = vec![];
+            let mut lsnap: Vec<(u8, Vec<u32>, Style)> = vec![];
+            for (mm, d) in list(m) {
+                if d.name.starts_with("--") {
+                    continue;
+                }
+                if rv {
+                    let o = if mm.origin == 0 { 0 } else { 2 };
+                    if !mm.important && !snap.iter().any(|s| s.0 == o) {
+                        snap.push((o, st.clone()))
+                    }
+                    let k = if mm.important { mm.key.2.iter().map(|x| u32::MAX - *x).collect() } else { mm.key.2.clone() };
+                    if !lsnap.iter().any(|s| s.0 == o && s.1 == k) {
+                        lsnap.push((o, k, st.clone()))
+                    }
+                }
+                let back = |k: &str| -> Option<Style> {
+                    let o = if mm.origin == 0 { 0 } else { 2 };
+                    if k == "revert" {
+                        return snap.iter().find(|s| s.0 == o).map(|s| s.1.clone());
+                    }
+                    let l: Vec<u32> = if mm.important { mm.key.2.iter().map(|x| u32::MAX - *x).collect() } else { mm.key.2.clone() };
+                    lsnap.iter().find(|s| s.0 == o && s.1 == l).map(|s| s.2.clone())
+                };
+                self.one(&mut st, d, pass, &cx, parent, el, &back);
+            }
+            for (n, v) in over {
+                if !n.starts_with("--") {
+                    let d = Decl { name: n.clone(), has_var: has_var(v), value: v.clone(), important: false };
+                    self.one(&mut st, &d, pass, &cx, parent, el, &|_| None)
+                }
+            }
+            if pass == 1 {
+                self.type_vars(&mut st, parent, &cx)
+            }
+        }
+        st
+    }
+    /// Variables déclarées avec @property : valeur calculée (longueurs en pixels, nombres) ou rejetée.
+    fn type_vars(&self, st: &mut Style, parent: &Rc<Style>, cx: &Cx) {
+        if self.props.is_empty() {
+            return;
+        }
+        let mut v = (*st.vars).clone();
+        for (n, p) in &self.props {
+            let Some(x) = v.get(n) else { continue };
+            let sy = p.syntax.trim();
+            if sy == "*" || sy.contains('|') || sy.contains('+') || sy.contains('#') {
+                continue;
+            }
+            let t = trim(x);
+            let one = if let [t] = t { Some(t) } else { None };
+            let r: Option<Vec<T>> = match sy {
+                "<length>" => one.and_then(|t| cx.px(st, t)).map(|v| vec![T::Dim(v / st.zoom, "px".into())]),
+                "<number>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v, v.fract() == 0.0)]),
+                "<integer>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v.round(), true)]),
+                "<angle>" => one.and_then(|t| cx.angle(st, t)).map(|v| vec![T::Dim(v, "deg".into())]),
+                "<color>" => one.and_then(|t| cx.color(st, t)).map(|_| t.to_vec()),
+                "<percentage>" => one.filter(|t| matches!(t, T::Pct(_) | T::Func(..))).map(|_| t.to_vec()),
+                "<length-percentage>" => one.and_then(|t| cx.len_(st, t, true)).map(|l| if let LP::Px(v) = l { vec![T::Dim(v / st.zoom, "px".into())] } else { t.to_vec() }),
+                _ => continue,
+            };
+            match r {
+                Some(r) => {
+                    v.insert(n.clone(), Rc::new(r));
+                }
+                None => {
+                    let from = if p.inherits { parent.vars.get(n).cloned() } else { None };
+                    if let Some(i) = from.or(p.initial.clone()) {
+                        v.insert(n.clone(), i);
+                    }
+                }
+            }
+        }
+        st.vars = Rc::new(v)
+    }
+    fn cq_size(&self, el: Option<NodeId>) -> (f32, f32) {
+        let (mut w, mut h) = (None, None);
+        let mut p = el.and_then(|e| self.flat_parent(e));
+        while let Some(x) = p {
+            if let (Some(st), Some(s)) = (self.styles.get(x).and_then(|s| s.as_ref()), self.containers.get(&x)) {
+                let v = st.wm.vertical();
+                if st.ctype == 2 || (st.ctype == 1 && !v) {
+                    w.get_or_insert(s.0 / st.zoom);
+                }
+                if st.ctype == 2 || (st.ctype == 1 && v) {
+                    h.get_or_insert(s.1 / st.zoom);
+                }
+            }
+            p = self.flat_parent(x)
+        }
+        (w.unwrap_or(self.vw), h.unwrap_or(self.vh))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn one(&self, st: &mut Style, d: &Decl, pass: u8, cx: &Cx, parent: &Rc<Style>, el: Option<NodeId>, back: &dyn Fn(&str) -> Option<Style>) {
+        let name: &str = &d.name;
+        if name != "all" && phase(name) != pass && !(name == "font" && pass == 2) {
+            return;
+        }
+        let subbed;
+        let mut v: &[T] = &d.value;
+        if d.has_var {
+            let vars = st.vars.clone();
+            match self.subst(v, &vars, el, 0) {
+                Some(x) => {
+                    subbed = x;
+                    v = &subbed
+                }
+                None => return self.unset(st, name, parent),
+            }
+        }
+        let v = trim(v);
+        if let [T::Ident(k)] = v {
+            let k = k.to_ascii_lowercase();
+            if WIDE.contains(&k.as_str()) {
+                let phys = props::physical(name, st);
+                let src: Option<Style> = match k.as_str() {
+                    "inherit" => Some((**parent).clone()),
+                    "initial" => Some((*self.init).clone()),
+                    "unset" => None,
+                    k => back(k),
+                };
+                for n in names_of(phys.as_deref().unwrap_or(name)) {
+                    if name == "all" && phase(&n) != pass {
+                        continue;
+                    }
+                    match &src {
+                        Some(s) => {
+                            copy::copy(st, s, &n);
+                        }
+                        None => self.unset(st, &n, parent),
+                    }
+                }
+                return;
+            }
+        }
+        if name == "font" && pass == 2 {
+            return;
+        }
+        if !props::apply(st, name, v, cx) && d.has_var {
+            self.unset(st, name, parent)
+        }
+    }
+    fn unset(&self, st: &mut Style, name: &str, parent: &Rc<Style>) {
+        let phys = props::physical(name, st);
+        for n in names_of(phys.as_deref().unwrap_or(name)) {
+            let from = if copy::INHERITED.contains(&&*n) { parent } else { &self.init };
+            copy::copy(st, from, &n);
+        }
+    }
+
+    // ------------------------------------------------------------ parcours
+    pub fn run(&mut self) {
+        let n = self.dom.nodes.len();
+        self.styles = vec![None; n];
+        self.pseudo.clear();
+        if self.matched.len() != n || self.has_container {
+            self.matched = vec![None; n];
+        }
+        if let Some(r) = self.dom.root() {
+            let mut p = (*self.init).clone();
+            p.lang = self.default_lang().into();
+            self.visit(r, &Rc::new(p));
+        }
+    }
+    fn visit(&mut self, n: NodeId, parent: &Rc<Style>) {
+        if self.matched[n].is_none() {
+            self.matched[n] = Some(Rc::new(self.collect(n)))
+        }
+        let ms = self.matched[n].clone().unwrap();
+        let empty: Matched = Rc::default();
+        let is_root = self.dom.root() == Some(n);
+        let st = Rc::new(self.finish(ms.get(&None).unwrap_or(&empty), parent, n, false, is_root));
+        if is_root {
+            self.root_fs = st.font_size / st.zoom;
+            self.root_lh = match st.line_height {
+                Lh::Normal => self.fonts.metrics(&st)[4],
+                Lh::Num(k) => k * st.font_size,
+                Lh::Px(v) => v,
+            } / st.zoom;
+        }
+        self.styles[n] = Some(st.clone());
+        for (k, m) in ms.iter() {
+            if let Some(k) = k {
+                let s = self.finish(m, &st, n, true, false);
+                self.pseudo.insert((n, k.clone()), Rc::new(s));
+            }
+        }
+        for c in self.flat_children(n) {
+            if self.dom.elem(c).is_some() {
+                self.visit(c, &st)
+            }
+        }
+    }
+    pub fn flat_children(&self, n: NodeId) -> Vec<NodeId> {
+        if let Some(&s) = self.dom.shadow.get(&n) {
+            return self.dom.nodes[s].children.clone();
+        }
+        self.assigned.get(&n).unwrap_or(&self.dom.nodes[n].children).clone()
+    }
+    /// Style d'un nœud (ou de son pseudo-élément) recalculé avec un autre parent, par exemple ::first-line.
+    pub fn with_parent(&self, n: NodeId, pseudo: Option<&str>, parent: &Rc<Style>) -> Rc<Style> {
+        let k = pseudo.map(|p| p.into());
+        match self.matched[n].as_ref().and_then(|m| m.get(&k)) {
+            Some(m) => Rc::new(self.finish(m, parent, n, pseudo.is_some(), false)),
+            None => Rc::new(Style::child_of(parent, &self.init)),
+        }
+    }
+    fn finish(&self, m: &[M], parent: &Rc<Style>, n: NodeId, pseudo: bool, is_root: bool) -> Style {
+        let mut st = self.compute(m, parent, Some(n), &[]);
+        if st.anims.iter().any(|a| &*a.name != "none") {
+            if let Some(s) = self.animate(&st, m, parent, n) {
+                st = s
+            }
+        }
+        if !pseudo {
+            let e = self.dom.elem(n).unwrap();
+            if e.ns == Ns::Html && (e.attr("dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")) || (e.name == "bdi" && e.attr("dir").is_none())) {
+                st.dir = if self.auto_dir(n).unwrap_or(false) { Dir::Rtl } else { Dir::Ltr }
+            }
+        }
+        adjust(&mut st, parent, is_root);
+        st
+    }
+    pub fn counter_style(&self, name: &str) -> Option<&Vec<Decl>> {
+        self.trees.values().find_map(|t| t.counters.get(name))
+    }
+    fn animate(&self, base: &Style, m: &[M], parent: &Rc<Style>, el: NodeId) -> Option<Style> {
+        let mx = |s: &Style| self.fonts.metrics(s);
+        let cx = self.cx(parent, &mx, false);
+        let mut st: Option<Style> = None;
+        for a in base.anims.iter() {
+            let r = self.root_of(el);
+            let fr = self.trees.get(&r).and_then(|t| t.frames.get(&a.name)).or_else(|| self.trees.get(&0).and_then(|t| t.frames.get(&a.name)));
+            let Some(fr) = fr else { continue };
+            // Une animation finie est montrée à sa fin, une infinie ou en pause à son début
+            let total = a.dur * a.iter;
+            let t = if a.iter.is_finite() && !a.paused { total } else { -a.delay };
+            let phase = if t < 0.0 {
+                0
+            } else if t >= total {
+                2
+            } else {
+                1
+            };
+            if (phase == 0 && a.fill & 2 == 0) || (phase == 2 && a.fill & 1 == 0) {
+                continue;
+            }
+            let t = t.clamp(0.0, total);
+            let ov = if a.dur > 0.0 {
+                t / a.dur
+            } else if phase == 2 && a.iter.is_finite() {
+                a.iter
+            } else {
+                0.0
+            };
+            let mut it = ov.floor();
+            let mut p = ov - it;
+            if phase == 2 && p == 0.0 && ov > 0.0 {
+                p = 1.0;
+                it -= 1.0
+            }
+            let rev = match a.dir {
+                0 => false,
+                1 => true,
+                2 => it as i64 % 2 == 1,
+                _ => it as i64 % 2 == 0,
+            };
+            let p = if rev { 1.0 - p } else { p };
+            let mut keys: Vec<(f32, &Vec<Decl>)> = fr.iter().flat_map(|(o, d)| o.iter().map(move |o| (*o, &**d))).collect();
+            keys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mut names: Vec<Rc<str>> = vec![];
+            for d in keys.iter().flat_map(|k| k.1) {
+                if !names.contains(&d.name) && !d.important && !d.name.starts_with("animation") {
+                    names.push(d.name.clone())
+                }
+            }
+            let cur = st.unwrap_or(base.clone());
+            let mut out = cur.clone();
+            for n in names {
+                let has = |k: &(f32, &Vec<Decl>)| k.1.iter().rev().find(|d| d.name == n && !d.important).cloned();
+                let lo = keys.iter().rev().filter(|k| k.0 <= p).find_map(|k| Some((k.0, Some(has(k)?)))).unwrap_or((0.0, None));
+                let hi = keys.iter().filter(|k| k.0 > p).find_map(|k| Some((k.0, Some(has(k)?)))).unwrap_or(if lo.0 >= 1.0 { lo.clone() } else { (1.0, None) });
+                let own = keys.iter().filter(|k| k.0 == lo.0 && has(k).is_some()).find_map(|k| k.1.iter().rev().find(|d| &*d.name == "animation-timing-function"));
+                let tm = own
+                    .and_then(|d| {
+                        let mut t = Style { anims: Rc::new(vec![a.clone()]), ..Style::default() };
+                        props::apply(&mut t, "animation-timing-function", &d.value, &cx).then(|| t.anims[0].timing.clone())
+                    })
+                    .unwrap_or(a.timing.clone());
+                let q = if hi.0 > lo.0 { (p - lo.0) / (hi.0 - lo.0) } else { 0.0 };
+                let q = crate::anim::ease(&tm, q);
+                let val = |d: &Option<Decl>| match d {
+                    None => cur.clone(),
+                    Some(d) => self.compute(m, parent, Some(el), &[(d.name.clone(), d.value.clone())]),
+                };
+                let (sa, sb) = (val(&lo.1), val(&hi.1));
+                if n.starts_with("--") {
+                    let mut x = if q < 0.5 { sa.vars.get(&n) } else { sb.vars.get(&n) }.cloned();
+                    if let (Some(p), Some(a), Some(b)) = (self.props.get(&n), sa.vars.get(&n), sb.vars.get(&n)) {
+                        if let Some(y) = self.lerp_var(&p.syntax, a, b, q, base) {
+                            x = Some(Rc::new(y))
+                        }
+                    }
+                    if let Some(x) = x {
+                        out = self.compute(m, parent, Some(el), &[(n.clone(), x)])
+                    }
+                    continue;
+                }
+                let phys = props::physical(&n, &cur);
+                for k in names_of(phys.as_deref().unwrap_or(&n)) {
+                    crate::anim::lerp(&mut out, &sa, &sb, &k, q)
+                }
+            }
+            st = Some(out)
+        }
+        st
+    }
+    fn lerp_var(&self, syntax: &str, a: &[T], b: &[T], t: f32, st: &Style) -> Option<Vec<T>> {
+        use crate::color::{mix, Hue, Sp};
+        let mx = |s: &Style| self.fonts.metrics(s);
+        let cx = self.cx(st, &mx, false);
+        let (a, b) = (trim(a).first()?, trim(b).first()?);
+        let n = |a: f32, b: f32| a + (b - a) * t;
+        let r = if syntax.contains("<color>") {
+            let c = mix(&cx.color(st, a)?, &cx.color(st, b)?, t, Sp::Srgb, Hue::Shorter).srgb();
+            let mut v = vec![T::Ident("srgb".into())];
+            for x in &c[..3] {
+                v.extend([T::Ws, T::Num(*x, false)])
+            }
+            v.extend([T::Ws, T::Delim('/'), T::Ws, T::Num(c[3], false)]);
+            T::Func("color".into(), Rc::new(v))
+        } else if syntax.contains("<angle>") {
+            T::Dim(n(cx.angle(st, a)?, cx.angle(st, b)?), "deg".into())
+        } else if syntax.contains("<number>") || syntax.contains("<integer>") {
+            let v = n(cx.num(st, a)?, cx.num(st, b)?);
+            T::Num(if syntax.contains("integer") { v.round() } else { v }, false)
+        } else if syntax.contains("<length") || syntax.contains("<percentage>") {
+            match (a, b) {
+                (T::Pct(a), T::Pct(b)) => T::Pct(n(*a, *b)),
+                _ => T::Dim(n(cx.px(st, a)?, cx.px(st, b)?), "px".into()),
+            }
+        } else {
+            return None;
+        };
+        Some(vec![r])
+    }
+}
+type Ns2 = u8;
+
+/// Déclarations dans l'ordre de la cascade.
+fn list(m: &[M]) -> impl Iterator<Item = (&M, &Decl)> {
+    m.iter().flat_map(|m| m.decls.iter().filter(move |d| d.important == m.important).map(move |d| (m, d)))
+}
+/// 0 : ce qui change le sens des autres ; 1 : polices et couleur ; 2 : le reste.
+fn phase(n: &str) -> u8 {
+    match n {
+        "zoom" | "direction" | "writing-mode" | "-webkit-writing-mode" | "color-scheme" | "text-orientation" | "-webkit-text-orientation" => 0,
+        "color" | "font" | "line-height" => 1,
+        n if n.starts_with("font-") => 1,
+        _ => 2,
+    }
+}
+fn attr_op(op: char, v: &str, w: &str) -> bool {
+    match op {
+        '=' => v == w,
+        '~' => !w.is_empty() && v.split_ascii_whitespace().any(|x| x == w),
+        '|' => v == w || v.strip_prefix(w).is_some_and(|r| r.starts_with('-')),
+        '^' => !w.is_empty() && v.starts_with(w),
+        '$' => !w.is_empty() && v.ends_with(w),
+        '*' => !w.is_empty() && v.contains(w),
+        _ => true,
+    }
+}
+fn attr_value(raw: Option<&str>, ty: Option<&T>, bare: bool) -> Option<Vec<T>> {
+    let Some(r) = raw else { return (ty.is_none() && bare).then(|| vec![T::Str("".into())]) };
+    match ty {
+        None => Some(vec![T::Str(r.into())]),
+        Some(T::Func(f, _)) if &**f == "type" => Some(tokenize(r)),
+        Some(t) if t.is("raw-string") => Some(vec![T::Str(r.into())]),
+        Some(T::Ident(u)) => {
+            let v: f32 = r.trim().parse().ok()?;
+            Some(vec![if &**u == "number" { T::Num(v, false) } else { T::Dim(v, u.to_ascii_lowercase().into()) }])
+        }
+        Some(T::Delim('%')) => Some(vec![T::Pct(r.trim().parse().ok()?)]),
+        _ => None,
+    }
+}
+fn lang_match(g: &str, w: &str) -> bool {
+    if w.is_empty() || g.is_empty() {
+        return w.is_empty() && g.is_empty();
+    }
+    let gp: Vec<&str> = g.split('-').collect();
+    let wp: Vec<&str> = w.split('-').collect();
+    if wp[0] != "*" && wp[0] != gp[0] {
+        return false;
+    }
+    let mut gi = 1;
+    for x in &wp[1..] {
+        if *x == "*" {
+            continue;
+        }
+        loop {
+            match gp.get(gi) {
+                None => return false,
+                Some(y) if y == x => {
+                    gi += 1;
+                    break;
+                }
+                Some(y) if y.len() == 1 => return false,
+                _ => gi += 1,
+            }
+        }
+    }
+    true
+}
+pub fn input_type(e: &Elem) -> String {
+    const KNOWN: &[&str] = &["hidden", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button"];
+    let t = e.attr("type").unwrap_or("text").to_ascii_lowercase();
+    if KNOWN.contains(&t.as_str()) { t } else { "text".into() }
+}
+
+/// Les propriétés simples derrière un nom.
+fn names_of(n: &str) -> Vec<Rc<str>> {
+    if n == "all" {
+        return copy::INHERITED.iter().chain(copy::OWN).filter(|x| !matches!(**x, "direction" | "unicode-bidi")).map(|x| (*x).into()).collect();
+    }
+    match copy::shorthand(n) {
+        Some(l) => l.iter().flat_map(|x| names_of(x)).collect(),
+        None => vec![n.into()],
+    }
+}
+
+pub fn strong(t: &str) -> Option<bool> {
+    use unicode_bidi::BidiClass::*;
+    t.chars().find_map(|c| match unicode_bidi::bidi_class(c) {
+        L => Some(false),
+        R | AL => Some(true),
+        _ => None,
+    })
+}
+
+/// Corrections finales imposées par le CSS.
+pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
+    st.orig_inline = st.display.inline_level();
+    if st.display != Disp::None && st.display != Disp::Contents {
+        if is_root || st.is_abs() || st.float != FloatK::None || parent.display.is_flex() || parent.display.is_grid() {
+            st.display = st.display.blockify()
+        } else if st.display == Disp::Inline && st.wm != parent.wm {
+            st.display = Disp::InlineBlock
+        }
+        if st.is_abs() {
+            st.float = FloatK::None
+        }
+    }
+    if is_root && st.display == Disp::Contents {
+        st.display = Disp::Block
+    }
+    // visible et clip deviennent auto et hidden à côté d'un défilement
+    let sc = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+    if sc(st.ovx) != sc(st.ovy) {
+        for o in [&mut st.ovx, &mut st.ovy] {
+            match *o {
+                Overflow::Visible => *o = Overflow::Auto,
+                Overflow::Clip => *o = Overflow::Hidden,
+                _ => {}
+            }
+        }
+    }
+    st.contain |= match st.ctype {
+        2 => 1 | 16,
+        1 => 8 | 16,
+        _ => 0,
+    } | match st.content_vis {
+        1 => 2 | 4 | 16,
+        2 => 1 | 2 | 4 | 16,
+        _ => 0,
+    };
+    if st.ji.legacy && st.ji.k == Al::Normal && parent.ji.legacy && matches!(parent.ji.k, Al::Left | Al::Right | Al::Center) {
+        st.ji = parent.ji
+    }
+    // Un trait occupe un nombre entier de pixels
+    for b in st.border.iter_mut().chain([&mut st.outline, &mut st.col_rule, &mut st.row_rule]) {
+        b.w = if b.w > 0.0 && b.w < 1.0 { 1.0 } else { b.w.floor() }
+    }
+    if st.hyphens == Hyphens::Auto && st.lang.is_empty() {
+        st.hyphens = Hyphens::Manual
+    }
+}

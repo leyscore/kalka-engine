@@ -1,0 +1,2102 @@
+//! Mise en page : blocs, flottants, positionnés, colonnes.
+use crate::boxes::*;
+use crate::cascade::Cascade;
+use crate::fonts::Fonts;
+use crate::geom::Rect;
+use crate::style::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Indices physiques (haut, droite, bas, gauche) des bords logiques.
+#[derive(Clone, Copy, Debug)]
+pub struct Ax {
+    pub bs: usize,
+    pub be: usize,
+    pub is: usize,
+    pub ie: usize,
+}
+impl Ax {
+    pub fn new(wm: Wm, dir: Dir) -> Ax {
+        let (bs, be) = match wm {
+            Wm::Htb => (0, 2),
+            Wm::Vrl | Wm::Srl => (1, 3),
+            _ => (3, 1),
+        };
+        let (mut is, mut ie) = match wm {
+            Wm::Htb => (3, 1),
+            Wm::Slr => (2, 0),
+            _ => (0, 2),
+        };
+        if dir == Dir::Rtl {
+            std::mem::swap(&mut is, &mut ie)
+        }
+        Ax { bs, be, is, ie }
+    }
+    pub fn of(s: &Style) -> Ax {
+        Ax::new(s.wm, s.dir)
+    }
+}
+
+/// Contraintes données à une boîte, dans son propre sens d'écriture.
+#[derive(Clone, Copy, Debug)]
+pub struct Cs {
+    /// Place disponible
+    pub aw: f32,
+    pub ah: Option<f32>,
+    /// Bases des pourcentages
+    pub pw: f32,
+    pub ph: Option<f32>,
+    /// Base des marges et retraits
+    pub mp: f32,
+    /// Tailles imposées (boîte de bordure)
+    pub fw: Option<f32>,
+    pub fh: Option<f32>,
+    /// La hauteur imposée compte comme définie pour les enfants
+    pub fdef: bool,
+    pub shrink: bool,
+    /// Largeur auto étirée même pour un tableau ou un bloc à part
+    pub stretch: bool,
+    /// Fragmentation : hauteur d'une colonne et position de la boîte dans la bande
+    pub frag: Option<(f32, f32)>,
+    /// Hauteur auto étirée à la place (blocs en mode ancien, grille)
+    pub hstretch: bool,
+}
+impl Cs {
+    pub fn new(aw: f32, ah: Option<f32>) -> Cs {
+        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Strut {
+    pub p: f32,
+    pub n: f32,
+}
+impl Strut {
+    pub fn add(&mut self, m: f32) {
+        if m >= 0.0 { self.p = self.p.max(m) } else { self.n = self.n.min(m) }
+    }
+    pub fn join(&mut self, o: Strut) {
+        self.p = self.p.max(o.p);
+        self.n = self.n.min(o.n)
+    }
+    pub fn sum(&self) -> f32 {
+        self.p + self.n
+    }
+}
+
+#[derive(Clone)]
+pub struct Txt {
+    /// Glyphe, position le long de la ligne, décalage
+    pub gl: Rc<Vec<crate::fonts::Glyph>>,
+    pub pos: Rc<Vec<f32>>,
+    pub asc: f32,
+    pub desc: f32,
+    pub text: Rc<Vec<char>>,
+    /// Premier et dernier caractères dans l'IFC
+    pub rtl: bool,
+    pub sym: Option<u8>,
+}
+pub enum FK {
+    Box,
+    /// Boîte sans décor (enveloppe de tableau, bande de colonnes)
+    Bare,
+    Line,
+    /// Boîte en ligne : bords de début et de fin présents
+    Inline(bool, bool),
+    Text(Txt),
+    Repl,
+    /// Colonne : décalage dans la bande et hauteur ; première et dernière
+    Col(f32, bool, bool),
+}
+pub struct Kid {
+    pub x: f32,
+    pub y: f32,
+    pub f: Rc<Frag>,
+}
+pub struct Frag {
+    pub bx: Option<B>,
+    pub st: Rc<Style>,
+    pub k: FK,
+    pub w: f32,
+    pub h: f32,
+    pub kids: Vec<Kid>,
+    pub bor: [f32; 4],
+    pub pad: [f32; 4],
+    /// Première et dernière lignes de base, depuis le début du bloc
+    pub base: Option<(f32, f32)>,
+    pub oof: RefCell<Vec<Oof>>,
+    /// Filets entre colonnes : (rectangle, vertical ?)
+    pub rules: Vec<(Rect, bool)>,
+    /// Bordures fusionnées d'un tableau : (rectangle, bordure, couleur, horizontal)
+    pub cborders: Vec<(Rect, Border, crate::color::Color, bool)>,
+    /// Bandes de fond des rangées et colonnes d'un tableau : (rectangle du fond, zone peinte, style)
+    pub cellbg: Vec<(Rect, Rect, Rc<Style>)>,
+    /// Marge de fin qui dépasse
+    pub end: Strut,
+    /// Défilement initial (rtl, sens inversé) : zone qui déborde
+    pub base_syn: bool,
+    pub hide: bool,
+}
+impl Frag {
+    pub fn is(&self, wm: Wm) -> f32 {
+        if wm.vertical() { self.h } else { self.w }
+    }
+    pub fn bs(&self, wm: Wm) -> f32 {
+        if wm.vertical() { self.w } else { self.h }
+    }
+}
+#[derive(Clone)]
+pub struct Oof {
+    pub bx: B,
+    pub x: f32,
+    pub y: f32,
+    /// Bord posé sur le point statique : 0 début physique, 1 milieu, 2 fin
+    pub ax: u8,
+    pub ay: u8,
+    /// Boîtes en ligne qui le contiennent
+    pub inl: Vec<usize>,
+    pub wm: Wm,
+    pub dir: Dir,
+    /// Place statique disponible (grille, flex)
+    pub area: Option<Rect>,
+}
+
+/// Un flottant, en coordonnées du contexte de blocs (x depuis le bord gauche de ligne).
+#[derive(Clone)]
+pub struct Fl {
+    pub x0: f32,
+    pub x1: f32,
+    pub y0: f32,
+    pub y1: f32,
+    pub left: bool,
+    /// Contour (shape-outside) : pour chaque pixel de hauteur, bornes x
+    pub shape: Option<Rc<(f32, Vec<Option<(f32, f32)>>)>>,
+}
+#[derive(Clone, Default)]
+pub struct Bfc {
+    pub fl: Vec<Fl>,
+    pub top: f32,
+}
+impl Bfc {
+    /// Bornes gauche et droite libres sur [y, y+h).
+    pub fn bounds(&self, y: f32, h: f32, x0: f32, x1: f32) -> (f32, f32) {
+        let (mut l, mut r) = (x0, x1);
+        let h = h.max(0.015);
+        for f in &self.fl {
+            if f.y0 < y + h && f.y1 > y && f.y1 > f.y0 {
+                match &f.shape {
+                    None => {
+                        if f.left {
+                            l = l.max(f.x1)
+                        } else {
+                            r = r.min(f.x0)
+                        }
+                    }
+                    Some(s) => {
+                        let a = ((y - s.0).floor().max(0.0)) as usize;
+                        let b = ((y + h - s.0).ceil().max(0.0)) as usize;
+                        for v in s.1.iter().take(b).skip(a).flatten() {
+                            if f.left {
+                                l = l.max(v.1.min(f.x1))
+                            } else {
+                                r = r.min(v.0.max(f.x0))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (l, r)
+    }
+    fn hard(&self, y: f32, x0: f32, x1: f32) -> (f32, f32) {
+        let (mut l, mut r) = (x0, x1);
+        for f in &self.fl {
+            if f.y0 < y + 0.015 && f.y1 > y {
+                if f.left { l = l.max(f.x1) } else { r = r.min(f.x0) }
+            }
+        }
+        (l, r)
+    }
+    /// Prochaine hauteur où la place change.
+    pub fn next(&self, y: f32) -> Option<f32> {
+        self.fl
+            .iter()
+            .flat_map(|f| match &f.shape {
+                Some(_) if f.y1 > y => vec![(y + 1.0).floor().min(f.y1)],
+                _ => vec![f.y1],
+            })
+            .filter(|v| *v > y)
+            .min_by(|a, b| a.partial_cmp(b).unwrap())
+    }
+    pub fn place(&mut self, w: f32, h: f32, left: bool, y: f32, x0: f32, x1: f32) -> (f32, f32) {
+        let mut y = y.max(self.top);
+        loop {
+            let (l, r) = self.hard(y, x0, x1);
+            if r - l >= w - 0.01 || (l <= x0 && r >= x1) {
+                let x = if left { l } else { r - w };
+                self.top = y;
+                self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, shape: None });
+                return (x, y);
+            }
+            match self.fl.iter().map(|f| f.y1).filter(|v| *v > y).min_by(|a, b| a.partial_cmp(b).unwrap()) {
+                Some(n) => y = n,
+                None => {
+                    let x = if left { l } else { r - w };
+                    self.top = y;
+                    self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, shape: None });
+                    return (x, y);
+                }
+            }
+        }
+    }
+    /// Bas des flottants à dégager : 1 gauche, 2 droite, 3 les deux.
+    pub fn clear(&self, k: u8) -> Option<f32> {
+        self.fl.iter().filter(|f| k & if f.left { 1 } else { 2 } != 0).map(|f| f.y1).max_by(|a, b| a.partial_cmp(b).unwrap())
+    }
+    pub fn bottom(&self) -> f32 {
+        self.clear(3).unwrap_or(f32::MIN)
+    }
+}
+
+/// Assemble les enfants en coordonnées logiques puis passe en physique.
+pub struct Asm {
+    pub wm: Wm,
+    pub dir: Dir,
+    pub v: Vec<(f32, f32, Rc<Frag>)>,
+    pub oof: Vec<(f32, f32, Oof)>,
+}
+impl Asm {
+    pub fn new(st: &Style) -> Asm {
+        Asm { wm: st.wm, dir: st.dir, v: vec![], oof: vec![] }
+    }
+    /// Position physique d'un rectangle logique dans un conteneur (is, bs).
+    pub fn phys(wm: Wm, dir: Dir, i: f32, b: f32, wi: f32, wb: f32, is: f32, bs: f32) -> (f32, f32) {
+        let i = if (dir == Dir::Rtl) != (wm == Wm::Slr) { is - i - wi } else { i };
+        let b = if wm.flipped() { bs - b - wb } else { b };
+        if wm.vertical() { (b, i) } else { (i, b) }
+    }
+    pub fn finish(self, is: f32, bs: f32) -> (Vec<Kid>, Vec<Oof>) {
+        let mut kids = vec![];
+        let mut oof = vec![];
+        for (i, b, f) in self.v {
+            let (x, y) = Asm::phys(self.wm, self.dir, i, b, f.is(self.wm), f.bs(self.wm), is, bs);
+            for o in f.oof.borrow_mut().drain(..) {
+                oof.push(Oof { x: o.x + x, y: o.y + y, area: o.area.map(|a| a.off(x, y)), ..o })
+            }
+            kids.push(Kid { x, y, f })
+        }
+        for (i, b, mut o) in self.oof {
+            let (x, y) = Asm::phys(self.wm, self.dir, i, b, 0.0, 0.0, is, bs);
+            // Le bord de début logique devient un bord physique
+            let ir = (self.dir == Dir::Rtl) != (self.wm == Wm::Slr);
+            let (mut a, mut c) = (o.ax, o.ay);
+            if ir {
+                a = 2 - a
+            }
+            if self.wm.flipped() {
+                c = 2 - c
+            }
+            if self.wm.vertical() {
+                std::mem::swap(&mut a, &mut c)
+            }
+            o.x = x;
+            o.y = y;
+            o.ax = a;
+            o.ay = c;
+            oof.push(o)
+        }
+        (kids, oof)
+    }
+}
+
+type BKey = (usize, [u32; 12]);
+pub struct L<'a> {
+    pub c: &'a Cascade<'a>,
+    pub f: &'a Fonts,
+    pub vw: f32,
+    pub vh: f32,
+    pub quirks: bool,
+    pub mmc: RefCell<HashMap<usize, (f32, f32)>>,
+    pub tmc: RefCell<HashMap<(usize, u32), (Strut, bool)>>,
+    pub cache: RefCell<HashMap<BKey, Rc<Frag>>>,
+    pub grid_sub: RefCell<HashMap<usize, crate::grid::Sub>>,
+    pub anchors: RefCell<Vec<(Rc<str>, Rect)>>,
+    pub sizes: RefCell<Vec<(usize, f32, f32)>>,
+    /// Coupures imposées avant une ligne (veuves et orphelines)
+    pub line_break: RefCell<HashMap<usize, usize>>,
+}
+
+pub fn sz(st: &Style, v: bool) -> &Size {
+    if v { &st.height } else { &st.width }
+}
+pub fn sz_min(st: &Style, v: bool) -> &Size {
+    if v { &st.min_h } else { &st.min_w }
+}
+pub fn sz_max(st: &Style, v: bool) -> &Size {
+    if v { &st.max_h } else { &st.max_w }
+}
+pub fn bfc_root(b: &Bx) -> bool {
+    use Disp::*;
+    let s = &b.st;
+    s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
+        || s.col_span || s.line_clamp.is_some() || is_fieldset(b) || s.ctype != 0
+}
+pub fn is_fieldset(b: &Bx) -> bool {
+    b.kids.first().is_some_and(|k| k.legend)
+}
+pub fn multicol(s: &Style) -> bool {
+    (s.col_count.is_some() || s.col_width.is_some()) && matches!(s.display, Disp::Block | Disp::ListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption)
+}
+pub fn sum(a: &[f32; 4], i: usize, j: usize) -> f32 {
+    a[i] + a[j]
+}
+
+impl<'a> L<'a> {
+    pub fn new(c: &'a Cascade<'a>, vw: f32, vh: f32) -> L<'a> {
+        L {
+            c,
+            f: c.fonts,
+            vw,
+            vh,
+            quirks: c.dom.quirks,
+            mmc: RefCell::default(),
+            tmc: RefCell::default(),
+            cache: RefCell::default(),
+            grid_sub: RefCell::default(),
+            anchors: RefCell::default(),
+            sizes: RefCell::default(),
+            line_break: RefCell::default(),
+        }
+    }
+    pub fn border(&self, b: &Bx) -> [f32; 4] {
+        if matches!(b.st.display, Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup) && matches!(b.k, K::Box) {
+            return [0.0; 4];
+        }
+        std::array::from_fn(|i| b.st.border[i].width())
+    }
+    pub fn padding(&self, b: &Bx, mp: f32) -> [f32; 4] {
+        if matches!(b.st.display, Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup) && matches!(b.k, K::Box) {
+            return [0.0; 4];
+        }
+        std::array::from_fn(|i| b.st.padding[i].get(mp).max(0.0))
+    }
+    /// Marges ; auto vaut 0.
+    pub fn margin(&self, s: &Style, mp: f32) -> [f32; 4] {
+        std::array::from_fn(|i| if let Size::Len(l) = &s.margin[i] { l.get(mp) } else { 0.0 })
+    }
+
+    // ------------------------------------------------------------ tailles
+    /// Rapport largeur/hauteur voulu : (rapport, appliqué à la boîte de bordure)
+    pub fn ratio(&self, b: &Bx) -> Option<(f32, bool)> {
+        let nat = if let K::Repl(r) = &b.k { r.ratio } else { None };
+        match &b.st.aspect {
+            Some((auto, r)) => {
+                if *auto {
+                    if let Some(n) = nat {
+                        return Some((n, false));
+                    }
+                }
+                match r {
+                    Some(r) if *r > 0.0 && r.is_finite() => Some((*r, b.st.border_box && !*auto)),
+                    _ => nat.map(|n| (n, false)),
+                }
+            }
+            None => nat.map(|n| (n, false)),
+        }
+    }
+    /// Taille en ligne (boîte de bordure) pour une taille intrinsèque ou une longueur.
+    fn is_of(&self, b: &Bx, s: &Size, cs: &Cs, pb: f32, m: f32) -> Option<f32> {
+        let box_ = |v: f32| if b.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
+        Some(match s {
+            Size::Len(l) => box_(l.get(cs.pw)),
+            Size::Min => self.mm(b).0 + pb,
+            Size::Max => self.mm(b).1 + pb,
+            Size::Fit => {
+                let (a, z) = self.mm(b);
+                (cs.aw - m).max(a + pb).min(z + pb)
+            }
+            Size::FitLen(l) => {
+                let (a, z) = self.mm(b);
+                box_(l.get(cs.pw)).max(a + pb).min(z + pb)
+            }
+            Size::Stretch => (cs.aw - m).max(pb),
+            Size::Content => self.mm(b).1 + pb,
+            Size::CalcSize(k, e) => {
+                let base = match &**k {
+                    Size::Auto => (cs.aw - m).max(pb),
+                    k => self.is_of(b, k, cs, pb, m)?,
+                };
+                let base = if b.st.border_box { base } else { base - pb };
+                box_(calc_size(e, base, Some(cs.pw)))
+            }
+            _ => return None,
+        })
+    }
+    pub fn isize(&self, b: &Bx, cs: &Cs) -> f32 {
+        if let Some(w) = cs.fw {
+            return w;
+        }
+        let st = &b.st;
+        let v = st.wm.vertical();
+        let a = Ax::of(st);
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
+        let ma = self.margin(st, cs.mp);
+        let m = sum(&ma, a.is, a.ie);
+        let mut w = match sz(st, v) {
+            Size::Auto | Size::None => None,
+            s => self.is_of(b, s, cs, pb, m),
+        };
+        if w.is_none() {
+            // Rapport de forme et hauteur connue
+            if let Some((r, bb)) = self.ratio(b) {
+                if b.is_repl() {
+                    w = Some(self.repl_size(b, cs).0)
+                } else if let Some(h) = self.bsize_def(b, cs) {
+                    let stretchy = !cs.shrink && !b.st.inline_block() && matches!(sz(st, !v), Size::Auto);
+                    if !stretchy {
+                        w = Some(self.ratio_is(b, h, r, bb, &bo, &pa));
+                        if matches!(sz_min(st, v), Size::Auto) && !st.clips() {
+                            w = w.map(|x| x.max(self.mm_raw(b).0 + pb))
+                        }
+                    }
+                }
+            } else if b.is_repl() {
+                w = Some(self.repl_size(b, cs).0)
+            }
+        }
+        let w = w.unwrap_or_else(|| {
+            let fit = cs.shrink || (!cs.stretch && (st.inline_block() || matches!(st.display, Disp::Table | Disp::InlineTable) || st.float != FloatK::None || b.ctl.is_some() || b.legend));
+            if fit {
+                let (n, x) = self.mm(b);
+                (cs.aw - m).max(n + pb).min(x + pb)
+            } else {
+                (cs.aw - m).max(pb)
+            }
+        });
+        self.clamp_is(b, w, cs, pb, m)
+    }
+    pub fn clamp_is(&self, b: &Bx, mut w: f32, cs: &Cs, pb: f32, m: f32) -> f32 {
+        let v = b.st.wm.vertical();
+        if let Some(x) = self.is_of(b, sz_max(&b.st, v), cs, pb, m) {
+            w = w.min(x)
+        } else if matches!(sz_max(&b.st, v), Size::None) && b.is_repl() {
+            // déjà pris en compte
+        }
+        if let Some(x) = self.is_of(b, sz_min(&b.st, v), cs, pb, m) {
+            w = w.max(x)
+        }
+        w.max(pb)
+    }
+    /// Largeur tirée de la hauteur par le rapport.
+    fn ratio_is(&self, b: &Bx, h: f32, r: f32, bb: bool, bo: &[f32; 4], pa: &[f32; 4]) -> f32 {
+        let a = Ax::of(&b.st);
+        let r = if b.st.wm.vertical() { 1.0 / r } else { r };
+        if bb {
+            return q(h * r);
+        }
+        let ib = sum(bo, a.is, a.ie) + sum(pa, a.is, a.ie);
+        let hb = sum(bo, a.bs, a.be) + sum(pa, a.bs, a.be);
+        q((h - hb).max(0.0) * r) + ib
+    }
+    pub fn ratio_bs(&self, b: &Bx, w: f32, r: f32, bb: bool, bo: &[f32; 4], pa: &[f32; 4]) -> f32 {
+        let a = Ax::of(&b.st);
+        let r = if b.st.wm.vertical() { 1.0 / r } else { r };
+        if bb {
+            return q(w / r);
+        }
+        let ib = sum(bo, a.is, a.ie) + sum(pa, a.is, a.ie);
+        let hb = sum(bo, a.bs, a.be) + sum(pa, a.bs, a.be);
+        q((w - ib).max(0.0) / r) + hb
+    }
+    /// Hauteur (boîte de bordure) connue avant la mise en page, sans les bornes min et max.
+    fn bs_of(&self, b: &Bx, s: &Size, cs: &Cs, content: Option<f32>) -> Option<f32> {
+        let a = Ax::of(&b.st);
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let pb = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be);
+        let box_ = |v: f32| if b.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
+        match s {
+            Size::Len(l) => {
+                if l.has_pct() {
+                    return cs.ph.map(|p| box_(l.get(p)));
+                }
+                Some(box_(l.get(0.0)))
+            }
+            Size::Stretch => cs.ah.map(|h| {
+                let m = self.margin(&b.st, cs.mp);
+                (h - sum(&m, a.bs, a.be)).max(pb)
+            }),
+            Size::Min | Size::Max | Size::Fit | Size::Content => content,
+            Size::FitLen(l) => match (l.opt(cs.ph), content) {
+                (Some(l), Some(c)) => Some(box_(l).min(c)),
+                (_, c) => c,
+            },
+            Size::CalcSize(k, e) => {
+                let base = match &**k {
+                    Size::Auto => content,
+                    k => self.bs_of(b, k, cs, content),
+                }?;
+                let base = if b.st.border_box { base } else { base - pb };
+                Some(box_(calc_size(e, base, cs.ph)))
+            }
+            _ => None,
+        }
+    }
+    pub fn clamp_bs(&self, b: &Bx, mut h: f32, cs: &Cs, content: Option<f32>) -> f32 {
+        let v = b.st.wm.vertical();
+        if let Some(x) = self.bs_of(b, sz_max(&b.st, !v), cs, content) {
+            h = h.min(x)
+        }
+        if let Some(x) = self.bs_of(b, sz_min(&b.st, !v), cs, content) {
+            h = h.max(x)
+        }
+        h
+    }
+    /// Hauteur définie : imposée ou écrite.
+    pub fn bsize_def(&self, b: &Bx, cs: &Cs) -> Option<f32> {
+        if let Some(h) = cs.fh {
+            return cs.fdef.then_some(h);
+        }
+        let v = b.st.wm.vertical();
+        let h = self.bs_of(b, sz(&b.st, !v), cs, None).or_else(|| if cs.hstretch && sz(&b.st, !v).is_auto() { self.bs_of(b, &Size::Stretch, cs, None) } else { None })?;
+        Some(self.clamp_bs(b, h, cs, None))
+    }
+    /// Hauteur finale à partir de celle du contenu.
+    pub fn bsize(&self, b: &Bx, cs: &Cs, w: f32, content: f32) -> f32 {
+        if let Some(h) = cs.fh {
+            return h;
+        }
+        let v = b.st.wm.vertical();
+        let s = sz(&b.st, !v);
+        let c = Some(content);
+        let mut h = self.bs_of(b, s, cs, c);
+        if h.is_none() && cs.hstretch && s.is_auto() {
+            h = self.bs_of(b, &Size::Stretch, cs, None)
+        }
+        let h = h.unwrap_or_else(|| {
+            if let Some((r, bb)) = self.ratio(b) {
+                let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+                let x = self.ratio_bs(b, w, r, bb, &bo, &pa);
+                return if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.clips() && !b.is_repl() { x.max(content) } else { x };
+            }
+            content
+        });
+        self.clamp_bs(b, h, cs, c)
+    }
+    /// Taille d'un élément remplacé (boîte de bordure, sens logique).
+    pub fn repl_size(&self, b: &Bx, cs: &Cs) -> (f32, f32) {
+        let K::Repl(r) = &b.k else { return (0.0, 0.0) };
+        let st = &b.st;
+        let v = st.wm.vertical();
+        let a = Ax::of(st);
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let (pi, pbk) = (sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie), sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be));
+        let ma = self.margin(st, cs.mp);
+        let mi = sum(&ma, a.is, a.ie);
+        let (mut nw, mut nh) = if v { (r.h, r.w) } else { (r.w, r.h) };
+        if st.contain & 1 != 0 {
+            let (cw, ch) = if v { (st.ci_size.1, st.ci_size.0) } else { (st.ci_size.0, st.ci_size.1) };
+            nw = Some(cw.flatten().unwrap_or(0.0));
+            nh = Some(ch.flatten().unwrap_or(0.0))
+        }
+        let ra = if st.contain & 1 != 0 && st.aspect.is_none() { None } else { self.ratio(b) };
+        let ratio = ra.map(|r| if v { 1.0 / r.0 } else { r.0 });
+        let bb = ra.is_some_and(|r| r.1);
+        // Passe d'une dimension à l'autre, en boîte de bordure
+        let to_h = |w: f32| ratio.map(|r| if bb { w / r } else { (w - pi).max(0.0) / r + pbk });
+        let to_w = |h: f32| ratio.map(|r| if bb { h * r } else { (h - pbk).max(0.0) * r + pi });
+        let intr = |s: &Size| matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content | Size::FitLen(_));
+        let ws = sz(st, v);
+        let hs = sz(st, !v);
+        let w0 = if intr(ws) { None } else { cs.fw.or_else(|| self.is_of(b, ws, cs, pi, mi)) };
+        let h0 = cs.fh.or_else(|| if intr(hs) { None } else { self.bs_of(b, hs, cs, None) }).or_else(|| if cs.hstretch { self.bs_of(b, &Size::Stretch, cs, None) } else { None });
+        let natw = nw.map(|w| w + pi);
+        let nath = nh.map(|h| h + pbk);
+        let maxw = if intr(sz_max(st, v)) { f32::MAX } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
+        let minw = if intr(sz_min(st, v)) { 0.0 } else { self.is_of(b, sz_min(st, v), cs, pi, mi).unwrap_or(0.0) }.max(pi);
+        let maxh = self.bs_of(b, sz_max(st, !v), cs, None).unwrap_or(f32::MAX);
+        let minh = self.bs_of(b, sz_min(st, !v), cs, None).unwrap_or(0.0).max(pbk);
+        let cw = |w: f32| w.min(maxw).max(minw);
+        let ch = |h: f32| h.min(maxh).max(minh);
+        let (w, h) = match (w0, h0) {
+            (Some(w), Some(h)) => (if cs.fw.is_some() { w } else { cw(w) }, if cs.fh.is_some() { h } else { ch(h) }),
+            (Some(w), None) => {
+                let w = if cs.fw.is_some() { w } else { cw(w) };
+                (w, ch(to_h(w).or(nath).unwrap_or(150.0 + pbk)))
+            }
+            (None, Some(h)) => {
+                let h = if cs.fh.is_some() { h } else { ch(h) };
+                (cw(to_w(h).or(natw).unwrap_or(300.0 + pi)), h)
+            }
+            (None, None) => {
+                let (w, h) = match (natw, nath, ratio) {
+                    (Some(w), Some(h), _) if st.aspect.is_none_or(|a| a.0) || ratio.is_none() => (w, h),
+                    (Some(w), _, Some(_)) => (w, to_h(w).unwrap()),
+                    (None, Some(h), Some(_)) => (to_w(h).unwrap(), h),
+                    (None, None, Some(_)) => {
+                        // Rapport seul : prend la largeur disponible
+                        let w = if cs.shrink || st.inline_block() || st.display == Disp::Inline && false { (cs.aw - mi).max(pi) } else { (cs.aw - mi).max(pi) };
+                        let w = if w.is_finite() && w < 1e7 { w } else { 300.0 + pi };
+                        (w, to_h(w).unwrap())
+                    }
+                    (w, h, _) => (w.unwrap_or(300.0 + pi), h.unwrap_or(150.0 + pbk)),
+                };
+                if ratio.is_some() && !bb {
+                    // Table des contraintes min/max de CSS 2
+                    let (iw, ih) = (w - pi, h - pbk);
+                    let (xw, xh, mw, mh) = ((maxw - pi).max(minw - pi), (maxh - pbk).max(minh - pbk), minw - pi, minh - pbk);
+                    let (rw, rh) = fit_repl(iw, ih, mw, xw, mh, xh);
+                    (rw + pi, rh + pbk)
+                } else {
+                    let w2 = cw(w);
+                    let h2 = if w2 != w && ratio.is_some() { to_h(w2).unwrap() } else { h };
+                    let h3 = ch(h2);
+                    (if h3 != h2 && ratio.is_some() { cw(to_w(h3).unwrap()) } else { w2 }, h3)
+                }
+            }
+        };
+        (q(w), q(h))
+    }
+
+    // ------------------------------------------------------------ tailles intrinsèques
+    /// Largeurs min-content et max-content du contenu (sans bordure ni retrait).
+    pub fn mm(&self, b: &Bx) -> (f32, f32) {
+        let st = &b.st;
+        if st.contain & (1 | 8) != 0 {
+            if let Some(Some(w)) = if st.wm.vertical() { st.ci_size.1 } else { st.ci_size.0 } {
+                return (w, w);
+            }
+            if !(st.display.is_grid() || multicol(st)) {
+                return (0.0, 0.0);
+            }
+        }
+        self.mm_raw(b)
+    }
+    fn mm_raw(&self, b: &Bx) -> (f32, f32) {
+        if let Some(r) = self.mmc.borrow().get(&b.id) {
+            return *r;
+        }
+        let r = self.mm_calc(b);
+        let r = (r.0.max(0.0), r.1.max(r.0).max(0.0));
+        self.mmc.borrow_mut().insert(b.id, r);
+        r
+    }
+    fn mm_calc(&self, b: &Bx) -> (f32, f32) {
+        let st = &b.st;
+        if let K::Repl(_) = &b.k {
+            let cs = Cs { ph: None, ..Cs::new(0.0, None) };
+            let mut x = (*b.st).clone();
+            // Un pourcentage de largeur ne compte pas ici
+            let v = st.wm.vertical();
+            let s = if v { &mut x.height } else { &mut x.width };
+            if matches!(s, Size::Len(l) if l.has_pct()) {
+                *s = Size::Auto
+            }
+            let s = if v { &mut x.max_h } else { &mut x.max_w };
+            if matches!(s, Size::Len(l) if l.has_pct()) {
+                *s = Size::None
+            }
+            let mut c = clone_repl(b);
+            c.st = Rc::new(x);
+            let a = Ax::of(st);
+            let (bo, pa) = (self.border(b), self.padding(b, 0.0));
+            let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
+            let w = self.repl_size(&c, &cs).0 - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
+            if ratio_only && w == 0.0 {
+                return (0.0, 300.0);
+            }
+            return (w, w);
+        }
+        if let Some((k, w, _)) = b.ctl {
+            match k {
+                Ctl::Text | Ctl::Area | Ctl::File => {
+                    let min = if matches!(sz(st, st.wm.vertical()), Size::Len(l) if l.has_pct()) { 0.0 } else { w };
+                    return (min, w);
+                }
+                Ctl::Select => return (w + 24.0 * st.zoom, w + 24.0 * st.zoom),
+                _ => {}
+            }
+        }
+        if st.display.is_flex() {
+            return self.mm_flex(b);
+        }
+        if st.display.is_grid() {
+            return self.mm_grid(b);
+        }
+        if matches!(st.display, Disp::Table | Disp::InlineTable) {
+            return self.mm_table(b);
+        }
+        if matches!(st.display, Disp::Ruby | Disp::BlockRuby) {
+            return self.mm_ruby(b);
+        }
+        let mut r = self.mm_flow(b);
+        if multicol(st) {
+            let gap = self.col_gap(st, 0.0);
+            match (st.col_count, st.col_width) {
+                (n, Some(w)) => {
+                    let n = n.unwrap_or(1).max(1) as f32;
+                    r = (r.0.min(w), (r.1.max(w) * n + gap * (n - 1.0)).max(w))
+                }
+                (Some(n), None) => {
+                    let n = n as f32;
+                    r = (r.0 * n + gap * (n - 1.0), r.1 * n + gap * (n - 1.0))
+                }
+                _ => {}
+            }
+        }
+        r
+    }
+    pub fn mm_flow(&self, b: &Bx) -> (f32, f32) {
+        if b.has_lines() {
+            return self.mm_inline(b);
+        }
+        let mut r = (0f32, 0f32);
+        // Largeurs des flottants à la suite, à gauche et à droite
+        let (mut fl, mut fr) = (0f32, 0f32);
+        for k in &b.kids {
+            if k.oof() || k.st.col_span && false {
+                continue;
+            }
+            let c = self.mm_outer(k, &b.st);
+            r.0 = r.0.max(c.0);
+            if k.floating() {
+                let cl = self.clear_bits(k.st.clear, &b.st);
+                if cl & 1 != 0 {
+                    r.1 = r.1.max(fl + fr);
+                    fl = 0.0
+                }
+                if cl & 2 != 0 {
+                    r.1 = r.1.max(fl + fr);
+                    fr = 0.0
+                }
+                if self.float_left(k.st.float, &b.st) { fl += c.1 } else { fr += c.1 }
+                continue;
+            }
+            let cl = self.clear_bits(k.st.clear, &b.st);
+            if cl != 0 {
+                r.1 = r.1.max(fl + fr);
+                if cl & 1 != 0 {
+                    fl = 0.0
+                }
+                if cl & 2 != 0 {
+                    fr = 0.0
+                }
+            }
+            if bfc_root(k) {
+                r.1 = r.1.max(fl + fr + c.1);
+                fl = 0.0;
+                fr = 0.0
+            } else {
+                r.1 = r.1.max(c.1).max(fl + fr)
+            }
+        }
+        r.1 = r.1.max(fl + fr);
+        r
+    }
+    /// Contribution d'un enfant : boîte de bordure et marges, dans le sens du parent.
+    pub fn mm_outer(&self, k: &Bx, p: &Style) -> (f32, f32) {
+        let (a, z) = self.mm_border(k, p);
+        let ma = self.margin(&k.st, 0.0);
+        let x = Ax::of(p);
+        let m = sum(&ma, x.is, x.ie);
+        ((a + m).max(0.0), (z + m).max(0.0))
+    }
+    pub fn mm_border(&self, k: &Bx, p: &Style) -> (f32, f32) {
+        let st = &k.st;
+        let pv = p.wm.vertical();
+        let (bo, pa) = (self.border(k), self.padding(k, 0.0));
+        let x = Ax::of(p);
+        let pb = sum(&bo, x.is, x.ie) + sum(&pa, x.is, x.ie);
+        let size = |s: &Size| match s {
+            Size::Len(l) if !l.has_pct() => Some(if st.border_box { l.get(0.0).max(pb) } else { l.get(0.0).max(0.0) + pb }),
+            _ => None,
+        };
+        let (s, mn, mx) = (sz(st, pv), sz_min(st, pv), sz_max(st, pv));
+        let ortho = st.wm.vertical() != pv;
+        let mut r = match size(s) {
+            Some(v) => (v, v),
+            None => {
+                if ortho {
+                    // Taille de bloc de l'enfant : il faut le mettre en page
+                    let av = if pv { self.vw } else { self.vh };
+                    let cs = Cs { shrink: true, ..Cs::new(av, None) };
+                    let f = self.layout_new(k, &cs);
+                    let v = if pv { f.h } else { f.w };
+                    (v, v)
+                } else {
+                    let mut via = None;
+                    if let Some((r, bb)) = self.ratio(k) {
+                        if !k.is_repl() {
+                            if let Some(h) = self.bsize_def(k, &Cs { ph: None, ..Cs::new(0.0, None) }) {
+                                let w = self.ratio_is(k, h, r, bb, &bo, &pa);
+                                let lo = if matches!(mn, Size::Auto) && !st.clips() { self.mm_raw(k).0 + pb } else { 0.0 };
+                                via = Some((w.max(lo), w.max(lo)))
+                            }
+                        }
+                    }
+                    let c = self.mm(k);
+                    let c = via.unwrap_or((c.0 + pb, c.1 + pb));
+                    match s {
+                        Size::Min => (c.0, c.0),
+                        Size::Max | Size::Content => (c.1, c.1),
+                        Size::Len(l) if l.has_pct() && (k.is_repl() || matches!(k.ctl, Some((Ctl::Text | Ctl::Area | Ctl::File, ..)))) => (pb, c.1),
+                        _ => c,
+                    }
+                }
+            }
+        };
+        if k.is_repl() && matches!(mx, Size::Len(l) if l.has_pct()) {
+            r.0 = pb
+        }
+        let lim = |s: &Size| match s {
+            Size::Min if !ortho => Some(self.mm(k).0 + pb),
+            Size::Max | Size::Content if !ortho => Some(self.mm(k).1 + pb),
+            s => size(s),
+        };
+        if let Some(v) = lim(mx) {
+            r = (r.0.min(v), r.1.min(v))
+        }
+        if let Some(v) = lim(mn) {
+            r = (r.0.max(v), r.1.max(v))
+        }
+        if matches!(st.display, Disp::Table | Disp::InlineTable) && !ortho {
+            let c = self.mm(k);
+            r = (r.0.max(c.0 + pb), r.1.max(c.0 + pb))
+        }
+        r
+    }
+    pub fn float_left(&self, f: FloatK, p: &Style) -> bool {
+        let rtl = p.rtl();
+        match f {
+            FloatK::Left => true,
+            FloatK::Right => false,
+            FloatK::InlineEnd => rtl,
+            _ => !rtl,
+        }
+    }
+    pub fn clear_bits(&self, c: ClearK, p: &Style) -> u8 {
+        match c {
+            ClearK::None => 0,
+            ClearK::Left => 1,
+            ClearK::Right => 2,
+            ClearK::Both => 3,
+            ClearK::InlineStart => if p.rtl() { 2 } else { 1 },
+            ClearK::InlineEnd => if p.rtl() { 1 } else { 2 },
+        }
+    }
+
+    // ------------------------------------------------------------ marges fusionnées
+    fn no_edge(&self, b: &Bx, mp: f32, i: usize) -> bool {
+        b.st.border[i].width() == 0.0 && b.st.padding[i].get(mp) <= 0.0
+    }
+    /// Marge haute fusionnée d'un bloc avec ses premiers enfants ; vrai si tout le bloc est traversé.
+    pub fn top_strut(&self, b: &Bx, cbw: f32, wm: Wm) -> (Strut, bool) {
+        let a = Ax::new(wm, Dir::Ltr);
+        let mut s = Strut::default();
+        let m = |i: usize| if let Size::Len(l) = &b.st.margin[i] { l.get(cbw) } else { 0.0 };
+        s.add(m(a.bs));
+        if bfc_root(b) || b.st.wm != wm {
+            return (s, false);
+        }
+        if let Some(r) = self.tmc.borrow().get(&(b.id, cbw.to_bits())) {
+            return *r;
+        }
+        let r = self.top_strut2(b, cbw, wm, s, m(a.be));
+        self.tmc.borrow_mut().insert((b.id, cbw.to_bits()), r);
+        r
+    }
+    fn top_strut2(&self, b: &Bx, cbw: f32, wm: Wm, mut s: Strut, mb: f32) -> (Strut, bool) {
+        let a = Ax::new(wm, Dir::Ltr);
+        if !self.no_edge(b, cbw, a.bs) {
+            return (s, false);
+        }
+        let mut through = true;
+        if b.has_lines() {
+            through = self.ifc(b).empty()
+        } else {
+            let cs = Cs::new(cbw, None);
+            let bo = self.border(b);
+            let pa = self.padding(b, cbw);
+            let w = self.isize(b, &cs) - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
+            for k in &b.kids {
+                if k.oof() || k.floating() {
+                    continue;
+                }
+                let (t, th) = self.top_strut(k, w, wm);
+                s.join(t);
+                if !th {
+                    through = false;
+                    break;
+                }
+            }
+        }
+        if b.marker.is_some() && !b.has_lines() && through {
+            through = false
+        }
+        if through {
+            let v = wm.vertical();
+            let z = |s: &Size| match s {
+                Size::Len(l) => l.has_pct() || l.get(0.0) == 0.0,
+                _ => true,
+            };
+            let zm = |s: &Size| match s {
+                Size::Len(l) => l.has_pct() || l.get(0.0) == 0.0,
+                _ => true,
+            };
+            through = self.no_edge(b, cbw, a.be) && z(sz(&b.st, !v)) && zm(sz_min(&b.st, !v)) && b.st.aspect.is_none()
+        }
+        if through {
+            s.add(mb)
+        }
+        (s, through)
+    }
+
+    // ------------------------------------------------------------ entrée générale
+    /// Contraintes pour un enfant dont le sens d'écriture peut différer.
+    pub fn child_cs(&self, p: &Style, k: &Style, w: f32, h: Option<f32>, avail_h: Option<f32>) -> Cs {
+        if p.wm.vertical() == k.wm.vertical() {
+            return Cs { aw: w, ah: avail_h.or(h), pw: w, ph: h, mp: w, ..Cs::new(w, h) };
+        }
+        let vp = if p.wm.vertical() { self.vw } else { self.vh };
+        let aw = avail_h.or(h).unwrap_or(vp);
+        Cs { aw, ah: Some(w), pw: h.unwrap_or(vp), ph: Some(w), mp: w, shrink: h.is_none(), ..Cs::new(aw, Some(w)) }
+    }
+    /// Met en page une boîte qui ouvre son propre contexte.
+    pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
+        let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
+        let fr = cs.frag.unwrap_or((0.0, 0.0));
+        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4;
+        let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_some() { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() } else { 0 }, 0, 0]);
+        if let Some(f) = self.cache.borrow().get(&key) {
+            return dup(f);
+        }
+        let mut bfc = Bfc::default();
+        let f = Rc::new(self.layout(b, cs, &mut bfc, 0.0, 0.0));
+        self.cache.borrow_mut().insert(key, dup(&f));
+        f
+    }
+    /// Met en page une boîte. (bx, by) : coin de sa boîte de bordure dans le contexte de blocs.
+    pub fn layout(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Frag {
+        let st = &b.st;
+        if let K::Repl(_) = &b.k {
+            let (w, h) = self.repl_size(b, cs);
+            return self.make(b, FK::Repl, w, h, Asm::new(st), cs, None);
+        }
+        use Disp::*;
+        match st.display {
+            _ if st.display.is_flex() => self.flex(b, cs),
+            _ if st.display.is_grid() => self.grid(b, cs),
+            Table | InlineTable => self.table(b, cs),
+            Ruby | BlockRuby => self.ruby(b, cs),
+            _ if multicol(st) => self.columns(b, cs),
+            _ if is_fieldset(b) => self.fieldset(b, cs),
+            _ => self.block(b, cs, bfc, bx, by),
+        }
+    }
+    /// Termine une boîte : passage en physique et enfants positionnés.
+    pub fn make(&self, b: &Bx, k: FK, w: f32, h: f32, asm: Asm, cs: &Cs, base: Option<(f32, f32)>) -> Frag {
+        let st = &b.st;
+        let (pw, ph) = if st.wm.vertical() { (h, w) } else { (w, h) };
+        let (kids, oof) = asm.finish(w, h);
+        let mut f = Frag {
+            bx: Some(share(b)),
+            st: st.clone(),
+            k,
+            w: pw,
+            h: ph,
+            kids,
+            bor: self.border(b),
+            pad: self.padding(b, cs.mp),
+            base,
+            oof: RefCell::new(oof),
+            rules: vec![],
+            cborders: vec![],
+            cellbg: vec![],
+            end: Strut::default(),
+            base_syn: false,
+            hide: false,
+        };
+        self.sizes_note(b, &f);
+        self.place_oof(&mut f);
+        f
+    }
+    fn sizes_note(&self, b: &Bx, f: &Frag) {
+        if b.st.ctype > 0 {
+            if let Some(n) = b.node {
+                self.sizes.borrow_mut().push((n, f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3], f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ blocs
+    fn block(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Frag {
+        let st = &b.st;
+        let a = Ax::of(st);
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let w = self.isize(b, cs);
+        let cw = (w - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie)).max(0.0);
+        let top = bo[a.bs] + pa[a.bs];
+        let bot = bo[a.be] + pa[a.be];
+        let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0)).or_else(|| {
+            // Rapport de forme : hauteur connue
+            let (r, bb) = self.ratio(b)?;
+            (st.clips() || !matches!(sz_min(st, !st.wm.vertical()), Size::Auto)).then(|| (self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
+        });
+        // En mode ancien, un pourcentage de hauteur remonte au-delà des blocs à hauteur auto
+        let hpct = hdef.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block { cs.ph } else { None });
+        let root = bfc_root(b);
+        let mut asm = Asm::new(st);
+        // Bord gauche de ligne du contenu dans le contexte
+        let ll = if a.is == 3 || (a.is == 0 && st.wm != Wm::Slr) || (st.wm == Wm::Slr && a.is == 2) { bo[a.is] + pa[a.is] } else { bo[a.ie] + pa[a.ie] };
+        let (x0, y0) = (bx + ll, by + top);
+        let start = bo[a.is] + pa[a.is];
+        let frag = cs.frag.filter(|_| !(st.scrolls() && root) && st.contain & 1 == 0);
+        let mut end = Strut::default();
+        let mut base = None;
+        let mut content;
+        let mut lay = |bfc: &mut Bfc, asm: &mut Asm, frag: Option<(f32, f32)>| -> (f32, Option<(f32, f32)>, Strut) {
+            if b.has_lines() {
+                let r = self.lines(b, cw, hpct, bfc, x0, y0, frag.map(|f| (f.0, f.1 + top)), start, top, asm);
+                (r.0, r.1, Strut::default())
+            } else {
+                self.kids(b, cw, hpct, cs, bfc, x0, y0, start, top, frag, root, asm)
+            }
+        };
+        let r = lay(bfc, &mut asm, frag);
+        content = r.0;
+        base = base.or(r.1);
+        end.join(r.2);
+        if let Some((_, _, ih)) = b.ctl {
+            if let Some(h) = ih {
+                content = h.max(if matches!(b.ctl, Some((Ctl::Area | Ctl::List | Ctl::Text, ..))) { 0.0 } else { content })
+            }
+        }
+        // La marge du dernier enfant ne sort que si rien ne la retient
+        let v = st.wm.vertical();
+        let auto_h = cs.fh.is_none() && hdef.is_none() && !cs.hstretch;
+        let out = !root && auto_h && bot == 0.0;
+        if !out {
+            content += end.sum();
+            if content < 0.0 {
+                content = 0.0
+            }
+            end = Strut::default()
+        }
+        if root {
+            let fb = bfc.fl.iter().map(|f| f.y1).fold(f32::MIN, f32::max);
+            content = content.max(fb - y0)
+        }
+        if st.contain & 1 != 0 {
+            content = (if v { st.ci_size.0 } else { st.ci_size.1 }).flatten().unwrap_or(0.0)
+        }
+        if self.quirks && b.kids.is_empty() && b.node.is_some_and(|n| self.c.dom.is_html(n, "li")) && false {
+            content = 0.0
+        }
+        let mut h = self.bsize(b, cs, w, content + top + bot);
+        // Mode ancien : html et body remplissent la fenêtre
+        if self.quirks && cs.fh.is_none() && sz(st, !v).is_auto() && !st.is_abs() && st.float == FloatK::None && !st.inline_block() {
+            if let Some(n) = b.node {
+                let is_html = self.c.dom.is_html(n, "html") && self.c.dom.root() == Some(n);
+                let is_body = self.c.dom.is_html(n, "body") && self.c.dom.parent(n) == self.c.dom.root();
+                if is_html || is_body {
+                    let ma = self.margin(st, cs.mp);
+                    let mut fill = if v { self.vw } else { self.vh } - sum(&ma, a.bs, a.be);
+                    if is_body {
+                        if let Some(r) = self.c.dom.root().and_then(|r| self.c.styles[r].clone()) {
+                            let rm = self.margin(&r, cs.mp);
+                            fill -= sum(&rm, a.bs, a.be) + r.border[a.bs].width() + r.border[a.be].width() + r.padding[a.bs].get(cs.mp) + r.padding[a.be].get(cs.mp)
+                        }
+                    }
+                    h = h.max(fill)
+                }
+            }
+        }
+        // Alignement du contenu dans un bloc plus haut que lui
+        let free = h - top - bot - content;
+        let k = match b.ctl {
+            Some((Ctl::Button | Ctl::Text | Ctl::Select | Ctl::File, ..)) => Al::Center,
+            _ => match st.ac.k {
+                Al::Center | Al::Evenly | Al::Around => Al::Center,
+                Al::End | Al::FlexEnd | Al::LastBaseline => Al::End,
+                _ => Al::Start,
+            },
+        };
+        if k != Al::Start && (free > 0.0 || (st.ac.k != Al::Normal && !st.ac.safe && matches!(st.ac.k, Al::Center | Al::End | Al::FlexEnd))) {
+            let d = if k == Al::Center { q(free / 2.0) } else { free };
+            for x in asm.v.iter_mut() {
+                x.1 += d
+            }
+            for x in asm.oof.iter_mut() {
+                x.1 += d
+            }
+            base = base.map(|(p, q)| (p + d, q + d))
+        }
+        if let Some(m) = &b.marker {
+            self.put_marker(b, m, &mut asm, start, top, &mut base, &mut h, cs)
+        }
+        let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
+        f.end = end;
+        f
+    }
+    /// Puce extérieure, posée sur la première ligne de base.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_marker(&self, b: &Bx, m: &B, asm: &mut Asm, start: f32, top: f32, base: &mut Option<(f32, f32)>, h: &mut f32, cs: &Cs) {
+        let st = &b.st;
+        let (i, asc, f) = match &m.k {
+            K::Sym(k) => {
+                let f = self.symbol(m, *k);
+                let (asc, _) = self.fmet(&m.st);
+                let a = Ax::of(&m.st);
+                let me = if let Size::Len(l) = &m.st.margin[a.ie] { l.get(0.0) } else { 0.0 };
+                // Le décalage part du bord du contenu
+                (start - me, asc, f)
+            }
+            _ => {
+                let c = self.child_cs(st, &m.st, 1e6, None, None);
+                let f = self.layout_new(m, &Cs { shrink: true, ..c });
+                let w = f.is(st.wm);
+                let asc = match f.base {
+                    Some(b) if !m.is_repl() => b.0,
+                    _ => f.bs(st.wm),
+                };
+                let a = Ax::of(&m.st);
+                let me = if let Size::Len(l) = &m.st.margin[a.ie] { l.get(0.0) } else { 0.0 };
+                (start - w - me, asc, f)
+            }
+        };
+        let line_h = {
+            let (a, d) = self.lead(&m.st);
+            (a, a + d)
+        };
+        let y = match base {
+            Some(p) => p.0 - asc,
+            None => {
+                // Sans ligne, la puce donne sa hauteur à l'élément
+                let y = top + line_h.0 - if m.is_repl() { asc } else { self.fmet(&m.st).0.max(asc) } + 0.0;
+                *base = Some((top + line_h.0, top + line_h.0));
+                if cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() {
+                    let a = Ax::of(st);
+                    let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+                    *h = h.max(top + line_h.1.max(f.bs(st.wm)) + bo[a.be] + pa[a.be])
+                }
+                y
+            }
+        };
+        asm.v.insert(0, (i, y, f))
+    }
+    pub fn symbol(&self, m: &B, k: u8) -> Rc<Frag> {
+        let (a, d) = self.fmet(&m.st);
+        let fa = self.f.primary(&m.st).asc;
+        let t = (fa * 2.0 / 3.0).trunc();
+        let w = if k >= 3 { t } else { ((t + 1.0) / 2.0).trunc() + 2.0 };
+        let v = m.st.wm.vertical();
+        Rc::new(Frag {
+            bx: Some(m.clone()),
+            st: m.st.clone(),
+            k: FK::Text(Txt { gl: Rc::default(), pos: Rc::default(), asc: a, desc: d, text: Rc::default(), rtl: m.st.rtl(), sym: Some(k) }),
+            w: if v { a + d } else { w },
+            h: if v { w } else { a + d },
+            kids: vec![],
+            bor: [0.0; 4],
+            pad: [0.0; 4],
+            base: None,
+            oof: RefCell::default(),
+            rules: vec![],
+            cborders: vec![],
+            cellbg: vec![],
+            end: Strut::default(),
+            base_syn: false,
+            hide: false,
+        })
+    }
+    /// Pousse une position au début de la colonne suivante.
+    pub fn next_col(f: (f32, f32), y: f32) -> f32 {
+        let p = f.1 + y;
+        ((p / f.0 + 1e-4).floor() + 1.0) * f.0 - f.1
+    }
+    /// Un morceau de hauteur h posé en y traverse-t-il une limite de colonne ?
+    pub fn crosses(f: (f32, f32), y: f32, h: f32) -> bool {
+        let p = f.1 + y;
+        let r = p - (p / f.0 + 1e-4).floor() * f.0;
+        r > 0.02 && r + h > f.0 + 0.02
+    }
+    /// Enfants de niveau bloc. Rend (hauteur du contenu, lignes de base, marge de fin).
+    #[allow(clippy::too_many_arguments)]
+    fn kids(&self, b: &Bx, cw: f32, hdef: Option<f32>, cs: &Cs, bfc: &mut Bfc, x0: f32, y0: f32, start: f32, top: f32, frag: Option<(f32, f32)>, root: bool, asm: &mut Asm) -> (f32, Option<(f32, f32)>, Strut) {
+        let st = &b.st;
+        let wm = st.wm;
+        let a = Ax::of(st);
+        let mut y = 0f32;
+        let mut s = Strut::default();
+        // La marge du premier enfant est déjà dans celle du bloc
+        let mut at_top = !root && self.no_edge(b, cs.mp, a.bs);
+        let mut base: Option<(f32, f32)> = None;
+        let mut brk_after = false;
+        let fr = frag.map(|f| (f.0, f.1 + top));
+        let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
+        let mut clamp_left = st.line_clamp;
+        let mut after_clr = false;
+        for k in &b.kids {
+            if k.oof() {
+                let p = if at_top { y } else { y + s.sum() };
+                asm.oof.push((start, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }));
+                continue;
+            }
+            if k.floating() {
+                let p = if at_top { y } else { y + s.sum() };
+                let (i, bb, f) = self.float(k, st, cw, hdef, bfc, x0, y0 + p, fr.map(|f| (f.0, f.1 - y0)));
+                asm.v.push((start + if rtl { cw - (i - x0) - f.is(wm) } else { i - x0 }, top + bb - y0, f));
+                continue;
+            }
+            if clamp_left == Some(0) {
+                break;
+            }
+            let ks = &k.st;
+            let kax = Ax::of(st);
+            let mut kcs = self.child_cs(st, ks, cw, hdef, cs.ah.map(|h| (h - top).max(0.0)));
+            let ma = self.margin(ks, cw);
+            let (mt, through) = self.top_strut(k, cw, wm);
+            let new = bfc_root(k) || ks.wm != wm;
+            let mut pos = if at_top {
+                y
+            } else {
+                let mut t = s;
+                t.join(mt);
+                y + t.sum()
+            };
+            // Coupure imposée
+            if let Some(f) = fr {
+                let forced = |b: BreakK| matches!(b, BreakK::Column | BreakK::Always) ;
+                if (forced(ks.br_before) || brk_after) && f.1 + pos > 0.01 {
+                    let p = f.1 + y;
+                    let r = p - (p / f.0 + 1e-4).floor() * f.0;
+                    if r > 0.02 || !asm.v.is_empty() {
+                        y = if r > 0.02 { Self::next_col(f, y) } else { y };
+                        s = Strut::default();
+                        let mut t = Strut::default();
+                        t.join(mt);
+                        at_top = false;
+                        pos = y + t.sum()
+                    }
+                }
+                brk_after = forced(ks.br_after);
+            }
+            // Dégagement
+            let cl = self.clear_bits(ks.clear, st);
+            let mut cleared = false;
+            if cl != 0 {
+                if let Some(c) = bfc.clear(cl) {
+                    if y0 + pos < c {
+                        pos = c - y0;
+                        cleared = true;
+                        at_top = false
+                    }
+                }
+            }
+            let kis = |f: &Frag| f.is(wm);
+            let (mis, mie) = (&ks.margin[kax.is], &ks.margin[kax.ie]);
+            // Position en ligne d'un bloc de largeur w dans [l, l+aw]
+            let place_i = |w: f32, l: f32, aw: f32| -> f32 {
+                let free = aw - w - ma[kax.is] - ma[kax.ie];
+                match (mis.is_auto(), mie.is_auto()) {
+                    (true, true) => l + q(free / 2.0).max(0.0),
+                    (true, false) => l + free.max(0.0),
+                    (false, true) => l + ma[kax.is],
+                    _ => {
+                        let r = free;
+                        let k0 = ks.js.k;
+                        let al = match k0 {
+                            Al::Center if r > 0.0 || !ks.js.safe => return l + ma[kax.is] + q(r / 2.0),
+                            Al::End | Al::FlexEnd | Al::SelfEnd => 2,
+                            Al::Left if rtl => 2,
+                            Al::Right if !rtl => 2,
+                            _ => match st.talign {
+                                TAlign::WCenter => 1,
+                                TAlign::WRight if !rtl => 2,
+                                TAlign::WLeft if rtl => 2,
+                                _ => 0,
+                            },
+                        };
+                        match al {
+                            1 => l + ma[kax.is] + (q(r / 2.0)).max(0.0),
+                            2 => l + ma[kax.is] + r,
+                            _ => l + ma[kax.is],
+                        }
+                    }
+                }
+            };
+            if !matches!(ks.js.k, Al::Normal | Al::Auto | Al::Stretch) {
+                kcs.shrink = true
+            }
+            let mut f;
+            let i;
+            if new {
+                // Nouveau contexte : à côté des flottants si la place suffit
+                let mut py = y0 + pos;
+                loop {
+                    let (l, r) = bfc.bounds(py, 0.0, x0, x0 + cw);
+                    let blocked = l > x0 || r < x0 + cw;
+                    let mut c = kcs;
+                    let (il, ir) = (l - x0, x0 + cw - r);
+                    let (ins, ine) = if rtl { (ir, il) } else { (il, ir) };
+                    if blocked && ks.wm.vertical() == wm.vertical() {
+                        // La marge se superpose au flottant
+                        let ms = ma[kax.is].max(ins);
+                        let me = ma[kax.ie].max(ine);
+                        let auto = matches!(sz(ks, wm.vertical()), Size::Auto | Size::Stretch) && !matches!(ks.display, Disp::Table);
+                        if auto && !k.is_repl() {
+                            c.aw = cw - ms - me + ma[kax.is] + ma[kax.ie]
+                        } else if matches!(ks.display, Disp::Table) {
+                            c.aw = cw - ms - me + ma[kax.is] + ma[kax.ie]
+                        }
+                    }
+                    if let Some(fr) = fr {
+                        c.frag = Some((fr.0, fr.1 + py - y0))
+                    }
+                    f = self.layout_new(k, &c);
+                    let w = kis(&f);
+                    if blocked {
+                        let (l2, r2) = bfc.bounds(py, f.bs(wm), x0, x0 + cw);
+                        let (il, ir) = (l2 - x0, x0 + cw - r2);
+                        let (ins, ine) = if rtl { (ir, il) } else { (il, ir) };
+                        if w > cw - ins - ine + 0.02 && (w > 0.0) {
+                            if let Some(n) = bfc.next(py) {
+                                py = n;
+                                continue;
+                            }
+                        }
+                        let auto2 = mis.is_auto() || mie.is_auto() || matches!(st.talign, TAlign::WCenter);
+                        pos = py - y0;
+                        i = if auto2 { place_i(w, ins, cw - ins - ine) } else if ins > 0.0 { ma[kax.is].max(ins).min((cw - ine - w).max(ins)) } else { place_i(w, 0.0, cw).min((cw - ine - w).max(0.0)) };
+                        break;
+                    }
+                    pos = py - y0;
+                    i = place_i(w, 0.0, cw);
+                    break;
+                }
+                if let Some(fr) = fr {
+                    if Self::crosses(fr, pos, f.bs(wm)) && self.solid(k) && f.bs(wm) <= fr.0 + 0.02 {
+                        pos = Self::next_col(fr, pos)
+                    }
+                }
+            } else {
+                let w = self.isize(k, &kcs);
+                i = place_i(w, 0.0, cw);
+                kcs.fw = Some(w);
+                let left = if rtl { cw - i - w } else { i };
+                let save = bfc.clone();
+                let mut c = kcs;
+                c.frag = fr.map(|f| (f.0, f.1 + pos));
+                let mut g = self.layout(k, &c, bfc, x0 + left, y0 + pos);
+                if let Some(fr) = fr {
+                    if ks.br_inside != BreakK::Auto && Self::crosses(fr, pos, g.bs(wm)) && g.bs(wm) <= fr.0 + 0.02 {
+                        *bfc = save;
+                        pos = Self::next_col(fr, pos);
+                        c.frag = Some((fr.0, fr.1 + pos));
+                        g = self.layout(k, &c, bfc, x0 + left, y0 + pos)
+                    }
+                }
+                f = Rc::new(g)
+            }
+            if ks.pos == Pos::Relative || !k.wrap.is_empty() {
+                f = self.shift_wrap(k, f)
+            }
+            let h = f.bs(wm);
+            if let Some(bl) = f.base {
+                if !k.st.scrolls() || true {
+                    let o = top + pos;
+                    base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + bl.1))
+                }
+            }
+            let fend = f.end;
+            asm.v.push((start + i, top + pos, f));
+            if through && !new {
+                if cleared {
+                    // Un bloc vide dégagé : sa marge basse repart de sa position
+                    y = pos;
+                    s = Strut::default();
+                    s.add(ma[kax.be]);
+                    s.n = 0.0f32.min(ma[kax.be]);
+                    let own = ma[kax.bs];
+                    if own > 0.0 {
+                        y -= own.min(0.0);
+                    }
+                    after_clr = true;
+                } else if !at_top {
+                    s.join(mt)
+                }
+            } else {
+                at_top = false;
+                after_clr = false;
+                y = pos + h;
+                s = fend;
+                s.add(ma[kax.be])
+            }
+            if let Some(n) = clamp_left.as_mut() {
+                *n = n.saturating_sub(1)
+            }
+        }
+        let _ = after_clr;
+        if at_top {
+            // Tout est traversé : rien à rendre, la marge est dans celle du bloc
+            return (y, base, Strut::default());
+        }
+        (y, base, s)
+    }
+    /// Boîte qui ne se coupe pas entre deux colonnes.
+    pub fn solid(&self, k: &Bx) -> bool {
+        k.is_repl() || k.st.br_inside != BreakK::Auto || k.st.scrolls() || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.inline_block() || (!k.st.wm.vertical() && k.st.display.is_flex() && k.kids.is_empty())
+    }
+    /// Décale un bloc sorti d'une boîte en ligne positionnée.
+    fn shift_wrap(&self, _k: &B, f: Rc<Frag>) -> Rc<Frag> {
+        f
+    }
+    /// Pose un flottant. Rend sa position (bord gauche de ligne, haut) de boîte de bordure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn float(&self, k: &B, p: &Style, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, frag: Option<(f32, f32)>) -> (f32, f32, Rc<Frag>) {
+        let wm = p.wm;
+        let mut c = self.child_cs(p, &k.st, cw, hdef, None);
+        c.shrink = true;
+        let ma = self.margin(&k.st, cw);
+        let ax = Ax::new(wm, Dir::Ltr);
+        let (ml, mr) = (ma[ax.is], ma[ax.ie]);
+        let f = self.layout_new(k, &c);
+        let (w, h) = (f.is(wm), f.bs(wm));
+        let left = self.float_left(k.st.float, p);
+        let mut y = y;
+        if let Some(cl) = bfc.clear(self.clear_bits(k.st.clear, p)) {
+            y = y.max(cl)
+        }
+        let (tw, th) = ((w + ml + mr).max(0.0), (h + ma[ax.bs] + ma[ax.be]).max(0.0));
+        if let Some(fr) = frag {
+            if Self::crosses(fr, y, th) && th <= fr.0 {
+                y = Self::next_col(fr, y)
+            }
+        }
+        let (x, py) = bfc.place(tw, th, left, y, x0, x0 + cw);
+        if !matches!(&*k.st.shape, ShapeOut::None) {
+            let s = crate::shapes::outside(self, k, &f, &ma, wm, cw);
+            if let Some(v) = s {
+                bfc.fl.last_mut().unwrap().shape = Some(Rc::new((py, v.into_iter().map(|r| r.map(|(a, b)| (a + x, b + x))).collect())))
+            }
+        }
+        (x + ml, py + ma[ax.bs], f)
+    }
+
+    // ------------------------------------------------------------ fieldset
+    fn fieldset(&self, b: &Bx, cs: &Cs) -> Frag {
+        let st = &b.st;
+        let a = Ax::of(st);
+        let wm = st.wm;
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let w = self.isize(b, cs);
+        let cw = (w - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie)).max(0.0);
+        let lg = &b.kids[0];
+        let c = self.child_cs(st, &lg.st, cw, None, None);
+        let lf = self.layout_new(lg, &Cs { shrink: true, ..c });
+        let lm = self.margin(&lg.st, cw);
+        let lh = lf.bs(wm);
+        let lw = lf.is(wm);
+        // La légende recouvre la bordure du haut
+        let over = (lh - bo[a.bs]).max(0.0);
+        let ly = if lh > bo[a.bs] { 0.0 } else { q((bo[a.bs] - lh) / 2.0) };
+        let shift = lh.max(bo[a.bs]) - bo[a.bs] + lm[a.be].max(0.0) * 1.0;
+        let shift = if over > 0.0 { shift } else { 0.0 };
+        let free = cw - lw - lm[a.is] - lm[a.ie];
+        let auto = (lg.st.margin[a.is].is_auto(), lg.st.margin[a.ie].is_auto());
+        let al = match (auto, lg.st.talign) {
+            ((true, true), _) => q(free / 2.0),
+            ((true, false), _) => free,
+            (_, TAlign::WCenter | TAlign::Center) if self.legend_align(lg) => q(free / 2.0),
+            (_, TAlign::WRight) if self.legend_align(lg) && !st.rtl() => free,
+            _ => 0.0,
+        };
+        let li = bo[a.is] + pa[a.is] + lm[a.is] + al.max(0.0);
+        // Le reste du contenu, dans un bloc anonyme
+        let mut inner = crate::boxes::clone(&share(b));
+        inner.id = b.id | 1 << 40;
+        inner.kids = b.kids[1..].to_vec();
+        let mut is = (*b.st).clone();
+        for i in 0..4 {
+            is.border[i].w = 0.0;
+            is.margin[i] = Size::Len(LP::ZERO)
+        }
+        is.contain &= !1;
+        is.pos = Pos::Static;
+        is.width = Size::Auto;
+        is.min_w = Size::Auto;
+        is.max_w = Size::None;
+        is.min_h = Size::Auto;
+        is.max_h = Size::None;
+        is.height = Size::Auto;
+        is.ovx = Overflow::Visible;
+        is.ovy = Overflow::Visible;
+        if matches!(is.display, Disp::Block | Disp::InlineBlock) {
+            is.display = Disp::FlowRoot
+        }
+        inner.st = Rc::new(is);
+        inner.ctl = None;
+        let iw = w - sum(&bo, a.is, a.ie);
+        let top = bo[a.bs] + shift;
+        let hd = self.bsize_def(b, cs).map(|h| (h - top - bo[a.be]).max(0.0));
+        let inf = self.layout_new(&inner, &Cs { fw: Some(iw), fh: hd, mp: cs.mp, ..Cs::new(iw, hd) });
+        let h = self.bsize(b, cs, w, top + inf.bs(wm) + bo[a.be]);
+        let mut asm = Asm::new(st);
+        let base = inf.base.map(|x| (x.0 + top, x.1 + top));
+        asm.v.push((li, ly, lf));
+        asm.v.push((bo[a.is], top, bare(inf)));
+        let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
+        // Trou de la bordure derrière la légende : gardé dans rules
+        let k = &f.kids[0];
+        f.rules = vec![(Rect::new(k.x, k.y, k.f.w, k.f.h), over > 0.0)];
+        f
+    }
+    fn legend_align(&self, l: &B) -> bool {
+        l.node.is_some_and(|n| self.c.dom.attr(n, "align").is_some())
+    }
+
+    // ------------------------------------------------------------ colonnes
+    pub fn col_gap(&self, st: &Style, w: f32) -> f32 {
+        st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(st.font_size)
+    }
+    fn columns(&self, b: &Bx, cs: &Cs) -> Frag {
+        let st = &b.st;
+        let a = Ax::of(st);
+        let wm = st.wm;
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let w = self.isize(b, cs);
+        let cw = (w - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie)).max(0.0);
+        let (top, bot, start) = (bo[a.bs] + pa[a.bs], bo[a.be] + pa[a.be], bo[a.is] + pa[a.is]);
+        let gap = self.col_gap(st, cw);
+        let n = match (st.col_count, st.col_width) {
+            (c, Some(w)) => {
+                let k = ((cw + gap) / (w.max(1.0) + gap)).floor().max(1.0) as u32;
+                c.map(|c| c.min(k)).unwrap_or(k)
+            }
+            (Some(c), None) => c,
+            _ => 1,
+        }
+        .max(1);
+        let colw = q(((cw - gap * (n - 1) as f32) / n as f32).max(0.0));
+        let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0));
+        let hmax = {
+            let m = self.clamp_bs(b, 1e7, cs, None);
+            if m < 1e6 { Some((m - top - bot).max(0.0)) } else { None }
+        };
+        let limit = match (hdef, hmax) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // Le contenu est coupé en morceaux par les éléments qui traversent les colonnes
+        let mut segs: Vec<(Vec<B>, Option<B>)> = vec![];
+        fn split(l: &L, kids: &[B], out: &mut Vec<(Vec<B>, Option<B>)>) {
+            let mut cur = vec![];
+            for k in kids {
+                if k.st.col_span && !k.oof() && !k.floating() && !k.inline_level() {
+                    out.push((std::mem::take(&mut cur), Some(k.clone())));
+                    continue;
+                }
+                if !k.oof() && !k.floating() && matches!(k.k, K::Box) && !bfc_root(k) && has_span(k) {
+                    let mut sub = vec![];
+                    split(l, &k.kids, &mut sub);
+                    let m = sub.len();
+                    for (i, (s, sp)) in sub.into_iter().enumerate() {
+                        let mut x = crate::boxes::clone(k);
+                        let mut n = l.mmc.borrow().len() + (1 << 42) + i * 7919 + k.id * 104729;
+                        std::mem::swap(&mut x.id, &mut n);
+                        x.kids = s;
+                        let mut z = (*x.st).clone();
+                        let a = Ax::of(&z);
+                        if i > 0 {
+                            z.border[a.bs].w = 0.0;
+                            z.padding[a.bs] = LP::ZERO;
+                            z.margin[a.bs] = Size::Len(LP::ZERO)
+                        }
+                        if i + 1 < m {
+                            z.border[a.be].w = 0.0;
+                            z.padding[a.be] = LP::ZERO;
+                            z.margin[a.be] = Size::Len(LP::ZERO)
+                        }
+                        x.st = Rc::new(z);
+                        if !(x.kids.is_empty() && i + 1 == m && m > 1) {
+                            cur.push(Rc::new(x))
+                        }
+                        if let Some(sp) = sp {
+                            out.push((std::mem::take(&mut cur), Some(sp)))
+                        }
+                    }
+                    continue;
+                }
+                cur.push(k.clone())
+            }
+            out.push((cur, None))
+        }
+        if b.has_lines() {
+            segs.push((b.kids.clone(), None))
+        } else {
+            split(self, &b.kids, &mut segs)
+        }
+        let mut asm = Asm::new(st);
+        let mut y = 0f32;
+        let mut base = None;
+        let mut rules = vec![];
+        let ns = segs.len();
+        let mut s = Strut::default();
+        for (si, (kids, span)) in segs.into_iter().enumerate() {
+            if !kids.is_empty() {
+                y += s.sum();
+                s = Strut::default();
+                let mut inner = crate::boxes::clone(&share(b));
+                inner.id = (b.id | 1 << 41) + (si << 45);
+                inner.kids = kids;
+                let mut is = Style::child_of(st, &self.c.init);
+                is.display = Disp::FlowRoot;
+                is.wm = st.wm;
+                is.dir = st.dir;
+                inner.st = Rc::new(is);
+                inner.node = None;
+                inner.marker = None;
+                inner.ctl = None;
+                let avail = limit.map(|l| (l - y).max(0.0));
+                let run = |h: Option<f32>| -> Rc<Frag> {
+                    let c = Cs { fw: Some(colw), frag: h.map(|h| (h.max(1.0), 0.0)), ..Cs::new(colw, if hdef.is_some() { avail } else { None }) };
+                    self.layout_new(&inner, &c)
+                };
+                let count = |f: &Frag, h: f32| -> u32 {
+                    let e = self.extent(f, wm);
+                    ((e / h - 1e-3).ceil().max(1.0)) as u32
+                };
+                let balance = !st.col_fill_auto || limit.is_none() || (si + 1 < ns);
+                let mut h;
+                let mut f;
+                if balance {
+                    let whole = run(None);
+                    let tot = self.extent(&whole, wm);
+                    // Coupures imposées : les colonnes manquent peut-être
+                    let mut lo = (tot / n as f32).max(self.tallest(&whole, wm).min(tot));
+                    lo = lo.ceil().max(1.0);
+                    if let Some(m) = avail {
+                        lo = lo.min(m.max(1.0))
+                    }
+                    h = lo;
+                    f = run(Some(h));
+                    let mut tries = 0;
+                    while count(&f, h) > n && avail.is_none_or(|m| h < m) && tries < 400 {
+                        let step = self.shortage(&f, wm, h).unwrap_or(1.0).max(1.0);
+                        h += step;
+                        if let Some(m) = avail {
+                            h = h.min(m.max(1.0))
+                        }
+                        f = run(Some(h));
+                        tries += 1
+                    }
+                } else {
+                    h = avail.unwrap_or(1e6).max(1.0);
+                    f = run(Some(h))
+                }
+                let used = count(&f, h);
+                let real = if used == 1 && limit.is_none() { self.extent(&f, wm) } else { h };
+                let seg_h = if balance && limit.is_none() { real } else if !balance && hdef.is_none() { self.extent(&f, wm).min(h) } else if balance { real.min(h) } else { h };
+                if base.is_none() {
+                    base = f.base.map(|x| (x.0 + top + y, x.1 + top + y))
+                }
+                let oofs: Vec<Oof> = f.oof.borrow_mut().drain(..).collect();
+                for i in 0..used {
+                    let mut ka = Asm::new(st);
+                    ka.v.push((0.0, -(i as f32) * h, bare(dup(&f))));
+                    let (kk, _) = ka.finish(colw, h);
+                    let (pw, ph) = if wm.vertical() { (h, colw) } else { (colw, h) };
+                    let cf = Frag { bx: None, st: inner.st.clone(), k: FK::Col(i as f32 * h, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: vec![], cborders: vec![], cellbg: vec![], end: Strut::default(), base_syn: false, hide: false };
+                    if i == 0 {
+                        // Les positionnés gardent leur place dans la première colonne
+                        *cf.oof.borrow_mut() = oofs.clone()
+                    }
+                    asm.v.push((start + i as f32 * (colw + gap), top + y, Rc::new(cf)));
+                    if i > 0 && st.col_rule.width() > 0.0 {
+                        let rw = st.col_rule.width();
+                        rules.push((start + i as f32 * (colw + gap) - gap / 2.0 - rw / 2.0, top + y, rw, seg_h))
+                    }
+                }
+                y += seg_h
+            }
+            if let Some(sp) = span {
+                let ma = self.margin(&sp.st, cw);
+                s.add(ma[a.bs]);
+                y += s.sum();
+                let c = self.child_cs(st, &sp.st, cw, None, None);
+                let f = self.layout_new(&sp, &Cs { stretch: true, ..c });
+                let wsp = f.is(wm);
+                let (sa, ea) = (sp.st.margin[a.is].is_auto(), sp.st.margin[a.ie].is_auto());
+                let free = cw - wsp - ma[a.is] - ma[a.ie];
+                let i = match (sa, ea) {
+                    (true, true) => q(free / 2.0).max(0.0),
+                    (true, false) => free,
+                    _ => ma[a.is],
+                };
+                if base.is_none() {
+                    base = f.base.map(|x| (x.0 + top + y, x.1 + top + y))
+                }
+                let h = f.bs(wm);
+                asm.v.push((start + i, top + y, f));
+                y += h;
+                s = Strut::default();
+                s.add(ma[a.be])
+            }
+        }
+        y += s.sum();
+        let h = self.bsize(b, cs, w, y.max(0.0) + top + bot);
+        if let Some(m) = &b.marker {
+            let mut hh = h;
+            self.put_marker(b, m, &mut asm, start, top, &mut base, &mut hh, cs)
+        }
+        let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
+        f.rules = rules
+            .into_iter()
+            .map(|(i, bb, rw, rh)| {
+                let (x, y) = Asm::phys(wm, st.dir, i, bb, rw, rh, w, h);
+                (if wm.vertical() { Rect::new(x, y, rh, rw) } else { Rect::new(x, y, rw, rh) }, !wm.vertical())
+            })
+            .collect();
+        f
+    }
+    /// Étendue du contenu dans le sens des blocs (déborde compris).
+    fn extent(&self, f: &Frag, wm: Wm) -> f32 {
+        fn go(f: &Frag, wm: Wm, o: f32, m: &mut f32, depth: u32) {
+            let e = o + f.bs(wm);
+            if !matches!(f.k, FK::Bare | FK::Line) || depth == 0 {
+                *m = m.max(e)
+            }
+            if (f.st.clips() && depth > 0 && matches!(f.k, FK::Box)) || depth > 40 {
+                return;
+            }
+            for k in &f.kids {
+                if k.f.st.is_abs() && matches!(k.f.k, FK::Box | FK::Repl) {
+                    continue;
+                }
+                if k.f.bx.as_ref().is_some_and(|b| b.floating() && false) {
+                    continue;
+                }
+                let b = if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
+                if matches!(k.f.k, FK::Text(_)) {
+                    continue;
+                }
+                go(&k.f, wm, o + b, m, depth + 1)
+            }
+        }
+        let mut m = 0.0;
+        go(f, wm, 0.0, &mut m, 0);
+        m
+    }
+    /// Plus haut morceau insécable.
+    fn tallest(&self, f: &Frag, wm: Wm) -> f32 {
+        let mut m = 0f32;
+        for k in &f.kids {
+            let solid = match &k.f.k {
+                FK::Line | FK::Repl => true,
+                FK::Box => k.f.bx.as_ref().is_some_and(|b| self.solid(b) || b.floating()),
+                _ => false,
+            };
+            if solid {
+                m = m.max(k.f.bs(wm))
+            } else if !k.f.st.is_abs() {
+                m = m.max(self.tallest(&k.f, wm))
+            }
+        }
+        m
+    }
+    /// De combien agrandir les colonnes pour que quelque chose change.
+    fn shortage(&self, f: &Frag, wm: Wm, h: f32) -> Option<f32> {
+        // Pour chaque morceau posé en haut d'une colonne, ce qui manquait dans la précédente
+        fn go(l: &L, f: &Frag, wm: Wm, o: f32, h: f32, prev: &mut f32, best: &mut f32) {
+            for k in &f.kids {
+                let b = o + if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
+                let leaf = matches!(k.f.k, FK::Line | FK::Repl) || k.f.bx.as_ref().is_some_and(|b| l.solid(b)) || k.f.kids.is_empty();
+                if leaf {
+                    let e = b + k.f.bs(wm);
+                    let col = (b / h + 1e-4).floor();
+                    let pc = ((*prev / h) - 1e-4).floor().max(0.0);
+                    if col > pc && b - col * h < 0.02 {
+                        let left = (pc + 1.0) * h - *prev;
+                        let need = k.f.bs(wm) - left;
+                        if need > 0.0 {
+                            *best = best.min(need)
+                        }
+                    } else if e > (col + 1.0) * h {
+                        *best = best.min(1f32.max((e - (col + 1.0) * h) / 16.0))
+                    }
+                    *prev = prev.max(e)
+                } else {
+                    go(l, &k.f, wm, b, h, prev, best)
+                }
+            }
+        }
+        let (mut p, mut b) = (0.0, f32::MAX);
+        go(self, f, wm, 0.0, h, &mut p, &mut b);
+        (b < f32::MAX).then_some(b)
+    }
+
+    // ------------------------------------------------------------ positionnés
+    pub fn abs_cb(st: &Style, k: &FK, repl: bool) -> bool {
+        if matches!(k, FK::Text(_) | FK::Line | FK::Bare | FK::Col(..)) {
+            return false;
+        }
+        st.pos != Pos::Static || (Self::fixed_cb(st) && !(matches!(k, FK::Inline(..)) || (st.display == Disp::Inline && !repl)))
+    }
+    pub fn fixed_cb(st: &Style) -> bool {
+        st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_sc && false
+    }
+    fn place_oof(&self, f: &mut Frag) {
+        let st = f.st.clone();
+        let inl = st.display == Disp::Inline && !matches!(f.k, FK::Repl | FK::Box);
+        let abs = Self::abs_cb(&st, &f.k, matches!(f.k, FK::Repl));
+        let fixed = Self::fixed_cb(&st) && !inl;
+        if !abs {
+            return;
+        }
+        let list: Vec<Oof> = std::mem::take(&mut *f.oof.borrow_mut());
+        let (mine, rest): (Vec<Oof>, Vec<Oof>) = list.into_iter().partition(|o| o.bx.st.pos != Pos::Fixed || fixed);
+        *f.oof.borrow_mut() = rest;
+        let cb = Rect::new(f.bor[3], f.bor[0], f.w - f.bor[1] - f.bor[3], f.h - f.bor[0] - f.bor[2]);
+        for o in mine {
+            let cb = o.area.filter(|_| st.display.is_grid() && o.inl.is_empty()).unwrap_or(cb);
+            self.put_oof(f, &o, cb, &st)
+        }
+    }
+    /// Met en page un positionné dans le rectangle donné et l'ajoute au fragment.
+    pub fn put_oof(&self, f: &mut Frag, o: &Oof, cb: Rect, cst: &Style) {
+        let (x, y, k) = self.absolute(o, cb, cst);
+        for z in k.oof.borrow_mut().drain(..) {
+            f.oof.borrow_mut().push(Oof { x: z.x + x, y: z.y + y, ..z })
+        }
+        f.kids.push(Kid { x, y, f: k })
+    }
+    pub fn absolute(&self, o: &Oof, cb: Rect, cst: &Style) -> (f32, f32, Rc<Frag>) {
+        let (cb, ast) = crate::anchor::resolve(self, o, cb);
+        let bst;
+        let b: &B = match ast {
+            Some(s) => {
+                let mut x = crate::boxes::clone(&o.bx);
+                x.st = Rc::new(s);
+                x.id |= 1 << 43;
+                bst = Rc::new(x);
+                &bst
+            }
+            None => &o.bx,
+        };
+        let st = &b.st;
+        let cis = if cst.wm.vertical() { cb.h } else { cb.w };
+        let v = st.wm.vertical();
+        let ins = |i: usize, base: f32| match &st.inset[i] {
+            Size::Len(l) => Some(l.get(base)),
+            _ => None,
+        };
+        let (l, r, t, bt) = (ins(3, cb.w), ins(1, cb.w), ins(0, cb.h), ins(2, cb.h));
+        let ma = self.margin(st, cis);
+        let (sx, sy) = (o.x - cb.x, o.y - cb.y);
+        // Place disponible sur un axe, d'après les bords fixés ou la position statique
+        let avail = |a: Option<f32>, z: Option<f32>, s: f32, al: u8, size: f32| -> f32 {
+            match (a, z) {
+                (None, None) => match al {
+                    0 => size - s,
+                    2 => s,
+                    _ => 2.0 * s.min(size - s),
+                },
+                _ => size - a.unwrap_or(0.0) - z.unwrap_or(0.0),
+            }
+            .max(0.0)
+        };
+        let aw = avail(l, r, sx, o.ax, cb.w);
+        let ah = avail(t, bt, sy, o.ay, cb.h);
+        // Alignements propres : axe en ligne du conteneur = justify-self
+        let (jx, jy) = if cst.wm.vertical() { (st.as_, st.js) } else { (st.js, st.as_) };
+        let table = matches!(st.display, Disp::Table);
+        let stretch = |a: Align, i: Option<f32>, j: Option<f32>| i.is_some() && j.is_some() && matches!(a.k, Al::Normal | Al::Auto | Al::Stretch) && !b.is_repl() && (!table || a.k == Al::Stretch) && !matches!(b.ctl, Some(_));
+        let (stx, sty) = (stretch(jx, l, r), stretch(jy, t, bt));
+        let (ai, ab, pi, pb, sti, stb) = if v { (ah, aw, cb.h, cb.w, sty, stx) } else { (aw, ah, cb.w, cb.h, stx, sty) };
+        let mut cs = Cs { aw: ai, ah: Some(ab), pw: pi, ph: Some(pb), mp: cis, shrink: !sti, stretch: sti, hstretch: false, ..Cs::new(ai, Some(ab)) };
+        if stb && sz(st, !v).is_auto() {
+            // Étiré sauf si le rapport de forme donne la hauteur
+            if self.ratio(b).is_none() || (sz(st, v).is_auto() && !sti) {
+                cs.hstretch = true
+            }
+        }
+        if cs.hstretch && self.ratio(b).is_some() && sti && sz(st, v).is_auto() {
+            cs.hstretch = false
+        }
+        let f = self.layout_new(b, &cs);
+        let pos = |a: Option<f32>, z: Option<f32>, s: f32, al: u8, size: f32, w: f32, i0: usize, i1: usize, start_first: bool, ali: Align, cb_end_first: bool| -> f32 {
+            let (m0, m1) = (ma[i0], ma[i1]);
+            let (a0, a1) = (st.margin[i0].is_auto(), st.margin[i1].is_auto());
+            match (a, z) {
+                (None, None) => match al {
+                    0 => s + m0,
+                    2 => s - w - m1,
+                    _ => s - w / 2.0 + (m0 - m1) / 2.0,
+                },
+                (Some(a), None) => a + m0,
+                (None, Some(z)) => size - z - m1 - w,
+                (Some(a), Some(z)) => {
+                    let free = size - a - z - w - m0 - m1;
+                    match (a0, a1) {
+                        (true, true) => {
+                            if free < 0.0 && i0 == 3 {
+                                if start_first { a } else { size - z - w }
+                            } else {
+                                a + q(free / 2.0)
+                            }
+                        }
+                        (true, false) => a + free,
+                        (false, true) => a + m0,
+                        _ => {
+                            let e = |k: Al| match k {
+                                Al::Center | Al::AnchorCenter => 1,
+                                Al::End | Al::FlexEnd | Al::LastBaseline => 2,
+                                Al::SelfEnd => 2,
+                                Al::Right if i0 == 3 => 3,
+                                Al::Left if i0 == 3 => 4,
+                                _ => 0,
+                            };
+                            let mut k = e(ali.k);
+                            if ali.safe && free < 0.0 {
+                                k = 0
+                            }
+                            match k {
+                                1 => a + m0 + free / 2.0,
+                                2 => if cb_end_first { a + m0 } else { a + m0 + free },
+                                3 => a + m0 + free,
+                                4 => a + m0,
+                                _ => if start_first { a + m0 } else { size - z - m1 - w },
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        // Sens du conteneur : quel bord gagne quand tout est fixé
+        let ax = Ax::new(cst.wm, cst.dir);
+        let x_first = !(ax.is == 1 || ax.bs == 1);
+        let y_first = !(ax.is == 2 || ax.bs == 2);
+        let x = pos(l, r, sx, o.ax, cb.w, f.w, 3, 1, x_first, jx, !x_first);
+        let y = pos(t, bt, sy, o.ay, cb.h, f.h, 0, 2, y_first, jy, !y_first);
+        (q(cb.x + x), q(cb.y + y), f)
+    }
+}
+impl Style {
+    pub fn inline_block(&self) -> bool {
+        self.display.inline_level() && self.display != Disp::Inline
+    }
+}
+fn has_span(b: &Bx) -> bool {
+    b.kids.iter().any(|k| !k.oof() && !k.floating() && ((k.st.col_span && !k.inline_level()) || (matches!(k.k, K::Box) && !bfc_root(k) && has_span(k))))
+}
+/// Copie superficielle d'un fragment (les enfants sont partagés, la liste des positionnés est à soi).
+pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
+    Rc::new(Frag {
+        bx: f.bx.clone(),
+        st: f.st.clone(),
+        k: match &f.k {
+            FK::Box => FK::Box,
+            FK::Bare => FK::Bare,
+            FK::Line => FK::Line,
+            FK::Inline(a, b) => FK::Inline(*a, *b),
+            FK::Text(t) => FK::Text(t.clone()),
+            FK::Repl => FK::Repl,
+            FK::Col(a, b, c) => FK::Col(*a, *b, *c),
+        },
+        w: f.w,
+        h: f.h,
+        kids: f.kids.iter().map(|k| Kid { x: k.x, y: k.y, f: k.f.clone() }).collect(),
+        bor: f.bor,
+        pad: f.pad,
+        base: f.base,
+        oof: RefCell::new(f.oof.borrow().clone()),
+        rules: f.rules.clone(),
+        cborders: f.cborders.clone(),
+        cellbg: f.cellbg.clone(),
+        end: f.end,
+        base_syn: f.base_syn,
+        hide: f.hide,
+    })
+}
+/// Même fragment, sans décor.
+pub fn bare(f: Rc<Frag>) -> Rc<Frag> {
+    let mut g = Rc::try_unwrap(f).unwrap_or_else(|f| Rc::try_unwrap(dup(&f)).ok().unwrap());
+    g.k = FK::Bare;
+    Rc::new(g)
+}
+pub fn share(b: &Bx) -> B {
+    // Une boîte n'est connue que par référence ici : copie légère qui garde l'identité
+    let mut c = Bx {
+        id: b.id,
+        node: b.node,
+        anon: b.anon,
+        st: b.st.clone(),
+        fl: b.fl.clone(),
+        k: b.k.clone(),
+        kids: vec![],
+        edges: b.edges,
+        wrap: b.wrap.clone(),
+        ctl: b.ctl,
+        marker: None,
+        legend: b.legend,
+        letter: b.letter,
+        ifc: Default::default(),
+    };
+    c.kids = b.kids.clone();
+    Rc::new(c)
+}
+fn clone_repl(b: &Bx) -> Bx {
+    Rc::try_unwrap(share(b)).ok().unwrap()
+}
+/// Table des tailles min/max de CSS 2.1 § 10.4.
+fn fit_repl(w: f32, h: f32, mnw: f32, mxw: f32, mnh: f32, mxh: f32) -> (f32, f32) {
+    let (mxw, mxh) = (mxw.max(mnw), mxh.max(mnh));
+    if w <= 0.0 || h <= 0.0 {
+        return (w.min(mxw).max(mnw), h.min(mxh).max(mnh));
+    }
+    let (ow, oh, uw, uh) = (w > mxw, h > mxh, w < mnw, h < mnh);
+    match (ow, oh, uw, uh) {
+        (true, true, ..) => {
+            if mxw / w <= mxh / h {
+                (mxw, mnh.max(mxw * h / w))
+            } else {
+                (mnw.max(mxh * w / h), mxh)
+            }
+        }
+        (_, _, true, true) => {
+            if mnw / w <= mnh / h {
+                (mxw.min(mnh * w / h), mnh)
+            } else {
+                (mnw, mxh.min(mnw * h / w))
+            }
+        }
+        (true, _, _, true) => (mxw, mnh),
+        (_, true, true, _) => (mnw, mxh),
+        (true, ..) => (mxw, (mxw * h / w).max(mnh)),
+        (_, _, true, _) => (mnw, (mnw * h / w).min(mxh)),
+        (_, true, ..) => ((mxh * w / h).max(mnw), mxh),
+        (_, _, _, true) => ((mnh * w / h).min(mxw), mnh),
+        _ => (w, h),
+    }
+}
+/// calc-size() : le mot « size » vaut la taille de base.
+fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
+    use crate::css::T;
+    fn sub(t: &[T], b: f32) -> Vec<T> {
+        t.iter()
+            .map(|x| match x {
+                x if x.is("size") => T::Dim(b, "px".into()),
+                T::Func(n, a) => T::Func(n.clone(), Rc::new(sub(a, b))),
+                T::Block(c, a) => T::Block(*c, Rc::new(sub(a, b))),
+                x => x.clone(),
+            })
+            .collect()
+    }
+    let t = T::Func("calc".into(), Rc::new(sub(e, base)));
+    let st = Style::default();
+    let m = |_: &Style| [8.0, 8.0, 12.0, 16.0, 18.0];
+    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false };
+    cx.len_(&st, &t, true).map(|l| l.get(pct.unwrap_or(0.0))).unwrap_or(base)
+}

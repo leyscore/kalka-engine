@@ -1,0 +1,242 @@
+//! Géométrie : matrices, rectangles.
+use crate::style::*;
+
+/// Matrice 4×4 rangée par colonnes, comme en CSS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct M4(pub [f32; 16]);
+impl M4 {
+    pub const ID: M4 = M4([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    pub fn mul(&self, o: &M4) -> M4 {
+        let mut r = [0.0; 16];
+        for c in 0..4 {
+            for l in 0..4 {
+                r[c * 4 + l] = (0..4).map(|k| self.0[k * 4 + l] as f64 * o.0[c * 4 + k] as f64).sum::<f64>() as f32
+            }
+        }
+        M4(r)
+    }
+    pub fn translate(x: f32, y: f32, z: f32) -> M4 {
+        let mut m = M4::ID;
+        m.0[12] = x;
+        m.0[13] = y;
+        m.0[14] = z;
+        m
+    }
+    pub fn scale(x: f32, y: f32, z: f32) -> M4 {
+        let mut m = M4::ID;
+        m.0[0] = x;
+        m.0[5] = y;
+        m.0[10] = z;
+        m
+    }
+    pub fn affine(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> M4 {
+        M4([a, b, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, e, f, 0.0, 1.0])
+    }
+    pub fn rotate(x: f32, y: f32, z: f32, deg: f32) -> M4 {
+        let l = (x * x + y * y + z * z).sqrt();
+        if l == 0.0 {
+            return M4::ID;
+        }
+        let (x, y, z) = (x / l, y / l, z / l);
+        // Angles droits exacts
+        let d = deg.rem_euclid(360.0);
+        let (s, c) = match d {
+            v if v == 0.0 => (0.0, 1.0),
+            v if v == 90.0 => (1.0, 0.0),
+            v if v == 180.0 => (0.0, -1.0),
+            v if v == 270.0 => (-1.0, 0.0),
+            v => ((v as f64).to_radians().sin() as f32, (v as f64).to_radians().cos() as f32),
+        };
+        let t = 1.0 - c;
+        #[rustfmt::skip]
+        let m = [
+            t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0.0,
+            t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0.0,
+            t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        M4(m)
+    }
+    pub fn persp(d: f32) -> M4 {
+        let mut m = M4::ID;
+        m.0[11] = -1.0 / d;
+        m
+    }
+    /// Aplatie dans le plan z = 0, perspective gardée sur x et y.
+    pub fn flat(&self) -> M4 {
+        let mut m = *self;
+        for i in [2, 6, 8, 9, 11, 14] {
+            m.0[i] = 0.0
+        }
+        m.0[10] = 1.0;
+        m
+    }
+    pub fn is_id(&self) -> bool {
+        *self == M4::ID
+    }
+    /// Homographie du plan z = 0.
+    pub fn h(&self) -> H {
+        let m = &self.0;
+        H([m[0], m[4], m[12], m[1], m[5], m[13], m[3], m[7], m[15]])
+    }
+    pub fn det(&self) -> f32 {
+        let m = self.0.map(|x| x as f64);
+        let s = |a: usize, b: usize, c: usize, d: usize| m[a] * m[d] - m[b] * m[c];
+        let (s0, s1, s2, s3, s4, s5) = (s(0, 1, 4, 5), s(0, 2, 4, 6), s(0, 3, 4, 7), s(1, 2, 5, 6), s(1, 3, 5, 7), s(2, 3, 6, 7));
+        let (c5, c4, c3, c2, c1, c0) = (s(10, 11, 14, 15), s(9, 11, 13, 15), s(9, 10, 13, 14), s(8, 11, 12, 15), s(8, 10, 12, 14), s(8, 9, 12, 13));
+        (s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0) as f32
+    }
+    /// La face avant est-elle tournée vers l'arrière ?
+    pub fn back_facing(&self) -> bool {
+        let m = self.0.map(|x| x as f64);
+        let a = m[0] * (m[5] * m[15] - m[13] * m[7]) - m[4] * (m[1] * m[15] - m[13] * m[3]) + m[12] * (m[1] * m[7] - m[5] * m[3]);
+        let d = self.det() as f64;
+        d != 0.0 && a.abs() > 1e-9 && a * d < 0.0
+    }
+}
+/// Homographie 3×3 rangée par lignes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct H(pub [f32; 9]);
+impl H {
+    pub const ID: H = H([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    pub fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> H {
+        H([a, c, e, b, d, f, 0.0, 0.0, 1.0])
+    }
+    pub fn tr(x: f32, y: f32) -> H {
+        H::new(1.0, 0.0, 0.0, 1.0, x, y)
+    }
+    pub fn sc(x: f32, y: f32) -> H {
+        H::new(x, 0.0, 0.0, y, 0.0, 0.0)
+    }
+    pub fn mul(&self, o: &H) -> H {
+        let mut r = [0.0; 9];
+        for l in 0..3 {
+            for c in 0..3 {
+                r[l * 3 + c] = (0..3).map(|k| self.0[l * 3 + k] as f64 * o.0[k * 3 + c] as f64).sum::<f64>() as f32
+            }
+        }
+        H(r)
+    }
+    pub fn at(&self, x: f32, y: f32) -> (f32, f32) {
+        let m = &self.0;
+        let (a, b) = (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]);
+        if self.affine() {
+            return (a, b);
+        }
+        let w = m[6] * x + m[7] * y + m[8];
+        (a / w, b / w)
+    }
+    pub fn at3(&self, x: f32, y: f32) -> (f32, f32, f32) {
+        let m = &self.0;
+        (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5], m[6] * x + m[7] * y + m[8])
+    }
+    pub fn affine(&self) -> bool {
+        self.0[6] == 0.0 && self.0[7] == 0.0 && self.0[8] == 1.0
+    }
+    pub fn is_tr(&self) -> bool {
+        self.affine() && self.0[0] == 1.0 && self.0[4] == 1.0 && self.0[1] == 0.0 && self.0[3] == 0.0
+    }
+    /// Échelle et translation, ou quart de tour.
+    pub fn axis(&self) -> bool {
+        self.affine() && ((self.0[1] == 0.0 && self.0[3] == 0.0) || (self.0[0] == 0.0 && self.0[4] == 0.0))
+    }
+    pub fn inv(&self) -> Option<H> {
+        let m = self.0.map(|x| x as f64);
+        let c = [m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4], m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5], m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]];
+        let d = m[0] * c[0] + m[1] * c[3] + m[2] * c[6];
+        if d.abs() < 1e-12 || !d.is_finite() {
+            return None;
+        }
+        Some(H(c.map(|x| (x / d) as f32)))
+    }
+    pub fn scale_of(&self) -> f32 {
+        let m = &self.0;
+        (m[0] * m[4] - m[1] * m[3]).abs().sqrt()
+    }
+}
+
+pub fn list_matrix(l: &[Tf], w: f32, h: f32) -> M4 {
+    let mut m = M4::ID;
+    for t in l {
+        m = m.mul(&match t {
+            Tf::Translate(x, y, z) => M4::translate(x.raw(w), y.raw(h), *z),
+            Tf::Scale(x, y, z) => M4::scale(*x, *y, *z),
+            Tf::Rotate(x, y, z, a) => M4::rotate(*x, *y, *z, *a),
+            Tf::Skew(x, y) => M4::affine(1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0),
+            Tf::Matrix(m) => M4(*m),
+            Tf::Perspective(None) => M4::ID,
+            Tf::Perspective(Some(d)) => M4::persp(d.max(1.0)),
+        })
+    }
+    m
+}
+/// Mélange de matrices 2D par décomposition (translation, échelle, inclinaison, rotation).
+pub fn mix(a: &M4, b: &M4, t: f32) -> M4 {
+    use std::f32::consts::PI;
+    let dec = |m: &M4| {
+        let (a, b, c, d) = (m.0[0], m.0[1], m.0[4], m.0[5]);
+        let det = a * d - b * c;
+        let sx = (a * a + b * b).sqrt();
+        let k = if sx != 0.0 { (a * c + b * d) / (sx * sx) } else { 0.0 };
+        let sy = if sx != 0.0 { det / sx } else { (c * c + d * d).sqrt() };
+        (m.0[12], m.0[13], sx, sy, k, b.atan2(a))
+    };
+    let (p, q) = (dec(a), dec(b));
+    let n = |x: f32, y: f32| x + (y - x) * t;
+    let mut dr = q.5 - p.5;
+    while dr > PI {
+        dr -= 2.0 * PI
+    }
+    while dr < -PI {
+        dr += 2.0 * PI
+    }
+    let r = p.5 + dr * t;
+    let (sx, sy, k) = (n(p.2, q.2), n(p.3, q.3), n(p.4, q.4));
+    let (c, s) = (r.cos(), r.sin());
+    M4::affine(c * sx, s * sx, c * sx * k - s * sy, s * sx * k + c * sy, n(p.0, q.0), n(p.1, q.1))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+    pub fn r(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn b(&self) -> f32 {
+        self.y + self.h
+    }
+    pub fn off(&self, x: f32, y: f32) -> Rect {
+        Rect { x: self.x + x, y: self.y + y, ..*self }
+    }
+    pub fn inset(&self, e: [f32; 4]) -> Rect {
+        Rect { x: self.x + e[3], y: self.y + e[0], w: (self.w - e[1] - e[3]).max(0.0), h: (self.h - e[0] - e[2]).max(0.0) }
+    }
+    pub fn grow(&self, v: f32) -> Rect {
+        self.inset([-v; 4])
+    }
+    pub fn union(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect { x, y, w: self.r().max(o.r()) - x, h: self.b().max(o.b()) - y }
+    }
+    pub fn inter(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        Rect { x, y, w: (self.r().min(o.r()) - x).max(0.0), h: (self.b().min(o.b()) - y).max(0.0) }
+    }
+    /// Arrondi au pixel, bords un par un.
+    pub fn snap(&self) -> Rect {
+        let r = |v: f32| (v + 0.5).floor();
+        let (x, y) = (r(self.x), r(self.y));
+        Rect { x, y, w: r(self.r()) - x, h: r(self.b()) - y }
+    }
+    pub fn empty(&self) -> bool {
+        self.w <= 0.0 || self.h <= 0.0
+    }
+}

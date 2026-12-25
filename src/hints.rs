@@ -1,0 +1,363 @@
+//! Attributs HTML et SVG qui valent du style.
+use crate::css::*;
+use crate::dom::*;
+use std::rc::Rc;
+
+fn d(o: &mut Vec<Decl>, n: &str, v: &str) {
+    let t = trim(&tokenize(v)).to_vec();
+    o.push(Decl { name: n.into(), has_var: has_var(&t), value: Rc::new(t), important: false })
+}
+/// Longueur à l'ancienne : « 50 », « 50% ».
+pub fn dim(v: &str) -> Option<String> {
+    let v = v.trim_start();
+    let v = v.strip_prefix('+').unwrap_or(v);
+    let mut e = 0;
+    let mut dot = false;
+    for c in v.chars() {
+        if c.is_ascii_digit() || (c == '.' && !dot) {
+            dot |= c == '.';
+            e += 1
+        } else {
+            break;
+        }
+    }
+    let n: f32 = v[..e].trim_end_matches('.').parse().ok()?;
+    Some(if v[e..].starts_with('%') { format!("{n}%") } else { format!("{n}px") })
+}
+pub fn int(v: &str) -> Option<i32> {
+    let v = v.trim();
+    let e = v.char_indices().find(|(i, c)| !(c.is_ascii_digit() || (*i == 0 && (*c == '-' || *c == '+')))).map(|x| x.0).unwrap_or(v.len());
+    v[..e].parse().ok()
+}
+/// Couleur à l'ancienne.
+pub fn color(v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    let l = v.to_ascii_lowercase();
+    if crate::color::NAMED.iter().any(|n| n.0 == l) {
+        return Some(l);
+    }
+    if let Some(h) = v.strip_prefix('#') {
+        if h.len() == 3 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(v.into());
+        }
+    }
+    let s = v.strip_prefix('#').unwrap_or(v);
+    let mut s: Vec<char> = s.chars().take(128).map(|c| if c.is_ascii_hexdigit() { c } else { '0' }).collect();
+    while s.is_empty() || s.len() % 3 != 0 {
+        s.push('0')
+    }
+    let n = s.len() / 3;
+    let mut p: Vec<Vec<char>> = s.chunks(n).map(|c| c[n.saturating_sub(8)..].to_vec()).collect();
+    while p[0].len() > 2 && p.iter().all(|x| x[0] == '0') {
+        p.iter_mut().for_each(|x| {
+            x.remove(0);
+        })
+    }
+    Some(format!("#{}", p.iter().map(|x| if x.len() == 1 { format!("0{}", x[0]) } else { x[..2].iter().collect() }).collect::<String>()))
+}
+
+const SVG_PRES: &[&str] = &[
+    "alignment-baseline", "baseline-shift", "clip-path", "clip-rule", "color", "color-interpolation", "color-interpolation-filters", "direction", "display",
+    "dominant-baseline", "fill", "fill-opacity", "fill-rule", "filter", "flood-color", "flood-opacity", "font-family", "font-size", "font-size-adjust",
+    "font-stretch", "font-style", "font-variant", "font-weight", "image-rendering", "letter-spacing", "lighting-color", "marker-end", "marker-mid",
+    "marker-start", "mask", "mask-type", "opacity", "overflow", "paint-order", "pointer-events", "shape-rendering", "stop-color", "stop-opacity", "stroke",
+    "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "text-anchor",
+    "text-decoration", "text-overflow", "text-rendering", "transform-origin", "unicode-bidi", "vector-effect", "visibility", "white-space", "word-spacing", "writing-mode",
+];
+
+pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
+    let e = dom.elem(n).unwrap();
+    let mut o = vec![];
+    let nm = e.name.as_str();
+    if e.ns == Ns::Svg {
+        for (k, v) in &e.attrs {
+            let k = k.as_str();
+            if SVG_PRES.contains(&k) {
+                d(&mut o, k, v)
+            } else if (k == "transform" && !matches!(nm, "linearGradient" | "radialGradient" | "pattern")) || (k == "gradientTransform" && nm.ends_with("Gradient")) || (k == "patternTransform" && nm == "pattern") {
+                d(&mut o, "transform", v)
+            } else if matches!(k, "x" | "y" | "cx" | "cy" | "r" | "rx" | "ry") && matches!(nm, "rect" | "circle" | "ellipse" | "image" | "use" | "svg" | "foreignObject") {
+                d(&mut o, k, v)
+            } else if matches!(k, "width" | "height") && matches!(nm, "rect" | "image" | "svg" | "foreignObject") {
+                let t = v.trim();
+                if t.parse::<f32>().is_ok() {
+                    d(&mut o, k, &format!("{t}px"))
+                } else {
+                    d(&mut o, k, t)
+                }
+            } else if k == "d" && nm == "path" {
+                o.push(Decl { name: "d".into(), value: Rc::new(vec![T::Func("path".into(), Rc::new(vec![T::Str(v.as_str().into())]))]), important: false, has_var: false })
+            }
+        }
+        return o;
+    }
+    if e.ns != Ns::Html {
+        return o;
+    }
+    let a = |k: &str| e.attr(k);
+    let low = |k: &str| e.attr(k).map(|x| x.trim().to_ascii_lowercase());
+    let dimh = |o: &mut Vec<Decl>, k: &str, p: &str| {
+        if let Some(v) = a(k).and_then(dim) {
+            d(o, p, &v)
+        }
+    };
+    let col = |o: &mut Vec<Decl>, k: &str, p: &str| {
+        if let Some(c) = a(k).and_then(color) {
+            d(o, p, &c)
+        }
+    };
+    let bgi = |o: &mut Vec<Decl>| {
+        if let Some(b) = a("background").filter(|b| !b.is_empty()) {
+            d(o, "background-image", &format!("url(\"{b}\")"))
+        }
+    };
+    let table = || {
+        let mut p = dom.parent_elem(n);
+        while let Some(x) = p {
+            if dom.is_html(x, "table") {
+                return Some(x);
+            }
+            p = dom.parent_elem(x)
+        }
+        None
+    };
+    match nm {
+        "body" => {
+            col(&mut o, "bgcolor", "background-color");
+            col(&mut o, "text", "color");
+            bgi(&mut o);
+            for (k, ps) in [
+                ("marginheight", &["margin-top", "margin-bottom"][..]),
+                ("topmargin", &["margin-top"]),
+                ("bottommargin", &["margin-bottom"]),
+                ("marginwidth", &["margin-left", "margin-right"]),
+                ("leftmargin", &["margin-left"]),
+                ("rightmargin", &["margin-right"]),
+            ] {
+                for p in ps {
+                    dimh(&mut o, k, p)
+                }
+            }
+        }
+        "table" => {
+            if a("width").and_then(dim).is_some_and(|w| w != "0px" && w != "0%") {
+                dimh(&mut o, "width", "width")
+            }
+            dimh(&mut o, "height", "height");
+            col(&mut o, "bgcolor", "background-color");
+            col(&mut o, "bordercolor", "border-color");
+            bgi(&mut o);
+            if let Some(b) = a("border") {
+                let w = if b.trim().is_empty() { 1 } else { int(b).unwrap_or(1) };
+                if w > 0 {
+                    d(&mut o, "border-width", &format!("{w}px"));
+                    d(&mut o, "border-style", "outset")
+                }
+            }
+            if low("rules").is_some_and(|r| matches!(&*r, "none" | "groups" | "rows" | "cols" | "all")) {
+                d(&mut o, "border-collapse", "collapse")
+            }
+            if let Some(f) = low("frame") {
+                let s = match &*f {
+                    "void" => "hidden",
+                    "above" => "outset hidden hidden hidden",
+                    "below" => "hidden hidden outset hidden",
+                    "hsides" => "outset hidden",
+                    "vsides" => "hidden outset",
+                    "lhs" => "hidden hidden hidden outset",
+                    "rhs" => "hidden outset hidden hidden",
+                    "box" | "border" => "outset",
+                    _ => "",
+                };
+                if !s.is_empty() {
+                    d(&mut o, "border-width", "thin");
+                    d(&mut o, "border-style", s)
+                }
+            }
+            dimh(&mut o, "cellspacing", "border-spacing");
+            for (k, p) in [("hspace", "margin-left"), ("hspace", "margin-right"), ("vspace", "margin-top"), ("vspace", "margin-bottom")] {
+                dimh(&mut o, k, p)
+            }
+            match low("align").as_deref() {
+                Some("left") => d(&mut o, "float", "left"),
+                Some("right") => d(&mut o, "float", "right"),
+                Some("center") => d(&mut o, "margin-inline", "auto"),
+                _ => {}
+            }
+        }
+        "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col" | "colgroup" => {
+            if let Some(t) = table() {
+                let r = dom.attr(t, "rules").map(|r| r.to_ascii_lowercase());
+                let r = r.as_deref();
+                if matches!(nm, "td" | "th") {
+                    if let Some(p) = dom.attr(t, "cellpadding").and_then(dim) {
+                        d(&mut o, "padding", &p)
+                    }
+                    let b = dom.attr(t, "border").map(|b| if b.trim().is_empty() { 1 } else { int(b).unwrap_or(1) }).unwrap_or(0);
+                    let s = match r {
+                        Some("all") => "solid",
+                        Some("cols") => "none solid",
+                        Some("rows" | "groups" | "none") => "",
+                        _ if b > 0 => "inset",
+                        _ => "",
+                    };
+                    if !s.is_empty() {
+                        d(&mut o, "border-width", "1px");
+                        d(&mut o, "border-style", s)
+                    }
+                    if let Some(c) = dom.attr(t, "bordercolor").and_then(color) {
+                        d(&mut o, "border-color", &c)
+                    }
+                } else if (r == Some("rows") && nm == "tr") || (r == Some("groups") && matches!(nm, "tbody" | "thead" | "tfoot")) {
+                    d(&mut o, "border-block-width", "1px");
+                    d(&mut o, "border-block-style", "solid")
+                } else if r == Some("groups") && nm == "colgroup" {
+                    d(&mut o, "border-inline-width", "1px");
+                    d(&mut o, "border-inline-style", "solid")
+                }
+            }
+            if matches!(nm, "td" | "th") && a("nowrap").is_some() {
+                d(&mut o, "white-space", "nowrap")
+            }
+            if nm != "tr" && a("width").and_then(dim).is_some_and(|w| w != "0px" && w != "0%") {
+                dimh(&mut o, "width", "width")
+            }
+            if a("height").and_then(dim).is_some_and(|w| w != "0px" && w != "0%") {
+                dimh(&mut o, "height", "height")
+            }
+            col(&mut o, "bgcolor", "background-color");
+            bgi(&mut o);
+            if let Some(v) = low("valign") {
+                d(&mut o, "vertical-align", &v)
+            }
+            align(&mut o, low("align"))
+        }
+        "caption" => {
+            if low("align").as_deref() == Some("bottom") {
+                d(&mut o, "caption-side", "bottom")
+            }
+        }
+        "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "legend" => align(&mut o, low("align")),
+        "hr" => {
+            dimh(&mut o, "width", "width");
+            let solid = a("noshade").is_some() || a("color").is_some();
+            if let Some(s) = a("size").and_then(int) {
+                if solid {
+                    d(&mut o, "border-width", &format!("{}px", s as f32 / 2.0))
+                } else if s <= 1 {
+                    d(&mut o, "border-bottom-width", "0")
+                } else {
+                    d(&mut o, "height", &format!("{}px", s - 2))
+                }
+            }
+            if solid {
+                let c = a("color").and_then(color).unwrap_or("darkgray".into());
+                d(&mut o, "border-style", "solid");
+                d(&mut o, "border-color", &c);
+                d(&mut o, "background-color", &c)
+            }
+            let m = match low("align").as_deref() {
+                Some("left") => ("0", "auto"),
+                Some("right") => ("auto", "0"),
+                Some("center") => ("auto", "auto"),
+                _ => return o,
+            };
+            d(&mut o, "margin-left", m.0);
+            d(&mut o, "margin-right", m.1)
+        }
+        "img" | "iframe" | "embed" | "object" | "video" | "input" | "canvas" | "marquee" => {
+            if nm == "input" && low("type").as_deref() != Some("image") {
+                return o;
+            }
+            if nm != "canvas" {
+                for (k, p) in [("width", "width"), ("height", "height"), ("hspace", "margin-left"), ("hspace", "margin-right"), ("vspace", "margin-top"), ("vspace", "margin-bottom")] {
+                    dimh(&mut o, k, p)
+                }
+            }
+            if matches!(nm, "img" | "video" | "canvas" | "input") {
+                if let (Some(w), Some(h)) = (a("width").and_then(dim), a("height").and_then(dim)) {
+                    if let (Some(w), Some(h)) = (w.strip_suffix("px"), h.strip_suffix("px")) {
+                        d(&mut o, "aspect-ratio", &format!("auto {w} / {h}"))
+                    }
+                }
+            }
+            if matches!(nm, "img" | "object" | "input" | "embed") {
+                if let Some(b) = a("border").and_then(int) {
+                    d(&mut o, "border-width", &format!("{b}px"));
+                    d(&mut o, "border-style", if b > 0 { "solid" } else { "none" })
+                }
+            }
+            if nm == "iframe" && a("frameborder").is_some_and(|f| int(f) == Some(0) || f.eq_ignore_ascii_case("no")) {
+                d(&mut o, "border", "0 none")
+            }
+            let v = match low("align").as_deref() {
+                Some(f @ ("left" | "right")) => {
+                    d(&mut o, "float", f);
+                    "top"
+                }
+                Some("top") => "top",
+                Some("bottom" | "baseline") => "baseline",
+                Some("middle") => "-webkit-baseline-middle",
+                Some("center" | "absmiddle" | "abscenter") => "middle",
+                Some("texttop") => "text-top",
+                Some("absbottom") => "bottom",
+                _ => return o,
+            };
+            d(&mut o, "vertical-align", v)
+        }
+        "font" => {
+            col(&mut o, "color", "color");
+            if let Some(f) = a("face") {
+                d(&mut o, "font-family", f)
+            }
+            if let Some(s) = a("size") {
+                let s = s.trim();
+                if let Some(v) = int(s) {
+                    let v = if s.starts_with(['+', '-']) { 3 + v } else { v };
+                    d(&mut o, "font-size", ["x-small", "small", "medium", "large", "x-large", "xx-large", "-webkit-xxx-large"][(v.clamp(1, 7) - 1) as usize])
+                }
+            }
+        }
+        "br" => match low("clear").as_deref() {
+            Some("all" | "both") => d(&mut o, "clear", "both"),
+            Some(c @ ("left" | "right")) => d(&mut o, "clear", c),
+            _ => {}
+        },
+        "ol" | "ul" | "li" => {
+            let v = match a("type") {
+                Some("1") => "decimal",
+                Some("a") => "lower-alpha",
+                Some("A") => "upper-alpha",
+                Some("i") => "lower-roman",
+                Some("I") => "upper-roman",
+                Some(_) => match low("type").as_deref() {
+                    Some("disc") => "disc",
+                    Some("circle") => "circle",
+                    Some("square" | "round") => "square",
+                    Some("none") => "none",
+                    _ => return o,
+                },
+                None => return o,
+            };
+            d(&mut o, "list-style-type", v)
+        }
+        "textarea" if low("wrap").as_deref() == Some("off") => d(&mut o, "white-space", "pre"),
+        "pre" if a("wrap").is_some() => d(&mut o, "white-space", "pre-wrap"),
+        _ => {}
+    }
+    o
+}
+fn align(o: &mut Vec<Decl>, v: Option<String>) {
+    let Some(v) = v else { return };
+    let v = match v.as_str() {
+        "center" | "middle" => "-webkit-center",
+        "left" => "-webkit-left",
+        "right" => "-webkit-right",
+        "absmiddle" => "center",
+        _ => &v,
+    };
+    d(o, "text-align", v)
+}
