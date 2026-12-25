@@ -24,6 +24,7 @@ struct Rule {
     order: u32,
     /// Peut viser un hôte vu depuis son arbre d'ombre
     hostish: bool,
+    links: bool,
 }
 /// Règles d'un arbre (document ou arbre d'ombre), rangées par id, classe ou balise.
 #[derive(Default)]
@@ -76,12 +77,21 @@ pub struct Cascade<'a> {
     pub slot_of: HashMap<NodeId, NodeId>,
     pub assigned: HashMap<NodeId, Vec<NodeId>>,
     hosts: HashMap<NodeId, NodeId>,
+    vis: std::cell::Cell<bool>,
     has_cache: RefCell<HashMap<(usize, NodeId), bool>>,
     nth_cache: RefCell<HashMap<(NodeId, bool, bool), i32>>,
     pub target: Option<NodeId>,
     meta_lang: Cell<Option<NodeId>>,
 }
 
+/// Le sélecteur distingue les liens visités.
+fn links(s: &Selector) -> bool {
+    s.parts.iter().flat_map(|p| p.1.iter()).any(|x| match x {
+        Simple::Pseudo(p) => matches!(&**p, "visited" | "link"),
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => l.iter().any(links),
+        _ => false,
+    })
+}
 fn hostish(s: &Selector) -> bool {
     s.parts.iter().any(|p| {
         p.1.iter().any(|x| match x {
@@ -184,6 +194,10 @@ impl Layers {
 }
 
 pub fn css_text(d: Vec<u8>) -> String {
+    css_text_as(d, None)
+}
+/// `hint` : encodage annoncé par l'élément qui charge la feuille.
+pub fn css_text_as(d: Vec<u8>, hint: Option<&str>) -> String {
     if d.starts_with(&[0xFF, 0xFE]) || d.starts_with(&[0xFE, 0xFF]) {
         let le = d[0] == 0xFF;
         let u: Vec<u16> = d[2..].chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
@@ -192,8 +206,10 @@ pub fn css_text(d: Vec<u8>) -> String {
     // Encodage annoncé : @charset, <?xml encoding>, <meta charset>
     let head: String = d[..d.len().min(1024)].iter().map(|&b| (b as char).to_ascii_lowercase()).collect();
     let mut label = None;
-    if let Some(r) = head.strip_prefix("@charset \"") {
-        label = r.split('"').next()
+    if d.starts_with(b"@charset \"") {
+        let r = &head[10..];
+        label = r.find('"').filter(|&k| r[k..].starts_with("\";")).map(|k| &r[..k])
+    } else if head.starts_with("@charset") {
     } else if !d.starts_with(&[0xEF, 0xBB, 0xBF]) {
         for k in ["<?xml", "<meta"] {
             for p in head.match_indices(k).map(|x| x.0) {
@@ -207,6 +223,9 @@ pub fn css_text(d: Vec<u8>) -> String {
         }
     }
     let enc = label.and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes())).filter(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE);
+    if let (None, Some(h)) = (enc, hint.and_then(|h| encoding_rs::Encoding::for_label(h.trim().as_bytes()))) {
+        return h.decode(&d).0.into_owned();
+    }
     match enc {
         Some(e) if e != encoding_rs::UTF_8 => return e.decode(&d).0.into_owned(),
         _ => {}
@@ -253,6 +272,7 @@ impl<'a> Cascade<'a> {
             slot_of: HashMap::new(),
             assigned: HashMap::new(),
             hosts: dom.shadow.iter().map(|(h, s)| (*s, *h)).collect(),
+            vis: Default::default(),
             has_cache: RefCell::default(),
             nth_cache: RefCell::default(),
             target: url.split_once('#').and_then(|x| dom.by_id(x.1)),
@@ -367,7 +387,7 @@ impl<'a> Cascade<'a> {
                         let u = crate::res::join(&self.url, h);
                         if let Some((d, m)) = crate::res::fetch(&u) {
                             if m.is_empty() || m.contains("css") || dom.quirks {
-                                src.push((wrap(e, css_text(d)), u))
+                                src.push((wrap(e, css_text_as(d, e.attr("charset"))), u))
                             }
                         }
                     }
@@ -480,7 +500,7 @@ impl<'a> Cascade<'a> {
         for (sel, decls, cond, layer, scope, order) in raw {
             let layer = lay.key(&layer);
             for s in sel.iter() {
-                t.add(Rule { hostish: hostish(s), sel: s.clone(), decls: decls.clone(), cond: cond.clone(), layer: layer.clone(), scope: scope.clone(), origin, order })
+                t.add(Rule { hostish: hostish(s), links: links(s), sel: s.clone(), decls: decls.clone(), cond: cond.clone(), layer: layer.clone(), scope: scope.clone(), origin, order })
             }
         }
         t
@@ -630,7 +650,7 @@ impl<'a> Cascade<'a> {
         let html = e.ns == Ns::Html && !self.dom.xml;
         match s {
             Simple::Any => true,
-            Simple::Tag(raw, lower) => {
+            Simple::Tag(lower, raw) => {
                 if html {
                     **lower == *e.name
                 } else {
@@ -675,7 +695,9 @@ impl<'a> Cascade<'a> {
                 if let Some(&r) = self.has_cache.borrow().get(&k) {
                     return r;
                 }
+                let v = self.vis.replace(false);
                 let r = l.iter().any(|(c, s)| self.has(*c, s, n));
+                self.vis.set(v);
                 self.has_cache.borrow_mut().insert(k, r);
                 r
             }
@@ -773,8 +795,8 @@ impl<'a> Cascade<'a> {
                 Kind::Text(t) => !t.is_empty(),
                 _ => false,
             }),
-            "link" | "any-link" | "-webkit-any-link" => (html && matches!(nm, "a" | "area") && e.attr("href").is_some()) || (e.ns == Ns::Svg && nm == "a" && (e.attr("href").is_some() || e.attr("xlink:href").is_some())),
-            "visited" => (e.name == "a" || e.name == "area") && e.attr("href").is_some_and(|h| h.is_empty() || crate::res::join(&self.url, h) == self.url),
+            "link" | "any-link" | "-webkit-any-link" => (html && matches!(nm, "a" | "area") && e.attr("href").is_some() && (&*p != "link" || !self.visited(e))) || (e.ns == Ns::Svg && nm == "a" && (e.attr("href").is_some() || e.attr("xlink:href").is_some())),
+            "visited" => self.visited(e),
             "enabled" => form && !self.disabled(n),
             "disabled" => form && self.disabled(n),
             "checked" => {
@@ -979,14 +1001,14 @@ impl<'a> Cascade<'a> {
             let r = &t.rules[i as usize];
             let low = &r.sel.parts[0].1;
             let mut prox = i64::MIN;
-            let hit = match mode {
+            let mut test = || match mode {
                 1 => r.hostish && !low.iter().any(|x| matches!(x, Simple::Slotted(_) | Simple::Part(_))) && self.matches(&r.sel, 0, n, sc),
                 2 => {
-                    let Some(l) = low.iter().find_map(|x| if let Simple::Slotted(l) = x { Some(l) } else { None }) else { continue };
+                    let Some(l) = low.iter().find_map(|x| if let Simple::Slotted(l) = x { Some(l) } else { None }) else { return false };
                     self.any(l, n, self.root_of(n)) && self.matches(&r.sel, 0, self.slot_of[&n], sc)
                 }
                 3 => {
-                    let Some(l) = low.iter().find_map(|x| if let Simple::Part(l) = x { Some(l) } else { None }) else { continue };
+                    let Some(l) = low.iter().find_map(|x| if let Simple::Part(l) = x { Some(l) } else { None }) else { return false };
                     let have = |p: &str| e.attr("part").unwrap_or("").split_ascii_whitespace().any(|x| x == p);
                     l.iter().all(|p| have(p)) && self.hosts.get(&self.root_of(n)).is_some_and(|&h| self.matches(&r.sel, 0, h, sc))
                 }
@@ -1000,6 +1022,20 @@ impl<'a> Cascade<'a> {
                         None => false,
                     },
                 },
+            };
+            // Un lien visité : la règle est essayée comme s'il ne l'était pas ; l'état réel ne change que des couleurs
+            let mut decls = r.decls.clone();
+            let hit = if r.links {
+                self.vis.set(true);
+                let v = test();
+                self.vis.set(false);
+                let u = test();
+                if u != v {
+                    decls = Self::colors(&r.decls, v)
+                }
+                u || v
+            } else {
+                test()
             };
             if !hit || !r.cond.iter().all(|c| self.container(c, n, r.sel.pseudo.is_some())) {
                 continue;
@@ -1019,9 +1055,17 @@ impl<'a> Cascade<'a> {
                     layer.iter_mut().for_each(|x| *x = u32::MAX - *x)
                 }
                 let ctx = if imp { ctx } else { -ctx };
-                out.entry(r.sel.pseudo.clone()).or_default().push(M { key: (rank, ctx, layer, r.sel.spec, prox, r.order), decls: r.decls.clone(), origin: r.origin, important: imp })
+                out.entry(r.sel.pseudo.clone()).or_default().push(M { key: (rank, ctx, layer, r.sel.spec, prox, r.order), decls: decls.clone(), origin: r.origin, important: imp })
             }
         }
+    }
+    /// Les couleurs que :visited peut changer, ou tout le reste.
+    fn colors(d: &Rc<Vec<Decl>>, keep: bool) -> Rc<Vec<Decl>> {
+        const OK: [&str; 16] = ["color", "background-color", "border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-block-start-color", "border-block-end-color", "border-inline-start-color", "border-inline-end-color", "column-rule-color", "outline-color", "text-decoration-color", "fill", "stroke"];
+        Rc::new(d.iter().filter(|d| OK.contains(&&*d.name) == keep).cloned().collect())
+    }
+    fn visited(&self, e: &Elem) -> bool {
+        self.vis.get() && (e.name == "a" || e.name == "area") && e.attr("href").is_some_and(|h| h.is_empty() || crate::res::join(&self.url, h) == self.url)
     }
     /// Distance à la racine de portée (@scope) la plus proche qui convient.
     fn scoped(&self, sel: &Selector, s: &Scope, n: NodeId, sc: NodeId) -> Option<i64> {
@@ -1305,9 +1349,13 @@ impl<'a> Cascade<'a> {
                 continue;
             }
             match self.subst(x, &v, el, 0) {
-                Some(r) => {
-                    v.insert(n, Rc::new(r));
-                }
+                Some(r) => match trim(&r) {
+                    [t] if t.is("inherit") || t.is("unset") || t.is("revert") || t.is("revert-layer") => reset(&mut v, &parent.vars, &n),
+                    [t] if t.is("initial") => reset(&mut v, &self.init.vars, &n),
+                    _ => {
+                        v.insert(n, Rc::new(r));
+                    }
+                },
                 None if self.props.get(&n).is_some_and(|p| p.inherits) => reset(&mut v, &parent.vars, &n),
                 None => reset(&mut v, &self.init.vars, &n),
             }

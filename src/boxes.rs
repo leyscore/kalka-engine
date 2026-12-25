@@ -107,7 +107,10 @@ impl Bx {
 }
 
 /// Une instance de compteur : (nom, parent propriétaire, valeur, à l'envers)
+#[derive(Clone)]
 struct Inst {
+    /// Portée (contain: style) où il est né : on ne le change pas depuis une portée plus profonde
+    lvl: u32,
     owner: usize,
     val: i32,
     rev: bool,
@@ -117,6 +120,7 @@ pub struct Builder<'a> {
     pub res: &'a Res,
     next: RefCell<usize>,
     counters: RefCell<HashMap<Rc<str>, Vec<Inst>>>,
+    lvl: std::cell::Cell<u32>,
     quote: RefCell<i32>,
     path: RefCell<Vec<usize>>,
     pub depth: u32,
@@ -131,7 +135,7 @@ const QUOTES: &[(&str, [&str; 4])] = &[
 
 impl<'a> Builder<'a> {
     pub fn new(c: &'a Cascade<'a>, res: &'a Res, depth: u32) -> Builder<'a> {
-        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), depth }
+        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), depth }
     }
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
@@ -195,12 +199,13 @@ impl<'a> Builder<'a> {
     // ------------------------------------------------------------ compteurs
     fn enter(&self, st: &Style, owner: usize, implicit: Option<(i32, bool)>, pre_reset: Option<(i32, bool)>) {
         let mut c = self.counters.borrow_mut();
+        let lvl = self.lvl.get();
         let mut reset = |c: &mut HashMap<Rc<str>, Vec<Inst>>, n: &Rc<str>, v: i32, rev: bool| {
             let l = c.entry(n.clone()).or_default();
-            if l.last().is_some_and(|i| i.owner == owner) {
+            if l.last().is_some_and(|i| i.owner == owner && i.lvl == lvl) {
                 l.pop();
             }
-            l.push(Inst { owner, val: v, rev })
+            l.push(Inst { lvl, owner, val: v, rev })
         };
         let li: Rc<str> = "list-item".into();
         for (n, v, rev) in st.c_reset.iter() {
@@ -220,23 +225,23 @@ impl<'a> Builder<'a> {
         }
         for (n, v) in inc {
             let l = c.entry(n.clone()).or_default();
-            if l.is_empty() {
-                l.push(Inst { owner, val: 0, rev: false })
+            if l.last().is_none_or(|i| i.lvl < lvl) {
+                l.push(Inst { lvl, owner, val: 0, rev: false })
             }
             let i = l.last_mut().unwrap();
             i.val = i.val.saturating_add(if implicit.is_some() && n == li && i.rev && !st.c_inc.iter().any(|x| x.0 == li) { -v } else { v })
         }
         if let Some((v, true)) = implicit {
             let l = c.entry(li.clone()).or_default();
-            if l.is_empty() {
-                l.push(Inst { owner, val: 0, rev: false })
+            if l.last().is_none_or(|i| i.lvl < lvl) {
+                l.push(Inst { lvl, owner, val: 0, rev: false })
             }
             l.last_mut().unwrap().val = v
         }
         for (n, v) in st.c_set.iter() {
             let l = c.entry(n.clone()).or_default();
-            if l.is_empty() {
-                l.push(Inst { owner, val: 0, rev: false })
+            if l.last().is_none_or(|i| i.lvl < lvl) {
+                l.push(Inst { lvl, owner, val: 0, rev: false })
             }
             l.last_mut().unwrap().val = *v
         }
@@ -283,7 +288,13 @@ impl<'a> Builder<'a> {
         for c in l {
             match c {
                 Content::Str(t) => s.push_str(t),
-                Content::Attr(a) => s.push_str(el.and_then(|e| self.c.dom.attr(e, a)).unwrap_or("")),
+                Content::Attr(a) => s.push_str(
+                    el.and_then(|e| {
+                        let x = self.c.dom.elem(e)?;
+                        if x.ns == Ns::Html && !self.c.dom.xml { x.attr(&a.to_ascii_lowercase()) } else { x.attr(a) }
+                    })
+                    .unwrap_or(""),
+                ),
                 Content::Counter(n, sty) => {
                     let v = self.counters.borrow().get(n).and_then(|l| l.last()).map(|i| i.val).unwrap_or(0);
                     s.push_str(&counter::text(self.c, sty, v))
@@ -422,13 +433,21 @@ impl<'a> Builder<'a> {
         } else {
             st
         };
+        if st.display == Disp::Contents {
+            // Sans boîte : ses compteurs ne comptent pas, ceux de ses enfants vont au parent
+            return self.elem2(n, e, html, nm, st, fl);
+        }
         self.enter(&st, owner, implicit, pre);
-        let saved = isolated.then(|| (std::mem::take(&mut *self.counters.borrow_mut()), *self.quote.borrow()));
+        let saved = isolated.then(|| (self.counters.borrow().clone(), *self.quote.borrow()));
+        if isolated {
+            self.lvl.set(self.lvl.get() + 1)
+        }
         self.path.borrow_mut().push(n);
         let r = self.elem2(n, e, html, nm, st, fl);
         self.path.borrow_mut().pop();
         self.leave(n);
         if let Some((c, q)) = saved {
+            self.lvl.set(self.lvl.get() - 1);
             *self.counters.borrow_mut() = c;
             *self.quote.borrow_mut() = q
         }

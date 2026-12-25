@@ -3527,16 +3527,20 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                             T::Func(n, a) if &**n == "counter" || &**n == "counters" => {
                                 let p = split_comma(a);
                                 let T::Ident(c) = p.first()?.first()? else { return None };
+                                if matches!(&*c.to_ascii_lowercase(), "none" | "inherit" | "initial" | "unset" | "default" | "revert" | "revert-layer") {
+                                    return None;
+                                }
                                 let k = if &**n == "counters" { 2 } else { 1 };
                                 if p.len() > k + 1 || p.iter().any(|x| x.iter().filter(|t| !matches!(t, T::Ws)).count() != 1) {
                                     return None;
                                 }
                                 let sty: Rc<str> = match p.get(k).and_then(|x| x.first()) {
                                     None => "decimal".into(),
+                                    Some(T::Str(_)) => return None,
                                     Some(t) => counter_style_name(t)?,
                                 };
                                 if k == 2 {
-                                    let T::Str(sep) = p.get(1)?.first()? else { return None };
+                                    let T::Str(sep) = trim(p.get(1)?).first()? else { return None };
                                     Content::Counters(c.clone(), sep.clone(), sty)
                                 } else {
                                     Content::Counter(c.clone(), sty)
@@ -4157,12 +4161,20 @@ pub fn counter_style_name(t: &T) -> Option<Rc<str>> {
             let mut o = String::from("\0y");
             let mut ty = "symbolic".to_string();
             let mut l = vec![];
-            for x in no_ws(a) {
+            for (k, x) in no_ws(a).iter().enumerate() {
                 match x {
-                    T::Ident(i) => ty = i.to_string(),
+                    T::Ident(i) if k == 0 => ty = i.to_ascii_lowercase(),
                     T::Str(s) => l.push(s.to_string()),
-                    _ => {}
+                    _ => return None,
                 }
+            }
+            let min = match &*ty {
+                "cyclic" | "fixed" | "symbolic" => 1,
+                "alphabetic" | "numeric" => 2,
+                _ => return None,
+            };
+            if l.len() < min {
+                return None;
             }
             o.push_str(&ty);
             for s in l {

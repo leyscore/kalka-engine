@@ -543,6 +543,14 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                     };
                     let legacy = v.iter().any(|x| matches!(x, T::Comma));
                     let v: Vec<&T> = v.iter().filter(|x| !matches!(x, T::Comma | T::Delim('/'))).collect();
+                    if legacy && v.len() >= 3 {
+                        // Ancienne écriture : pas de mélange entre nombres et pourcentages
+                        let p = v[..3].iter().filter(|x| matches!(x, T::Pct(_))).count();
+                        let n = v[..3].iter().filter(|x| matches!(x, T::Num(..))).count();
+                        if s == Sp::Legacy && p > 0 && n > 0 {
+                            return None;
+                        }
+                    }
                     let mut kw: Vec<(&str, f32)> = vec![];
                     if let Some(f) = from {
                         if s == Sp::Legacy {

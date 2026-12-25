@@ -462,7 +462,13 @@ fn valid_custom(v: &[T], top: bool) -> bool {
         T::Semi | T::Delim('!') => !top,
         T::Delim(')') | T::Delim(']') | T::Delim('}') => false,
         T::Block(_, a) => valid_custom(a, false),
-        T::Func(n, a) => valid_custom(a, false) && (&**n != "var" || matches!(trim(a).first(), Some(T::Ident(i)) if i.starts_with("--") && i.len()>2)),
+        T::Func(n, a) if &**n == "var" => {
+            let k = a.iter().position(|x| matches!(x, T::Comma));
+            let head = trim(&a[..k.unwrap_or(a.len())]);
+            // La valeur de secours suit les règles du premier niveau
+            matches!(head, [T::Ident(i)] if i.starts_with("--") && i.len() > 2) && k.is_none_or(|k| valid_custom(&a[k + 1..], true))
+        }
+        T::Func(_, a) => valid_custom(a, false),
         _ => true,
     })
 }
@@ -489,7 +495,7 @@ pub fn parse_decl(t: &[T]) -> Option<Decl> {
     if !valid_custom(v, true) || (v.is_empty() && !custom) || &**n == "--" {
         return None;
     }
-    if !custom && v.iter().any(|x| matches!(x, T::Block('{', _))) {
+    if !custom && v.iter().any(|x| matches!(x, T::Block('{', _))) && !(v.len() == 1 && has_var(v)) {
         return None;
     }
     Some(Decl { name, has_var: has_var(v), value: Rc::new(v.to_vec()), important: imp })
@@ -566,7 +572,7 @@ impl<'a> Parser<'a> {
                         _ => None,
                     };
                     let nl = n.to_ascii_lowercase();
-                    if !matches!(nl.as_str(), "import" | "charset" | "layer") {
+                    if matches!(nl.as_str(), "media" | "supports" | "font-face" | "namespace" | "keyframes" | "-webkit-keyframes" | "page" | "counter-style" | "property" | "container" | "scope" | "starting-style" | "font-feature-values" | "font-palette-values" | "position-try" | "view-transition") || nl == "layer" && block.is_some() {
                         imports = false
                     }
                     if nl != "import" || imports {
@@ -575,25 +581,28 @@ impl<'a> Parser<'a> {
                     i = j + 1;
                 }
                 _ => {
-                    imports = false;
                     let mut j = i;
                     while j < t.len() && !matches!(t[j], T::Block('{', _)) {
                         j += 1
                     }
                     if let Some(T::Block(_, b)) = t.get(j) {
-                        self.style_rule(trim(&t[i..j]), b, cx);
+                        if self.style_rule(trim(&t[i..j]), b, cx) {
+                            imports = false
+                        }
                     }
                     i = j + 1;
                 }
             }
         }
     }
-    fn style_rule(&mut self, prelude: &[T], body: &[T], cx: &Ctx) {
+    /// Faux si la règle est ignorée.
+    fn style_rule(&mut self, prelude: &[T], body: &[T], cx: &Ctx) -> bool {
         let sp = SelParser { ns: &self.ns, parent: cx.parent.as_ref(), forgiving: false, scope: cx.scope.is_some() };
-        let Some(sel) = sp.list(prelude, cx.parent.is_some()) else { return };
+        let Some(sel) = sp.list(prelude, cx.parent.is_some()) else { return false };
         let sel = Rc::new(sel);
         let c2 = Ctx { parent: Some(sel.clone()), ..cx.clone() };
         self.body(body, &c2);
+        true
     }
     /// Contenu d'une règle : déclarations et règles imbriquées, dans l'ordre.
     fn body(&mut self, t: &[T], cx: &Ctx) {
@@ -1333,11 +1342,11 @@ impl<'a> SelParser<'a> {
                         i += 1
                     }
                     T::Delim('.') => {
-                        let Some(T::Ident(c)) = t.get(i + 1) else { return None };
+                        let Some(T::Ident(c)) = t.get(i + 1).filter(|_| pseudo.is_none()) else { return None };
                         v.push(Simple::Class(c.clone()));
                         i += 2
                     }
-                    T::Block('[', a) => {
+                    T::Block('[', a) if pseudo.is_none() => {
                         v.push(self.attr(a)?);
                         i += 1
                     }
@@ -1415,12 +1424,12 @@ impl<'a> SelParser<'a> {
                                 ("lang", false) => v.push(Simple::Lang(
                                     split_comma(a)
                                         .iter()
-                                        .filter_map(|x| match x.first() {
+                                        .map(|x| match x.first() {
                                             Some(T::Ident(s) | T::Str(s)) => Some(s.clone()),
                                             Some(T::Delim('*')) => Some(to_text(x).into()),
                                             _ => None,
                                         })
-                                        .collect(),
+                                        .collect::<Option<_>>()?,
                                 )),
                                 ("dir", false) => v.push(Simple::Dir(trim(a).first()?.is("rtl"))),
                                 ("host" | "host-context", false) => v.push(Simple::Host(Some(Rc::new(self.sub(false).list(a, false)?)))),

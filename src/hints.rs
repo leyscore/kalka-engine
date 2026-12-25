@@ -328,6 +328,9 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
         },
         "ol" | "ul" | "li" => {
             let v = match a("type") {
+                // Une liste numérotée ne prend pas une puce, et une liste à puces ne prend pas un numéro
+                Some("1" | "a" | "A" | "i" | "I") if nm == "ul" => return o,
+                Some(_) if nm == "ol" && matches!(low("type").as_deref(), Some("disc" | "circle" | "square" | "round" | "none")) => return o,
                 Some("1") => "decimal",
                 Some("a") => "lower-alpha",
                 Some("A") => "upper-alpha",

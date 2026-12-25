@@ -178,7 +178,7 @@ fn builtin(name: &str, n: i32) -> Option<Option<String>> {
         return Some(Some(n.to_string()));
     }
     if name == "decimal-leading-zero" {
-        return Some(Some(if n < 0 { format!("-{:02}", -(n as i64)) } else { format!("{n:02}") }));
+        return Some(Some(format!("{n:02}")));
     }
     if let Some(a) = ALPHA.iter().find(|a| a.0 == name) {
         let s: Vec<String> = (0..a.2).map(|i| ((a.1 as u8 + i as u8) as char).to_string()).collect();
@@ -302,8 +302,20 @@ fn affix(name: &str) -> &'static str {
 fn sym(t: &T) -> Option<String> {
     match t {
         T::Str(s) => Some(s.to_string()),
-        T::Ident(s) => Some(s.to_string()),
-        T::Url(_) | T::Func(..) => Some(String::new()),
+        T::Ident(s) if !matches!(&*s.to_ascii_lowercase(), "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default") => Some(s.to_string()),
+        _ => None,
+    }
+}
+fn int(t: &T) -> Option<i32> {
+    match t {
+        T::Num(v, true) => Some(*v as i32),
+        T::Func(n, _) if &**n == "calc" => {
+            // Une valeur calculée hors des bornes est ramenée dans les bornes
+            let st = crate::style::Style::default();
+            let m = |_: &crate::style::Style| [8.0, 8.0, 12.0, 16.0, 18.0];
+            let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false };
+            cx.num(&st, t).map(|v| (v.round() as i32).max(0))
+        }
         _ => None,
     }
 }
@@ -312,117 +324,165 @@ struct Def {
     sys_arg: Option<T>,
     symbols: Vec<String>,
     add: Vec<(i32, String)>,
-    neg: (String, String),
+    neg: Option<(String, String)>,
     prefix: Option<String>,
     suffix: Option<String>,
-    range: Option<Vec<(i32, i32)>>,
+    range: Option<Option<Vec<(i32, i32)>>>,
     pad: Option<(i32, String)>,
     fallback: Option<String>,
 }
-fn def(c: &Cascade, name: &str, depth: u32) -> Option<Def> {
-    if depth > 8 {
+fn additive_symbols(v: &[T]) -> Option<Vec<(i32, String)>> {
+    let mut o: Vec<(i32, String)> = vec![];
+    for p in split_comma(v) {
+        let (a, b) = match &no_ws(p)[..] {
+            [a, b] => (a.clone(), b.clone()),
+            _ => return None,
+        };
+        let (n, s) = match (int(&a), int(&b)) {
+            (Some(n), _) => (n, sym(&b)?),
+            (_, Some(n)) => (n, sym(&a)?),
+            _ => return None,
+        };
+        if n < 0 || o.last().is_some_and(|l| l.0 <= n) {
+            return None;
+        }
+        o.push((n, s))
+    }
+    Some(o)
+}
+fn ranges(v: &[T]) -> Option<Option<Vec<(i32, i32)>>> {
+    if let [t] = &no_ws(v)[..] {
+        if t.is("auto") {
+            return Some(None);
+        }
+    }
+    let mut o = vec![];
+    for p in split_comma(v) {
+        let v = |t: &T, inf: i32| if t.is("infinite") { Some(inf) } else { int(t) };
+        match &no_ws(p)[..] {
+            [a, b] => {
+                let r = (v(a, i32::MIN)?, v(b, i32::MAX)?);
+                if r.0 > r.1 {
+                    return None;
+                }
+                o.push(r)
+            }
+            _ => return None,
+        }
+    }
+    Some(Some(o))
+}
+fn def(c: &Cascade, name: &str) -> Option<Def> {
+    // Ces noms ne se redéfinissent pas
+    if matches!(&*name.to_ascii_lowercase(), "decimal" | "disc" | "square" | "circle" | "disclosure-open" | "disclosure-closed" | "none") {
         return None;
     }
     let d = c.counter_style(name)?;
-    let f = |k: &str| d.iter().rev().find(|x| &*x.name == k).map(|x| no_ws(&x.value));
-    let s = f("system").unwrap_or(vec![T::Ident("symbolic".into())]);
-    let mut o = Def {
-        system: s.first()?.ident()?.to_ascii_lowercase(),
-        sys_arg: s.get(1).cloned(),
-        symbols: f("symbols").map(|v| v.iter().filter_map(sym).collect()).unwrap_or_default(),
-        add: vec![],
-        neg: ("-".into(), String::new()),
-        prefix: f("prefix").and_then(|v| sym(v.first()?)),
-        suffix: f("suffix").and_then(|v| sym(v.first()?)),
-        range: None,
-        pad: None,
-        fallback: f("fallback").and_then(|v| Some(v.first()?.ident()?.to_string())),
+    // La dernière déclaration valable gagne
+    fn last<R>(d: &[Decl], k: &str, f: impl Fn(&[T]) -> Option<R>) -> Option<R> {
+        d.iter().rev().filter(|x| &*x.name == k).find_map(|x| f(&no_ws(&x.value)))
+    }
+    let one = |v: &[T]| if let [t] = v { sym(t) } else { None };
+    let s = last(d, "system", |v| {
+        let k = v.first()?.ident()?.to_ascii_lowercase();
+        let ok = match (&*k, v.len()) {
+            ("cyclic" | "numeric" | "alphabetic" | "symbolic" | "additive" | "fixed", 1) => true,
+            ("fixed", 2) => matches!(v[1], T::Num(_, true)),
+            ("extends", 2) => v[1].ident().is_some(),
+            _ => false,
+        };
+        ok.then(|| (k, v.get(1).cloned()))
+    })
+    .unwrap_or(("symbolic".into(), None));
+    let o = Def {
+        system: s.0,
+        sys_arg: s.1,
+        symbols: last(d, "symbols", |v| v.iter().map(sym).collect::<Option<Vec<_>>>()).unwrap_or_default(),
+        add: last(d, "additive-symbols", additive_symbols).unwrap_or_default(),
+        neg: last(d, "negative", |v| match v {
+            [a] => Some((sym(a)?, String::new())),
+            [a, b] => Some((sym(a)?, sym(b)?)),
+            _ => None,
+        }),
+        prefix: last(d, "prefix", one),
+        suffix: last(d, "suffix", one),
+        range: last(d, "range", ranges),
+        pad: last(d, "pad", |v| match v {
+            [a, b] => match (int(a), int(b)) {
+                (Some(n), _) if n >= 0 => Some((n, sym(b)?)),
+                (_, Some(n)) if n >= 0 => Some((n, sym(a)?)),
+                _ => None,
+            },
+            _ => None,
+        }),
+        fallback: last(d, "fallback", |v| if let [t] = v { t.ident().map(|s| s.to_string()) } else { None }),
     };
-    if let Some(n) = f("negative") {
-        o.neg = (n.first().and_then(sym).unwrap_or_default(), n.get(1).and_then(sym).unwrap_or_default())
-    }
-    if let Some(a) = f("additive-symbols") {
-        for p in split_comma(&a) {
-            let (mut n, mut s) = (None, None);
-            for t in p {
-                match t {
-                    T::Num(v, _) => n = Some(*v as i32),
-                    t => s = sym(t),
-                }
-            }
-            if let (Some(n), Some(s)) = (n, s) {
-                o.add.push((n, s))
-            }
-        }
-    }
-    if let Some(r) = f("range") {
-        if !r.first().is_some_and(|t| t.is("auto")) {
-            o.range = Some(
-                split_comma(&r)
-                    .iter()
-                    .filter_map(|p| {
-                        let v = |t: &T, inf: i32| match t {
-                            T::Num(v, _) => Some(*v as i32),
-                            t if t.is("infinite") => Some(inf),
-                            _ => None,
-                        };
-                        Some((v(p.first()?, i32::MIN)?, v(p.get(1)?, i32::MAX)?))
-                    })
-                    .collect(),
-            )
-        }
-    }
-    if let Some(p) = f("pad") {
-        let n = p.iter().find_map(|t| if let T::Num(v, _) = t { Some(*v as i32) } else { None });
-        let s = p.iter().find_map(sym);
-        if let (Some(n), Some(s)) = (n, s) {
-            o.pad = Some((n, s))
-        }
-    }
     let ok = match o.system.as_str() {
         "alphabetic" | "numeric" => o.symbols.len() >= 2,
         "additive" => !o.add.is_empty(),
-        "extends" => true,
+        "extends" => o.symbols.is_empty() && o.add.is_empty(),
         _ => !o.symbols.is_empty(),
     };
     ok.then_some(o)
 }
+/// Style dont `name` reprend l'algorithme ; un cercle d'héritages retombe sur decimal.
+fn base_of(c: &Cascade, name: &str, d: &Def) -> Option<String> {
+    if d.system != "extends" {
+        return None;
+    }
+    let b = d.sys_arg.as_ref().and_then(|t| t.ident()).unwrap_or("decimal").to_string();
+    let mut x = b.clone();
+    for _ in 0..50 {
+        if x == name {
+            return Some("decimal".into());
+        }
+        match def(c, &x) {
+            Some(e) if e.system == "extends" => x = e.sys_arg.as_ref().and_then(|t| t.ident()).unwrap_or("decimal").to_string(),
+            _ => break,
+        }
+    }
+    let known = def(c, &b).is_some() || builtin(&b.to_ascii_lowercase(), 1).is_some();
+    Some(if known { b } else { "decimal".into() })
+}
 
 fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
-    let dec = || n.to_string();
     if depth > 8 {
-        return dec();
+        return n.to_string();
     }
-    if let Some(d) = def(c, name, 0) {
-        if d.system == "extends" {
-            let base = d.sys_arg.as_ref().and_then(|t| t.ident()).unwrap_or("decimal").to_string();
-            if base == name {
-                return dec();
+    // Remonte les « extends » : chaque réglage vient du premier style qui le donne
+    let (mut neg, mut rng, mut pd, mut fall) = (None, None, None, None);
+    let mut cur = name.to_string();
+    let mut top = None;
+    for _ in 0..50 {
+        let Some(d) = def(c, &cur) else { break };
+        neg = neg.or(d.neg.clone());
+        rng = rng.or(d.range.clone());
+        pd = pd.or(d.pad.clone());
+        fall = fall.or(d.fallback.clone());
+        match base_of(c, &cur, &d) {
+            Some(b) => cur = b,
+            None => {
+                top = Some(d);
+                break;
             }
-            if let Some(r) = &d.range {
-                if !r.iter().any(|r| r.0 <= n && n <= r.1) {
-                    return rep(c, d.fallback.as_deref().unwrap_or("decimal"), n, depth + 1);
-                }
-            }
-            let has_neg = c.counter_style(name).is_some_and(|v| v.iter().any(|x| &*x.name == "negative"));
-            let s = rep(c, &base, n, depth + 1);
-            let (body, neg) = if n < 0 && s.starts_with('-') { (s[1..].to_string(), true) } else { (s, false) };
-            let body = pad(body, &d.pad, if neg { d.neg.0.chars().count() + d.neg.1.chars().count() } else { 0 });
-            return if neg { if has_neg { format!("{}{}{}", d.neg.0, body, d.neg.1) } else { format!("-{body}") } } else { body };
         }
+    }
+    let neg = neg.unwrap_or(("-".into(), String::new()));
+    let rng = rng.flatten();
+    let given = rng.as_ref().map(|r| r.iter().any(|r| r.0 <= n && n <= r.1));
+    let v = n.saturating_neg();
+    let extra = neg.0.chars().count() + neg.1.chars().count();
+    let out = if let Some(d) = top {
         let first = if let Some(T::Num(v, _)) = d.sys_arg { v as i32 } else { 1 };
-        let in_range = match &d.range {
-            Some(r) => r.iter().any(|r| r.0 <= n && n <= r.1),
-            None => match d.system.as_str() {
-                "alphabetic" | "symbolic" => n >= 1,
-                "additive" => n >= 0,
-                _ => true,
-            },
-        };
-        let uses_neg = n < 0 && matches!(d.system.as_str(), "symbolic" | "alphabetic" | "numeric" | "additive");
-        let v = if uses_neg { n.saturating_neg() } else { n };
+        let ok = given.unwrap_or(match d.system.as_str() {
+            "alphabetic" | "symbolic" => n >= 1,
+            "additive" => n >= 0,
+            _ => true,
+        });
+        let uses = n < 0 && matches!(d.system.as_str(), "symbolic" | "alphabetic" | "numeric" | "additive");
+        let v = if uses { v } else { n };
         let l = d.symbols.len() as i32;
-        let r = if !in_range {
+        let r = if !ok {
             None
         } else {
             match d.system.as_str() {
@@ -435,15 +495,38 @@ fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
                 _ => None,
             }
         };
-        return match r {
-            Some(s) => {
-                let s = pad(s, &d.pad, if uses_neg { d.neg.0.chars().count() + d.neg.1.chars().count() } else { 0 });
-                if uses_neg { format!("{}{}{}", d.neg.0, s, d.neg.1) } else { s }
+        r.map(|s| (s, uses))
+    } else if given == Some(false) {
+        None
+    } else {
+        let b = cur.to_ascii_lowercase();
+        let simple = !b.contains("chinese") && !b.contains("japanese") && !b.contains("korean") && b != "cjk-ideographic";
+        if n < 0 && simple && !(name == cur && b == "decimal-leading-zero") {
+            // Le signe se pose à part ; hors de sa plage d'origine, l'algorithme sert encore si une plage est donnée
+            let own = matches!(b.as_str(), "decimal" | "decimal-leading-zero" | "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed") || NUMERIC.iter().any(|a| a.0 == b);
+            if own || given == Some(true) {
+                if b == "decimal-leading-zero" && pd.is_none() {
+                    pd = Some((2, "0".into()))
+                }
+                let b = if b == "decimal-leading-zero" { "decimal" } else { &b };
+                builtin(b, v).flatten().map(|s| (s, !matches!(b, "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed")))
+            } else {
+                None
             }
-            None => rep(c, d.fallback.as_deref().unwrap_or("decimal"), n, depth + 1),
-        };
+        } else {
+            match builtin(&b, n) {
+                Some(r) => r.map(|s| (s, false)),
+                None => Some((n.to_string(), false)),
+            }
+        }
+    };
+    match out {
+        Some((s, uses)) => {
+            let s = pad(s, &pd, if uses { extra } else { 0 });
+            if uses { format!("{}{}{}", neg.0, s, neg.1) } else { s }
+        }
+        None => rep(c, fall.as_deref().filter(|f| *f != name).unwrap_or(if cur.starts_with("cjk-") { "cjk-decimal" } else { "decimal" }), n, depth + 1),
     }
-    builtin(&name.to_ascii_lowercase(), n).flatten().unwrap_or_else(dec)
 }
 fn pad(s: String, p: &Option<(i32, String)>, extra: usize) -> String {
     match p {
@@ -455,13 +538,13 @@ fn pad(s: String, p: &Option<(i32, String)>, extra: usize) -> String {
     }
 }
 fn affixes(c: &Cascade, name: &str, depth: u32) -> (String, String) {
-    if let Some(d) = def(c, name, 0) {
+    if name.starts_with("\0y") {
+        return (String::new(), " ".into());
+    }
+    if let Some(d) = def(c, name) {
         let (mut p, mut s) = (String::new(), ". ".to_string());
-        if d.system == "extends" && depth < 8 {
-            let b = d.sys_arg.as_ref().and_then(|t| t.ident()).unwrap_or("decimal");
-            if b != name {
-                (p, s) = affixes(c, b, depth + 1)
-            }
+        if let Some(b) = base_of(c, name, &d).filter(|_| depth < 50) {
+            (p, s) = affixes(c, &b, depth + 1)
         }
         return (d.prefix.unwrap_or(p), d.suffix.unwrap_or(s));
     }
@@ -500,7 +583,7 @@ pub fn text(c: &Cascade, style: &str, n: i32) -> String {
     rep(c, style, n, 0)
 }
 pub fn marker(c: &Cascade, name: &str, n: i32) -> Marker {
-    if c.counter_style(name).is_none() {
+    {
         let k = match &*name.to_ascii_lowercase() {
             "disc" => 0,
             "circle" => 1,
@@ -514,5 +597,5 @@ pub fn marker(c: &Cascade, name: &str, n: i32) -> Marker {
         }
     }
     let (p, s) = affixes(c, name, 0);
-    Marker::Text(format!("{p}{}{s}", rep(c, name, n, 0)))
+    Marker::Text(format!("{p}{}{s}", text(c, name, n)))
 }
