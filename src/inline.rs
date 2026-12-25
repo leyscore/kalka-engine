@@ -1071,7 +1071,7 @@ impl L<'_> {
 
     /// Met en page toutes les lignes d'un bloc. Rend (hauteur, lignes de base).
     #[allow(clippy::too_many_arguments)]
-    pub fn lines(&self, b: &Bx, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y0: f32, frag: Option<(f32, f32)>, start: f32, top: f32, asm: &mut Asm) -> (f32, Option<(f32, f32)>) {
+    pub fn lines(&self, b: &Bx, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y0: f32, frag: Option<(f32, f32)>, start: f32, top: f32, trim: (bool, bool), asm: &mut Asm) -> (f32, Option<(f32, f32)>) {
         let f0 = self.ifc(b);
         let f1 = b.fl.as_ref().map(|_| Rc::new(self.build_ifc(b, true)));
         let st = &b.st;
@@ -1145,11 +1145,11 @@ impl L<'_> {
             }
             // Rognage du haut de la première ligne
             let mut shift = 0.0;
-            if st.box_trim.0 && base.is_none() && lh > 0.0 {
-                shift = line.asc - self.trim_edge(st, true);
+            if trim.0 && base.is_none() && lh > 0.0 {
+                shift = line.asc - self.trim_edge(&lst, true);
                 lh -= shift
             }
-            if st.box_trim.1 {
+            if trim.1 {
                 last_trim = (line.h - line.asc) - self.trim_edge(st, false)
             }
             for (x, blk, bx, inl) in line.oof {
@@ -1213,7 +1213,7 @@ impl L<'_> {
                 _ => break,
             }
         }
-        if st.box_trim.1 && base.is_some() {
+        if trim.1 && base.is_some() {
             y -= last_trim
         }
         if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible) {
@@ -1266,9 +1266,9 @@ impl L<'_> {
         let f = self.f.primary(st);
         let k = if over { st.text_box_edge.0 } else { st.text_box_edge.1 };
         match (over, k) {
-            (true, 1) => (f.face.m[4] * f.size).round(),
-            (true, 2) => f.xh().round(),
-            (false, 1 | 2 | 3) => 0.0,
+            (true, 2) => (f.face.m[4] * f.size).round(),
+            (true, 3) => f.xh().round(),
+            (false, 4) => 0.0,
             (true, _) => f.asc,
             _ => f.desc,
         }
@@ -2040,8 +2040,10 @@ impl L<'_> {
             let cbw = if wm.vertical() { self.vh } else { lw };
             let pad: [f32; 4] = std::array::from_fn(|k| st.padding[k].get(cbw).max(0.0));
             let bor: [f32; 4] = std::array::from_fn(|k| st.border[k].width());
-            let y = a + n.by - n.tm.0 - pad[s[0]] - bor[s[0]];
-            let h = n.tm.0 + n.tm.1 + pad[s[0]] + bor[s[0]] + pad[s[2]] + bor[s[2]];
+            // text-box sur une boîte en ligne : son fond suit les bords choisis
+            let tm = (if st.box_trim.0 { self.trim_edge(st, true) } else { n.tm.0 }, if st.box_trim.1 { self.trim_edge(st, false) } else { n.tm.1 });
+            let y = a + n.by - tm.0 - pad[s[0]] - bor[s[0]];
+            let h = tm.0 + tm.1 + pad[s[0]] + bor[s[0]] + pad[s[2]] + bor[s[2]];
             let w = (x1 - x0).max(0.0);
             let (kids, _) = self.nest(g, d + 1, nodes, a, w, h, wm, x0, y);
             // Bx d'origine

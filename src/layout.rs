@@ -61,10 +61,12 @@ pub struct Cs {
     pub frag: Option<(f32, f32)>,
     /// Hauteur auto étirée à la place (blocs en mode ancien, grille)
     pub hstretch: bool,
+    /// Rognage demandé par un parent : première et dernière lignes
+    pub trim: (bool, bool),
 }
 impl Cs {
     pub fn new(aw: f32, ah: Option<f32>) -> Cs {
-        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false }
+        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false) }
     }
 }
 
@@ -1001,7 +1003,7 @@ impl<'a> L<'a> {
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
-        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4;
+        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6;
         let key = (b.id, [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_some() { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() } else { 0 }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }]);
         if let Some(f) = self.cache.borrow().get(&key) {
             return dup(f);
@@ -1098,7 +1100,7 @@ impl<'a> L<'a> {
         let mut content;
         let mut lay = |bfc: &mut Bfc, asm: &mut Asm, frag: Option<(f32, f32)>| -> (f32, Option<(f32, f32)>, Strut) {
             if b.has_lines() {
-                let r = self.lines(b, cw, hpct, bfc, x0, y0, frag.map(|f| (f.0, f.1 + top)), start, top, asm);
+                let r = self.lines(b, cw, hpct, bfc, x0, y0, frag.map(|f| (f.0, f.1 + top)), start, top, (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1), asm);
                 (r.0, r.1, Strut::default())
             } else {
                 self.kids(b, cw, hpct, cs, bfc, x0, y0, start, top, frag, root, asm)
@@ -1292,6 +1294,10 @@ impl<'a> L<'a> {
         let fr = frag.map(|f| (f.0, f.1 + top));
         let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
         let mut after_clr = false;
+        // Rognage transmis au premier et au dernier enfant dans le flux
+        let trim = (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1);
+        let flow = |k: &&B| !k.oof() && !k.floating();
+        let (tf, tl) = if trim.0 || trim.1 { (b.kids.iter().find(flow).map(|k| k.id), b.kids.iter().rev().find(flow).map(|k| k.id)) } else { (None, None) };
         for k in &b.kids {
             if k.oof() {
                 let p = if at_top { y } else { y + s.sum() };
@@ -1310,6 +1316,10 @@ impl<'a> L<'a> {
             let ks = &k.st;
             let kax = Ax::of(st);
             let mut kcs = self.child_cs(st, ks, cw, hdef, cs.ah.map(|h| (h - top).max(0.0)));
+            if !k.is_repl() && matches!(ks.display, Disp::Block | Disp::FlowRoot | Disp::ListItem) {
+                let e = |s: usize| ks.border[s].width() == 0.0 && ks.padding[s].get(cw) == 0.0;
+                kcs.trim = (trim.0 && tf == Some(k.id) && e(a.bs), trim.1 && tl == Some(k.id) && e(a.be))
+            }
             let ma = self.margin(ks, cw);
             let (mt, through) = self.top_strut(k, cw, wm);
             let new = bfc_root(k) || ks.wm != wm;
@@ -1729,7 +1739,7 @@ impl<'a> L<'a> {
                     (a, b) => a.or(b),
                 };
                 let run = |h: Option<f32>| -> Rc<Frag> {
-                    let c = Cs { fw: Some(colw), frag: h.map(|h| (h.max(1.0), 0.0)), ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y).max(0.0)) } else { None }) };
+                    let c = Cs { trim: ((st.box_trim.0 || cs.trim.0) && si == 0, (st.box_trim.1 || cs.trim.1) && si + 1 == ns), fw: Some(colw), frag: h.map(|h| (h.max(1.0), 0.0)), ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y).max(0.0)) } else { None }) };
                     self.layout_new(&inner, &c)
                 };
                 let count = |f: &Frag, h: f32| -> u32 {
