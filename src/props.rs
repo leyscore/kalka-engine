@@ -1960,7 +1960,7 @@ pub fn physical(n: &str, st: &Style) -> Option<String> {
     }
     if let Some(r) = n.strip_prefix("border-") {
         for (b, i) in [("start", "start"), ("start", "end"), ("end", "start"), ("end", "end")] {
-            if r == format!("{b}-{i}-radius") {
+            if r.starts_with(b) && r == format!("{b}-{i}-radius") {
                 let x = if b == "start" { bs } else { opp(bs) };
                 let y = if i == "start" { is } else { opp(is) };
                 let (tb, lr) = if x % 2 == 0 { (x, y) } else { (y, x) };

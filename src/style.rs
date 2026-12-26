@@ -726,6 +726,9 @@ impl<T: Clone> std::ops::DerefMut for Cold<T> {
 /// atteintes par le même nom : `style.filter` lit `style.own.filter`.
 #[derive(Clone, Debug)]
 pub struct Style {
+    /// Fond ou bordure choisis par la page : le champ perd son dessin d'origine
+    pub themed: bool,
+    pub ubidi: UBidi,
     // ---- hérités
     pub vars: Vars,
     pub color: Color,
@@ -918,7 +921,6 @@ pub struct Own {
     pub cname: Rc<Vec<Rc<str>>>,
     pub ci_size: (Option<Option<f32>>, Option<Option<f32>>),
     pub content_vis: u8,
-    pub ubidi: UBidi,
     pub anims: Rc<Vec<Anim>>,
     pub shape: Rc<ShapeOut>,
     pub shape_margin: LP,
@@ -940,8 +942,6 @@ pub struct Own {
     pub targets: bool,
     pub sb_width: u8,
     pub appearance: bool,
-    /// Fond ou bordure choisis par la page : le champ perd son dessin d'origine
-    pub themed: bool,
     pub field_content: bool,
     /// baseline-source : première (1) ou dernière (2) ligne de base
     pub base_src: u8,
@@ -1058,6 +1058,8 @@ fn b0() -> Border {
 impl Default for Style {
     fn default() -> Style {
         Style {
+            themed: false,
+            ubidi: UBidi::Normal,
             vars: Vars::default(),
             color: Color::BLACK,
             family: Rc::new(vec![Family::Generic("serif")]),
@@ -1267,7 +1269,6 @@ impl Default for Style {
             cname: Rc::default(),
             ci_size: (None, None),
             content_vis: 0,
-            ubidi: UBidi::Normal,
             anims: Rc::default(),
             shape: Rc::new(ShapeOut::None),
             shape_margin: LP::ZERO,
@@ -1285,7 +1286,6 @@ impl Default for Style {
             targets: false,
             sb_width: 0,
             appearance: false,
-            themed: false,
             field_content: false,
             base_src: 0,
             initial_letter: None,
@@ -1398,7 +1398,11 @@ impl Style {
             static LAST: std::cell::RefCell<Option<(Cold<Own>, Cold<Own>)>> = const { std::cell::RefCell::new(None) };
         }
         macro_rules! r { ($($f:ident),*) => { $( self.$f = i.$f.clone(); )* } }
-        r!(display, in_ruby, orig_inline, items, faux, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
+        r!(themed, ubidi, display, orig_inline, items, faux, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
+        // Écrire une valeur rare la sépare de celles des autres éléments : seulement si elle change
+        if self.in_ruby != i.in_ruby {
+            self.in_ruby = i.in_ruby
+        }
         let inh = &self.own.0.inh;
         if Rc::ptr_eq(&inh.0, &i.own.0.inh.0) {
             self.own = i.own.clone();

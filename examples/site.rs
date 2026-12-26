@@ -1,4 +1,7 @@
 //! `site dossier hauteur sortie.png places.txt` : page importée (page.html, base.txt, files.tsv, N.bin), image et places des éléments.
+#[global_allocator]
+static A: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
         let a: Vec<String> = std::env::args().skip(1).collect();

@@ -1312,9 +1312,7 @@ impl<'a> Cascade<'a> {
         if let Some(s) = e.attr("style") {
             let known = self.inline.borrow().get(s).cloned();
             let d = known.unwrap_or_else(|| {
-                let mut t = tokenize(s);
-                absolutize(&mut t, &self.url);
-                let d = Rc::new(decls(&t));
+                let d = Rc::new(crate::css::style_attr(s, &self.url));
                 self.inline.borrow_mut().insert(s.into(), d.clone());
                 d
             });

@@ -618,6 +618,18 @@ impl Layer {
         }
         self.fill(m, &rect_path(r), false, clip, p, blend)
     }
+    /// Forme plus petite que deux pixels : un rectangle droit dont chaque pixel reçoit la part couverte, fois `k`.
+    pub fn speck(&mut self, r: [f32; 4], k: f32, clip: &Clip, s: impl Fn(f32, f32) -> [u8; 4]) {
+        let c = clip.cut(self.bounds()).cut([r[0].floor() as i32, r[1].floor() as i32, r[2].ceil() as i32, r[3].ceil() as i32]);
+        for y in c.r[1]..c.r[3] {
+            let h = (r[3].min(y as f32 + 1.0) - r[1].max(y as f32)) * k * 255.0;
+            for x in c.r[0]..c.r[2] {
+                let v = c.cov(x, y, (h * (r[2].min(x as f32 + 1.0) - r[0].max(x as f32)) + 0.5) as u32);
+                let i = (((y - self.y) * self.w + x - self.x) * 4) as usize;
+                over(&mut self.px[i..i + 4], s(x as f32 + 0.5, y as f32 + 0.5), v)
+            }
+        }
+    }
     /// Plus petit cadre qui contient tout ce qui est peint, en pixels du calque.
     pub fn painted(&self) -> Option<[i32; 4]> {
         if self.w == 0 || self.h == 0 {

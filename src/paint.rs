@@ -2846,6 +2846,9 @@ impl<'a> Painter<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn background(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Rc<Style>, r: &Rect, bor: [f32; 4], pad: [f32; 4], shape: Option<RRect>, cell: bool) {
         let s = snap(r);
+        if m.affine() && bor == [0.0; 4] && self.speck(out, m, clip, st, &s, shape.as_ref()) {
+            return;
+        }
         let rr = shape.unwrap_or(RRect::rect(s));
         let full_rr = if cell { RRect::rect(s) } else { rrect(st, &s) };
         let clipped = |b: BoxRef| -> RRect {
@@ -2874,6 +2877,37 @@ impl<'a> Painter<'a> {
             return;
         }
         self.bg_layers(out, m, clip, st, r, bor, pad, &clipped)
+    }
+    /// Page très réduite : une boîte de moins de deux pixels se peint d'une seule couleur, sans tracer son contour.
+    fn speck(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Style, s: &Rect, shape: Option<&RRect>) -> bool {
+        let z = m.scale_of();
+        if z >= 0.5 || s.w * z >= 2.0 || s.h * z >= 2.0 || s.w.min(s.h) * z < 0.25 || self.inside.get().is_some() || self.strip.get().is_some() {
+            return false;
+        }
+        let plain = |l: &BgLayer| match &l.image {
+            Img::None => l.clip != BoxRef::Text,
+            Img::Grad(_) => l.blend == Blend::Normal && !l.fixed && matches!(l.clip, BoxRef::Border | BoxRef::Padding) && matches!(l.size, BgSize::Len(None, None) | BgSize::Cover | BgSize::Contain),
+            _ => false,
+        };
+        if !st.bg.iter().all(plain) {
+            return false;
+        }
+        let Some(inv) = m.inv() else { return true };
+        let (x, y) = m.at(s.x + s.w / 2.0, s.y + s.h / 2.0);
+        let (w, h) = if m.0[1].abs() > m.0[0].abs() { (s.h * z / 2.0, s.w * z / 2.0) } else { (s.w * z / 2.0, s.h * z / 2.0) };
+        let k = shape.map_or(1.0, |q| 1.0 - q.rad.iter().map(|r| r.0 * r.1).sum::<f32>() * (1.0 - std::f32::consts::FRAC_PI_4) / (s.w * s.h));
+        let r = [x - w, y - h, x + w, y + h];
+        if !st.bgc.is_clear() {
+            let c = crate::raster::pm(&st.bgc);
+            out.speck(r, k, clip, |_, _| c)
+        }
+        for l in st.bg.iter().rev() {
+            if let Img::Grad(g) = &l.image {
+                let (g, i) = (GradF::new(g, s.w, s.h, st.color), &inv.0);
+                out.speck(r, k, clip, |x, y| tile::to8(g.at(i[0] * x + i[1] * y + i[2] - s.x, i[3] * x + i[4] * y + i[5] - s.y)))
+            }
+        }
+        true
     }
     #[allow(clippy::too_many_arguments)]
     fn bg_layers(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Rc<Style>, r: &Rect, bor: [f32; 4], pad: [f32; 4], clipped: &dyn Fn(BoxRef) -> RRect) {
@@ -3036,6 +3070,8 @@ impl<'a> Painter<'a> {
         let t = Tile { src, inv, x, y, w: tw, h: th, sx, sy };
         let p = tile::paint(&t);
         match shape {
+            // Le tracé seul donne le bord : le couper aussi par le rectangle compterait deux fois les pixels partiels
+            Some(s) if a.x <= s.r.x + 1e-3 && a.y <= s.r.y + 1e-3 && a.r() >= s.r.r() - 1e-3 && a.b() >= s.r.b() - 1e-3 => out.fill(&m, &s.path(), false, clip, &p, blend),
             Some(s) => {
                 let c = clip.path(&m, &s.path(), false);
                 out.frect(&m, &a, &c, &p, blend)

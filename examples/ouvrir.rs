@@ -8,7 +8,7 @@ fn main() {
         let html = std::fs::read_to_string(&a[0]).unwrap();
         let load = moteur::disk();
         let e = moteur::Engine::new(move |u| load(u));
-        let mut v = [vec![], vec![], vec![]];
+        let mut v = [const { vec![] }; 5];
         let mut size = 0;
         for _ in 0..n {
             let t = std::time::Instant::now();
@@ -19,14 +19,22 @@ fn main() {
             let t = std::time::Instant::now();
             p.paint(0, 0, 1440, 900, 1.0, &mut px);
             v[1].push(t.elapsed().as_secs_f64() * 1e3);
+            for (i, z) in if std::env::var("SANS").is_ok() { &[][..] } else { &[(3, 0.5f32), (4, 0.04)][..] } {
+                let (i, z) = (*i, *z);
+                let k = (4000.0 * z).min(1024.0) as u32;
+                let mut px = vec![0; (k * k * 4) as usize];
+                let t = std::time::Instant::now();
+                p.paint(0, 0, k, k, z, &mut px);
+                v[i].push(t.elapsed().as_secs_f64() * 1e3)
+            }
             let t = std::time::Instant::now();
             drop(p);
             v[2].push(t.elapsed().as_secs_f64() * 1e3)
         }
         let m = v.map(|mut v| {
             v.sort_by(f64::total_cmp);
-            v[v.len() / 2]
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
         });
-        println!("{size} morceaux : ouvrir {:.2} ms, peindre {:.2} ms, libérer {:.2} ms", m[0], m[1], m[2])
+        println!("{size} morceaux : ouvrir {:.2} ms, peindre {:.2} ms, à 50 % {:.2}, à 4 % {:.2}, libérer {:.2} ms", m[0], m[1], m[3], m[4], m[2])
     }).unwrap().join().unwrap()
 }

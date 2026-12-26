@@ -52,10 +52,44 @@ fn is_ws(c: char) -> bool {
     matches!(c, ' ' | '\n' | '\t')
 }
 
+/// Un nom déjà lu garde la même mémoire : « color » ou « var » reviennent des milliers de fois.
+fn word(s: &[char]) -> Rc<str> {
+    const N: usize = 4096;
+    thread_local! {
+        static KNOWN: std::cell::RefCell<Vec<Option<Rc<str>>>> = const { std::cell::RefCell::new(vec![]) };
+    }
+    if s.len() > 40 {
+        return s.iter().collect::<String>().into();
+    }
+    let h = s.iter().fold(s.len() as u64, |h, c| (h.rotate_left(5) ^ *c as u64).wrapping_mul(0x517c_c1b7_2722_0a95));
+    KNOWN.with_borrow_mut(|l| {
+        l.resize(N, None);
+        let x = &mut l[(h >> 52) as usize];
+        match x {
+            Some(w) if w.len() == s.len() && w.bytes().zip(s).all(|(a, b)| a as u32 == *b as u32) => w.clone(),
+            _ => {
+                let w: Rc<str> = s.iter().collect::<String>().into();
+                *x = Some(w.clone());
+                w
+            }
+        }
+    })
+}
+fn low(s: Rc<str>) -> Rc<str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) { s.to_ascii_lowercase().into() } else { s }
+}
+
 impl<'a> Tokenizer<'a> {
     pub fn new(s: &'a str) -> Self {
-        let s = s.replace("\r\n", "\n").replace(['\r', '\x0c'], "\n").replace('\0', "\u{fffd}");
-        Tokenizer { s: s.chars().collect(), i: 0, _p: Default::default() }
+        let mut v = Vec::with_capacity(s.len());
+        if s.bytes().any(|b| matches!(b, b'\r' | 12 | 0)) {
+            v.extend(s.replace("\r\n", "\n").replace(['\r', '\x0c'], "\n").replace('\0', "\u{fffd}").chars())
+        } else if s.is_ascii() {
+            v.extend(s.bytes().map(|b| b as char))
+        } else {
+            v.extend(s.chars())
+        }
+        Tokenizer { s: v, i: 0, _p: Default::default() }
     }
     fn at(&self, k: usize) -> char {
         *self.s.get(self.i + k).unwrap_or(&'\0')
@@ -102,7 +136,12 @@ impl<'a> Tokenizer<'a> {
             c
         }
     }
-    fn name(&mut self) -> String {
+    fn name(&mut self) -> Rc<str> {
+        let n = self.s[self.i..].iter().take_while(|c| name_char(**c)).count();
+        if self.s.get(self.i + n) != Some(&'\\') {
+            self.i += n;
+            return word(&self.s[self.i - n..self.i]);
+        }
         let mut o = String::new();
         loop {
             let c = self.at(0);
@@ -113,7 +152,7 @@ impl<'a> Tokenizer<'a> {
                 self.i += 1;
                 o.push(self.escape())
             } else {
-                return o;
+                return o.into();
             }
         }
     }
@@ -310,7 +349,7 @@ impl<'a> Tokenizer<'a> {
             _ if self.starts_num(0) => {
                 let (v, int) = self.number();
                 if self.starts_ident(0) {
-                    T::Dim(v, self.name().to_ascii_lowercase().into())
+                    T::Dim(v, low(self.name()))
                 } else if self.at(0) == '%' {
                     self.i += 1;
                     T::Pct(v)
@@ -847,6 +886,70 @@ impl<'a> Parser<'a> {
 
 fn layer_name(t: &[T]) -> Vec<Rc<str>> {
     t.iter().filter_map(|x| if let T::Ident(i) = x { Some(i.clone()) } else { None }).collect()
+}
+/// Déclarations d'un attribut style. Chacune est lue une seule fois : « position:absolute » ou « #fff » reviennent
+/// d'un élément et d'une page à l'autre, et partagent leur mémoire. `base` complète les adresses.
+pub fn style_attr(s: &str, base: &str) -> Vec<Decl> {
+    thread_local! {
+        static KNOWN: std::cell::RefCell<crate::hash::HashMap<Box<str>, Option<Decl>>> = std::cell::RefCell::default();
+    }
+    let read = |s: &str| {
+        let mut t = tokenize(s);
+        crate::cascade::absolutize(&mut t, base);
+        t
+    };
+    let Some(cuts) = pieces(s) else { return decls(&read(s)) };
+    let mut out = Vec::with_capacity(cuts.len());
+    for p in cuts {
+        let old = KNOWN.with_borrow(|k| k.get(p).cloned());
+        out.extend(old.unwrap_or_else(|| {
+            let d = parse_decl(&read(p));
+            // Une adresse dépend de la page
+            if p.len() > 200 || p.to_ascii_lowercase().contains("url(") || p.contains("image-set") {
+                return d;
+            }
+            KNOWN.with_borrow_mut(|k| {
+                if k.len() >= 20000 {
+                    k.clear()
+                }
+                k.insert(p.into(), d.clone());
+            });
+            d
+        }))
+    }
+    out
+}
+/// Coupe un attribut style à ses points-virgules, ou rien s'il faut le lire d'un bloc.
+fn pieces(s: &str) -> Option<Vec<&str>> {
+    let b = s.as_bytes();
+    let (mut v, mut from, mut deep, mut i) = (Vec::with_capacity(8), 0, 0, 0);
+    while i < b.len() {
+        match b[i] {
+            b'\\' | b'{' | b'}' | b'[' | b']' | b'@' | b'<' | b'\r' | 12 | 0 => return None,
+            b'/' if b.get(i + 1) == Some(&b'*') => return None,
+            q @ (b'"' | b'\'') => {
+                i += 1 + b[i + 1..].iter().position(|c| *c == q || *c == b'\n' || *c == b'\\')?;
+                if b[i] != q {
+                    return None;
+                }
+            }
+            b'(' => deep += 1,
+            b')' if deep == 0 => return None,
+            b')' => deep -= 1,
+            b';' if deep == 0 => {
+                v.push(s[from..i].trim_ascii());
+                from = i + 1
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    if deep > 0 {
+        return None;
+    }
+    v.push(s[from..].trim_ascii());
+    v.retain(|p| !p.is_empty());
+    Some(v)
 }
 pub fn decls(b: &[T]) -> Vec<Decl> {
     b.split(|x| matches!(x, T::Semi)).filter_map(parse_decl).collect()
