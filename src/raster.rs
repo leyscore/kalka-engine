@@ -171,6 +171,259 @@ fn flatten(m: &H, p: &Path, out: &mut Vec<[f32; 4]>) {
         line(c, s, out)
     }
 }
+/// Hauteur calée au quart de pixel, comme le fait le tracé de Chromium.
+fn quarter(y: f32) -> f32 {
+    (y * 4.0 + 0.5).floor() * 0.25
+}
+/// Nombre de morceaux d'une courbe selon son écart à la corde (en pixels).
+fn halvings(dx: f32, dy: f32) -> u32 {
+    let (a, b) = (dx.abs().max(dy.abs()), dx.abs().min(dy.abs()));
+    let d = (((a + b / 2.0) * 256.0) as u32 + 16) >> 5;
+    (32 - d.leading_zeros()) >> 1
+}
+/// Aplatit un tracé pour un petit dessin (un glyphe) : peu de morceaux par courbe, hauteurs au quart de pixel.
+fn flatten_small(m: &H, p: &Path, out: &mut Vec<[f32; 4]>) {
+    type P = (f32, f32);
+    let mix = |a: P, b: P, t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    let mut line = |a: P, b: P, up: bool| {
+        if a.1 != b.1 && [a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
+            out.push(if up { [b.0, b.1, a.0, a.1] } else { [a.0, a.1, b.0, b.1] })
+        }
+    };
+    let straight = |a: P, b: P, line: &mut dyn FnMut(P, P, bool)| line((a.0, quarter(a.1)), (b.0, quarter(b.1)), false);
+    // Courbe qui ne change pas de sens en hauteur
+    let quad = |a: P, q: P, e: P, line: &mut dyn FnMut(P, P, bool)| {
+        let up = a.1 > e.1;
+        let (a, e) = if up { (e, a) } else { (a, e) };
+        let end = quarter(e.1);
+        let mut s = (a.0, quarter(a.1));
+        if s.1 == end {
+            return;
+        }
+        let n = 1u32 << halvings((2.0 * q.0 - a.0 - e.0) / 4.0, (2.0 * q.1 - a.1 - e.1) / 4.0).clamp(1, 6);
+        // La courbe entière suit le calage de son départ
+        let lift = |v: P| (v.0, v.1 + quarter(a.1) - a.1);
+        let mut o = s;
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            let v = if i == n { e } else { lift(mix(mix(a, q, t), mix(q, e, t), t)) };
+            let z = if i == n {
+                (v.0, end)
+            } else if v.1 - o.1 >= 2.0 && (v.1 - o.1) * 64.0 > (v.0 - o.0).abs() {
+                // Raide : le morceau s'arrête sur une ligne de pixels
+                let y = (v.1 + 0.5).floor().min(end);
+                (v.0 - (v.0 - s.0) / (v.1 - s.1) * (v.1 - y), y)
+            } else {
+                (v.0, quarter(v.1).min(end))
+            };
+            o = v;
+            if z.1 != s.1 {
+                line(s, z, up);
+                s = z
+            }
+        }
+    };
+    let cubic = |a: P, q: P, r: P, e: P, line: &mut dyn FnMut(P, P, bool)| {
+        let up = a.1 > e.1;
+        let (a, q, r, e) = if up { (e, r, q, a) } else { (a, q, r, e) };
+        let end = quarter(e.1);
+        let mut s = (a.0, quarter(a.1));
+        if s.1 == end {
+            return;
+        }
+        let far = |a: f32, b: f32, c: f32, d: f32| ((8.0 * a - 15.0 * b + 6.0 * c + d).abs().max((a + 6.0 * b - 15.0 * c + 8.0 * d).abs())) * 19.0 / 512.0;
+        let n = 1u32 << (halvings(far(a.0, q.0, r.0, e.0), far(a.1, q.1, r.1, e.1)) + 1).min(6);
+        let lift = quarter(a.1) - a.1;
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            let v = if i == n { e } else {
+                let (x, y, z) = (mix(a, q, t), mix(q, r, t), mix(r, e, t));
+                let v = mix(mix(x, y, t), mix(y, z, t), t);
+                (v.0, v.1 + lift)
+            };
+            let z = (v.0, quarter(v.1).min(end).max(s.1));
+            line(s, z, up);
+            s = z
+        }
+    };
+    let (mut s, mut c, mut open) = ((0f32, 0f32), (0f32, 0f32), false);
+    for g in p {
+        match *g {
+            Seg::M(x, y) => {
+                if open {
+                    straight(c, s, &mut line)
+                }
+                s = m.at(x, y);
+                c = s;
+                open = true
+            }
+            Seg::L(x, y) => {
+                let e = m.at(x, y);
+                straight(c, e, &mut line);
+                c = e
+            }
+            Seg::Q(a, b, x, y) => {
+                let (q, e) = (m.at(a, b), m.at(x, y));
+                if (q.1 - c.1) * (e.1 - q.1) < 0.0 {
+                    let t = (c.1 - q.1) / (c.1 - 2.0 * q.1 + e.1);
+                    let (u, v) = (mix(c, q, t), mix(q, e, t));
+                    let h = mix(u, v, t);
+                    quad(c, (u.0, h.1), h, &mut line);
+                    quad(h, (v.0, h.1), e, &mut line)
+                } else {
+                    quad(c, q, e, &mut line)
+                }
+                c = e
+            }
+            Seg::C(a, b, a2, b2, x, y) => {
+                let (q, r, e) = (m.at(a, b), m.at(a2, b2), m.at(x, y));
+                // Coupe aux sommets et aux creux
+                let (d0, d1, d2) = (q.1 - c.1, r.1 - q.1, e.1 - r.1);
+                let (k2, k1, k0) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
+                let mut ts = vec![];
+                if k2.abs() > 1e-6 {
+                    let d = k1 * k1 - 4.0 * k2 * k0;
+                    if d > 0.0 {
+                        let d = d.sqrt();
+                        ts.extend([(-k1 - d) / (2.0 * k2), (-k1 + d) / (2.0 * k2)])
+                    }
+                } else if k1 != 0.0 {
+                    ts.push(-k0 / k1)
+                }
+                ts.retain(|t| *t > 1e-5 && *t < 1.0 - 1e-5);
+                ts.sort_by(f32::total_cmp);
+                let (mut a, mut q, mut r, mut from) = (c, q, r, 0.0);
+                for t in ts {
+                    let u = (t - from) / (1.0 - from);
+                    let (x, y, z) = (mix(a, q, u), mix(q, r, u), mix(r, e, u));
+                    let (v, w) = (mix(x, y, u), mix(y, z, u));
+                    let h = mix(v, w, u);
+                    cubic(a, x, (v.0, h.1), h, &mut line);
+                    (a, q, r, from) = (h, (w.0, h.1), z, t)
+                }
+                cubic(a, q, r, e, &mut line);
+                c = e
+            }
+            Seg::Z => {
+                straight(c, s, &mut line);
+                c = s;
+                open = false
+            }
+        }
+    }
+    if open {
+        straight(c, s, &mut line)
+    }
+}
+/// Couverture d'un glyphe.
+pub fn cover_small(m: &H, p: &Path, r: [i32; 4]) -> Mask {
+    let mut l = vec![];
+    flatten_small(m, p, &mut l);
+    // Croisements ou contours qui se recouvrent : le calcul général
+    let (mut b, mut area) = ([f32::MAX, f32::MAX, f32::MIN, f32::MIN], 0f64);
+    for e in &l {
+        b = [b[0].min(e[0]).min(e[2]), b[1].min(e[1]).min(e[3]), b[2].max(e[0]).max(e[2]), b[3].max(e[1]).max(e[3])];
+        area += ((e[0] + e[2]) * (e[1] - e[3])) as f64
+    }
+    if l.is_empty() || b[2] - b[0] > 2000.0 || b[3] - b[1] > 2000.0 {
+        return cover_lines(&l, false, r);
+    }
+    let (ox, oy) = (b[0].floor() as i32, b[1].floor() as i32);
+    let (w, h) = (((b[2].ceil() as i32) - ox).max(1) as usize, (b[3].ceil() as i32 - oy) as usize);
+    // Tout est compté en 256es de pixel, arrondis vers le bas comme le fait Chromium
+    let st = w + 2;
+    let mut acc = vec![0i32; st * h];
+    // Aire d'un triangle, avec ses côtés au trente-deuxième
+    let tri = |a: f32, dy: f32| {
+        let f = |v: f32| (v * 32.0) as i32;
+        (f(a) * f(a) * f(dy.min(1000.0))) >> 8
+    };
+    // Chaque ligne de pixels est coupée aux quarts où un trait commence ou finit
+    let mut cuts = vec![0u8; h + 1];
+    for y in l.iter().flat_map(|e| [e[1], e[3]]) {
+        let q = ((y - oy as f32) * 4.0) as usize;
+        cuts[q / 4] |= 1 << (q % 4)
+    }
+    // Trois quarts d'un coup se font en deux fois
+    for c in &mut cuts {
+        *c |= match *c & 14 {
+            2 => 4,
+            8 => 2,
+            _ => 0,
+        }
+    }
+    for e in &l {
+        let down = e[1] < e[3];
+        let (x0, y0, x1, y1) = if down { (e[0], e[1], e[2], e[3]) } else { (e[2], e[3], e[0], e[1]) };
+        let dir = if down { 1 } else { -1 };
+        // Bord où l'on entre dans le glyphe, ou bord d'où l'on sort
+        let enter = down == (area > 0.0);
+        let k = (x1 - x0) / (y1 - y0);
+        let (mut y, mut x) = (y0, x0);
+        while y < y1 {
+            let q = ((y - oy as f32) * 4.0) as i32;
+            let c = cuts[q as usize / 4] >> (q % 4 + 1);
+            let ny = oy as f32 + if c == 0 || q % 4 == 3 { (q / 4 + 1) as f32 } else { (q + 1 + c.trailing_zeros() as i32) as f32 / 4.0 };
+            let d = ny - y;
+            let nx = if ny == y1 { x1 } else { x + k * d };
+            let (a, b) = (x.min(nx) - ox as f32, x.max(nx) - ox as f32);
+            let line = &mut acc[(y.floor() as i32 - oy) as usize * st..][..st];
+            let full = ((d * 256.0) as i32).min(255);
+            let i = a.floor() as usize;
+            let n = (b.ceil() as usize).max(i + 1) - i;
+            let (u, v) = (a - i as f32, b - i as f32);
+            let mut last = 0;
+            let mut put = |j: usize, c: i32| {
+                line[(i + j).min(st - 1)] += dir * (c - last);
+                last = c
+            };
+            if n == 1 {
+                let part = |c: f32| {
+                    let c = (c * 128.0) as i32;
+                    if full == 255 { c.min(255) } else { (c * full) >> 8 }
+                };
+                let c = if enter { part(2.0 - u - v) } else { full - part(u + v) };
+                put(0, c)
+            } else {
+                let dy = 1.0 / k.abs();
+                let (first, end) = (1.0 - u, v - (n - 1) as f32);
+                if n == 2 {
+                    put(0, tri(first, dy).min(full));
+                    put(1, full - tri(end, dy).min(full))
+                } else if enter {
+                    put(0, tri(first, dy).min(full));
+                    for j in 1..n - 1 {
+                        put(j, full - ((end * dy + dy * ((n - 2 - j) as f32 + 0.5)) * 256.0) as i32)
+                    }
+                    put(n - 1, full - (end * end * dy * 128.0) as i32)
+                } else {
+                    put(0, (first * first * dy * 128.0) as i32);
+                    for j in 1..n - 1 {
+                        put(j, ((first * dy + dy * ((j - 1) as f32 + 0.5)) * 256.0) as i32)
+                    }
+                    put(n - 1, full - tri(end, dy).min(full))
+                }
+            }
+            put(n, full);
+            x = nx;
+            y = ny
+        }
+    }
+    // Les grands glyphes passent par des lignes compressées, où presque plein vaut plein
+    let snap = w > 32 || w.div_ceil(4) * 4 * h > 1024;
+    let mut a = vec![0u8; w * h];
+    for (row, line) in a.chunks_exact_mut(w).zip(acc.chunks_exact(st)) {
+        let mut s = 0;
+        for (o, d) in row.iter_mut().zip(line) {
+            s += d;
+            let v = s.abs().min(255);
+            *o = if snap && v > 247 { 255 } else if snap && v < 8 { 0 } else { v as u8 }
+        }
+    }
+    let k = Mask { x: ox, y: oy, w: w as i32, h: h as i32, a };
+    let _ = r;
+    k
+}
 /// Contours aplatis dans leur propre repère.
 pub fn polys(p: &Path, tol: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
     let mut out: Vec<(Vec<(f32, f32)>, bool)> = vec![];

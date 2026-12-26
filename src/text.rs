@@ -65,18 +65,18 @@ const BIG: [i32; 4] = [-4000, -4000, 4000, 4000];
 impl Glyphs {
     /// Correction de contraste de Skia (contraste 0,2, gamma 1,2).
     fn lut(&self, c: [u8; 4]) -> Rc<[u8; 256]> {
-        let f = |v: u8| (v as f32 / 255.0).powf(1.2);
+        let f = |v: u8| (v as f32 / 255.0).powf(1.1875);
         let a = c[3].max(1) as f32;
         let un = |v: u8| ((v as f32 * 255.0 / a).round().min(255.0)) as u8;
         let l = 0.2126 * f(un(c[0])) + 0.7152 * f(un(c[1])) + 0.0722 * f(un(c[2]));
-        let l = (l.powf(1.0 / 1.2) * 255.0).round() as u8;
+        let l = (l.powf(1.0 / 1.1875) * 255.0).round() as u8;
         let q = l >> 5;
         let l = (q << 5) | (q << 2) | (q >> 1);
         self.luts
             .borrow_mut()
             .entry(l)
             .or_insert_with(|| {
-                let g = 1.2f32;
+                let g = 1.1875f32;
                 let src = l as f32 / 255.0;
                 let dst = 1.0 - src;
                 let (ls, ld) = (src.powf(g), dst.powf(g));
@@ -97,10 +97,20 @@ impl Glyphs {
             return m.clone();
         }
         let p = outline(f, id);
-        let t = H::new(v[0], v[3], v[1], v[4], sx as f32 / 4.0, sy as f32 / 4.0);
-        let mut k = cover(&t, &p, false, BIG);
+        // Points calés au soixante-quatrième de pixel, à la taille affichée
+        let z = m.scale_of().max(1e-6);
+        let r = |a: f32| (a * z * 64.0).round() / 64.0;
+        let p: Path = p.iter().map(|g| match *g {
+            Seg::M(x, y) => Seg::M(r(x), r(y)),
+            Seg::L(x, y) => Seg::L(r(x), r(y)),
+            Seg::Q(a, b, x, y) => Seg::Q(r(a), r(b), r(x), r(y)),
+            Seg::C(a, b, c, d, x, y) => Seg::C(r(a), r(b), r(c), r(d), r(x), r(y)),
+            Seg::Z => Seg::Z,
+        }).collect();
+        let t = H::new(v[0] / z, v[3] / z, v[1] / z, v[4] / z, sx as f32 / 4.0, sy as f32 / 4.0);
+        let mut k = cover_small(&t, &p, BIG);
         if f.bold {
-            let w = embolden(f.size * m.scale_of()) / m.scale_of().max(1e-6);
+            let w = embolden(f.size * z);
             k = union(k, cover(&t, &stroke(&p, &Stroke { join: 0, ..Stroke::new(w) }, 0.05), false, BIG))
         }
         let k = Rc::new(k);
