@@ -22,6 +22,8 @@ pub struct Deco1 {
     st: Rc<Style>,
     /// Ligne de base (repère de la ligne) ; None = celle de la ligne
     base: Option<f32>,
+    /// Bloc dont les lignes portent la décoration d'un ancêtre : ses lettres donnent épaisseur et place
+    font: Option<Rc<Style>>,
     run: Option<Rc<RefCell<Run>>>,
 }
 /// Étendue d'une décoration rognée ou allongée (text-decoration-inset), ligne par ligne.
@@ -890,6 +892,12 @@ impl<'a> Painter<'a> {
             sub.inl.push(Op::Sub(self.gather(f, x, y, env, zs)));
             return;
         }
+        // Un bloc posé dans une boîte en ligne garde ses décorations
+        if b.wrap.iter().any(|w| w.st.deco.under || w.st.deco.over || w.st.deco.through) {
+            let mut v = (*env.decos).clone();
+            v.extend(b.wrap.iter().filter(|w| w.st.deco.under || w.st.deco.over || w.st.deco.through).map(|w| Deco1 { st: w.st.clone(), base: None, font: None, run: None }));
+            env.decos = Rc::new(v)
+        }
         self.collect(f, x, y, &env, sub, zs, true)
     }
     /// Pour un parcours à blanc : note un texte que la colonne en cours ne montre pas.
@@ -1009,6 +1017,10 @@ impl<'a> Painter<'a> {
                     (true, true) => x + f.w - b,
                     (true, false) => x + b,
                 }
+                };
+                if env.decos.iter().any(|d| d.base.is_none() && d.font.as_ref().is_none_or(|s| !Rc::ptr_eq(s, st))) {
+                    let of = |d: &Deco1| if d.base.is_none() { Deco1 { font: Some(st.clone()), ..d.clone() } } else { d.clone() };
+                    env.decos = Rc::new(env.decos.iter().map(of).collect())
                 }
             }
             FK::Col(..) => {
@@ -1056,7 +1068,7 @@ impl<'a> Painter<'a> {
                     }
                     r
                 });
-                v.push(Deco1 { st: st.clone(), base, run });
+                v.push(Deco1 { st: st.clone(), base, font: None, run });
                 env.decos = Rc::new(v)
             }
         }
@@ -2712,7 +2724,8 @@ impl<'a> Painter<'a> {
         let st = &f.st;
         for k in d {
             let ds = &k.st;
-            let sf = self.l.f.primary(ds);
+            let fs = k.font.as_ref().unwrap_or(ds);
+            let sf = self.l.f.primary(fs);
             let (asc, desc) = (sf.asc, sf.desc);
             // Ligne de base de l'élément qui décore, mesurée depuis le haut du morceau
             let b = k.base.unwrap_or(lb);
@@ -2723,13 +2736,16 @@ impl<'a> Painter<'a> {
             };
             let _ = t;
             let c = ds.deco.color.unwrap_or(ds.fill_color.unwrap_or(ds.color));
-            let auto = (ds.font_size / 10.0).max(1.0);
+            let auto = (fs.font_size / 10.0).max(1.0);
+            let auto_th = ds.deco.thick.is_none();
             let th = match &ds.deco.thick {
                 None => auto,
                 Some(None) => if sf.face.ul.1 > 0.0 { sf.face.ul.1 * sf.size } else { auto },
-                Some(Some(l)) => l.get(ds.font_size),
+                Some(Some(l)) => l.get(fs.font_size),
             };
-            let th = th.max(1.0).round().max(1.0);
+            // Épaisseur exacte pour les places, entière pour le trait
+            let raw = th.max(1.0);
+            let (raw, th) = if auto_th { (raw, raw.floor()) } else { (raw.round(), raw.round()) };
             let (mut a, mut w) = (0.0, tw);
             if let Some(r) = &k.run {
                 let r = r.borrow();
@@ -2778,7 +2794,7 @@ impl<'a> Painter<'a> {
                     right = up & 4 != 0 || (cjk && up & 2 == 0);
                     under = true
                 }
-                let off = ds.under_off.as_ref().map(|l| l.get(ds.font_size));
+                let off = ds.under_off.as_ref().map(|l| l.get(fs.font_size));
                 let yy = if under {
                     if right { bl - a2 - off.unwrap_or(0.0) - th } else { bl + d2 + off.unwrap_or(0.0) }
                 } else if up & 8 != 0 {
@@ -2786,19 +2802,19 @@ impl<'a> Painter<'a> {
                 } else {
                     match off {
                         Some(o) => base_a + o,
-                        None => base_a + (th / 2.0).ceil().max(1.0),
+                        None => base_a + (raw / 2.0).ceil().max(1.0),
                     }
                 };
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink })
             }
             if ds.deco.over {
-                let yy = if right { bl + d2 } else { bl - a2 };
+                let yy = if right { bl + d2 } else { -th };
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink })
             }
             if ds.deco.through {
-                let yy = base_a - 2.0 * asc / 3.0 / 2.0 - th / 2.0;
-                let yy = if vert_c { bl - th / 2.0 } else { yy };
-                o.push(DLine { a, y: yy, th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false })
+                // Mesuré depuis le haut du texte, comme Chromium
+                let yy = if vert_c { a2 } else { 2.0 * asc / 3.0 } - raw / 2.0;
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false })
             }
         }
         o
@@ -2829,7 +2845,10 @@ impl<'a> Painter<'a> {
             let mut cl = clip.clone();
             if d.ink && st.skip_ink {
                 let mut x = vec![];
-                let (a, b) = if d.st == DecoStyle::Wavy { (y0 - d.th * 2.0, y0 + d.th * 3.0) } else { (y0, y0 + tot) };
+                let (a, b) = if d.st == DecoStyle::Wavy {
+                    let (m, e) = (d.y + wave(d.th, d.kind), 0.29 * (3.0 * d.th + 1.0) + d.th / 2.0);
+                    (m - e, m + e)
+                } else { (y0, y0 + tot) };
                 for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                     if g.up || g.font.face.bitmap {
                         continue;
@@ -2881,13 +2900,10 @@ impl<'a> Painter<'a> {
                 }
                 DecoStyle::Wavy => {
                     let (cp, step) = (0.5 + (3.0 * d.th + 0.5).round(), 0.5 + (2.0 * d.th + 0.5).round());
-                    let y = d.y + d.th / 2.0 + match d.kind {
-                        0 => d.th,
-                        1 => -d.th,
-                        _ => 0.0,
-                    };
-                    let mut q = vec![Seg::M(d.a - 2.0 * step, y)];
-                    let mut x = d.a - 2.0 * step;
+                    let y = d.y + wave(d.th, d.kind);
+                    let x0 = d.a - 2.0 * step;
+                    let mut q = vec![Seg::M(x0, y)];
+                    let mut x = x0;
                     while x < d.a + d.w + 2.0 * step {
                         q.push(Seg::C(x + step, y + cp, x + step, y - cp, x + 2.0 * step, y));
                         x += 2.0 * step
@@ -2907,6 +2923,14 @@ fn along(st: &Style, f: &Frag, x: f32, y: f32) -> f32 {
         -(y + f.h)
     } else {
         y
+    }
+}
+/// Milieu d'un trait ondulé, depuis la place qu'aurait le trait droit.
+fn wave(th: f32, kind: u8) -> f32 {
+    0.5 + match kind {
+        0 => th + 1.0,
+        1 => -th - 1.0,
+        _ => 0.0,
     }
 }
 #[derive(Clone)]
