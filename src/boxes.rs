@@ -631,12 +631,12 @@ impl<'a> Builder<'a> {
         let e = Size::Len(LP::Px((fs - w) / 2.0));
         s.margin[1] = e.clone();
         s.margin[3] = e;
-        // Le texte se centre exactement dans son carré, et le carré sur le vrai milieu de la ligne
+        // Le texte se centre dans son carré, au pixel du dessous, et le carré sur le vrai milieu de la ligne
         let f = self.c.fonts.primary(&s);
         let tall = f.asc + f.desc;
         let half = |x: f32| x - x.floor();
         s.pos = Pos::Relative;
-        s.inset[0] = Size::Len(LP::Px(half((fs - tall) / 2.0)));
+        s.inset[0] = Size::Len(LP::Px(half((fs - tall) / 2.0).round()));
         s.inset[3] = Size::Len(LP::Px(half(tall / 2.0)));
         if w > fs * 1.1 {
             s.transform = Rc::new(vec![Tf::Scale(fs * 1.1 / w, 1.0, 1.0)])
