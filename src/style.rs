@@ -774,6 +774,10 @@ pub struct Style {
     // ---- non hérités
     pub display: Disp,
     pub orig_inline: bool,
+    /// Sans boîte (display:contents) dans un conteneur flexible ou une grille : ses enfants en sont les éléments
+    pub items: bool,
+    /// Commande de formulaire en ligne pour l'auteur, posée comme un bloc en ligne
+    pub faux: bool,
     pub pos: Pos,
     pub float: FloatK,
     pub clear: ClearK,
@@ -1093,6 +1097,8 @@ impl Default for Style {
             pointer_none: false,
             display: Disp::Inline,
             orig_inline: true,
+            items: false,
+            faux: false,
             pos: Pos::Static,
             float: FloatK::None,
             clear: ClearK::None,
@@ -1369,7 +1375,7 @@ impl Style {
             static LAST: std::cell::RefCell<Option<(Cold<Own>, Cold<Own>)>> = const { std::cell::RefCell::new(None) };
         }
         macro_rules! r { ($($f:ident),*) => { $( self.$f = i.$f.clone(); )* } }
-        r!(display, in_ruby, orig_inline, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
+        r!(display, in_ruby, orig_inline, items, faux, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
         let inh = &self.own.0.inh;
         if Rc::ptr_eq(&inh.0, &i.own.0.inh.0) {
             self.own = i.own.clone();

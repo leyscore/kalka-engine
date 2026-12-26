@@ -212,6 +212,7 @@ impl<'a> Builder<'a> {
         }
         let make = || {
             let mut s = (**st).clone();
+            s.faux = s.display == Disp::Inline;
             s.display = Disp::InlineBlock;
             (st.clone(), Rc::new(s))
         };
@@ -539,6 +540,8 @@ impl<'a> Builder<'a> {
     fn children(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Vec<B> {
         let mut o = vec![];
         let tst = OnceCell::new();
+        // Le texte d'un élément sans boîte garde sa hauteur de ligne et ses couleurs dans une boîte en ligne anonyme
+        let own = st.display == Disp::Contents && self.c.flat_parent(n).and_then(|p| self.c.styles[p].as_ref()).is_some_and(|p| p.font_size != st.font_size || p.line_height != st.line_height || p.family != st.family || p.color != st.color);
         // Seul un bloc que rien ne précède partage la première ligne de son parent
         let mut fl = fl;
         let mut inl = false;
@@ -553,6 +556,9 @@ impl<'a> Builder<'a> {
                     let mut b = self.bx(None, s.clone(), K::Text(Rc::new(t.chars().collect())), vec![]);
                     b.fl = fl.as_ref().map(|f| self.anon_style(f, Disp::Inline));
                     b.src = (c as u32, 0);
+                    if own && !t.chars().all(|c| c.is_ascii_whitespace()) {
+                        b = self.bx(None, s.clone(), K::Inline, vec![Rc::new(b)])
+                    }
                     inl |= fl.is_some() && !t.chars().all(|c| c.is_ascii_whitespace());
                     o.push(Rc::new(b))
                 }
@@ -818,7 +824,7 @@ impl<'a> Builder<'a> {
             if node.is_some() && matches!(st.display, Block | ListItem | InlineBlock | InlineRootListItem | FlowRoot | Cell | Caption) {
                 // La première lettre hérite de la première ligne
                 let f = fl.as_ref().map_or(f.clone(), |l| self.c.with_parent(el, Some("first-letter"), l));
-                self.first_letter(&mut kids, &f, 0);
+                self.first_letter(&mut kids, &f, el, Option::None);
             }
         }
         let mut marker: Option<B> = Option::None;
@@ -969,7 +975,12 @@ impl<'a> Builder<'a> {
         }
     }
     fn marker(&self, node: Option<NodeId>, el: NodeId, st: &Rc<Style>) -> Option<B> {
-        let ms = match node.and_then(|_| self.c.pseudo.get(&(el, "marker".into()))) {
+        let name = match (node, self.path.borrow().last()) {
+            (Some(_), _) => "marker",
+            (None, Some(p)) if *p == usize::MAX - 1 - el * 2 => "before::marker",
+            _ => "after::marker",
+        };
+        let ms = match self.c.pseudo.get(&(el, name.into())) {
             Some(m) => {
                 let mut m = (**m).clone();
                 if matches!(m.display, Disp::None) {
@@ -1058,7 +1069,7 @@ impl<'a> Builder<'a> {
         Some(Rc::new(self.bx(None, st, if inside { K::Inline } else { K::Box }, k)))
     }
     /// Sépare la première lettre du premier texte.
-    fn first_letter(&self, kids: &mut Vec<B>, f: &Rc<Style>, depth: u32) -> bool {
+    fn first_letter(&self, kids: &mut Vec<B>, f: &Rc<Style>, el: NodeId, within: Option<&Rc<Style>>) -> bool {
         for i in 0..kids.len() {
             let k = kids[i].clone();
             if k.oof() || k.floating() || k.mark {
@@ -1112,7 +1123,8 @@ impl<'a> Builder<'a> {
                     }
                     // Les blancs gardés font partie de la première lettre
                     let a = if matches!(k.st.ws, WsCollapse::Preserve | WsCollapse::BreakSpaces) && !t[..a].contains(&'\n') { 0 } else { a };
-                    let st = if f.float != FloatK::None { f.clone() } else { f.clone() };
+                    // Elle hérite de la boîte qui contient ce texte
+                    let st = within.map_or(f.clone(), |p| self.c.with_parent(el, Some("first-letter"), p));
                     let mut s = (*st).clone();
                     if s.float != FloatK::None {
                         s.initial_letter = None
@@ -1188,7 +1200,7 @@ impl<'a> Builder<'a> {
                 K::Sym(_) => continue,
                 K::Inline => {
                     let mut x = clone(&k);
-                    if self.first_letter(&mut x.kids, f, depth + 1) {
+                    if self.first_letter(&mut x.kids, f, el, Some(k.fl.as_ref().unwrap_or(&k.st))) {
                         kids[i] = Rc::new(x);
                         return true;
                     }
@@ -1197,7 +1209,7 @@ impl<'a> Builder<'a> {
                     // Un bloc, même vide, garde pour lui la première ligne
                     if matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none() {
                         let mut x = clone(&k);
-                        if self.first_letter(&mut x.kids, f, depth + 1) {
+                        if self.first_letter(&mut x.kids, f, el, Some(&k.st)) {
                             kids[i] = Rc::new(x)
                         }
                     }
@@ -1691,13 +1703,18 @@ impl<'a> Builder<'a> {
                     }
                 });
                 let label = |x: NodeId| -> String {
-                    let t = dom.attr(x, "label").filter(|l| !l.is_empty()).map(|s| s.to_string()).unwrap_or(dom.text_of(x));
+                    let t = dom.attr(x, "label").filter(|l| !l.is_empty());
+                    // Les blancs écrits dans l'attribut restent
+                    if let Some(l) = t {
+                        return l.replace(['\n', '\t', '\r'], " ");
+                    }
+                    let t = dom.text_of(x);
                     t.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
                 };
                 let size = e.attr("size").and_then(crate::hints::int).unwrap_or(0);
                 if e.attr("multiple").is_some() || size > 1 {
                     let rows = if size > 0 { size } else { 4 } as f32;
-                    let kids: Vec<B> = self.children(n, st, &None).into_iter().filter(|k| !matches!(k.k, K::Text(_)) && st.contain & 1 == 0).collect();
+                    let kids = if st.contain & 1 == 0 { self.block_kids(st, self.children(n, st, &None).into_iter().filter(|k| !blank(k) && !(matches!(k.k, K::Text(_)) && dom.parent(k.src.0 as usize) == Some(n))).collect()) } else { vec![] };
                     let rh = lh.max(st.font_size * 1.2) + 1.0;
                     return make(Ctl::List, 0.0, Some((rows * rh).round()), kids);
                 }

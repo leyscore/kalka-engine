@@ -2181,6 +2181,14 @@ impl<'a> Cascade<'a> {
                 self.pseudo.insert((n, k.clone()), s);
             }
         }
+        // La puce d'un ::before ou d'un ::after hérite de lui
+        for k in ["before", "after"] {
+            let (Some(m), Some(p)) = (ms.get(&Some(format!("{k}::marker").into())), self.pseudo.get(&(n, k.into())).cloned()) else { continue };
+            let mut l: Vec<M> = ms.get(&Some("marker".into())).into_iter().flat_map(|v| v.iter()).filter(|m| m.origin == 0).cloned().collect();
+            l.extend(m.iter().cloned());
+            let s = self.styled(&l, &p, n, true, false);
+            self.pseudo.insert((n, format!("{k}::marker").into()), s);
+        }
     }
 
     // ------------------------------------------------------------ après une modification
@@ -2674,8 +2682,10 @@ pub fn strong(t: &str) -> Option<bool> {
 /// Corrections finales imposées par le CSS.
 pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
     st.orig_inline = st.display.inline_level();
+    let item = parent.display.is_flex() || parent.display.is_grid() || parent.items;
+    st.items = item && st.display == Disp::Contents;
     if st.display != Disp::None && st.display != Disp::Contents {
-        if is_root || st.is_abs() || st.float != FloatK::None || parent.display.is_flex() || parent.display.is_grid() {
+        if is_root || st.is_abs() || st.float != FloatK::None || item {
             st.display = st.display.blockify()
         } else if st.display == Disp::Inline && st.wm != parent.wm {
             st.display = Disp::InlineBlock

@@ -1057,7 +1057,10 @@ impl<'a> Painter<'a> {
         if item || (!inline && b.inline_level() && !matches!(f.k, FK::Bare) || (matches!(f.k, FK::Bare) && b.inline_level() && st.display.table_part() == false && st.display != Disp::Inline)) {
             if !item || !st.display.table_part() {
                 if !item || true {
-                    if b.inline_level() {
+                    if st.faux {
+                        // Le soulignement d'une ligne traverse un bouton en ligne et se cale sur son texte
+                        env.decos = Rc::new(env.decos.iter().map(|d| Deco1 { base: None, font: None, ..d.clone() }).collect())
+                    } else if b.inline_level() {
                         env.decos = Rc::default()
                     }
                 }
@@ -1300,6 +1303,7 @@ impl<'a> Painter<'a> {
                 env.decos = Rc::new(v)
             }
         }
+        let mut open = (env.clip.clone(), env.base.clone());
         if matches!(f.k, FK::Box) {
             let r = Rect::new(x, y, f.w, f.h);
             env.cb = Rect::new(x + f.bor[3] + f.pad[3], y + f.bor[0] + f.pad[0], (f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3]).max(0.0), (f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]).max(0.0));
@@ -1322,6 +1326,7 @@ impl<'a> Painter<'a> {
                 env.p3d = st.preserve3d && !flattens(st);
                 env.par = f.bx.as_ref().and_then(|b| b.node)
             }
+            open = (env.clip.clone(), env.base.clone());
             let paint_c = st.contain & 4 != 0;
             let (cx, cy) = (st.ovx != Overflow::Visible, st.ovy != Overflow::Visible);
             if (cx || cy || paint_c || ctl.is_some_and(|c| matches!(c.0, Ctl::Text | Ctl::Area | Ctl::Select | Ctl::List | Ctl::File))) && !self.view.contains(&id) && !(st.display.table_part() && !matches!(st.display, Disp::Cell | Disp::Caption)) {
@@ -1353,6 +1358,12 @@ impl<'a> Painter<'a> {
         }
         env.cur = id;
         for k in &f.kids {
+            // Le cadre d'un groupe de champs ne coupe pas sa légende
+            if k.f.bx.as_ref().is_some_and(|b| b.legend) {
+                let e = Env { clip: open.0.clone(), base: open.1.clone(), ..env.clone() };
+                self.child(f, k, x, y, &e, sub, zs);
+                continue;
+            }
             self.child(f, k, x, y, &env, sub, zs)
         }
         if vis && !f.cborders.is_empty() {

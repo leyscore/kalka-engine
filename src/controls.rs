@@ -74,6 +74,8 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
     let b = f.bx.as_ref().unwrap();
     let Some((k, ..)) = b.ctl else { return };
     let r = snap(&Rect::new(x, y, f.w, f.h));
+    // Une case garde sa taille où qu'elle tombe entre deux pixels
+    let r = if matches!(k, Ctl::Check | Ctl::Radio) { Rect::new((x + 0.5).floor(), (y + 0.5).floor(), (f.w + 0.5).floor(), (f.h + 0.5).floor()) } else { r };
     let dom = p.l.c.dom;
     let at = |n: &str| b.node.and_then(|e| dom.attr(e, n));
     let off = b.node.is_some_and(|n| p.l.c.disabled(n));

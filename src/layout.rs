@@ -978,7 +978,12 @@ impl<'a> L<'a> {
         if let Some(x) = self.bs_of(b, sz_max(&b.st, !v), cs, content) {
             h = h.min(x)
         }
-        if let Some(x) = self.bs_of(b, sz_min(&b.st, !v), cs, content) {
+        // Sans hauteur de référence, les pourcentages d'un calcul valent zéro ; ses longueurs restent
+        let least = match sz_min(&b.st, !v) {
+            s @ Size::Len(LP::Calc(_)) if cs.ph.is_none() => self.bs_of(b, s, &Cs { ph: Some(0.0), ..cs.clone() }, content),
+            s => self.bs_of(b, s, cs, content),
+        };
+        if let Some(x) = least {
             h = h.max(x)
         }
         h
