@@ -1417,6 +1417,9 @@ impl<'a> L<'a> {
             let (w, h) = self.repl_size(b, cs);
             return self.make(b, FK::Repl, w, h, Asm::new(st), cs, Option::None);
         }
+        if st.box_deco_clone && cs.frag.is_some() && let Some(f) = self.cloned(b, cs, bfc, bx, by) {
+            return f;
+        }
         use Disp::*;
         match st.display {
             FlowRoot | InlineBlock if st.line_clamp.is_some() && st.box_orient_v => {
@@ -2211,6 +2214,177 @@ impl<'a> L<'a> {
     }
 
     // ------------------------------------------------------------ colonnes
+    /// `box-decoration-break: clone` : bordures et marges intérieures répétées dans chaque
+    /// colonne. Le contenu suit sa propre bande, montrée morceau par morceau entre elles.
+    fn cloned(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Option<Frag> {
+        let st = &b.st;
+        let (a, wm) = (Ax::of(st), st.wm);
+        if self.solid(b) || !(matches!(st.display, Disp::Block | Disp::FlowRoot | Disp::ListItem) || st.display.is_flex() || st.display.is_grid()) {
+            return None;
+        }
+        let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
+        let (top, bot) = (bo[a.bs] + pa[a.bs], bo[a.be] + pa[a.be]);
+        let round = st.radius.iter().any(|r| !r.0.is_zero() || !r.1.is_zero());
+        if top + bot <= 0.0 && !round && st.bshadow.is_empty() && !st.bg.iter().any(|l| l.image != Img::None) {
+            return None;
+        }
+        let fr = cs.frag?;
+        // Tient-elle dans sa colonne ?
+        {
+            let mut z = (**st).clone();
+            z.box_deco_clone = false;
+            let mut x = share(b);
+            let y = Rc::get_mut(&mut x).unwrap();
+            y.kids = b.kids.clone();
+            y.marker = b.marker.clone();
+            y.st = Rc::new(z);
+            let save = bfc.clone();
+            let f = self.layout(&x, cs, bfc, bx, by);
+            *bfc = save;
+            let e = self.extent(&f, wm, false, None).max(f.bs(wm));
+            if e <= Self::next_col(fr, 0.0) + 0.02 {
+                return None;
+            }
+        }
+        let start = bo[a.is] + pa[a.is];
+        let w = self.isize(b, cs);
+        let cw = (w - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie)).max(0.0);
+        let own = matches!(sz(st, !wm.vertical()), Size::Len(_)) && !st.border_box;
+        let hdef = self.bsize_def(b, cs).or(cs.fh).map(|h| {
+            let mut c = (h - top - bot).max(0.0);
+            if !own {
+                // Hauteur bords compris : ceux de chaque colonne s'en déduisent
+                for _ in 0..crate::brk::col_at(fr, (h - 0.03).max(0.0)).0 - crate::brk::col_at(fr, 0.0).0 {
+                    c -= top + bot
+                }
+            }
+            c.max(0.0)
+        });
+        let mut inner = crate::boxes::clone(&share(b));
+        inner.id = b.id | 1 << 44;
+        inner.kids = b.kids.clone();
+        inner.marker = None;
+        inner.ctl = None;
+        let block = !st.display.is_flex() && !st.display.is_grid();
+        let mut z = (**st).clone();
+        {
+            let i = &self.c.init;
+            if block {
+                z.display = Disp::FlowRoot
+            }
+            z.box_deco_clone = false;
+            z.border = i.border.clone();
+            z.bimage = i.bimage.clone();
+            z.padding = i.padding.clone();
+            z.margin = i.margin.clone();
+            z.radius = i.radius.clone();
+            z.bg = i.bg.clone();
+            z.bgc = i.bgc.clone();
+            z.bshadow = i.bshadow.clone();
+            z.outline = i.outline.clone();
+            z.outline_auto = false;
+            z.pos = i.pos.clone();
+            z.float = i.float.clone();
+            z.z = i.z.clone();
+            z.opacity = 1.0;
+            z.transform = i.transform.clone();
+            (z.translate, z.rotate, z.scale, z.perspective) = (None, None, None, None);
+            z.filter = i.filter.clone();
+            z.backdrop = i.backdrop.clone();
+            z.blend = i.blend.clone();
+            z.mask = i.mask.clone();
+            z.mask_border = i.mask_border.clone();
+            z.clip_path = i.clip_path.clone();
+            z.clip = None;
+            z.contain = 0;
+            z.aspect = None;
+            z.border_box = false;
+            (z.br_before, z.br_after) = (BreakK::Auto, BreakK::Auto);
+            let (zero, none) = (i.min_w.clone(), i.max_w.clone());
+            (z.min_w, z.min_h, z.max_w, z.max_h) = (zero.clone(), zero, none.clone(), none);
+            (z.width, z.height) = (Size::Auto, Size::Auto);
+            if let Some(h) = hdef {
+                *(if wm.vertical() { &mut z.width } else { &mut z.height }) = Size::Len(LP::Px(h))
+            }
+        }
+        inner.st = Rc::new(z);
+        let ofr = (fr.0, fr.1 + top);
+        // Colonne du dehors numéro i : début du contenu et hauteur, sans et avec les bords répétés
+        let row = |i: usize, last: usize| -> (f32, f32) {
+            let mut y = 0.0;
+            for _ in 0..i {
+                y = Self::next_col(ofr, y)
+            }
+            let mut e = Self::next_col(ofr, y);
+            if i < last {
+                e -= bot
+            }
+            if i > 0 && i <= last {
+                y += top
+            }
+            (y, (e - y).max(1.0))
+        };
+        let lay = |last: usize| -> (f32, Rc<Frag>) {
+            let n = last.min(60) + 2;
+            let v: Vec<f32> = (0..n).map(|i| row(i, last).1).collect();
+            let hb = crate::brk::band2(&v, false);
+            (hb, self.layout_new(&inner, &Cs { fw: Some(cw), frag: Some((hb, 0.0)), ..Cs::new(cw, hdef) }))
+        };
+        let at = |hb: f32, y: f32| crate::brk::col_at((hb, 0.0), (y - 0.03).max(0.0)).0;
+        let (hb, f) = lay(usize::MAX);
+        let y = f.bs(wm);
+        let last = at(hb, y);
+        let (hb, f) = lay(last);
+        let end = row(last, last).0 + y - crate::brk::col_n(hb, last).0;
+        let used = at(hb, self.extent(&f, wm, true, Some(hb)).max(y)) + 1;
+        let mut asm = Asm::new(st);
+        let oofs: Vec<Oof> = f.oof.take().into_iter().collect();
+        for i in 0..used {
+            let (c0, ch) = crate::brk::col_n(hb, i);
+            let mut ka = Asm::new(st);
+            ka.v.push((0.0, -c0, bare(dup(&f))));
+            let (kk, _) = ka.finish(cw, ch);
+            let (pw, ph) = if wm.vertical() { (ch, cw) } else { (cw, ch) };
+            let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX) };
+            let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
+            for o in &oofs {
+                let p = if !wm.vertical() { o.y } else if wm.flipped() { f.w - o.x } else { o.x };
+                if crate::brk::col_at((hb, 0.0), p).0.min(used - 1) == i {
+                    cf.oof.borrow_mut().push(Oof { x: o.x + kx, y: o.y + ky, ..o.clone() })
+                }
+            }
+            asm.v.push((start, top + row(i, last).0, Rc::new(cf)))
+        }
+        let mut base = f.base.map(|x| (x.0 + top, x.1 + top));
+        let mut h = self.bsize(b, cs, w, end + top + bot);
+        if hdef.is_some() {
+            h = end + top + bot
+        }
+        if let Some(m) = &b.marker {
+            self.put_marker(b, m, &mut asm, 0.0, top, &mut base, &mut h, cs)
+        }
+        Some(self.make(b, FK::Box, w, h, asm, cs, base))
+    }
+    /// Morceaux d'une boîte aux bords répétés dans chaque colonne : (début, longueur) dans le sens des blocs.
+    pub fn pieces(f: &Frag) -> Vec<(f32, f32)> {
+        if !f.st.box_deco_clone || !matches!(f.k, FK::Box) || multicol(&f.st) && f.kids.iter().any(|k| k.f.bx.is_some() && matches!(k.f.k, FK::Box)) {
+            return vec![];
+        }
+        let wm = f.st.wm;
+        let a = Ax::of(&f.st);
+        let (t, z) = (f.bor[a.bs] + f.pad[a.bs], f.bor[a.be] + f.pad[a.be]);
+        let len = f.bs(wm);
+        let v: Vec<(f32, f32)> = f.kids.iter().filter(|k| matches!(k.f.k, FK::Col(..))).map(|k| {
+            let p = if !wm.vertical() { k.y } else if wm.flipped() { f.w - k.x - k.f.w } else { k.x };
+            (p - t, k.f.bs(wm) + t + z)
+        }).filter(|p| p.0 < len - t - 0.01).collect();
+        // Un vrai multi-colonnes a ses colonnes côte à côte
+        if v.len() < 2 || v.windows(2).any(|w| w[1].0 < w[0].0 + w[0].1 - 0.5) {
+            return vec![];
+        }
+        let n = v.len();
+        v.into_iter().enumerate().map(|(i, p)| if i + 1 == n { (p.0, len - p.0) } else { p }).collect()
+    }
     pub fn col_gap(&self, st: &Style, w: f32) -> f32 {
         st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(st.font_size)
     }
@@ -2350,12 +2524,13 @@ impl<'a> L<'a> {
                         ids.push(x.id);
                         let mut z = (*x.st).clone();
                         let a = Ax::of(&z);
-                        if i > 0 {
+                        let cut = !z.box_deco_clone;
+                        if i > 0 && cut {
                             z.border[a.bs].w = 0.0;
                             z.padding[a.bs] = LP::ZERO;
                             z.margin[a.bs] = Size::Len(LP::ZERO)
                         }
-                        if i + 1 < m {
+                        if i + 1 < m && cut {
                             z.border[a.be].w = 0.0;
                             z.padding[a.be] = LP::ZERO;
                             z.margin[a.be] = Size::Len(LP::ZERO)

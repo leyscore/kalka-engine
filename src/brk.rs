@@ -14,11 +14,15 @@ pub fn within(fr: (f32, f32), y: f32) -> f32 {
 }
 thread_local! {
     /// Bandes de colonnes de hauteurs différentes : débuts, puis hauteur de toutes les suivantes.
-    static BANDS: std::cell::RefCell<Vec<Rc<(Vec<f32>, f32)>>> = const { std::cell::RefCell::new(vec![]) };
+    static BANDS: std::cell::RefCell<Vec<Rc<(Vec<f32>, f32, bool)>>> = const { std::cell::RefCell::new(vec![]) };
 }
 /// Bande faite de colonnes de ces hauteurs, la dernière se répétant sans fin.
 /// Rend la hauteur commune, ou un numéro négatif de bande.
 pub fn band(hs: &[f32]) -> f32 {
+    band2(hs, true)
+}
+/// `wait` : un morceau trop haut peut attendre une colonne plus haute.
+pub fn band2(hs: &[f32], wait: bool) -> f32 {
     let l = *hs.last().unwrap();
     if hs.iter().all(|h| *h == l) {
         return l.max(1.0);
@@ -32,8 +36,8 @@ pub fn band(hs: &[f32]) -> f32 {
     v.push(x);
     BANDS.with(|b| {
         let mut b = b.borrow_mut();
-        let i = b.iter().rposition(|o| o.0 == v && o.1 == l.max(1.0)).unwrap_or_else(|| {
-            b.push(Rc::new((v, l.max(1.0))));
+        let i = b.iter().rposition(|o| o.0 == v && o.1 == l.max(1.0) && o.2 == wait).unwrap_or_else(|| {
+            b.push(Rc::new((v, l.max(1.0), wait)));
             b.len() - 1
         });
         -(i as f32 + 1.0)
@@ -64,7 +68,7 @@ pub fn grows(fr: (f32, f32), y: f32) -> bool {
         let c = col_at(fr, y);
         BANDS.with(|b| {
             let b = b.borrow()[(-fr.0) as usize - 1].clone();
-            b.1 > c.2 + 0.02 || b.0.windows(2).any(|w| w[0] > c.1 && w[1] - w[0] > c.2 + 0.02)
+            b.2 && (b.1 > c.2 + 0.02 || b.0.windows(2).any(|w| w[0] > c.1 && w[1] - w[0] > c.2 + 0.02))
         })
     }
 }

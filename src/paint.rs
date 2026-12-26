@@ -58,6 +58,20 @@ struct Env {
     cols: Rc<Vec<(Rect, Rect)>>,
 }
 impl Env {
+    /// Découpe du décor d'une boîte : entière dans sa colonne, son ombre en déborde ;
+    /// entière dans une autre, rien ne s'en voit ici.
+    fn whole(&self, r: &Rect, v: bool) -> Option<Clip> {
+        let mut inside = true;
+        for (z, t) in self.cols.iter() {
+            let ax = |t: &Rect| if v { (t.x, t.r()) } else { (t.y, t.b()) };
+            let ((a, b), (c, d), (e, g)) = (ax(r), ax(t), ax(z));
+            if b - a > 0.05 && (b <= e + 0.02 || a >= g - 0.02) {
+                return None;
+            }
+            inside &= a >= c - 0.02 && b <= d + 0.02
+        }
+        Some(if inside && !self.cols.is_empty() { self.base.clone() } else { self.clip.clone() })
+    }
     fn refit(&mut self, m: &H, dry: bool) {
         if dry {
             // À blanc : les colonnes découpent peu, leur étendue suffit
@@ -1002,8 +1016,30 @@ impl<'a> Painter<'a> {
             env.clip = self.clip_rect(&env.clip, &Rect::new(x + l, y + t, (r - l).max(0.0), (b - t).max(0.0)));
             env.base = env.clip.clone()
         }
-        if vis && own {
-            let op = Op::Deco(f.clone(), x, y, env.clip.clone());
+        // Morceaux aux bords répétés : chacun est dessiné entier, dans sa colonne seulement
+        let bits = if vis && st.box_deco_clone && !env.cols.is_empty() { L::pieces(f) } else { vec![] };
+        for (p, l) in &bits {
+            let mut g = Rc::try_unwrap(dup(f)).ok().unwrap();
+            g.kids = Default::default();
+            let (mut dx, mut dy) = (0.0, *p);
+            if st.wm.vertical() {
+                (dx, dy) = (if st.wm.flipped() { f.w - p - l } else { *p }, 0.0);
+                g.w = *l
+            } else {
+                g.h = *l
+            }
+            let r = Rect::new(x + dx, y + dy, g.w, g.h);
+            if let Some(c) = env.whole(&r, st.wm.vertical()) {
+                let g = Rc::new(g);
+                let op = Op::Deco(g.clone(), r.x, r.y, c.clone());
+                if flow { sub.bgs.push(op) } else { sub.own.push(op) }
+                if st.outline.width() > 0.0 || st.outline_auto {
+                    sub.outl.push(Op::Outline(g, r.x, r.y, c))
+                }
+            }
+        }
+        if vis && own && bits.is_empty() && let Some(clip) = env.whole(&Rect::new(x, y, f.w, f.h), st.wm.vertical()) {
+            let op = Op::Deco(f.clone(), x, y, clip.clone());
             match f.k {
                 FK::Inline(..) if flow => sub.inl.push(op),
                 _ if !flow => sub.own.push(op),
@@ -1014,7 +1050,7 @@ impl<'a> Painter<'a> {
                 if flow { sub.bgs.push(op) } else { sub.own.push(op) }
             }
             if st.outline.width() > 0.0 || st.outline_auto {
-                sub.outl.push(Op::Outline(f.clone(), x, y, env.clip.clone()))
+                sub.outl.push(Op::Outline(f.clone(), x, y, clip))
             }
             if ctl.is_some() {
                 sub.inl.push(Op::Ctl(f.clone(), x, y, env.clip.clone()))
@@ -1971,6 +2007,24 @@ impl<'a> Painter<'a> {
     fn deco(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let st = &f.st;
         let b = f.bx.as_ref().unwrap();
+        if st.box_deco_clone {
+            let v = L::pieces(f);
+            if !v.is_empty() {
+                for (p, l) in v {
+                    let mut g = Rc::try_unwrap(dup(f)).ok().unwrap();
+                    g.kids = Default::default();
+                    let (mut dx, mut dy) = (0.0, p);
+                    if st.wm.vertical() {
+                        (dx, dy) = (if st.wm.flipped() { f.w - p - l } else { p }, 0.0);
+                        g.w = l
+                    } else {
+                        g.h = l
+                    }
+                    self.deco(out, &Rc::new(g), x + dx, y + dy, m, clip)
+                }
+                return;
+            }
+        }
         let r = Rect::new(x, y, f.w, f.h);
         let mut r = r;
         let mut bor = f.bor;
