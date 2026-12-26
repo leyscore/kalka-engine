@@ -2,6 +2,12 @@
   <a href="https://kalka.design"><img src="assets/readme/hero.webp" width="100%" alt="Kalka Engine: HTML and CSS to pixels. A display engine written in Rust, no browser inside."></a>
 </h1>
 
+<!-- film -->
+<p align="center">
+  <a href="https://github.com/leyscore/kalka-engine/blob/main/assets/readme/film.mp4"><img src="assets/readme/film.webp" width="100%" alt="Watch the film with sound, 50 seconds: Kalka Engine, written in Rust"></a>
+</p>
+<!-- /film -->
+
 <p align="center">
   <strong>An HTML and CSS display engine written in Rust.</strong><br />
   It opens a page, lays it out and draws it as pixels, without a browser. It is made for <a href="https://kalka.design">Kalka</a>, the design tool,<br />and aims for the same pixels as Chromium: same line breaks, same text edges, same shadows and gradients.
