@@ -310,7 +310,7 @@ impl L<'_> {
             let m = [ma[e[0]], ma[e[1]], ma[e[2]], ma[e[3]]];
             let auto = [ks.margin[e[0]].is_auto(), ks.margin[e[1]].is_auto(), ks.margin[e[2]].is_auto(), ks.margin[e[3]].is_auto()];
             let same = ks.wm.vertical() == v;
-            let mut alg = if ks.as_.k == Al::Auto { d.ai } else { ks.as_ };
+            let mut alg = if ks.as_.k == Al::Auto || old { d.ai } else { ks.as_ };
             if alg.k == Al::Normal {
                 alg.k = Al::Stretch
             }
@@ -342,8 +342,31 @@ impl L<'_> {
                 let r = if mv { 1.0 / r } else { r };
                 Some(if bb { (c * r).max(pb) } else { (c - cpb).max(0.0) * r + pb })
             };
+            // L'enfant sans ses tailles écrites sur l'axe principal
+            let bare = || -> B {
+                if matches!(ms, Size::Auto) && matches!(mn, Size::Auto) && matches!(mx, Size::None) {
+                    return k.clone();
+                }
+                let mut x = crate::boxes::clone(&k);
+                let mut z = (*k.st).clone();
+                if mv {
+                    z.height = Size::Auto;
+                    z.min_h = Size::Auto;
+                    z.max_h = Size::None
+                } else {
+                    z.width = Size::Auto;
+                    z.min_w = Size::Auto;
+                    z.max_w = Size::None
+                }
+                x.st = Rc::new(z);
+                x.id |= 1 << 39;
+                Rc::new(x)
+            };
             let content = |min: bool| -> f32 {
                 // Taille du contenu sur l'axe principal
+                if let Some(x) = cdef.filter(|_| k.is_repl() && !d.row && same).and_then(via) {
+                    return x;
+                }
                 if k.is_repl() {
                     let c = self.child_cs(st, ks, cw, None, None);
                     let mut x = crate::boxes::clone(&k);
@@ -365,29 +388,11 @@ impl L<'_> {
                         let r = csize(cx).and_then(via).map_or(r, |x| r.min(x));
                         return csize(cn).and_then(via).map_or(r, |x| r.max(x));
                     }
-                    let f = self.lay_item(st, &k, cw, hd1, None, cdef, true, false);
+                    let f = self.lay_item(st, &bare(), cw, hd1, None, cdef, true, false);
                     return f.is(wm);
                 }
                 // Colonne : hauteur du contenu à la largeur transversale
-                let mut x = crate::boxes::clone(&k);
-                let need = !matches!(ms, Size::Auto) || !matches!(mn, Size::Auto) || !matches!(mx, Size::None);
-                let kk = if need {
-                    let mut z = (*k.st).clone();
-                    if mv {
-                        z.height = Size::Auto;
-                        z.min_h = Size::Auto;
-                        z.max_h = Size::None
-                    } else {
-                        z.width = Size::Auto;
-                        z.min_w = Size::Auto;
-                        z.max_w = Size::None
-                    }
-                    x.st = Rc::new(z);
-                    x.id |= 1 << 39;
-                    Rc::new(x)
-                } else {
-                    k.clone()
-                };
+                let kk = bare();
                 if !same {
                     let r = self.mm(&kk);
                     return if min { r.0 } else { r.1 } + pb;
@@ -564,7 +569,7 @@ impl L<'_> {
         let sumc: f32 = lc.iter().sum::<f32>() + gc * (lc.len() as f32 - 1.0).max(0.0);
         let content_h = if d.row { sumc } else { inner };
         let content_h = if lines.is_empty() && self.typed(b) { content_h.max(self.lh(st)) } else { content_h };
-        let h = self.bsize(b, cs, w, content_h + top + bot);
+        let h = self.bsize(b, cs, w, content_h + top + bot).max(self.quirk_fill(b, cs).unwrap_or(0.0));
         let ih = (h - top - bot).max(0.0);
         let total_c = if d.row { ih } else { cw };
         if !d.row {

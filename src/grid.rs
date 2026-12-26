@@ -55,6 +55,8 @@ struct C {
     pad: f32,
     /// Vient d'une sous-grille
     deep: bool,
+    /// Boîte défilante : son minimum automatique est nul
+    lax: bool,
 }
 /// Agrandit les enfants poussés par une ligne de base partagée.
 fn level(c: &mut [C]) {
@@ -497,7 +499,7 @@ impl L<'_> {
                 let x = self.lay_item(st, k, w, None, None, None, false, false).bs(st.wm) + m;
                 (x, x)
             });
-            c.push(C { s: g.s[0] as usize, n: g.n[0] as usize, min: x.0, minc: x.0, maxc: x.1, j: None, pad: 0.0, deep: false })
+            c.push(C { s: g.s[0] as usize, n: g.n[0] as usize, min: x.0, minc: x.0, maxc: x.1, j: None, pad: 0.0, deep: false, lax: false })
         }
         Some(given(&tracks(t, &c, Mode::Def(h), &vec![gap; t.len()], matches!(st.ac.k, Al::Normal | Al::Stretch), 0.0, &[])))
     }
@@ -584,7 +586,7 @@ impl L<'_> {
                 c.0
             };
             let j = self.grid_joint(pl, g, p, true, None, w).map(|j| (j.0 + base as i32, j.1, j.2 + if j.1 { ee } else { es }));
-            out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e, j, pad: mbp + e, deep: false })
+            out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e, j, pad: mbp + e, deep: false, lax: ks.scrolls() })
         }
     }
     /// Contributions des enfants d'une sous-grille le long de l'axe `i` de son parent. `aw` : sa zone sur l'autre axe si `i` = 1, sinon sur l'axe en ligne.
@@ -658,7 +660,7 @@ impl L<'_> {
         // Chaque bord compte dans sa piste, même sans enfant dedans
         let (e0, e1) = (x + edge.0, y + edge.1);
         for (at, t) in if n == 1 { vec![(0, e0 + e1)] } else { vec![(0, e0), (n - 1, e1)] } {
-            out.push(C { s: base + s + at, n: 1, min: t, minc: t, maxc: t, j: None, pad: 0.0, deep: true })
+            out.push(C { s: base + s + at, n: 1, min: t, minc: t, maxc: t, j: None, pad: 0.0, deep: true, lax: false })
         }
         for mut x in c {
             if back {
@@ -695,7 +697,7 @@ impl L<'_> {
             let (h, hmax) = self.across(k, st, aw, None, m).unwrap_or((h, h));
             let (h, hmax) = (h + es + ee, hmax + es + ee);
             let j = self.grid_joint(pl, g, st, false, Some(&f), aw).map(|j| (j.0, j.1, j.2 + if j.1 { ee } else { es }));
-            out.push(C { s: rs, n: rn, min: h, minc: h, maxc: hmax, j, pad: 0.0, deep: false })
+            out.push(C { s: rs, n: rn, min: h, minc: h, maxc: hmax, j, pad: 0.0, deep: false, lax: false })
         }
     }
     /// Donne à une sous-grille les pistes de son parent : colonnes, et rangées quand elles sont connues.
@@ -1060,7 +1062,7 @@ impl L<'_> {
                         h
                     };
                     let j = self.grid_joint(&pl, g, st, false, Some(&f), aw);
-                    c.push(C { s, n, min, minc: h, maxc: hmax, j, pad: mbp, deep: false })
+                    c.push(C { s, n, min, minc: h, maxc: hmax, j, pad: mbp, deep: false, lax: false })
                 }
                 // Lignes de base partagées
                 (all[0], deep[0]) = gather(&c);
@@ -1098,7 +1100,11 @@ impl L<'_> {
                 let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
                 self.bsize(b, cs, w, tot + top + bot)
             }
-            None => self.bsize(b, cs, w, ih + top + bot),
+            None if [sz_min(st, !v), sz_max(st, !v)].iter().any(|s| matches!(s, Size::Min | Size::Max | Size::Fit)) => {
+                let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
+                self.bsize(b, cs, w, tot + top + bot)
+            }
+            None => self.bsize(b, cs, w, ih + top + bot).max(self.quirk_fill(b, cs).unwrap_or(0.0)),
         };
         // Hauteur trouvée : les pourcentages des rangées et de leurs écarts la suivent
         let pct = |t: &Track| [&t.min, &t.max].iter().any(|s| matches!(s, Ts::Len(l) if l.has_pct())) || t.fit.as_ref().is_some_and(|l| l.has_pct());
@@ -1622,7 +1628,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                             }
                             m
                         }
-                        Mode::Min => c.minc.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e)).max(c.pad) } else { INF }).max(0.0),
+                        Mode::Min => (if c.lax { c.min } else { c.minc }).min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e)).max(c.pad) } else { INF }).max(0.0),
                         Mode::Max => c.maxc.min(if (s..e).all(|i| kmax[i] == K::Fix || cap[i] < INF) { (s..e).map(|i| if kmax[i] == K::Fix { lim[i] } else { cap[i] }).sum::<f32>() + gsum(s, e) } else { INF }.max(c.pad)).max(0.0),
                     },
                     1 | 3 => c.minc,

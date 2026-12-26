@@ -2721,7 +2721,9 @@ impl<'a> Painter<'a> {
                     Image::Svg(s) => {
                         let d = snap(&r);
                         if !d.empty() {
-                            s.draw(self, out, m, &clip, &d)
+                            // Dessinée à sa taille exacte, puis posée sur les pixels entiers
+                            let m = m.mul(&H::tr(d.x, d.y)).mul(&H::sc(d.w / r.w, d.h / r.h));
+                            s.draw(self, out, &m, &clip, &Rect::new(0.0, 0.0, r.w, r.h))
                         }
                     }
                 }

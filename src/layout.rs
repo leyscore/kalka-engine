@@ -983,6 +983,27 @@ impl<'a> L<'a> {
         });
         self.clamp_bs(b, h, cs, c)
     }
+    /// Mode ancien : html et body remplissent la fenêtre.
+    pub fn quirk_fill(&self, b: &Bx, cs: &Cs) -> Option<f32> {
+        let st = &b.st;
+        let (v, a) = (st.wm.vertical(), Ax::of(st));
+        if !self.quirks || cs.fh.is_some() || !sz(st, !v).is_auto() || st.is_abs() || st.float != FloatK::None || st.inline_block() {
+            return None;
+        }
+        let n = b.node?;
+        let root = self.c.dom.root()?;
+        let is_body = self.c.dom.is_html(n, "body") && self.c.dom.parent(n) == Some(root);
+        if !is_body && !(self.c.dom.is_html(n, "html") && root == n) {
+            return None;
+        }
+        let ma = self.margin(st, cs.mp);
+        let mut fill = if v { self.vw } else { self.vh } - sum(&ma, a.bs, a.be);
+        if let Some(r) = self.c.styles[root].clone().filter(|_| is_body) {
+            let rm = self.margin(&r, cs.mp);
+            fill -= sum(&rm, a.bs, a.be) + r.border[a.bs].width() + r.border[a.be].width() + r.padding[a.bs].get(cs.mp) + r.padding[a.be].get(cs.mp)
+        }
+        Some(fill)
+    }
     /// Taille d'un élément remplacé (boîte de bordure, sens logique).
     pub fn repl_size(&self, b: &Bx, cs: &Cs) -> (f32, f32) {
         let K::Repl(r) = &b.k else { return (0.0, 0.0) };
@@ -1012,8 +1033,10 @@ impl<'a> L<'a> {
         let h0 = cs.fh.or_else(|| if intr(hs) { None } else { self.bs_of(b, hs, cs, None) }).or_else(|| if cs.hstretch { self.bs_of(b, &Size::Stretch, cs, None) } else { None });
         let natw = nw.map(|w| w + pi);
         let nath = nh.map(|h| h + pbk);
+        // Un mot-clé suit la hauteur donnée par le rapport de forme
+        let tied = h0.and_then(to_w);
         let maxw = if intr(sz_max(st, v)) { f32::MAX } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
-        let minw = if intr(sz_min(st, v)) { 0.0 } else { self.is_of(b, sz_min(st, v), cs, pi, mi).unwrap_or(0.0) }.max(pi);
+        let minw = if intr(sz_min(st, v)) { tied.unwrap_or(0.0) } else { self.is_of(b, sz_min(st, v), cs, pi, mi).unwrap_or(0.0) }.max(pi);
         let own = nh.map(|h| h + pbk);
         let maxh = self.bs_of(b, sz_max(st, !v), cs, own).unwrap_or(f32::MAX);
         let minh = self.bs_of(b, sz_min(st, !v), cs, own).unwrap_or(0.0).max(pbk);
@@ -1746,23 +1769,8 @@ impl<'a> L<'a> {
             content = 0.0
         }
         let mut h = self.bsize(b, cs, w, content + top + bot);
-        // Mode ancien : html et body remplissent la fenêtre
-        if self.quirks && cs.fh.is_none() && sz(st, !v).is_auto() && !st.is_abs() && st.float == FloatK::None && !st.inline_block() {
-            if let Some(n) = b.node {
-                let is_html = self.c.dom.is_html(n, "html") && self.c.dom.root() == Some(n);
-                let is_body = self.c.dom.is_html(n, "body") && self.c.dom.parent(n) == self.c.dom.root();
-                if is_html || is_body {
-                    let ma = self.margin(st, cs.mp);
-                    let mut fill = if v { self.vw } else { self.vh } - sum(&ma, a.bs, a.be);
-                    if is_body {
-                        if let Some(r) = self.c.dom.root().and_then(|r| self.c.styles[r].clone()) {
-                            let rm = self.margin(&r, cs.mp);
-                            fill -= sum(&rm, a.bs, a.be) + r.border[a.bs].width() + r.border[a.be].width() + r.padding[a.bs].get(cs.mp) + r.padding[a.be].get(cs.mp)
-                        }
-                    }
-                    h = h.max(fill)
-                }
-            }
+        if let Some(x) = self.quirk_fill(b, cs) {
+            h = h.max(x)
         }
         // Alignement du contenu dans un bloc plus haut que lui
         let free = h - top - bot - content;
@@ -1992,7 +2000,7 @@ impl<'a> L<'a> {
             let ma = self.margin(ks, cw);
             let (mut mt, mut through) = self.top_strut(k, cw, wm);
             // Une hauteur en pourcentage connue empêche les marges de se rejoindre à travers le bloc
-            if through && hdef.is_some_and(|h| [sz(ks, !wm.vertical()), sz_min(ks, !wm.vertical())].iter().any(|s| matches!(s, Size::Len(l) if l.has_pct() && l.get(h) > 0.0))) {
+            if through && hdef.is_some_and(|h| [sz(ks, !wm.vertical()), sz_min(ks, !wm.vertical())].iter().any(|s| matches!(s, Size::Len(l) if l.has_pct() && l.get(h) > 0.0) || matches!(s, Size::Stretch) && h > 0.0)) {
                 through = false;
                 mt = Strut::default();
                 mt.put(ma[kax.bs], ks.quirky[kax.bs])
@@ -2115,7 +2123,8 @@ impl<'a> L<'a> {
                         // La marge se superpose au flottant
                         let ms = ma[kax.is].max(ins);
                         let me = ma[kax.ie].max(ine);
-                        let auto = matches!(sz(ks, wm.vertical()), Size::Auto | Size::Stretch) && !matches!(ks.display, Disp::Table) && ks.wm.vertical() == wm.vertical();
+                        let kv = wm.vertical();
+                        let auto = (matches!(sz(ks, kv), Size::Auto | Size::Stretch) || matches!(sz_min(ks, kv), Size::Stretch) || matches!(sz_max(ks, kv), Size::Stretch)) && !matches!(ks.display, Disp::Table) && ks.wm.vertical() == wm.vertical();
                         if auto && !k.is_repl() {
                             c.aw = cw - ms - me + ma[kax.is] + ma[kax.ie]
                         } else if matches!(ks.display, Disp::Table) {

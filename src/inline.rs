@@ -2233,6 +2233,31 @@ impl L<'_> {
             }
             order = if ext.len() == li.len() { reorder(&lev) } else { reorder(&ext.iter().map(|e| e.1).collect::<Vec<_>>()).into_iter().map(|i| ext[i].0).filter(|i| *i != NO).collect() }
         }
+        if f.bidi {
+            // Les bords d'une boîte vont à ses morceaux visuels extrêmes, quel que soit l'ordre logique
+            let inside = |n: usize, o: usize| {
+                let mut u = f.it[li[n].it].up;
+                while u != NO && u != o {
+                    u = f.it[u].up
+                }
+                u == o
+            };
+            for n in (0..li.len()).rev() {
+                let (o, open) = match li[n].k {
+                    LK::Open => (li[n].it, true),
+                    LK::Close => (f.it[li[n].it].up, false),
+                    _ => continue,
+                };
+                let real = |m: usize| m != n && inside(m, o) && !matches!(li[m].k, LK::Oof | LK::Br) && !(matches!(li[m].k, LK::Close) && f.it[li[m].it].up == o);
+                if !order.iter().any(|m| real(*m) && matches!(li[*m].k, LK::Text(_) | LK::Atom(..) | LK::Tab)) {
+                    continue;
+                }
+                let at = order.iter().position(|m| *m == n).unwrap();
+                order.remove(at);
+                let at = if open != f.it[li[n].it].st.rtl() { order.iter().position(|m| real(*m)).unwrap() } else { order.iter().rposition(|m| real(*m)).unwrap() + 1 };
+                order.insert(at, n)
+            }
+        }
         let mut xs = vec![0f32; li.len()];
         for n in &order {
             xs[*n] = x;
