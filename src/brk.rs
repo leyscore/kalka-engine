@@ -276,6 +276,20 @@ impl L<'_> {
         let Some(l) = v.last() else { return false };
         self.can_tail(l) || v.len() > 1 && !edge(l, true).1 && !edge(v[v.len() - 2], false).1
     }
+    /// Le dernier texte de cette boîte a-t-il assez de lignes pour se couper avant les dernières ?
+    pub fn lines_tail(&self, k: &Bx, f: &Frag) -> bool {
+        if self.solid(k) || k.st.wm.vertical() != f.st.wm.vertical() {
+            return false;
+        }
+        if k.has_lines() {
+            return f.kids.iter().filter(|k| matches!(k.f.k, FK::Line)).count() >= (k.st.orphans.max(1) + k.st.widows.max(1)) as usize;
+        }
+        if k.st.display.is_flex() || k.st.display.is_grid() || matches!(k.st.display, Disp::Table | Disp::InlineTable) {
+            return false;
+        }
+        let Some(l) = k.kids.iter().rev().find(|k| !k.oof() && !k.floating()) else { return false };
+        f.kids.iter().rev().find(|x| x.f.bx.as_ref().is_some_and(|b| b.id == l.id)).is_some_and(|x| self.lines_tail(l, &x.f))
+    }
     /// Le tout premier contenu est-il parti seul dans la colonne suivante ?
     /// Une boîte ne se coupe pas avant son premier enfant : elle part avec lui.
     pub fn stuck(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32) -> bool {

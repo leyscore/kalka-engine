@@ -22,19 +22,8 @@ fn main() {
         println!("ouvrir {:.0} ms, peindre {:.0} ms, {} morceaux, contenu {:?}, {} manquent", open.as_secs_f32() * 1e3, (t.elapsed() - open).as_secs_f32() * 1e3, p.boxes().len(), p.content_size(), p.missing().len());
         let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|i| (p[i] as u32 + 255 - p[3] as u32).min(255) as u8)).collect();
         image::save_buffer(&a[2], &rgb, w, h, image::ColorType::Rgb8).unwrap();
-        let mut o = std::collections::HashMap::<usize, [f32; 4]>::new();
-        for b in p.boxes().filter(|b| b.kind == moteur::Kind::Element) {
-            let m = b.matrix;
-            let [x, y, w, h] = b.rect;
-            for (x, y) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-                let k = m[6] * x + m[7] * y + m[8];
-                let q = [(m[0] * x + m[1] * y + m[2]) / k, (m[3] * x + m[4] * y + m[5]) / k];
-                let r = o.entry(b.node).or_insert([f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
-                *r = [r[0].min(q[0]), r[1].min(q[1]), r[2].max(q[0]), r[3].max(q[1])]
-            }
-        }
-        let s: String = p.query_all("body *").into_iter().map(|n| match o.get(&n) {
-            Some(r) => format!("{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\n", p.name(n), r[0], r[1], r[2] - r[0], r[3] - r[1]),
+        let s: String = p.query_all("body *").into_iter().map(|n| match p.bounds(n) {
+            Some(r) => format!("{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\n", p.name(n), r[0], r[1], r[2], r[3]),
             None => format!("{}\t-\n", p.name(n)),
         }).collect();
         std::fs::write(&a[3], s).unwrap();

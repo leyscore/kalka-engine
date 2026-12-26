@@ -636,6 +636,16 @@ impl Page {
     pub fn rects(&self, n: Node) -> Vec<[f32; 4]> {
         self.placed.iter().filter(|p| p.node == n && p.kind == Kind::Element).map(|p| p.rect.map(&p.m).arr()).collect()
     }
+    /// Le rectangle qui entoure un élément, comme `getBoundingClientRect` : les morceaux vides ne comptent pas s'il y en a d'autres.
+    pub fn bounds(&self, n: Node) -> Option<[f32; 4]> {
+        let v = self.rects(n);
+        let mut o: Option<Rect> = None;
+        for r in v.iter().filter(|r| r[2] > 0.0 && r[3] > 0.0) {
+            let r = Rect::new(r[0], r[1], r[2], r[3]);
+            o = Some(o.map_or(r, |o| o.union(&r)))
+        }
+        o.map(|r| r.arr()).or(v.first().copied())
+    }
     /// Les lignes de texte d'un élément (ou d'un nœud texte), dans l'ordre du document : un morceau par ligne,
     /// par nœud texte et par sens d'écriture. Une ligne vide donne un morceau sans caractère, à la place du curseur.
     pub fn lines(&self, n: Node) -> Vec<Trait> {

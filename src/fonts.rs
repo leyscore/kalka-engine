@@ -856,13 +856,16 @@ impl Fonts {
         Some(self.mk(face, size, bold, skew))
     }
     fn mk(&self, face: Rc<Face>, size: f32, bold: bool, skew: f32) -> Rc<SFont> {
-        let r = |x: f32| (x * size).round();
-        let k = (face.id, size.to_bits(), bold, skew.to_bits());
+        // Chromium range ses polices au centième de pixel, puis FreeType au soixante-quatrième, toujours vers le bas
+        let near = if size < 1e4 { (size * 100.0).trunc() / 100.0 } else { size };
+        let r = |x: f32| (x * near).round();
+        let size = (near * 64.0).floor() / 64.0;
+        let k = (face.id, near.to_bits(), bold, skew.to_bits());
         self.store
             .sized
             .borrow_mut()
             .entry(k)
-            .or_insert_with(|| Rc::new(SFont { asc: r(face.m[0]), desc: r(face.m[1]), gap: face.m[2] * size, face, size, bold, skew, key: self.store.next() }))
+            .or_insert_with(|| Rc::new(SFont { asc: r(face.m[0]), desc: r(face.m[1]), gap: face.m[2] * near, face, size, bold, skew, key: self.store.next() }))
             .clone()
     }
     fn primary_raw(&self, st: &Style) -> Option<Rc<SFont>> {

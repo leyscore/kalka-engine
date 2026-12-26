@@ -633,7 +633,7 @@ impl L<'_> {
                 let f = self.f.primary(st);
                 f.asc + f.desc + f.gap.round()
             }
-            Lh::Num(n) => q(n * st.font_size),
+            Lh::Num(n) => q(n * (st.font_size * 64.0).round() / 64.0),
             Lh::Px(v) => (v * 64.0).round() / 64.0,
         }
     }

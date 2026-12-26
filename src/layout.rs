@@ -1855,7 +1855,13 @@ impl<'a> L<'a> {
                         let (n, k) = (log.len(), widows.max(1));
                         let e = Self::next_col(fr, (r.0 - 0.03).max(0.0));
                         let ok = bot > 0.0 && cs.fh.is_none() && hdef.is_none() && n > k && n - k >= orphans.max(1) && !log[n - k..].iter().any(|b| *b);
-                        (ok && r.0 <= e + 0.02 && r.0 + bot > e + 0.02).then_some(n - k)
+                        // Ou c'est le bord bas d'un parent qui ne tient pas
+                        let up = cs.tail && n >= k + orphans.max(1) && early.is_empty() && !log[n - k..].iter().any(|b| *b);
+                        let ok = ok && r.0 <= e + 0.02 && r.0 + bot > e + 0.02;
+                        if ok {
+                            self.short.set(self.short.get().min(r.0 + bot - e))
+                        }
+                        (up || ok).then_some(n - k)
                     };
                     match crate::brk::lonely(&log, orphans, widows, crate::brk::within(fr, 0.0) == 0.0).or_else(tail) {
                         Some(i) if !early.contains(&i) && early.len() < 6 => {
@@ -1903,9 +1909,10 @@ impl<'a> L<'a> {
                                 let fr = frag.map(|f| (f.0, f.1 + top)).unwrap();
                                 let e = Self::next_col(fr, r.0 - 0.03);
                                 let n = b.kids.iter().filter(flow).count();
-                                let j = (n - 1, false);
-                                let prev = b.kids.iter().rev().filter(flow).nth(1);
-                                if n > 1 && r.0 <= e + 0.02 && r.0 + bot > e + 0.02 && self.solid(l) && !crate::brk::edge(l, true).1 && prev.is_some_and(|p| !crate::brk::edge(p, false).1) && !early.contains(&j) && early.len() < 40 {
+                                let within = self.can_tail(l) || asm.v.iter().rev().find(|v| v.2.bx.as_ref().is_some_and(|x| x.id == l.id)).is_some_and(|v| self.lines_tail(l, &v.2));
+                                let j = (n - 1, within);
+                                if (n > 1 || within) && r.0 <= e + 0.02 && r.0 + r.2.sum().max(0.0) + bot > e + 0.02 && !early.iter().any(|e| e.0 == n - 1) && early.len() < 40 && !b.kids.last().is_some_and(|k| k.floating()) {
+                                    self.short.set(self.short.get().min(r.0 + r.2.sum().max(0.0) + bot - e));
                                     early.push(j);
                                     *bfc = save.unwrap();
                                     asm.v.clear();
