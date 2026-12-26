@@ -976,9 +976,12 @@ impl<'a> Painter<'a> {
         let tall = env.cols.last().is_some_and(|(_, t)| matches!(f.k, FK::Line) && if wm.vertical() { f.w > t.w + 0.02 } else { f.h > t.h + 0.02 });
         if !env.cols.is_empty() && (tall || !matches!(f.k, FK::Inline(..)) && f.bx.as_ref().is_some_and(|b| !b.oof() && self.l.mono(b, wm))) {
             let r = Rect::new(x, y, f.w, f.h);
-            for (_, t) in env.cols.iter() {
+            for (z, t) in env.cols.iter() {
                 let (a, ch) = if wm.vertical() { (if wm.flipped() { t.r() - r.r() } else { r.x - t.x }, t.w) } else { (r.y - t.y, t.h) };
-                if a < -0.02 || a > ch - 0.02 {
+                // Vide au bord d'une colonne : son contenu déborde de celle qui finit là
+                let flat = if wm.vertical() { f.w } else { f.h } < 0.02;
+                let first = if wm.vertical() { z.x } else { z.y } < -1e5;
+                if flat && (a < 0.02 && !first || a > ch + 0.02) || !flat && a > ch - 0.02 || a < -0.02 {
                     return;
                 }
             }

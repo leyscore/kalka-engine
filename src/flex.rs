@@ -741,10 +741,23 @@ impl L<'_> {
             let cv = d.row == v;
             let relay = |t: &It, fb: Option<f32>, at: Option<(f32, f32)>| -> Rc<Frag> {
                 self.item_frag.set(at);
+                let mut own = None;
+                if !d.row && fb.is_none() && !t.b.st.basis.is_auto() && !sz(&t.b.st, !v).is_auto() {
+                    // Taille de départ prise au contenu : la hauteur écrite ne compte plus
+                    let mut k = crate::boxes::clone(&t.b);
+                    let mut s = (*k.st).clone();
+                    if v { s.width = Size::Auto } else { s.height = Size::Auto }
+                    k.st = Rc::new(s);
+                    own = Some(Rc::new(k))
+                }
+                if let Some(k) = &own {
+                    return self.lay_item(st, k, cw, hd, Some(t.cross), fb, true, false)
+                }
                 if d.row { self.lay_item(st, &t.b, cw, hd, Some(t.main), fb, true, false) } else { self.lay_item(st, &t.b, cw, hd, Some(t.cross), fb, true, false) }
             };
             let auto = |t: &It| {
                 let s = sz(&t.b.st, !v);
+                let s = if d.row || hd.is_some() || s.is_auto() || t.b.st.basis.is_auto() { s } else { &t.b.st.basis };
                 (s.is_auto() || matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content)) && (d.row || !(hd.is_some() && t.shrink > 0.0 && !sz_min(&t.b.st, !v).is_auto()))
             };
             let _ = cv;
@@ -767,13 +780,16 @@ impl L<'_> {
                     let must = after || early.contains(&n) || items[l.clone()].iter().any(|t| edge(&t.b, true).0);
                     let stay = nob || items[l.clone()].iter().any(|t| edge(&t.b, true).1);
                     nob = items[l.clone()].iter().any(|t| edge(&t.b, false).1);
-                    let g0 = if n > 0 { (s0 - marks0[lo[n - 1]].1).max(0.0).min(gc) } else { 0.0 };
+                    let g0 = if n > 0 { (s0 - marks0[lo[n - 1]].1).max(0.0) } else { 0.0 };
                     skip_gap(fr, s0, g0, must, false, &mut dl);
                     after = items[l.clone()].iter().any(|t| edge(&t.b, false).0);
                     let mut ex;
+                    // Fin de la ligne quand la marge du bas s'arrête à la colonne
+                    let mut cut;
                     let mut first;
                     loop {
                     ex = e0 + dl;
+                    cut = f32::MAX;
                     first = f32::MAX;
                     let mut pushed = false;
                     for (z, p) in put.iter().enumerate().filter(|p| p.1.0 == li) {
@@ -781,10 +797,17 @@ impl L<'_> {
                         let y0 = p.2 + dl;
                         let old = orig[z].clone();
                         let str_ = t.al.k == Al::Stretch && sz(&t.b.st, !v).is_auto() && !t.auto[2] && !t.auto[3];
-                        let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.cross, auto(t), str_, &old, &|b, at| relay(t, b, at));
-                        ex = ex.max(y + f.bs(wm) + t.m[3]);
+                        let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.cross, auto(t) && !(str_ && lines.len() == 1 && hdef.is_some()), str_, &old, &|b, at| relay(t, b, at));
+                        // La marge du bas ne passe pas la fin de la colonne ; ce qui débordait déjà de la ligne ne l'agrandit pas
+                        let b = y + f.bs(wm);
+                        let m = if t.m[3] > 0.0 && b > 0.03 { t.m[3].min((Self::next_col(fr, b - 0.03) - b).max(0.0)) } else { t.m[3] };
+                        if t.m[3] > m && lines.len() == 1 && hdef.is_none() && cs.fh.is_none() {
+                            cut = cut.min(b + m)
+                        }
+                        ex = ex.max(b + m - (p.2 + t.cross + t.m[3] - e0).max(0.0));
                         first = first.min(y);
-                        pushed |= y > y0 + 0.01 && y0 < s0 + dl + t.m[2] + 0.01;
+                        // Une marge du haut se perd dans la coupure : l'enfant part seul
+                        pushed |= y > y0 + 0.01 && y0 < s0 + dl + t.m[2] + 0.01 && t.m[2] <= 0.0;
                         asm.v[z].1 = top + y;
                         asm.v[z].2 = f
                     }
@@ -793,6 +816,9 @@ impl L<'_> {
                     }
                     // Un enfant ne tient pas : toute la ligne passe à la colonne suivante
                     dl = Self::next_col(fr, s0 + dl) - s0
+                    }
+                    if cut < ex {
+                        ex = cut.max((0..put.len()).filter(|z| put[*z].0 == li).map(|z| asm.v[z].1 - top + asm.v[z].2.bs(wm)).fold(0.0, f32::max))
                     }
                     // Les enfants étirés suivent la ligne agrandie
                     if ex > e0 + dl + 0.01 {
@@ -816,6 +842,9 @@ impl L<'_> {
                         self.short.set(self.short.get().min(ex - marks[li].0));
                         (n, dl, after, nob, end) = (0, 0.0, false, false, 0.0);
                         continue;
+                    }
+                    if viol(&seq, fr) {
+                        self.tied.set(true)
                     }
                     n += 1
                 }
@@ -845,7 +874,13 @@ impl L<'_> {
                         nob = ea.1;
                         // La marge du début vient après la coupure, l'espace entre deux enfants s'y perd
                         let mut dl2 = dl;
-                        skip_gap(fr, bb - t.m[0], if n > 0 { gm } else { 0.0 }, must, n == 0 && li > 0, &mut dl2);
+                        // L'espace réparti entre deux enfants compte aussi
+                        let g0 = if n > 0 {
+                            let p = zs[n - 1];
+                            let u = &items[put[p].1];
+                            (bb - t.m[0] - put[p].2 - u.main - u.m[1]).max(0.0)
+                        } else { 0.0 };
+                        skip_gap(fr, bb - t.m[0], g0, must, n == 0 && li > 0 && t.m[0] > 0.0, &mut dl2);
                         let y0 = bb + dl2;
                         let tl = early.contains(&(n, true));
                         after = ea.0;
@@ -870,7 +905,21 @@ impl L<'_> {
                             (n, dl, after, nob) = (0, 0.0, false, false);
                             continue;
                         }
-                        n += 1
+                        if viol(&seq, fr) {
+                            self.tied.set(true)
+                        }
+                        n += 1;
+                        // Un bord bas qui ne tient pas sous le dernier enfant l'emmène avec lui
+                        if n == zs.len() && n > 1 && bot > 0.0 && lines.len() == 1 && hdef.is_none() && cs.fh.is_none() {
+                            let b = content_h + dl;
+                            let e = Self::next_col(fr, (b - 0.03).max(0.0));
+                            let j = (n - 1, false);
+                            if b <= e + 0.02 && b + bot > e + 0.02 && !stay && within(fr, y) > 0.0 && !early.contains(&j) {
+                                early.push(j);
+                                seq.clear();
+                                (n, dl, after, nob) = (0, 0.0, false, false)
+                            }
+                        }
                     }
                     end = end.max(content_h + dl)
                 }
@@ -879,6 +928,7 @@ impl L<'_> {
                 h = self.bsize(b, cs, w, end + top + bot)
             }
         }
+        let ih = if cs.frag.is_some() && hdef.is_none() && cs.fh.is_none() { (h - top - bot).max(0.0) } else { ih };
         // Positionnés : place statique selon les alignements
         for k in b.kids.iter().filter(|k| k.oof()) {
             let ks = &k.st;

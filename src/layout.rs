@@ -518,6 +518,10 @@ pub struct L<'a> {
     pub line_fr: std::cell::Cell<Option<(f32, f32)>>,
     /// Une ligne orpheline est restée faute de place avant elle
     pub viol: std::cell::Cell<bool>,
+    /// Coupure faite là où elle était à éviter
+    pub tied: std::cell::Cell<bool>,
+    /// Orphelines et veuves permises, pour garder ensemble deux boîtes
+    pub loose: std::cell::Cell<bool>,
     /// Bande de colonnes de la boîte qui pose ses positionnés
     oof_frag: std::cell::Cell<Option<(f32, f32)>>,
     /// Boîtes de l'arbre par numéro
@@ -611,6 +615,8 @@ impl<'a> L<'a> {
             short_top: std::cell::Cell::new(f32::MAX),
             line_fr: Default::default(),
             viol: Default::default(),
+            tied: Default::default(),
+            loose: Default::default(),
             oof_frag: Default::default(),
             known: Default::default(),
             root_b: Default::default(),
@@ -1673,7 +1679,7 @@ impl<'a> L<'a> {
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
-        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9 | (cs.incell as u32) << 10;
+        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9 | (cs.incell as u32) << 10 | ((self.loose.get() && cs.frag.is_some()) as u32) << 11;
         let key: BKey = [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }];
         if let Some(f) = self.cache.borrow().get(&b.id).and_then(|l| l.iter().find(|x| x.0 == key)) {
             return reuse(&f.1);
@@ -1812,8 +1818,8 @@ impl<'a> L<'a> {
                 let save = frag.map(|_| bfc.clone());
                 // Autour d'un bloc posé dans une boîte en ligne, les lignes voisines comptent aussi
                 let cut = |k: Option<&B>, end: bool| b.anon && k.is_some_and(|k| k.shell.is_some() && !if end { k.edges.1 } else { k.edges.0 });
-                let orphans = if cut(b.kids.first(), false) { 1 } else { st.orphans as usize };
-                let widows = if cut(b.kids.last(), true) { 1 } else { st.widows as usize };
+                let orphans = if self.loose.get() || cut(b.kids.first(), false) { 1 } else { st.orphans as usize };
+                let widows = if self.loose.get() || cut(b.kids.last(), true) { 1 } else { st.widows as usize };
                 let mut early: Vec<usize> = vec![];
                 let r = loop {
                     let old = self.line_brk.replace((early.clone(), vec![]));
@@ -1869,7 +1875,26 @@ impl<'a> L<'a> {
                             asm.v.clear();
                             asm.oof.clear()
                         }
-                        _ => break r,
+                        _ => {
+                            // Un bord bas qui ne tient pas sous le dernier enfant l'emmène avec lui
+                            let flow = |k: &&B| !k.oof() && !k.floating();
+                            let l = b.kids.iter().rev().find(flow).filter(|_| frag.is_some() && bot > 0.0 && cs.fh.is_none() && hdef.is_none() && r.0 > 0.03);
+                            if let Some(l) = l {
+                                let fr = frag.map(|f| (f.0, f.1 + top)).unwrap();
+                                let e = Self::next_col(fr, r.0 - 0.03);
+                                let n = b.kids.iter().filter(flow).count();
+                                let j = (n - 1, false);
+                                let prev = b.kids.iter().rev().filter(flow).nth(1);
+                                if n > 1 && r.0 <= e + 0.02 && r.0 + bot > e + 0.02 && self.solid(l) && !crate::brk::edge(l, true).1 && prev.is_some_and(|p| !crate::brk::edge(p, false).1) && !early.contains(&j) && early.len() < 40 {
+                                    early.push(j);
+                                    *bfc = save.unwrap();
+                                    asm.v.clear();
+                                    asm.oof.clear();
+                                    continue;
+                                }
+                            }
+                            break r;
+                        }
                     }
                 }
             }
@@ -2127,6 +2152,8 @@ impl<'a> L<'a> {
         let flow = |k: &&B| !k.oof() && !k.floating() && !(k.anon && hollow(k));
         let (tf, tl) = if trim.0 || trim.1 { (b.kids.iter().find(flow).map(|k| k.id), b.kids.iter().rev().find(flow).map(|k| k.id)) } else { (None, None) };
         let mut at_first = true;
+        // Un enfant qui n'est pas qu'un blanc a déjà été posé
+        let mut seen = false;
         let mut quirky = self.quirky(b);
         for k in &b.kids {
             at_first &= k.oof() || k.floating();
@@ -2150,6 +2177,9 @@ impl<'a> L<'a> {
                         _ => a,
                     }
                 }
+                // Après un contenu qui finit avec la colonne, sa place reste au bas de celle-ci
+                let low = fr.is_some_and(|f| seen && f.1 + p > 0.02 && crate::brk::within(f, p) == 0.0);
+                let p = if low { p - 1.0 / 64.0 } else { p };
                 asm.oof.push((start + i, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax, ay, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }));
                 continue;
             }
@@ -2231,7 +2261,15 @@ impl<'a> L<'a> {
                 nob = eb.1 || nob_after;
                 nob_after = ea.1;
                 imposed = must;
-                if must && f.1 + pos > 0.01 {
+                if must && f.1 + y <= 0.01 && seen {
+                    // Un premier enfant vide suffit pour que la coupure compte
+                    y = Self::next_col(f, y);
+                    s = Strut::default();
+                    let mut t = Strut::default();
+                    t.join(mt);
+                    at_top = false;
+                    pos = y + t.sum()
+                } else if must && f.1 + pos > 0.01 {
                     let p = f.1 + y;
                     let r = p - (p / f.0 + 1e-4).floor() * f.0;
                     if r > 0.02 || !asm.v.is_empty() {
@@ -2251,6 +2289,10 @@ impl<'a> L<'a> {
                     }
                 }
                 brk_after = ea.0;
+            }
+            let was_loose = self.loose.get();
+            if early.contains(&(seq.len() + LOOSE, false)) {
+                self.loose.set(true)
             }
             // Dégagement
             let cl = self.clear_bits(ks.clear, st);
@@ -2400,9 +2442,20 @@ impl<'a> L<'a> {
             if let Some(fr) = fr {
                 seq.push((pos, nob, imposed, self.can_tail(k) && crate::brk::ends_in(&f, wm)));
                 if let Some(j) = crate::brk::back(&seq, fr) {
+                    self.loose.set(was_loose);
                     self.redo.set(Some(j));
                     self.short.set(self.short.get().min(f.bs(wm)));
                     return (0.0, None, Strut::default());
+                }
+                self.loose.set(was_loose);
+                if crate::brk::viol(&seq, fr) {
+                    let j = (seq.len() - 1 + LOOSE, false);
+                    if !early.contains(&j) && !self.solid2(k, wm) {
+                        // Mieux vaut des lignes trop seules qu'une coupure à éviter
+                        self.redo.set(Some(j));
+                        return (0.0, None, Strut::default());
+                    }
+                    self.tied.set(true)
                 }
             }
             let mut h = f.bs(wm);
@@ -2417,6 +2470,7 @@ impl<'a> L<'a> {
                 let o = top + pos;
                 base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + low.unwrap_or(bl.1)))
             }
+            seen |= !(k.anon && hollow(k));
             let fend = f.end;
             asm.v.push((start + i, top + pos, f));
             if through && !new {
@@ -3116,9 +3170,10 @@ impl<'a> L<'a> {
                     self.short.set(f32::MAX);
                     self.short_top.set(f32::MAX);
                     hb = bands(k, h);
+                    self.tied.set(false);
                     f = run(Some(hb));
                     let mut tries = 0;
-                    while count(&f, hb, true) > most && avail.is_none_or(|m| h < m) && tries < 400 {
+                    while (self.tied.replace(false) || count(&f, hb, true) > most) && avail.is_none_or(|m| h < m) && tries < 400 {
                         let top = self.short_top.replace(f32::MAX);
                         let step = self.shortage(&f, wm, hb, k * nn).map_or(f32::MAX, |s| s.min(top)).min(self.short.replace(f32::MAX));
                         let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
@@ -3319,7 +3374,7 @@ impl<'a> L<'a> {
             if !matches!(f.k, FK::Bare | FK::Line) || depth == 0 {
                 *m = m.max(e)
             }
-            if tall && band.is_some() || (f.st.clips() && depth > 0 && matches!(f.k, FK::Box)) || matches!(f.k, FK::Col(..)) || depth > 40 {
+            if tall && band.is_some() || (if wm.vertical() { f.st.ovx } else { f.st.ovy } != Overflow::Visible && depth > 0 && matches!(f.k, FK::Box)) || matches!(f.k, FK::Col(..)) || depth > 40 {
                 return;
             }
             for k in &f.kids {
@@ -4003,6 +4058,8 @@ fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
     cx.len_(&st, &t, true).map(|l| l.get(pct.unwrap_or(0.0))).unwrap_or(base)
 }
 /// Une coupure de colonne est-elle imposée dans cette boîte ?
+/// Marque, dans la liste des coupures choisies, un enfant dont les lignes peuvent rester seules.
+const LOOSE: usize = 1 << 32;
 fn has_forced(k: &Bx, d: usize) -> bool {
     crate::brk::forced(k.st.br_before) || crate::brk::forced(k.st.br_after) || d < 40 && k.kids.iter().any(|k| has_forced(k, d + 1))
 }

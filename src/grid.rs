@@ -1201,6 +1201,9 @@ impl L<'_> {
             let n = rp.len();
             let mut grown = vec![0f32; n + 1];
             let orig: Vec<(f32, Rc<Frag>)> = asm.v.iter().map(|k| (k.1, k.2.clone())).collect();
+            // Rangée dont le contenu donne la hauteur : la coupure peut l'agrandir
+            let soft = |r: usize| pl.ax[0].tracks.get(r).is_none_or(|t| matches!(t.min, Ts::Auto | Ts::Min | Ts::Max) || hdef.is_none() && cs.fh.is_none() && !matches!(t.max, Ts::Len(_)));
+            let mut loose: Vec<usize> = vec![];
             let mut seq: Vec<crate::brk::Seq> = vec![];
             let mut early: Vec<usize> = if cs.tail && n > 1 { vec![n - 1] } else { vec![] };
             let mut r = 0;
@@ -1226,6 +1229,8 @@ impl L<'_> {
                         let y0 = orig[*z].0 - top + dl;
                         let sub_ = k.st.display.is_grid() && k.st.trows.subgrid;
                         let auto = sz(&k.st, !v).is_auto() && !sub_;
+                        let hard = (g.s[0]..g.s[0] + g.n[0]).all(|r| !soft(r as usize));
+                        let auto = auto && !(hard && self_al(k, false).k == Al::Stretch);
                         let str_ = self_al(k, false).k == Al::Stretch && !k.st.margin[a.bs].is_auto() && !k.st.margin[a.be].is_auto();
                         let (fw, fh) = (old.is(wm), old.bs(wm));
                         let (y, f) = self.lay_brk(k, wm, fr, y0, fh, auto, str_, &old, &|b, at| {
@@ -1235,13 +1240,48 @@ impl L<'_> {
                         (*z, y0, y, f)
                     }).collect()
                 };
+                let was = self.loose.replace(loose.contains(&r));
                 let mut l = lay_all(dl);
                 if l.iter().any(|x| x.2 > x.1 + 0.01 && crate::brk::within(fr, s0 + dl) > 0.0) {
                     // Un enfant ne tient pas : toute la rangée passe à la colonne suivante
                     dl = Self::next_col(fr, s0 + dl) - s0;
                     l = lay_all(dl)
                 }
+                self.loose.set(was);
                 rp[r].0 = s0 + dl;
+                // Des insécables plus hauts que leur colonne n'y prennent que sa hauteur : la rangée raccourcit
+                let mut less = 0f32;
+                if soft(r) && hdef.is_none() && cs.fh.is_none() && !pl.items.iter().any(|g| g.n[0] > 1 && g.s[0] as usize <= r && r < (g.s[0] + g.n[0]) as usize) && l.iter().any(|x| self.mono(&pl.items[x.0].b, wm) || x.3.kids.iter().any(|k| k.f.bx.as_ref().is_some_and(|b| self.mono(b, wm)))) {
+                    let mut e = 0f32;
+                    for (z, _, y, f) in &l {
+                        let k = &pl.items[*z].b;
+                        let ma = kid_ma(k, cw);
+                        let h = if self.mono(k, wm) {
+                            crate::brk::taken(fr, *y, f.bs(wm))
+                        } else if sz(&k.st, !v).is_auto() {
+                            let (_, aw) = area(&cp, pl.items[*z].s[1] as usize, pl.items[*z].n[1] as usize);
+                            self.item_frag.set(Some((fr.0, fr.1 + y)));
+                            self.lay_item(st, k, aw, None, Some(f.is(wm)), None, true, false).bs(wm)
+                        } else {
+                            f.bs(wm)
+                        };
+                        e = e.max(y + h + ma[a.be])
+                    }
+                    less = (rp0[r].0 + rp0[r].1 + dl - e).max(0.0);
+                    if less > 0.02 {
+                        // Les étirés suivent la nouvelle hauteur
+                        for x in l.iter_mut() {
+                            let k = &pl.items[x.0].b;
+                            if !self.solid2(k, wm) && self_al(k, false).k == Al::Stretch && sz(&k.st, !v).is_auto() {
+                                let (_, aw) = area(&cp, pl.items[x.0].s[1] as usize, pl.items[x.0].n[1] as usize);
+                                self.item_frag.set(Some((fr.0, fr.1 + x.2)));
+                                x.3 = self.lay_item(st, k, aw, None, Some(x.3.is(wm)), Some((e - x.2 - kid_ma(k, cw)[a.be]).max(0.0)), true, false)
+                            }
+                        }
+                    } else {
+                        less = 0.0
+                    }
+                }
                 for (z, _, y, f) in l {
                     let g = &pl.items[z];
                     let e = ((g.s[0] + g.n[0]) as usize).clamp(r + 1, n);
@@ -1254,8 +1294,11 @@ impl L<'_> {
                     asm.v[z].1 = top + y;
                     asm.v[z].2 = f
                 }
-                rp[r].1 = rp0[r].1 + grown[r].max(0.0);
-                dl += grown[r].max(0.0);
+                if less > 0.0 {
+                    grown[r] = -less
+                }
+                rp[r].1 = rp0[r].1 + if less > 0.0 { -less } else { grown[r].max(0.0) };
+                dl += rp[r].1 - rp0[r].1;
                 seq.push((rp[r].0, eb.1 || ea.1, must, false));
                 if let Some((j, _)) = crate::brk::back(&seq, fr).filter(|j| !early.contains(&j.0)) {
                     early.push(j);
@@ -1266,10 +1309,22 @@ impl L<'_> {
                     r = 0;
                     continue;
                 }
+                if crate::brk::viol(&seq, fr) && !loose.contains(&r) {
+                    // Mieux vaut des lignes trop seules qu'une coupure à éviter
+                    loose.push(r);
+                    seq.clear();
+                    grown.fill(0.0);
+                    dl = 0.0;
+                    r = 0;
+                    continue;
+                }
+                if crate::brk::viol(&seq, fr) {
+                    self.tied.set(true)
+                }
                 r += 1
             }
-            // Les enfants étirés sur plusieurs rangées suivent
-            for (z, g) in pl.items.iter().enumerate().filter(|g| g.1.n[0] > 1) {
+            // Les enfants étirés suivent leurs rangées agrandies
+            for (z, g) in pl.items.iter().enumerate() {
                 let k = &g.b;
                 let (_, o) = area(&rp0, g.s[0] as usize, g.n[0] as usize);
                 let (_, ah) = area(&rp, g.s[0] as usize, g.n[0] as usize);

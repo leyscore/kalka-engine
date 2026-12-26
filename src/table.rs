@@ -656,11 +656,17 @@ impl L<'_> {
             if c.rs == 1 && matches!(sz(&k.st, !v), Size::Len(l) if !l.has_pct() && l.get(0.0) > 0.0) {
                 hard[c.r] = true
             }
-            nat.push((h, asc, base))
+            // Sous la ligne de base ne compte que le contenu, pas la hauteur demandée
+            let low = if base && !sz(&k.st, !v).is_auto() {
+                f.kids.iter().filter(|k| !k.f.st.is_abs()).map(|k| if v { if wm.flipped() { f.w - k.x } else { k.x + k.f.w } } else { k.y + k.f.h }).fold(asc, f32::max).max(kb[a.bs] + kp[a.bs]) + kb[a.be] + kp[a.be]
+            } else {
+                h
+            };
+            nat.push((h, asc, base, low.min(h)))
         }
         for (c, x) in i.cells.iter().zip(&nat) {
             if c.rs == 1 {
-                rh[c.r] = rh[c.r].max(if x.2 { x.0 - x.1 + ra[c.r] } else { x.0 })
+                rh[c.r] = rh[c.r].max(if x.2 { (x.3 - x.1 + ra[c.r]).max(x.0) } else { x.0 })
             }
         }
         let gone = |r: usize| i.rows[r].b.st.vis == Vis::Collapse || i.secs[i.rows[r].sec].st.vis == Vis::Collapse;
@@ -669,7 +675,7 @@ impl L<'_> {
         sp.sort();
         for (_, k) in sp {
             let c = &i.cells[k];
-            let need = if nat[k].2 { nat[k].0 - nat[k].1 + ra[c.r] } else { nat[k].0 };
+            let need = if nat[k].2 { (nat[k].3 - nat[k].1 + ra[c.r]).max(nat[k].0) } else { nat[k].0 };
             let r = c.r..c.r + c.rs;
             let shown = r.clone().filter(|x| !gone(*x)).count();
             let have: f32 = r.clone().map(|x| rh[x]).sum::<f32>() + sbl * (shown as f32 - 1.0).max(0.0);
@@ -785,9 +791,33 @@ impl L<'_> {
             f
         };
         // Dans des colonnes : rangées poussées ou agrandies
-        let frag = cs.frag.filter(|_| nr > 0 && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + cap_h[0]));
-        if let Some(fr) = frag {
+        let capfr = cs.frag.filter(|_| !st.scrolls() && st.contain & 1 == 0);
+        // Légende posée après `from` : poussée ou coupée comme un bloc
+        let set_cap = |k: &B, old: &Rc<Frag>, from: f32, fr: (f32, f32), first: bool| -> (f32, Rc<Frag>, f32) {
+            let ma = self.margin(&k.st, w);
+            let mut y = from + ma[a.bs];
+            if !first && crate::brk::within(fr, from) > 0.0 && Self::next_col(fr, from) <= y + 0.01 {
+                y = Self::next_col(fr, from)
+            }
+            let kc = self.child_cs(st, &k.st, w, None, None);
+            let (y, f) = self.lay_brk(k, wm, fr, y, old.bs(wm), sz(&k.st, !v).is_auto(), false, old, &|h, at| self.layout_new(k, &Cs { stretch: true, fh: h, frag: at, ..kc }));
+            let e = y + f.bs(wm);
+            (y, f, e + ma[a.be])
+        };
+        if let Some(fr) = capfr.filter(|_| !i.caps.is_empty()) {
+            let mut at = 0f32;
+            for (z, k) in i.caps.iter().enumerate().filter(|c| !c.1.st.caption_bottom) {
+                let (y, f, e) = set_cap(k, &caps[z].3, at, fr, at == 0.0 && z == 0);
+                caps[z].2 = y;
+                caps[z].3 = f;
+                at = e
+            }
+            cap_h[0] = at
+        }
+        let mut frag = capfr.filter(|_| nr > 0).map(|f| (f.0, f.1 + cap_h[0]));
+        if let Some(mut fr) = frag {
             let (ry0, re0) = (ry.clone(), re.clone());
+            let mut moved = i.caps.iter().all(|k| k.st.caption_bottom);
             let mut seq: Vec<crate::brk::Seq> = vec![];
             let mut early: Vec<usize> = vec![];
             let (mut dl, mut x, mut prev) = (0f32, 0, (false, false));
@@ -838,9 +868,20 @@ impl L<'_> {
                     y = Self::next_col(fr, y);
                     l = lay(y)
                 }
+                if x == 0 && !moved && y > ry0[0] + 0.01 && crate::brk::within(fr, 0.0) > 0.0 {
+                    // Le bord haut suit la première rangée, on coupe après la légende
+                    moved = true;
+                    let d = Self::next_col(fr, 0.0);
+                    cap_h[0] += d;
+                    fr.1 += d;
+                    frag = Some(fr);
+                    early.clear();
+                    prev = (false, false);
+                    continue;
+                }
                 for (k, f) in l {
                     let e = i.cells[k].r + i.cells[k].rs - 1;
-                    let more = f.bs(wm) - nat[k].0;
+                    let more = f.bs(wm) - nat[k].0.max(cell(k, None, None).bs(wm));
                     if more > 0.01 {
                         let base = if nat[k].2 { ra[x] - nat[k].1 } else { 0.0 };
                         need[e] = need[e].max(y + f.bs(wm) + base)
@@ -852,6 +893,14 @@ impl L<'_> {
                 seq.push((y, stay, must, false));
                 if let Some((j, _)) = crate::brk::back(&seq, fr).filter(|j| !early.contains(&j.0)) {
                     early.push(j);
+                    seq.clear();
+                    need.fill(0.0);
+                    (dl, x, prev) = (0.0, 0, (false, false));
+                    continue;
+                }
+                // Le bord bas ne tient plus : la dernière rangée le suit
+                if x + 1 == nr && x > 0 && bot > 0.0 && solid && !early.contains(&x) && crate::brk::within(fr, y) > 0.0 && re[x] + sbl + bot > Self::next_col(fr, y) + 0.02 {
+                    early.push(x);
                     seq.clear();
                     need.fill(0.0);
                     (dl, x, prev) = (0.0, 0, (false, false));
@@ -951,15 +1000,18 @@ impl L<'_> {
                 }
                 sa.v.push((0.0, ry[x] - sy, Rc::new(rf)))
             }
-            for o in s.kids.iter().filter(|k| k.oof()) {
-                sa.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
+            for (z, o) in s.kids.iter().enumerate().filter(|k| k.1.oof()) {
+                // Place statique : sous la rangée d'avant
+                let at = s.kids[..z].iter().rev().find_map(|k| (r0..r1).find(|r| i.rows[*r].b.id == k.id)).map_or(0.0, |r| re[r] - sy);
+                sa.oof.push((0.0, at, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
             }
             let mut sf = self.make(s, FK::Box, rows_w, sh, sa, &Cs { frag: frag.map(|f| (f.0, f.1 + sy)), ..*cs }, None);
             sf.cellbg = sbg.into();
             asm.v.push((cx[0], sy, Rc::new(sf)))
         }
-        for o in b.kids.iter().filter(|k| k.oof()) {
-            asm.oof.push((start, top, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
+        for (z, o) in b.kids.iter().enumerate().filter(|k| k.1.oof()) {
+            let at = b.kids[..z].iter().rev().find_map(|k| i.secs.iter().position(|s| s.id == k.id)).and_then(|s| (0..nr).rev().find(|r| i.rows[*r].sec == s)).map_or(top, |r| re[r]);
+            asm.oof.push((start, at, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
         }
         let mut g = self.make(b, FK::Box, w, grid_h, asm, &Cs { frag, ..*cs }, base.map(|x| (x, x)));
         g.cellbg = colbg.into();
@@ -970,9 +1022,18 @@ impl L<'_> {
             return g;
         }
         let mut wa = Asm::new(st);
-        for (bottom, x, y, f) in caps {
-            wa.v.push((x, if bottom { cap_h[0] + grid_h + y } else { y }, f))
+        let mut at = cap_h[0] + grid_h;
+        for ((bottom, x, y, f), k) in caps.into_iter().zip(&i.caps) {
+            match capfr.filter(|_| bottom) {
+                Some(fr) => {
+                    let (y, f, e) = set_cap(k, &f, at, fr, false);
+                    at = e;
+                    wa.v.push((x, y, f))
+                }
+                None => wa.v.push((x, if bottom { cap_h[0] + grid_h + y } else { y }, f)),
+            }
         }
+        let caph = if capfr.is_some() { at - grid_h } else { caph };
         wa.v.push((0.0, cap_h[0], Rc::new(g)));
         let mut f = self.make(b, FK::Bare, w, grid_h + caph, wa, cs, base.map(|x| (x + cap_h[0], x + cap_h[0])));
         f.bor = [0.0; 4];

@@ -88,8 +88,8 @@ pub fn col_n(h: f32, i: usize) -> (f32, f32) {
         if i >= n { (b.0[n] + (i - n) as f32 * b.1, b.1) } else { (b.0[i], b.0[i + 1] - b.0[i]) }
     })
 }
-/// Enfants au bord d'un flex à plusieurs lignes, d'après les tailles écrites.
-fn rim(k: &Bx, before: bool) -> Vec<B> {
+/// Lignes d'un flex, d'après les tailles écrites, dans l'ordre du document.
+fn rows(k: &Bx) -> Vec<Vec<B>> {
     let row = matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev);
     let mv = row == k.st.wm.vertical();
     let px = |s: &Style| match if mv { &s.height } else { &s.width } {
@@ -110,10 +110,26 @@ fn rim(k: &Bx, before: bool) -> Vec<B> {
         x += w;
         lines.last_mut().unwrap().push(t)
     }
-    if row {
-        return (if before { lines.into_iter().next() } else { lines.pop() }).unwrap_or_default();
+    lines
+}
+/// Enfants au bord d'un flex, tels qu'on les voit.
+fn rim(k: &Bx, before: bool) -> Vec<B> {
+    let mut lines = rows(k);
+    if matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev) {
+        let first = before != (k.st.fwrap == FlexWrap::Rev);
+        return (if first { lines.into_iter().next() } else { lines.pop() }).unwrap_or_default();
     }
-    lines.iter().filter_map(|l| if before { l.first() } else { l.last() }).cloned().collect()
+    let first = before != (k.st.fdir == FlexDir::ColRev);
+    lines.iter().filter_map(|l| if first { l.first() } else { l.last() }).cloned().collect()
+}
+/// Enfants de la première ou de la dernière rangée d'une grille remplie dans l'ordre.
+fn band_of(k: &Bx, before: bool) -> Vec<B> {
+    let v: Vec<B> = k.kids.iter().filter(|k| !k.oof()).cloned().collect();
+    let n = k.st.tcols.list.iter().filter(|t| matches!(t, Tl::Track(_))).count().max(1);
+    if k.st.gflow_col || k.st.tcols.list.iter().any(|t| matches!(t, Tl::Repeat(..))) || !k.st.areas.is_empty() || v.iter().any(|k| k.st.order != 0 || k.st.gline.iter().any(|l| *l != GridLine::AUTO)) {
+        return vec![];
+    }
+    if before { v.into_iter().take(n).collect() } else { v.chunks(n).last().map(|v| v.to_vec()).unwrap_or_default() }
 }
 pub fn avoid(b: BreakK) -> bool {
     matches!(b, BreakK::Avoid | BreakK::AvoidCol)
@@ -130,12 +146,21 @@ pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
             break;
         }
         let flow = |k: &&B| !k.oof() && !k.floating();
+        if k.st.display == Disp::Row {
+            // Toutes les cellules touchent les deux bords de la rangée
+            return k.kids.iter().filter(flow).map(|c| edge(c, before)).fold(r, |a, b| (a.0 || b.0, a.1 || b.1));
+        }
         let multi = k.st.display.is_flex() || k.st.display.is_grid();
         if k.st.display.is_flex() {
-            let row = matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev);
             for t in rim(k, before) {
                 let b = if before { t.st.br_before } else { t.st.br_after };
-                r = (r.0 || row && forced(b), r.1 || avoid(b))
+                r = (r.0 || forced(b), r.1 || avoid(b))
+            }
+        }
+        if k.st.display.is_grid() {
+            for t in band_of(k, before) {
+                let b = if before { t.st.br_before } else { t.st.br_after };
+                r = (r.0 || forced(b), r.1 || avoid(b))
             }
         }
         let n = if multi {
@@ -179,11 +204,20 @@ pub fn back(l: &[Seq], fr: (f32, f32)) -> Option<(usize, bool)> {
         if j == 0 || within(fr, l[j].0) == 0.0 || l[j].2 {
             return None;
         }
+        // Commencée dans une colonne encore plus haut : la couper avant n'y changerait rien
+        if fr.1 + l[j].0 < col_at(fr, l[n].0 - 0.05).1 - 0.02 {
+            return None;
+        }
         if !l[j].1 {
             return Some((j, false));
         }
     }
     None
+}
+/// La coupure est tombée là où elle était à éviter, faute de mieux.
+pub fn viol(l: &[Seq], fr: (f32, f32)) -> bool {
+    let n = l.len() - 1;
+    n > 0 && l[n].1 && !l[n].2 && within(fr, l[n].0) == 0.0 && l[n - 1].0 < l[n].0 - 0.02
 }
 /// Début d'un enfant en `s0 + dl`, précédé d'un espace `gap` : l'espace qui touche une
 /// coupure disparaît. `first` : une coupure imposée vaut même en haut de colonne.
@@ -231,6 +265,13 @@ impl L<'_> {
         if self.solid(k) && (!oof || k.st.br_inside == BreakK::Auto) || k.has_lines() || matches!(k.st.display, Disp::Table | Disp::InlineTable) || k.st.wm.vertical() && !matches!(k.k, K::Box) {
             return false;
         }
+        if k.st.display.is_flex() && matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev) {
+            // Des enfants côte à côte : seule la dernière ligne peut partir
+            let v = rows(k);
+            let n = v.len();
+            // Largeur inconnue : chaque enfant compte pour une ligne
+            if n > 0 { return n > 1 && !v[n - 1].iter().any(|k| edge(k, true).1) && !v[n - 2].iter().any(|k| edge(k, false).1) }
+        }
         let v: Vec<&B> = k.kids.iter().filter(|k| !k.oof() && !k.floating()).collect();
         let Some(l) = v.last() else { return false };
         self.can_tail(l) || v.len() > 1 && !edge(l, true).1 && !edge(v[v.len() - 2], false).1
@@ -272,6 +313,14 @@ impl L<'_> {
             let flow = |k: &&Kid| !k.f.st.is_abs() && !matches!(k.f.k, FK::Text(_)) && k.f.bx.as_ref().is_none_or(|b| !b.floating());
             let Some(k) = f.kids.iter().filter(flow).min_by(|a, b| pos(a).total_cmp(&pos(b))) else { return false };
             o += pos(k);
+            // Dans un flex ou une grille, une grande marge l'amène là sans qu'il ait été poussé
+            if f.st.display.is_flex() || f.st.display.is_grid() {
+                if let Size::Len(l) = &k.f.st.margin[a.bs] {
+                    if l.get(0.0) > 0.02 && o - l.get(0.0) < room - 0.02 && (o - room).abs() < 0.03 && !matches!(k.f.k, FK::Line) {
+                        return false;
+                    }
+                }
+            }
             if f.bx.as_ref().is_some_and(|b| crate::layout::bfc_root(b)) || f.bor[a.bs] + f.pad[a.bs] > 0.0 {
                 if let (Some(b), Size::Len(l)) = (&k.f.bx, &k.f.st.margin[a.bs]) {
                     gap += if matches!(b.k, K::Box) { l.get(0.0).max(0.0) } else { 0.0 }
