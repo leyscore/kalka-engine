@@ -2216,6 +2216,7 @@ impl L<'_> {
             nodes.push(mk(c, f.it[c].st.clone(), cur));
             cur = nodes.len() - 1
         }
+        let quirk = self.quirks || self.c.dom.limited_quirks;
         let mut par = vec![0usize; li.len()];
         let mut placed: Vec<(usize, (f32, f32), VAlign, Rc<Style>)> = vec![];
         for (n, x) in li.iter().enumerate() {
@@ -2245,9 +2246,16 @@ impl L<'_> {
                 }
                 LK::Br => {
                     par[n] = cur;
-                    nodes[cur].text = true;
-                    if matches!(f.it[x.it].bx.k, K::Br) && !matches!(f.it[x.it].st.valign, VAlign::Baseline) && false {
-                        placed.push((n, (0.0, 0.0), VAlign::Baseline, f.it[x.it].st.clone()))
+                    // Hors du mode standard, un retour à la ligne ne compte que si rien d'autre ne tient la ligne
+                    let under = |mut u: usize| {
+                        while u != NO && u != cur {
+                            u = nodes[u].up
+                        }
+                        u == cur
+                    };
+                    let held = quirk && ((0..nodes.len()).any(|u| nodes[u].text && under(u)) || placed.iter().any(|p| under(par[p.0])));
+                    if !held {
+                        nodes[cur].text = true
                     }
                 }
                 LK::Tab => {
@@ -2280,7 +2288,6 @@ impl L<'_> {
             }
         }
         // Extensions verticales, des feuilles vers la racine
-        let quirk = self.quirks || self.c.dom.limited_quirks;
         let nn = nodes.len();
         let mut ext: Vec<Option<(f32, f32)>> = (0..nn)
             .map(|i| {
