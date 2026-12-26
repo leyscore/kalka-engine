@@ -188,6 +188,8 @@ pub struct Cascade<'a> {
     vis: std::cell::Cell<bool>,
     in_has: std::cell::Cell<bool>,
     has_cache: RefCell<HashMap<(usize, NodeId), bool>>,
+    /// Pour chaque portée, le dernier élément regardé et les racines qui le contiennent
+    scopes: RefCell<HashMap<usize, ((NodeId, bool, Option<NodeId>), Rc<[(i64, NodeId)]>)>>,
     nth_cache: RefCell<HashMap<(NodeId, bool, bool), i32>>,
     pub target: Option<NodeId>,
     meta_lang: Cell<Option<NodeId>>,
@@ -271,6 +273,7 @@ fn needs(s: &Selector, above: bool, v: &mut Vec<u32>) {
                 Simple::Id(x) if up => v.push(print(0, x)),
                 Simple::Class(x) if up => v.push(print(1, x)),
                 Simple::Tag(x, _) if up => v.push(print(2, x)),
+                Simple::Attr { name, .. } if up && !name.contains('|') => v.push(print(3, name)),
                 Simple::Is(l) | Simple::Where(l) if l.len() == 1 => needs(&l[0], up, v),
                 _ => {}
             }
@@ -454,6 +457,7 @@ impl<'a> Cascade<'a> {
             dark: url.ends_with('\0'),
             in_has: Default::default(),
             has_cache: RefCell::default(),
+            scopes: RefCell::default(),
             nth_cache: RefCell::default(),
             target: url.split_once('#').and_then(|x| dom.by_id(x.1)),
             meta_lang: Cell::new((0..dom.nodes.len()).find(|&n| dom.is_html(n, "meta") && dom.attr(n, "http-equiv").is_some_and(|h| h.eq_ignore_ascii_case("content-language")))),
@@ -474,6 +478,7 @@ impl<'a> Cascade<'a> {
         self.inline = RefCell::default();
         self.handed = RefCell::default();
         self.has_cache = RefCell::default();
+        self.scopes = RefCell::default();
         self.nth_cache = RefCell::default()
     }
     fn slots(&mut self) {
@@ -1257,7 +1262,7 @@ impl<'a> Cascade<'a> {
     fn mark(&self, x: NodeId, v: &mut Vec<(NodeId, Box<Bloom>)>) {
         let mut b = v.last().map_or_else(|| Box::new([0; 64]), |l| l.1.clone());
         let e = self.dom.elem(x).unwrap();
-        for h in e.attr("id").map(|i| print(0, i)).into_iter().chain(self.classes[x].iter().map(|c| print(1, c))).chain([print(2, &e.name)]) {
+        for h in e.attr("id").map(|i| print(0, i)).into_iter().chain(self.classes[x].iter().map(|c| print(1, c))).chain([print(2, &e.name)]).chain(e.attrs.iter().map(|a| print(3, &a.0))) {
             bits(h).iter().for_each(|&(i, m)| b[i] |= m)
         }
         v.push((x, b))
@@ -1438,21 +1443,29 @@ impl<'a> Cascade<'a> {
     }
     /// Distance à la racine de portée (@scope) la plus proche qui convient.
     fn scoped(&self, sel: &Selector, s: &Scope, n: NodeId, sc: NodeId) -> Option<i64> {
+        let key = (n, self.vis.get(), self.cut.get());
+        let known = self.scopes.borrow().get(&(s as *const Scope as usize)).filter(|x| x.0 == key).map(|x| x.1.clone());
+        let roots = known.unwrap_or_else(|| {
+            let l: Rc<[(i64, NodeId)]> = self.scope_roots(s, n, sc).into();
+            self.scopes.borrow_mut().insert(s as *const Scope as usize, (key, l.clone()));
+            l
+        });
+        roots.iter().find(|r| self.matches(sel, 0, n, r.1)).map(|r| r.0)
+    }
+    /// Racines d'une portée qui contient l'élément, de la plus proche à la plus lointaine, avec leur distance.
+    fn scope_roots(&self, s: &Scope, n: NodeId, sc: NodeId) -> Vec<(i64, NodeId)> {
+        let mut l = vec![];
         let mut c = Some(n);
         let mut d = 0;
-        while let Some(x) = c {
-            self.dom.elem(x)?;
+        while let Some(x) = c.filter(|&x| self.dom.elem(x).is_some()) {
             let is_root = if s.start.is_empty() { self.dom.root() == Some(x) || self.dom.shadow.get(&x) == Some(&sc) } else { self.any(&s.start, x, sc) };
-            if is_root {
-                let limited = std::iter::successors(Some(n), |&z| if z == x { None } else { self.dom.parent(z) }).any(|z| self.any(&s.end, z, x));
-                if !limited && self.matches(sel, 0, n, x) {
-                    return Some(d);
-                }
+            if is_root && !std::iter::successors(Some(n), |&z| if z == x { None } else { self.dom.parent(z) }).any(|z| self.any(&s.end, z, x)) {
+                l.push((d, x))
             }
             d += 1;
             c = self.dom.parent(x)
         }
-        None
+        l
     }
     pub fn flat_parent(&self, n: NodeId) -> Option<NodeId> {
         if let Some(&s) = self.slot_of.get(&n) {
@@ -2251,6 +2264,7 @@ impl<'a> Cascade<'a> {
         self.classes.resize(n, vec![]);
         self.copies = RefCell::default();
         self.has_cache = RefCell::default();
+        self.scopes = RefCell::default();
         self.nth_cache = RefCell::default();
         self.above = RefCell::default();
         self.handed = RefCell::default();

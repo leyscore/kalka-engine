@@ -337,10 +337,6 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
 }
 /// Image dont seule la taille est lue ; les pixels attendent le premier dessin.
 fn later(d: Vec<u8>) -> Option<Bitmap> {
-    // Petite, elle coûte moins à décoder qu'à garder
-    if d.len() < 8192 {
-        return decode(&d);
-    }
     let (w, h) = if crate::avif::is_avif(&d) {
         crate::avif::size(&d)?
     } else {
@@ -349,6 +345,10 @@ fn later(d: Vec<u8>) -> Option<Bitmap> {
         let (w, h) = r.into_dimensions().ok()?;
         if turned { (h, w) } else { (w, h) }
     };
+    // Petite, elle coûte moins à décoder qu'à garder
+    if d.len() < 8192 && w as u64 * h as u64 <= 128 * 128 {
+        return decode(&d);
+    }
     Some(Bitmap { w, h, raw: OnceCell::new(), file: Some(d), mips: RefCell::default() })
 }
 
