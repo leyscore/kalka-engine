@@ -42,6 +42,38 @@ Most of the remaining failures are about content split between columns.
 
 Measurements were made on Linux. Fonts are looked up per system on macOS and Windows too, but the scores there have not been measured yet.
 
+## Next to other engines
+
+Measured on 26 December 2026 with this engine (commit e9e7958), its Blood version, Blitz 0.3.0-beta.8, Servo 0.9.0 and Chromium 159.
+The 57 pages are the 40 official Bootstrap examples, two long web standards, 12 designs and 3 generated grids of our own.
+
+| | Kalka, Rust | Kalka, Blood | Blitz | Servo | Chromium |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pages with 0.2 % of different pixels or fewer from Chrome | 57 of 57 | 57 of 57 | 20 of 57 | 4 of 57 | the model |
+| Bootstrap page, from a cold start to a PNG | 45 ms | 80 ms | 54 ms | 231 ms | 228 ms |
+| Bootstrap page, engine already running | 21 ms | 31 ms | 24 ms | 108 ms | 21 ms |
+| One of our designs, engine already running | 12 ms | 10 ms | 35 ms | 101 ms | 22 ms |
+| Memory for a Bootstrap page | 64 MB | 48 MB | 50 MB | 261 MB | 184 MB |
+
+Where Kalka loses:
+
+| | Kalka, Rust | Kalka, Blood | Blitz | Chromium |
+| --- | ---: | ---: | ---: | ---: |
+| Change one colour among 51,000 elements | 43 ms | 177 ms | 30 ms | 5 ms |
+| Change one text among 51,000 elements | 63 ms | 176 ms | 52 ms | 34 ms |
+| The ECMAScript 2016 standard, engine already running | 1,489 ms | 1,948 ms | 1,321 ms | 1,105 ms |
+| The same standard, memory | 637 MB | 1,320 MB | 436 MB | 443 MB |
+| Bootstrap's "pricing" page, engine already running | 61 ms | 46 ms | 32 ms | 24 ms |
+
+How to read these numbers:
+
+- Values are medians of three rounds. A gap under 20 % is noise.
+- This compares drawing a page, not browsers: Chromium and Servo also carry JavaScript, network and video.
+- Kalka was built to match Chromium. Blitz and Servo were not, which favours Kalka on the first line.
+- Kalka keeps decoded fonts and pictures between pages and Blitz does not, which favours Kalka on our designs.
+- Chromium's memory is read at rest, over all its processes; the others at their peak.
+- One Linux machine with 4 cores and no graphics card. Servo is made for one. macOS and Windows are not measured.
+
 ## Use it
 
 ```toml
