@@ -1843,7 +1843,7 @@ impl L<'_> {
                         }
                     }
                 }
-                let tall = if br.content { line.sink(bfc, ly) + line.h.max(line.ann.map_or(0.0, |a| a.1)) } else { line.h };
+                let tall = if br.content { line.sink(bfc, y0, ly - y0) + line.h.max(line.ann.map_or(0.0, |a| a.1)) } else { line.h };
                 if br.content && tall > h {
                     let (l, r) = bfc.bounds(ly, tall, x0, x0 + cw);
                     if l > br.l + 0.01 || r < br.r - 0.01 {
@@ -1871,7 +1871,7 @@ impl L<'_> {
             if br.content && lh > 0.0 {
                 // L'annotation prend d'abord la place laissée au-dessus, puis la ligne descend
                 if let (Some(fr), true) = (frag, line.ann.is_some() || line.dots.is_some()) {
-                    let s = line.sink(bfc, y0 + y);
+                    let s = line.sink(bfc, y0, y);
                     let all = s + lh.max(line.ann.map_or(0.0, |a| a.1));
                     if (s > 0.0 || all > lh) && crate::brk::within(fr, y) > 0.0 && Self::crosses((fr.0, fr.1), y, all) {
                         self.short.set(self.short.get().min((y + all - Self::next_col(fr, y)).max(0.02)));
@@ -1881,7 +1881,7 @@ impl L<'_> {
                     }
                 }
                 if !(trim.0 && base.is_none()) {
-                    low = line.sink(bfc, y0 + y);
+                    low = line.sink(bfc, y0, y);
                     y += low
                 }
                 let at = y0 + y;
@@ -2896,8 +2896,12 @@ impl L<'_> {
     /// Hauteurs d'un texte pour poser une annotation : le cadratin de chaque police utilisée, sans dépasser la première police.
     fn em_ruby(&self, st: &Style, gl: &[Glyph]) -> (f32, f32) {
         if central(st) {
-            let h = (st.font_size / 2.0).ceil();
-            return (h, h);
+            // De part et d'autre du vrai milieu de la ligne, qui tombe parfois sur un demi-pixel
+            let f = self.f.primary(st);
+            let t = f.asc + f.desc;
+            let h = (st.font_size / 2.0).ceil().min(t / 2.0);
+            let o = base_of(st, f.asc, f.desc).0 - t / 2.0;
+            return (h + o, h - o);
         }
         let m = self.fmet(st);
         let of = |f: &crate::fonts::SFont| {
@@ -3669,7 +3673,7 @@ impl L<'_> {
                     r().map(|r| r.5.0).fold(f32::MAX, f32::min) - r().map(|r| r.3.1).fold(f32::MIN, f32::max)
                 };
                 // Un nombre entier de pixels sépare les lignes de base
-                let y = a + (y - a).round();
+                let y = if central(root) { y } else { a + (y - a).round() };
                 for (nd, x, zb, e, _, _, fr) in r() {
                     let m = (y - e.0, y + e.1);
                     ann = Some(ann.map_or(m, |a| (a.0.min(m.0), a.1.max(m.1))));
@@ -3697,7 +3701,7 @@ impl L<'_> {
         }
         fr.kids = kids;
         let oof = oof.into_iter().map(|(x, below, blk, bx, inl)| (if blk { 0.0 } else { x }, blk && (below || true) && blk, bx, inl)).collect();
-        Line { ann, dots, em, f: fr, h, asc: if wm == Wm::Vlr { d } else { a }, w: total - hang, oof, before }
+        Line { unit: if central(root) { 2.0 } else { 1.0 }, ann, dots, em, f: fr, h, asc: if wm == Wm::Vlr { d } else { a }, w: total - hang, oof, before }
     }
     #[allow(clippy::too_many_arguments)]
     fn nest(&self, v: &[Leaf], d: usize, nodes: &[Node], a: f32, lw: f32, lh: f32, wm: Wm, ox: f32, oy: f32) -> (Vec<Kid>, ()) {
@@ -4004,6 +4008,8 @@ struct Leaf {
     close: bool,
 }
 pub struct Line {
+    /// Parts de pixel où une ligne descendue peut commencer
+    unit: f32,
     /// Haut et bas des annotations, puis du texte
     ann: Option<(f32, f32)>,
     /// Haut des signes de text-emphasis
@@ -4020,7 +4026,8 @@ pub struct Line {
 
 impl Line {
     /// Ce dont la ligne descend pour que ses annotations ne touchent pas ce qui est au-dessus.
-    fn sink(&self, bfc: &Bfc, at: f32) -> f32 {
+    fn sink(&self, bfc: &Bfc, y0: f32, y: f32) -> f32 {
+        let at = y0 + y;
         let over = bfc.ann;
         let s = match (self.ann, over.1) {
             (Some(a), z) => z.map_or(over.0, |z| z.max(over.0)) - (at + a.0.min(self.em.0)),
@@ -4029,8 +4036,8 @@ impl Line {
         };
         let d = self.dots.map_or(0.0, |t| bfc.low - (at + t));
         let s = s.max(d);
-        // La ligne descendue commence sur un pixel entier
-        if s > 0.02 { ((at + s).round() - at).max(0.0) } else { 0.0 }
+        // La ligne descendue commence sur un pixel entier de son bloc
+        if s > 0.02 { (((y + s) * self.unit).round() / self.unit - y).max(0.0) } else { 0.0 }
     }
 }
 /// Fait remonter à la ligne les positionnés des atomes ; `up` : les boîtes en ligne traversées, du dehors au dedans,

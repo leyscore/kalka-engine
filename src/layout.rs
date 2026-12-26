@@ -273,6 +273,8 @@ pub struct Bfc {
     pub ann: (f32, Option<f32>),
     /// Bas des lignes déjà posées
     pub low: f32,
+    /// Marge juste au-dessus du bloc à poser
+    pub gap: f32,
 }
 /// Flottants déjà rencontrés en remontant une suite de marges encore ouvertes.
 #[derive(Default)]
@@ -1959,7 +1961,15 @@ impl<'a> L<'a> {
         let ll = if a.is == 3 || (a.is == 0 && st.wm != Wm::Slr) || (st.wm == Wm::Slr && a.is == 2) { bo[a.is] + pa[a.is] } else { bo[a.ie] + pa[a.ie] };
         let (x0, y0) = (bx + ll, by + top);
         let start = bo[a.is] + pa[a.is];
-        if top > 0.0 {
+        // Seules les lignes du bloc lui-même peuvent laisser une annotation monter dans sa marge intérieure
+        if !b.has_lines() {
+            if top > 0.0 {
+                bfc.gap = 0.0
+            }
+            bfc.ann.0 = bfc.ann.0.max(by + top - bfc.gap)
+        }
+        // En colonnes, un bloc n'emprunte rien à celui qui le précède
+        if top > 0.0 || cs.frag.is_some() {
             bfc.ann.0 = bfc.ann.0.max(by + bo[a.bs]);
             bfc.low = bfc.low.max(by + bo[a.bs])
         }
@@ -2337,6 +2347,7 @@ impl<'a> L<'a> {
         let wm = st.wm;
         let a = Ax::of(st);
         let mut y = 0f32;
+        let gap = bfc.gap;
         let mut s = Strut::default();
         // La marge du premier enfant est déjà dans celle du bloc
         let mut at_top = !root && self.no_edge(b, cs.mp, a.bs);
@@ -2630,6 +2641,7 @@ impl<'a> L<'a> {
                 i = place_i(w, 0.0, cw);
                 kcs.fw = Some(w);
                 let left = if rtl { cw - i - w } else { i };
+                bfc.gap = if at_top { gap } else { (pos - y).max(0.0) };
                 let save = bfc.clone();
                 let mut c = kcs;
                 c.frag = fr.map(|f| (f.0, f.1 + pos));
