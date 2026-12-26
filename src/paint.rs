@@ -3754,7 +3754,7 @@ impl<'a> Painter<'a> {
             }
         }
         let lh = m.mul(&line_h(st.wm, &r));
-        let base = |f: &crate::fonts::SFont| if central(st) { t.asc + (f.asc - f.desc) / 2.0 } else { t.asc };
+        let base = |f: &crate::fonts::SFont| if central(st) { t.asc + f.asc - ((f.asc + f.desc) / 2.0).ceil() } else { t.asc };
         let fill = st.fill_color.unwrap_or(st.color);
         if let Some(k) = t.sym {
             return self.symbol(out, f, k, t, &lh, clip, &fill, (x, y));
@@ -3911,7 +3911,7 @@ impl<'a> Painter<'a> {
                 if t.text.get(g.cl as usize).is_some_and(|c| c.is_whitespace()) {
                     continue;
                 }
-                let b = if central(st) { t.asc + (g.font.asc - g.font.desc) / 2.0 } else { t.asc };
+                let b = if central(st) { t.asc + g.font.asc - ((g.font.asc + g.font.desc) / 2.0).ceil() } else { t.asc };
                 let (gm, gx, gy) = place(g, *u, t.asc, b);
                 let q = if g.up { lh.mul(&gm) } else { lh };
                 self.g.glyph(l, &q, &g.font, g.id, gx, gy, clip, &solid(&Color::BLACK), &Color::BLACK, Blend::Normal)
@@ -3995,8 +3995,8 @@ impl<'a> Painter<'a> {
                 }
             }
             let vert_c = central(ds);
-            let (a2, d2) = if vert_c { ((asc + desc) / 2.0, (asc + desc) / 2.0) } else { (asc, desc) };
-            let base_a = if vert_c { bl + (asc - desc) / 2.0 } else { bl };
+            let (a2, d2) = if vert_c { (((asc + desc) / 2.0).ceil(), ((asc + desc) / 2.0).floor()) } else { (asc, desc) };
+            let base_a = if vert_c { bl + asc - a2 } else { bl };
             // Bits : 1 under, 2 left, 4 right, 8 from-font
             let up = ds.under_pos;
             // À droite d'un texte vertical, le soulignement prend la place du surlignement
@@ -4018,12 +4018,12 @@ impl<'a> Painter<'a> {
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink != 0, x0, raw })
             }
             if ds.deco.over {
-                let yy = if right { bl + d2 } else { -th };
+                let yy = if right { bl + d2 } else if vert_c { d2 - a2 - th } else { -th };
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink != 0, x0, raw })
             }
             if ds.deco.through {
                 // Mesuré depuis le haut du texte, comme Chromium
-                let yy = if vert_c { a2 } else { 2.0 * asc / 3.0 } - raw / 2.0;
+                let yy = 2.0 * asc / 3.0 - raw / 2.0;
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false, x0, raw })
             }
         }
@@ -4037,14 +4037,12 @@ impl<'a> Painter<'a> {
                 continue;
             }
             let p = solid(&c);
-            // Le trait se cale sur les pixels de l'écran
+            // Le trait se cale sur les pixels de l'écran, sauf en texte vertical
             let mut d = d.clone();
             let (o, u) = (h.at(0.0, d.y), h.at(0.0, d.y + 1.0));
             let e = (u.0 - o.0, u.1 - o.1);
             if e.0.abs() < 1e-4 && (e.1.abs() - 1.0).abs() < 1e-4 {
                 d.y += ((o.1 + 0.001).round() - o.1) * e.1
-            } else if e.1.abs() < 1e-4 && (e.0.abs() - 1.0).abs() < 1e-4 {
-                d.y += ((o.0 + 0.001).round() - o.0) * e.0
             }
             let d = &d;
             let (tot, y0) = match d.st {
@@ -4071,7 +4069,7 @@ impl<'a> Painter<'a> {
                     if st.skip_ink < 2 && ((0x2e80..0xa000).contains(&ch) || (0xac00..0xd7b0).contains(&ch)) {
                         continue;
                     }
-                    let by = if central(st) { t.asc + (g.font.asc - g.font.desc) / 2.0 } else { t.asc };
+                    let by = if central(st) { t.asc + g.font.asc - ((g.font.asc + g.font.desc) / 2.0).ceil() } else { t.asc };
                     crossings(&g.font, g.id, u + g.xo, by + g.yo, a, b, &mut x)
                 }
                 if !x.is_empty() {

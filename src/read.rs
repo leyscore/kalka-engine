@@ -859,7 +859,7 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
     let lh = line_h(st.wm, &Rect::new(w.x, w.y, f.w, f.h));
     let node = f.bx.as_ref().filter(|b| b.src.0 != u32::MAX).map_or(w.owner, |b| b.src.0 as usize);
     let first = l.f.primary(st);
-    let base = |f: &SFont| if central(st) { t.asc + (f.asc - f.desc) / 2.0 } else { t.asc };
+    let base = |f: &SFont| if central(st) { t.asc + f.asc - ((f.asc + f.desc) / 2.0).ceil() } else { t.asc };
     let mut letters: Vec<Lettre> = vec![];
     let mut last = u32::MAX;
     // Fin de chaque groupe de caractères : le début du suivant dans le texte
