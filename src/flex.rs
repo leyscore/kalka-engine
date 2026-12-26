@@ -254,6 +254,13 @@ impl L<'_> {
                 let ma = self.margin(&k.st, w);
                 avail.or(base).map(|v| (v - if inline { sum(&ma, a.is, a.ie) } else { sum(&ma, a.bs, a.be) }).max(pb))
             }
+            Size::CalcSize(z, e) => {
+                let v = match &**z {
+                    Size::Auto if same && inline => self.item_size(p, k, &Size::Fit, inline, base, w, avail),
+                    z => self.item_size(p, k, z, inline, base, w, avail),
+                }?;
+                Some(self.resized(k, e, v, pb, base))
+            }
             _ => None,
         }
     }
@@ -408,6 +415,11 @@ impl L<'_> {
             let block = d.row != same;
             let msize = |s: &Size| msize(s).or_else(|| (block && matches!(s, Size::Min | Size::Max | Size::Fit | Size::FitLen(_) | Size::Content)).then(|| content(false)));
             let mut max = msize(mx).unwrap_or(f32::MAX);
+            // calc-size(auto, …) part du minimum automatique
+            let (mn, post) = match mn {
+                Size::CalcSize(z, e) if z.is_auto() => (&**z, Some(e)),
+                s => (s, None),
+            };
             let mut min = match mn {
                 Size::Auto => {
                     let scroll = ks.scrolls();
@@ -440,6 +452,9 @@ impl L<'_> {
                 s => msize(s).unwrap_or(0.0),
             }
             .max(pb);
+            if let Some(e) = post {
+                min = self.resized(&k, e, min, pb, main_avail)
+            }
             if matches!(ks.display, Disp::Table) && d.row {
                 min = min.max(self.mm(&k).0 + pb)
             }
@@ -483,6 +498,7 @@ impl L<'_> {
                     let t: f32 = items[l.clone()].iter().map(|t| t.hypo + t.m[0] + t.m[1]).sum::<f32>() + gm * (l.len() as f32 - 1.0).max(0.0);
                     m = m.max(t)
                 }
+                let m = if !d.row && matches!(sz(st, !v), Size::CalcSize(..)) { self.bsize(b, cs, w, m + top + bot) - top - bot } else { m };
                 let m = m.max(hmin);
                 hmax.map(|x| m.min(x)).unwrap_or(m).max(hmin)
             }

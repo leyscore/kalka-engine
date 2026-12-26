@@ -722,6 +722,11 @@ impl<'a> L<'a> {
             _ => return None,
         })
     }
+    /// calc-size() appliqué à une taille de boîte de bordure ; `pb` : bordures et retraits.
+    pub fn resized(&self, b: &Bx, e: &[crate::css::T], v: f32, pb: f32, pct: Option<f32>) -> f32 {
+        let own = if b.st.border_box { 0.0 } else { pb };
+        (calc_size(e, v - own, pct).max(0.0) + own).max(pb)
+    }
     pub fn isize(&self, b: &Bx, cs: &Cs) -> f32 {
         if let Some(w) = cs.fw {
             return w;
@@ -735,6 +740,7 @@ impl<'a> L<'a> {
         let m = sum(&ma, a.is, a.ie);
         let mut w = match sz(st, v) {
             Size::Auto | Size::None => None,
+            Size::CalcSize(k, _) if k.is_auto() => None,
             s => self.is_of(b, s, cs, pb, m),
         };
         if w.is_none() {
@@ -764,6 +770,10 @@ impl<'a> L<'a> {
                 (cs.aw - m).max(pb)
             }
         });
+        let w = match sz(st, v) {
+            Size::CalcSize(k, e) if k.is_auto() => self.resized(b, e, w, pb, Some(cs.pw)),
+            _ => w,
+        };
         self.clamp_is(b, w, cs, pb, m)
     }
     pub fn clamp_is(&self, b: &Bx, mut w: f32, cs: &Cs, pb: f32, m: f32) -> f32 {
@@ -773,7 +783,15 @@ impl<'a> L<'a> {
         } else if matches!(sz_max(&b.st, v), Size::None) && b.is_repl() {
             // déjà pris en compte
         }
-        if let Some(x) = self.is_of(b, sz_min(&b.st, v), cs, pb, m) {
+        let least = match sz_min(&b.st, v) {
+            // Le minimum automatique d'une boîte à rapport de forme est son contenu
+            Size::CalcSize(k, e) if k.is_auto() => {
+                let x = if self.ratio(b).is_some() && !b.st.clips() && !b.is_repl() { self.mm_raw(b).0 + pb } else { 0.0 };
+                Some(self.resized(b, e, x, pb, Some(cs.pw)))
+            }
+            s => self.is_of(b, s, cs, pb, m),
+        };
+        if let Some(x) = least {
             w = w.max(x)
         }
         w.max(pb)
@@ -866,7 +884,16 @@ impl<'a> L<'a> {
             content
         };
         let c = Some(content);
-        let mut h = self.bs_of(b, s, cs, c);
+        let mut h = match (s, self.ratio(b)) {
+            // La hauteur automatique vient de la largeur, puis passe par calc-size()
+            (Size::CalcSize(k, e), Some((r, bb))) if k.is_auto() => {
+                let (a, bo, pa) = (Ax::of(&b.st), self.border(b), self.padding(b, cs.mp));
+                let x = self.ratio_bs(b, w, r, bb, &bo, &pa);
+                let x = if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.clips() && !b.is_repl() { x.max(content) } else { x };
+                Some(self.resized(b, e, x, sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be), cs.ph))
+            }
+            _ => self.bs_of(b, s, cs, c),
+        };
         if h.is_none() && cs.hstretch && s.is_auto() {
             h = self.bs_of(b, &Size::Stretch, cs, None)
         }
@@ -1167,9 +1194,18 @@ impl<'a> L<'a> {
                             c = (c.0.max(w), c.1.max(w))
                         }
                     }
+                    let k0 = k;
                     match s {
                         Size::Min => (c.0, c.0),
                         Size::Max | Size::Content => (c.1, c.1),
+                        Size::CalcSize(k, e) => {
+                            let c = match &**k {
+                                Size::Min => (c.0, c.0),
+                                Size::Max | Size::Content => (c.1, c.1),
+                                k => size(k).map_or(c, |v| (v, v)),
+                            };
+                            (self.resized(k0, e, c.0, pb, None), self.resized(k0, e, c.1, pb, None))
+                        }
                         Size::Len(l) if l.has_pct() && (k.is_repl() || matches!(k.ctl, Some((Ctl::Text | Ctl::Area | Ctl::File, ..)))) => (pb, c.1),
                         _ => c,
                     }
@@ -1180,6 +1216,16 @@ impl<'a> L<'a> {
             r.0 = pb
         }
         let lim = |s: &Size| match s {
+            Size::CalcSize(z, e) if !ortho => {
+                let x = match &**z {
+                    Size::Auto if self.ratio(k).is_some() && !st.clips() => self.mm(k).0 + pb,
+                    Size::Auto => 0.0,
+                    Size::Min => self.mm(k).0 + pb,
+                    Size::Len(_) => size(z)?,
+                    _ => self.mm(k).1 + pb,
+                };
+                Some(self.resized(k, e, x, pb, None))
+            }
             Size::Min if !ortho => Some(self.mm(k).0 + pb),
             Size::Max | Size::Content if !ortho => Some(self.mm(k).1 + pb),
             s => size(s),
