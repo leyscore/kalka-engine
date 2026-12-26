@@ -306,8 +306,13 @@ impl L<'_> {
         let sp = self.spacing(t).0;
         let mut c: Vec<Col> = (0..i.n).map(|_| Col { min: 0.0, max: 0.0, pct: None, fix: false, bp: 0.0 }).collect();
         for (k, (cb, gb)) in i.cols.iter().enumerate() {
-            for b in [cb, gb].into_iter().flatten() {
-                match sz(&b.st, v) {
+            if let Some(b) = cb.as_ref().or(gb.as_ref()) {
+                // Une colonne sans largeur prend celle de son groupe, sauf en disposition fixe
+                let own = match (sz(&b.st, v), gb) {
+                    (Size::Auto, Some(g)) if !fixed => sz(&g.st, v),
+                    (s, _) => s,
+                };
+                match own {
                     Size::Len(LP::Pct(p)) => c[k].pct = Some(*p),
                     Size::Len(l) if !l.has_pct() => {
                         let w = l.get(0.0);
@@ -322,7 +327,6 @@ impl L<'_> {
                 let mw = if let Size::Len(l) = sz_min(&b.st, v) { if l.has_pct() { 0.0 } else { l.get(0.0) } } else { 0.0 };
                 c[k].min = c[k].min.max(mw);
                 c[k].max = c[k].max.max(mw);
-                break;
             }
         }
         if fixed && i.cols.iter().any(|_| true) {

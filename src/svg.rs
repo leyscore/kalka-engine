@@ -1873,8 +1873,6 @@ impl S<'_> {
                     let u0 = out[v[0]].u;
                     for i in &v {
                         out[*i].u = u0 + (out[*i].u - u0) * f;
-                        out[*i].off.0 += 0.0;
-                        out[*i].rot = out[*i].rot;
                         out[*i].m = H::sc(f, 1.0)
                     }
                     let end = *v.last().unwrap();

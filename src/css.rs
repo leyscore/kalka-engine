@@ -1321,7 +1321,7 @@ impl<'a> SelParser<'a> {
                         if i != st && !matches!(t[i - 1], T::Delim('&')) {
                             return None;
                         }
-                        let mut name = |i: &mut usize| -> Option<Option<Rc<str>>> {
+                        let name = |i: &mut usize| -> Option<Option<Rc<str>>> {
                             let r = match t.get(*i)? {
                                 T::Delim('*') => None,
                                 T::Ident(s) => Some(s.clone()),

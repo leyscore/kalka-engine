@@ -1163,7 +1163,7 @@ impl<'a> Cascade<'a> {
             v.pop();
         }
         if v.is_empty() {
-            let mut up: Vec<NodeId> = std::iter::successors(p, |&x| self.dom.parent_elem(x)).collect();
+            let up: Vec<NodeId> = std::iter::successors(p, |&x| self.dom.parent_elem(x)).collect();
             for x in up.into_iter().rev() {
                 self.mark(x, &mut v)
             }

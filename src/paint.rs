@@ -350,10 +350,12 @@ impl Probe {
         recs.push(Rec { f: Rc::as_ptr(f), at: [x, y], m: *m, key: *key, grow: self.grow.get(), placed: (p, p1), texts: (t, t1), looks: (l, l1), first, ink: f.ink.get(), seen, reach })
     }
     /// Un groupe (opacité, filtre, transformation, rang) agit même s'il ne dessine rien lui-même.
-    fn group(&self, f: &Rc<Frag>, r: &Rect, m: &H) {
+    fn group(&self, f: &Rc<Frag>, r: &Rect, m: &H, whole: bool) {
         let Some(l) = self.looks.as_ref().filter(|_| is_ctx(&f.st, false, true) || f.st.z != ZIndex::Auto) else { return };
         use std::hash::{Hash, Hasher};
         let mut h = crate::hash::Quick::default();
+        // Découpé d'un bloc quand un positionné s'en échappe : les bords se mélangent autrement
+        whole.hash(&mut h);
         Rc::as_ptr(&f.st).hash(&mut h);
         r.arr().iter().chain(&m.0).for_each(|v| v.to_bits().hash(&mut h));
         let reads = !f.st.backdrop.is_empty() || !f.st.filter.is_empty() || has_mask(&f.st);
@@ -1388,7 +1390,7 @@ impl<'a> Painter<'a> {
                 }
             }
             let go = || {
-            b.group(&f, &r, &h);
+            b.group(&f, &r, &h, f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id)));
             match &*st.clip_path {
                 ClipPath::Shape(s, k) => {
                     let rf = self.refbox(&f, *k, &r);

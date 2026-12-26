@@ -532,7 +532,7 @@ impl L<'_> {
             let mut last_b: Option<f32> = None;
             for (ti, t) in its.iter_mut().enumerate() {
                 let room = c - t.cross - t.m[2] - t.m[3];
-                let mut cy = if (t.auto[2] || t.auto[3]) && room > 0.0 {
+                let cy = if (t.auto[2] || t.auto[3]) && room > 0.0 {
                     match (t.auto[2], t.auto[3]) {
                         (true, true) => room / 2.0,
                         (true, false) => room,
@@ -558,8 +558,7 @@ impl L<'_> {
                             if k == Al::SelfStart { s0 } else { room - s0 }
                         }
                         Al::Baseline if d.row => {
-                            let y = up - t.asc - t.m[2];
-                            if rev_c { c - (its_h(up, t) + 0.0) + y - y + 0.0 * y } else { y }
+                            up - t.asc - t.m[2]
                         }
                         Al::LastBaseline if d.row => {
                             let bl = self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true);
@@ -570,9 +569,6 @@ impl L<'_> {
                         _ => 0.0,
                     }
                 };
-                if t.al.k == Al::Baseline && d.row && rev_c {
-                    cy = up - t.asc - t.m[2] + (c - (up + 0.0)).min(0.0).max(0.0)
-                }
                 let mpos = x + t.m[d.rev as usize];
                 x += t.main + t.m[0] + t.m[1] + gm + gx;
                 let mpos = if d.rev { inner - mpos - t.main } else { mpos };

@@ -1421,7 +1421,7 @@ impl<'a> L<'a> {
         let mut end = Strut::default();
         let mut base = None;
         let mut content;
-        let mut lay = |bfc: &mut Bfc, asm: &mut Asm, frag: Option<(f32, f32)>| -> (f32, Option<(f32, f32)>, Strut) {
+        let lay = |bfc: &mut Bfc, asm: &mut Asm, frag: Option<(f32, f32)>| -> (f32, Option<(f32, f32)>, Strut) {
             if b.has_lines() {
                 let fr = frag.map(|f| (f.0, f.1 + top));
                 let save = frag.map(|_| bfc.clone());

@@ -1973,7 +1973,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
     let one = if nw.len() == 1 { nw.first() } else { None };
     let id = one.and_then(|t| t.ident()).map(|s| s.to_ascii_lowercase());
     let ids = id.as_deref();
-    let s = &*st;
+    let _s = &*st;
     macro_rules! set { ($($f:tt)+) => { { st.$($f)+; Some(()) } }; }
     macro_rules! kwf { ($k:ident) => { $k::parse(one?)? }; }
     let nonneg = |l: LP| -> Option<LP> {
@@ -2220,7 +2220,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                         continue;
                     }
                     let k = x.ident()?.to_ascii_lowercase();
-                    let mut push = |l: &mut Rc<Vec<([u8; 4], u32)>>, g: &[(&str, u32)]| {
+                    let push = |l: &mut Rc<Vec<([u8; 4], u32)>>, g: &[(&str, u32)]| {
                         for (n, v) in g {
                             Rc::make_mut(l).push((n.as_bytes().try_into().unwrap(), *v))
                         }

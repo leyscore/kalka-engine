@@ -287,7 +287,7 @@ impl<'a> Builder<'a> {
         }
         let mut c = self.counters.borrow_mut();
         let lvl = self.lvl.get();
-        let mut reset = |c: &mut HashMap<Rc<str>, Vec<Inst>>, n: &Rc<str>, v: i32, rev: bool| {
+        let reset = |c: &mut HashMap<Rc<str>, Vec<Inst>>, n: &Rc<str>, v: i32, rev: bool| {
             let l = c.entry(n.clone()).or_default();
             if l.last().is_some_and(|i| i.owner == owner && i.lvl == lvl) {
                 l.pop();
@@ -774,7 +774,7 @@ impl<'a> Builder<'a> {
         let mut o: Vec<B> = vec![];
         let mut cur: Vec<B> = vec![];
         let mut first = true;
-        let mut piece = |cur: &mut Vec<B>, first: &mut bool, last: bool, o: &mut Vec<B>| {
+        let piece = |cur: &mut Vec<B>, first: &mut bool, last: bool, o: &mut Vec<B>| {
             let mut x = clone(&shell);
             x.id = {
                 let mut n = self.next.borrow_mut();

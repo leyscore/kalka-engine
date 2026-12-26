@@ -119,7 +119,7 @@ fn run() {
         });
         return;
     }
-    let mut r = Rng(a.get(1).and_then(|v| v.parse().ok()).unwrap_or(7) * 7919 + 1);
+    let seed = a.get(1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(7) * 7919 + 1;
     let quiet = std::env::var("PANNE").is_err();
     if quiet {
         std::panic::set_hook(Box::new(|_| {}))
@@ -131,6 +131,8 @@ fn run() {
         let (w, h): (u32, u32) = (v[2].trim().parse().unwrap(), v[3].trim().parse().unwrap());
         let Some(src) = moteur::disk()(&u) else { continue };
         let src = moteur::decode_text(src);
+        // Une suite propre à chaque page : un échec se rejoue seul
+        let mut r = Rng(v[0].bytes().fold(seed, |h, c| h.wrapping_mul(31).wrapping_add(c as u64)) | 1);
         let mut log = vec![];
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let shot = |p: &moteur::Page| {
@@ -173,6 +175,16 @@ fn run() {
                     let i = a.iter().zip(&b).position(|(a, b)| a != b).unwrap_or(a.len().min(b.len()));
                     log.push(format!("LISTE {} {} au {i} : {:?} / {:?}", a.len(), b.len(), a.get(i), b.get(i)));
                     return (bad, miss.max(1));
+                }
+                if miss > 0 && std::env::var("OU").is_ok() {
+                    let hit = |i: &usize| {
+                        let (x, y) = ((*i as u32 % w) as f32, (*i as u32 / w) as f32);
+                        diff(&was, &now, *i) && !z.iter().any(|z| x + 1.0 > z[0] && y + 1.0 > z[1] && x < z[0] + z[2] && y < z[1] + z[3])
+                    };
+                    for i in (0..(w * h) as usize).filter(hit).step_by(1 + miss / 8) {
+                        println!("  {},{} {:?} -> {:?}", i as u32 % w, i as u32 / w, &was[i * 4..i * 4 + 3], &now[i * 4..i * 4 + 3])
+                    }
+                    println!("  zones {z:?}")
                 }
                 if bad + miss > 0 {
                     return (bad, miss);
