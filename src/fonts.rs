@@ -1406,8 +1406,10 @@ impl Fonts {
             let plain = (r.up && f.face.fref.vmtx().is_err()).then(|| f.upright());
             // Une lettre en image avance d'un nombre entier de pixels
             for (g, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
-                // Debout, Chromium place le haut du dessin sur un pixel entier et suit la table des hauteurs
-                let lift = if r.up && plain.is_none() { f.face.vtop(g.glyph_id, f.size).map_or(0.0, |t| t - sf.glyph_v_origin(GlyphId::new(g.glyph_id)).1 as f32 * k) } else { 0.0 };
+                // Debout, Chromium place le haut du dessin sur un pixel entier et suit la table des hauteurs ;
+                // sans cette table, toutes les lettres partagent la même ligne de base
+                let top = if plain.is_some() { Some(f.asc) } else if r.up { f.face.vtop(g.glyph_id, f.size) } else { None };
+                let lift = if r.up { top.map_or(0.0, |t| t - sf.glyph_v_origin(GlyphId::new(g.glyph_id)).1 as f32 * k) } else { 0.0 };
                 out.push(Glyph {
                     id: g.glyph_id,
                     font: f.clone(),

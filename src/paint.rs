@@ -59,6 +59,8 @@ struct Env {
     /// Dans l'élément à dessiner (toujours vrai pour une page entière)
     inside: bool,
     lbase: f32,
+    /// Haut de la ligne, ou de la boîte en ligne visible, qui porte le texte
+    itop: f32,
     /// Bloc qui tient les lignes
     flow: usize,
     /// Découpe sans celle des colonnes, et colonnes traversées : (découpe, rectangle).
@@ -970,7 +972,7 @@ impl<'a> Painter<'a> {
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, flow: 0, base: clip.clone(), cols: Rc::default() };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, itop: 0.0, flow: 0, base: clip.clone(), cols: Rc::default() };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y).filter(|s| self.solo.as_ref().is_none_or(|o| o.has(&s.0))) {
@@ -1002,7 +1004,7 @@ impl<'a> Painter<'a> {
     fn child(&self, p: &Rc<Frag>, k: &Kid, x: f32, y: f32, env: &Env, sub: &mut Sub, zs: &mut Vec<ZItem>) {
         let f = &k.f;
         // Le haut de la boîte qui porte un texte tombe sur un pixel entier : les lignes gardent un pas régulier
-        let y = if matches!(f.k, FK::Text(_)) && !f.st.wm.vertical() { (y + 0.5).floor() } else { y };
+        let y = if matches!(f.k, FK::Text(_)) { y + (env.itop + 0.5).floor() - env.itop } else { y };
         let (x, y) = (x + k.x, y + k.y);
         if let Some(b) = &self.probe {
             b.link(f, p)
@@ -1370,17 +1372,18 @@ impl<'a> Painter<'a> {
                     sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), Rc::default(), 0.0, 0))
                 }
                 env.line = Rc::as_ptr(f) as usize;
+                env.itop = y;
                 env.lbase = {
                 let v = st.wm.vertical();
                 let b = f.base.map(|b| b.0).unwrap_or(0.0);
                 match (v, st.wm.flipped()) {
-                    (false, _) => y + b,
+                    (false, _) => (y + 0.5).floor() + b,
                     (true, true) => x + f.w - b,
                     (true, false) => x + b,
                 }
                 };
                 if env.decos.iter().any(|d| d.base.is_none() && (d.run.is_some() || d.st.deco.style == DecoStyle::Wavy || d.font.as_ref().is_none_or(|s| !Rc::ptr_eq(s, st)))) {
-                    let from = f.kids.first().map(|k| along(st, &k.f, x + k.x, y + k.y));
+                    let from = f.kids.first().map(|k| along(st, &k.f, x + k.x, y + (env.itop + 0.5).floor() - env.itop + k.y));
                     let of = |d: &Deco1| if d.base.is_none() { {
                         // Chaque bloc de lignes se rogne pour lui-même
                         let run = d.run.as_ref().map(|_| self.runs.borrow_mut().entry((Rc::as_ptr(&d.st) as usize, env.flow)).or_default().clone());
@@ -1424,6 +1427,9 @@ impl<'a> Painter<'a> {
             env.flow = f.bx.as_ref().map_or(0, |b| Rc::as_ptr(b) as *const () as usize)
         }
         if matches!(f.k, FK::Inline(..)) {
+            if boxed(f) {
+                env.itop = y
+            }
             env.persp = None;
             env.p3d = false
         }
@@ -1436,7 +1442,7 @@ impl<'a> Painter<'a> {
                         let (a, _) = self.l.fmet(st);
                         // Ligne de base de cette boîte dans la ligne
                         Some(match (st.wm.vertical(), st.wm.flipped()) {
-                            (false, _) => y + f.bor[0] + f.pad[0] + a,
+                            (false, _) => y + (env.itop + 0.5).floor() - env.itop + f.bor[0] + f.pad[0] + a,
                             (true, true) => x + f.w - f.bor[1] - f.pad[1] - a,
                             (true, false) => x + f.bor[3] + f.pad[3] + a,
                         })
@@ -1452,7 +1458,7 @@ impl<'a> Painter<'a> {
                     }
                     r
                 });
-                let from = base.map(|_| along(st, f, x, y));
+                let from = base.map(|_| along(st, f, x, y + (env.itop + 0.5).floor() - env.itop));
                 v.push(Deco1 { st: st.clone(), base, font: None, run, from });
                 env.decos = Rc::new(v)
             }
@@ -3071,7 +3077,7 @@ impl<'a> Painter<'a> {
         let mask = |l: Layer| Some(Rc::new(Mask { x: l.x, y: l.y, w: l.w, h: l.h, a: l.px.chunks_exact(4).map(|p| p[3]).collect() }));
         if has(BoxRef::Text) {
             let mut l = Layer::new(r);
-            self.texts(&mut l, f, x, y, m, &k);
+            self.texts(&mut l, f, x, y, y, m, &k);
             *self.tmask.borrow_mut() = mask(l)
         }
         if has(BoxRef::BorderArea) {
@@ -3747,7 +3753,7 @@ impl<'a> Painter<'a> {
             }
             let adv: f32 = t.gl[i..].iter().take_while(|g| g.cl == x.cl).map(|g| g.adv).sum();
             let u = t.pos[i] + (adv - w) / 2.0;
-            let y = if under { t.asc + eb.1 + em.0 } else { t.asc - eb.0 - em.1 };
+            let y = if under { t.asc + eb.1 + em.0 } else { (t.asc - eb.0 - em.1).floor() };
             let mut p = u;
             for z in &g {
                 if z.up || vc {
@@ -3773,7 +3779,8 @@ impl<'a> Painter<'a> {
         }
     }
     /// Texte d'une boîte en noir : sert de découpe à background-clip: text.
-    fn texts(&self, l: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
+    fn texts(&self, l: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, top: f32, m: &H, clip: &Clip) {
+        let top = if matches!(f.k, FK::Line) || matches!(f.k, FK::Inline(..)) && boxed(f) { y } else { top };
         if let FK::Text(t) = &f.k {
             let st = &f.st;
             let lh = m.mul(&line_h(st.wm, &Rect::new(x, y, f.w, f.h)));
@@ -3791,8 +3798,8 @@ impl<'a> Painter<'a> {
             }
         }
         for k in &f.kids {
-            let y = if matches!(k.f.k, FK::Text(_)) && !f.st.wm.vertical() { (y + 0.5).floor() } else { y };
-            self.texts(l, &k.f, x + k.x, y + k.y, m, clip)
+            let y = if matches!(k.f.k, FK::Text(_)) { y + (top + 0.5).floor() - top } else { y };
+            self.texts(l, &k.f, x + k.x, y + k.y, top, m, clip)
         }
     }
 
@@ -4378,4 +4385,11 @@ fn holds(f: &Frag, wm: Wm, to: (f32, f32)) -> bool {
         let (o, h) = if wm.vertical() { (if wm.flipped() { f.w - k.x - f2.w } else { k.x }, f2.w) } else { (k.y, f2.h) };
         (matches!(f2.k, FK::Inline(..)) || o >= to.0 - 0.02 && o + h <= to.1 + 0.02) && holds(f2, wm, (to.0 - o, to.1 - o))
     })
+}
+
+/// Une boîte en ligne qui se voit ou prend de la place ; les autres ne comptent pas pour placer leur texte.
+fn boxed(f: &Frag) -> bool {
+    let st = &f.st;
+    let zero = |s: &Size| matches!(s, Size::Len(l) if l.is_zero());
+    has_bg(st) || !st.bshadow.is_empty() || st.pos != Pos::Static || f.bor != [0.0; 4] || f.pad != [0.0; 4] || !st.margin.iter().all(zero)
 }

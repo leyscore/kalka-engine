@@ -1775,8 +1775,8 @@ impl L<'_> {
                 }
                 let at = y0 + y;
                 bfc.ann.0 = bfc.ann.0.max(at + line.em.1);
-                // L'interligne de la police, sous le texte, reste libre
-                let free = if st.line_height == Lh::Normal { (line.h - line.asc - self.fmet(st).1).max(0.0) } else { 0.0 };
+                // L'interligne sous le texte reste libre
+                let free = (line.h - line.asc - self.fmet(st).1).max(0.0);
                 bfc.low = bfc.low.max(at + line.h - free);
                 if let Some(a) = line.ann.filter(|a| a.1 > line.em.1) {
                     bfc.ann.1 = Some(at + a.1)
@@ -3655,7 +3655,9 @@ impl Line {
             _ => 0.0,
         };
         let d = self.dots.map_or(0.0, |t| bfc.low - (at + t));
-        s.max(d).round().max(0.0)
+        let s = s.max(d);
+        // La ligne descendue commence sur un pixel entier
+        if s > 0.02 { ((at + s).round() - at).max(0.0) } else { 0.0 }
     }
 }
 /// Fait remonter à la ligne les positionnés des atomes ; `up` : les boîtes en ligne traversées, du dehors au dedans,

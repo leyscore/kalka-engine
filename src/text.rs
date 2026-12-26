@@ -128,7 +128,7 @@ impl Glyphs {
             let v = &m.0;
             let (qx, qy) = if m.scale_of() * f.size <= 256.0 && v[1] == 0.0 && v[3] == 0.0 && v[0] != 0.0 && v[4] != 0.0 && m.affine() {
                 let (dx, dy) = m.at(x, y);
-                (x + (((dx + 0.125) * 4.0).floor() / 4.0 - dx) / v[0], y + ((dy + 0.5).floor() - dy) / v[4])
+                (x + (((dx + 0.125) * 4.0).floor() / 4.0 - dx) / v[0], y + ((dy + 0.50003).floor() - dy) / v[4])
             } else {
                 (x, y)
             };
@@ -156,7 +156,8 @@ impl Glyphs {
             let i = a.floor();
             (i as i32, ((a - i) * 4.0) as u8 & 3)
         };
-        let whole = |a: f32| ((a + 0.5).floor() as i32, 0u8);
+        // Pile entre deux pixels, aux erreurs de calcul près, on arrondit vers le bas de la page
+        let whole = |a: f32| ((a + 0.50003).floor() as i32, 0u8);
         // La ligne de base est calée sur un pixel entier quand le texte est droit
         let ((ix, sx), (iy, sy)) = if v[3] == 0.0 && v[1] == 0.0 { (sub(dx), whole(dy)) } else if v[0] == 0.0 && v[4] == 0.0 { (whole(dx), sub(dy)) } else { (sub(dx), sub(dy)) };
         let k = self.mask(f, id, m, sx, sy);
