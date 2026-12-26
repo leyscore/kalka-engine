@@ -195,7 +195,7 @@ impl L<'_> {
                     }
                     None => {
                         ax[i].tracks.clear();
-                        ax[i].names.truncate(1);
+                        ax[i].names = vec![vec![]];
                         ax[i].sub = false
                     }
                 }
@@ -226,6 +226,9 @@ impl L<'_> {
                 let c1 = (c..row.len()).take_while(|k| row[*k] == *n).last().unwrap_or(c) + 1;
                 let (s, e): (Rc<str>, Rc<str>) = (format!("{n}-start").into(), format!("{n}-end").into());
                 for (i, a, z) in [(0, r, r1), (1, c, c1)] {
+                    // Une zone plus longue que la sous-grille s'arrête à sa dernière ligne
+                    let end = if ax[i].sub { ax[i].tracks.len() } else { usize::MAX };
+                    let (a, z) = (a.min(end), z.min(end));
                     if let Some(x) = ax[i].names.get_mut(a) {
                         x.push(s.clone())
                     }
@@ -556,8 +559,11 @@ impl L<'_> {
             };
             self.row_contrib(k, &kp, iw.unwrap_or(0.0), &cols, cg, &mut c, e, n, ngap)
         }
-        let t = x + y + edge.0 + edge.1;
-        out.push(C { s: base + s, n, min: t, minc: t, maxc: t, j: None, deep: true });
+        // Chaque bord compte dans sa piste, même sans enfant dedans
+        let (e0, e1) = (x + edge.0, y + edge.1);
+        for (at, t) in if n == 1 { vec![(0, e0 + e1)] } else { vec![(0, e0), (n - 1, e1)] } {
+            out.push(C { s: base + s + at, n: 1, min: t, minc: t, maxc: t, j: None, deep: true })
+        }
         for mut x in c {
             if back {
                 x.s = n.saturating_sub(x.s + x.n);
@@ -794,6 +800,7 @@ impl L<'_> {
         let held = |k: &Bx, inline: bool| {
             takes(&k.st, st, inline as usize)
         };
+        let known = std::cell::Cell::new(false);
         let self_al = |k: &Bx, inline: bool| -> Align {
             let ks = &k.st;
             if held(k, inline) {
@@ -804,7 +811,9 @@ impl L<'_> {
                 let ratio = self.ratio(k).is_some();
                 x.k = if k.is_repl() || ratio && {
                     let v = wm.vertical();
-                    !(sz(ks, v).is_auto() && sz(ks, !v).is_auto()) || !inline
+                    // Un pourcentage d'une rangée pas encore connue vaut auto
+                    let auto = |s: &Size| s.is_auto() || !known.get() && matches!(s, Size::Len(l) if l.has_pct());
+                    !(sz(ks, v).is_auto() && auto(sz(ks, !v))) || !inline
                 } { Al::Start } else { Al::Stretch }
             }
             x
@@ -934,6 +943,7 @@ impl L<'_> {
         let ih = (h - top - bot).max(0.0);
         let mut rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih, 0);
         let rp0 = rp.clone();
+        known.set(true);
         let mut asm = Asm::new(st);
         let mut fb: Vec<(i32, i32, f32, bool)> = vec![];
         let mut joints = [vec![], vec![]];
@@ -1147,10 +1157,25 @@ impl L<'_> {
             let (gs, ge) = (&ks.gline[i], &ks.gline[i + 2]);
             let (mut s, mut e) = (find(gs, false), find(ge, true));
             // Une étendue se compte depuis l'autre bord, s'il est donné
-            if ge.span && ge.name.is_none() {
-                e = s.map(|s| s + ge.n.max(1))
-            } else if gs.span && gs.name.is_none() {
-                s = e.map(|e| e - gs.n.max(1))
+            let names = &pl.ax[i].names;
+            let far = |g: &GridLine, from: i32, d: i32| match &g.name {
+                None => from + d * g.n.max(1),
+                Some(n) => {
+                    let mut left = g.n.max(1);
+                    let mut k = from;
+                    while left > 0 {
+                        k += d;
+                        if k < 0 || k as usize >= names.len() || names[k as usize].contains(n) {
+                            left -= 1
+                        }
+                    }
+                    k
+                }
+            };
+            if ge.span {
+                e = s.map(|s| far(ge, s, 1))
+            } else if gs.span {
+                s = e.map(|e| far(gs, e, -1))
             }
             let (s, e) = (s.and_then(|l| place(l, false)), e.and_then(|l| place(l, true)));
             let (a, z) = (s.unwrap_or(lo), e.unwrap_or(hi));
@@ -1275,6 +1300,20 @@ fn fixed_area(pl: &Placed, g: &Gi, gap: f32) -> Option<f32> {
         }
     }
     Some(h)
+}
+/// Partage un espace entre des pistes, à parts égales et sans dépasser la place de chacune. Rend ce qui reste.
+/// Les parts tombent sur des 64es de pixel ; ce que l'arrondi laisse passe aux suivantes.
+fn share(space: f32, mut v: Vec<(usize, f32)>, to: &mut [f32]) -> f32 {
+    v.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut left = (space as f64 * 64.0 + 0.01).floor();
+    let mut n = v.len() as f64;
+    for (i, room) in v {
+        let x = (left / n).floor().min((room as f64 * 64.0).round());
+        to[i] += (x / 64.0) as f32;
+        left -= x;
+        n -= 1.0
+    }
+    (left / 64.0) as f32
 }
 fn total_gap(g: &[f32], n: usize) -> f32 {
     if n == 0 { 0.0 } else { g[..n - 1].iter().sum() }
@@ -1437,26 +1476,13 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                     }
                 } else {
                     // Jusqu'aux limites, à parts égales
-                    let mut open = tr.clone();
-                    while space > 1e-4 && !open.is_empty() {
-                        let part = space / open.len() as f32;
-                        let mut next = vec![];
-                        for i in &open {
-                            let l = if limits { if lim[*i] == INF || inf_was[*i] { INF } else { lim[*i] } } else { lim[*i] };
-                            let l = if cap[*i] < INF && lim[*i] == INF { cap[*i].max(base[*i]) } else { l };
-                            let room = (l - cur(*i) - add[i - s]).max(0.0);
-                            let x = part.min(room);
-                            add[i - s] += x;
-                            space -= x;
-                            if room > part {
-                                next.push(*i)
-                            }
-                        }
-                        if next.len() == open.len() && part <= 1e-4 {
-                            break;
-                        }
-                        open = next
-                    }
+                    let room = |i: usize| {
+                        let l = if limits { if lim[i] == INF || inf_was[i] { INF } else { lim[i] } } else { lim[i] };
+                        let l = if cap[i] < INF && lim[i] == INF { cap[i].max(base[i]) } else { l };
+                        (l - cur(i)).max(0.0)
+                    };
+                    let v: Vec<(usize, f32)> = tr.iter().map(|i| (i - s, room(*i))).collect();
+                    space = share(space, v, &mut add);
                     if space > 1e-4 {
                         // Au-delà des limites
                         let b: Vec<usize> = if limits {
@@ -1465,9 +1491,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                             let v: Vec<usize> = tr.iter().copied().filter(|i| if step == 2 { matches!(kmax[*i], K::Max | K::Auto) } else { kmax[*i] != K::Fix }).collect();
                             if v.is_empty() { tr.clone() } else { v }
                         };
-                        for i in &b {
-                            add[i - s] += space / b.len() as f32
-                        }
+                        share(space, b.iter().map(|i| (i - s, INF)).collect(), &mut add);
                     }
                 }
                 for i in &tr {
@@ -1512,21 +1536,10 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
             }
         }
         Mode::Def(w) => {
-            let mut free = w - gt - base.iter().sum::<f32>();
-            let mut open: Vec<usize> = (0..n).filter(|i| kmax[*i] != K::Fr && lim[*i] > base[*i]).collect();
-            while free > 1e-3 && !open.is_empty() {
-                let part = free / open.len() as f32;
-                let mut next = vec![];
-                for i in open {
-                    let r = lim[i] - base[i];
-                    let x = part.min(r);
-                    base[i] += x;
-                    free -= x;
-                    if r > part {
-                        next.push(i)
-                    }
-                }
-                open = next
+            let free = w - gt - base.iter().sum::<f32>();
+            let open: Vec<(usize, f32)> = (0..n).filter(|i| kmax[*i] != K::Fr && lim[*i] > base[*i]).map(|i| (i, lim[i] - base[i])).collect();
+            if free > 0.0 {
+                share(free, open, &mut base);
             }
         }
         _ => {}
@@ -1608,9 +1621,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
             let free = w - gt - base.iter().sum::<f32>();
             let a: Vec<usize> = (0..n).filter(|i| kmax[*i] == K::Auto && !gone.contains(i)).collect();
             if free > 0.0 && !a.is_empty() {
-                for i in &a {
-                    base[*i] += free / a.len() as f32
-                }
+                share(free, a.iter().map(|i| (*i, INF)).collect(), &mut base);
             }
         }
     }
