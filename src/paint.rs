@@ -1428,7 +1428,10 @@ impl<'a> Painter<'a> {
                 } else if rr.square() || (cx != cy && !paint_c) { self.clip_rect(&env.clip, &pr) } else { self.clip_rr(&env.clip, &RRect { r: pr, ..rr.outset(mg) }) };
                 env.base = env.clip.clone();
                 if st.scrolls() {
-                    env.port = pr
+                    // Un élément collant suit la place exacte du cadre, pas ses pixels
+                    let g = |a: f32, b: f32| if a.abs() > 1e5 || b.abs() > 1e5 { 0.0 } else { a - b };
+                    let s = snap(&r);
+                    env.port = Rect::new(pr.x + g(r.x, s.x), pr.y + g(r.y, s.y), pr.w + g(r.w, s.w), pr.h + g(r.h, s.h))
                 }
             }
         }

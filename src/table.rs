@@ -518,9 +518,9 @@ impl L<'_> {
         if n == 0 {
             return vec![];
         }
-        let pc = |k: &Col| k.pct.map(|p| (w * p / 100.0).max(k.min));
+        let pc = |k: &Col| k.pct.map(|p| q(w * p / 100.0 + 0.002).max(k.min));
         if fixed {
-            let mut o: Vec<f32> = c.iter().map(|k| k.pct.map(|p| w * p / 100.0 + k.bp).unwrap_or(if k.fix { k.max } else { 0.0 })).collect();
+            let mut o: Vec<f32> = c.iter().map(|k| k.pct.map(|p| q(w * p / 100.0 + 0.002) + k.bp).unwrap_or(if k.fix { k.max } else { 0.0 })).collect();
             let used: f32 = o.iter().sum();
             let auto: Vec<usize> = (0..n).filter(|k| !c[*k].fix && c[*k].pct.is_none()).collect();
             let left = w - used;
@@ -581,21 +581,18 @@ impl L<'_> {
         let w = self.isize(b, cs).max(self.mm(b).0 + pbi);
         let (six, sbl) = self.spacing(b);
         let n = i.n;
+        let c = self.cols(b, &i, fixed);
         let mut cw = {
-            let c = self.cols(b, &i, fixed);
             let inner = w - pbi - if n > 0 { six * (n as f32 + 1.0) } else { 0.0 };
             self.share(&c, inner, fixed)
         };
-        // Largeurs entières, le reste réparti de gauche à droite
-        {
-            let mut acc = 0f32;
-            let mut prev = 0f32;
-            for x in cw.iter_mut() {
-                acc += *x;
-                let e = q(acc + 0.002);
-                *x = e - prev;
-                prev = e
-            }
+        // Chaque colonne s'arrondit en dessous ; la dernière colonne souple reçoit ce qui reste
+        if !cw.is_empty() {
+            let all = q(cw.iter().sum::<f32>() + 0.002);
+            cw.iter_mut().for_each(|x| *x = q(*x + 0.002));
+            let kind = |k: &Col| if k.pct.is_some() { 0 } else { 2 - k.fix as i32 };
+            let k = (0..cw.len()).filter(|k| cw[*k] > 0.0).max_by_key(|k| kind(&c[*k])).unwrap_or(cw.len() - 1);
+            cw[k] += (all - cw.iter().sum::<f32>()).max(0.0)
         }
         for (k, c) in i.cols.iter().enumerate() {
             if [&c.0, &c.1].iter().any(|b| b.as_ref().is_some_and(|b| b.st.vis == Vis::Collapse)) {

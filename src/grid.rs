@@ -1851,7 +1851,8 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
             loop {
                 let left = space - (s..e).filter(|i| inflex[i - s]).map(|i| base[i]).sum::<f32>();
                 let f: f32 = (s..e).filter(|i| !inflex[i - s]).map(|i| fr[i]).sum::<f32>().max(1.0);
-                let h = left as f64 / f as f64;
+                // Un quotient en simple précision, comme Chromium : 1112 / 30 × 30 perd ainsi un 64e
+                let h = (left / f) as f64;
                 let mut again = false;
                 for i in s..e {
                     if !inflex[i - s] && h as f32 * fr[i] < base[i] - 1e-3 {
