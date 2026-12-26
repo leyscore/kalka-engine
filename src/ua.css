@@ -17,7 +17,7 @@ h5{font-size:.83em;margin-block:1.67__qem;font-weight:bold}
 h6{font-size:.67em;margin-block:2.33__qem;font-weight:bold}
 ul,menu,dir{list-style-type:disc;padding-inline-start:40px}
 ol{list-style-type:decimal;padding-inline-start:40px}
-li{display:list-item;text-align:-webkit-match-parent}
+li{display:list-item}
 :is(ul,ol,menu,dir) :is(ul,ol,menu,dir,dl),dl :is(ul,ol,menu,dir,dl){margin-block:0}
 :is(ul,ol,menu,dir) :is(ul,menu,dir){list-style-type:circle}
 :is(ul,ol,menu,dir) :is(ul,ol,menu,dir) :is(ul,menu,dir){list-style-type:square}
@@ -72,7 +72,7 @@ dialog:not([open]){display:none}
 [popover]:not(:popover-open):not(dialog[open]){display:none}
 fieldset{margin-inline:2px;padding-block:.35em .625em;padding-inline:.75em;border:2px groove ThreeDFace;min-inline-size:min-content}
 legend{padding-inline:2px}
-input,textarea,select,button{margin:0;font-family:Arial;font-size:13.333px;font-weight:400;font-style:normal;color:FieldText;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;text-align:start;white-space-collapse:collapse;text-wrap:wrap}
+input,textarea,select,button{margin:0;font:400 13.333px Arial;color:FieldText;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;text-align:start}
 input{appearance:auto;padding:1px 2px;background-color:Field;border:2px inset light-dark(#767676,#858585);cursor:text;overflow:clip!important;white-space:nowrap}
 input:is([type=radio i],[type=checkbox i]){margin:3px 3px 3px 4px;padding:0;background-color:initial;border:initial;cursor:default;box-sizing:border-box}
 input[type=radio i]{margin:3px 3px 0 5px}

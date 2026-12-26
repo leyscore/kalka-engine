@@ -129,8 +129,12 @@ fn num(v: f32) -> String {
     let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
     if s == "-0" { "0".into() } else { s.into() }
 }
+thread_local! {
+    /// `zoom` de l'élément lu : les longueurs se disent sans lui
+    static ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
 fn px(v: f32) -> String {
-    num(v) + "px"
+    num(v / ZOOM.get()) + "px"
 }
 fn lp(l: &LP) -> String {
     match l {
@@ -437,6 +441,7 @@ const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 /// Valeur calculée d'une propriété, écrite comme le fait `getComputedStyle`. `f` : la boîte, pour les tailles réelles.
 pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> {
+    ZOOM.set(if st.zoom > 0.0 { st.zoom } else { 1.0 });
     if name.starts_with("--") {
         return st.vars.get(name).map(|t| to_text(t).trim().into());
     }
@@ -604,6 +609,22 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         },
         "letter-spacing" => if st.letter.is_zero() { "normal".into() } else { lp(&st.letter) },
         "word-spacing" => lp(&st.word),
+        "white-space-collapse" => st.ws.name().into(),
+        "text-wrap-mode" => if st.nowrap { "nowrap" } else { "wrap" }.into(),
+        "text-wrap-style" => st.wrap_style.name().into(),
+        "hyphens" => st.hyphens.name().into(),
+        "container-type" => ["normal", "inline-size", "size"][st.ctype.min(2) as usize].into(),
+        "content-visibility" => ["visible", "auto", "hidden"][st.content_vis.min(2) as usize].into(),
+        "contain" => match st.contain & if st.ctype > 0 { !(8 | 16 | 1) } else { !0 } {
+            0 => "none".into(),
+            23 => "strict".into(),
+            22 => "content".into(),
+            b => [(1, "size"), (8, "inline-size"), (2, "layout"), (16, "style"), (4, "paint")].iter().filter(|x| b & x.0 != 0).map(|x| x.1).collect::<Vec<_>>().join(" "),
+        },
+        "font-feature-settings" if st.features.is_empty() => "normal".into(),
+        "font-feature-settings" => st.features.iter().map(|(t, v)| format!("\"{}\"{}", String::from_utf8_lossy(t), if *v == 1 { String::new() } else { format!(" {v}") })).collect::<Vec<_>>().join(", "),
+        "font-variation-settings" if st.variations.is_empty() => "normal".into(),
+        "font-variation-settings" => st.variations.iter().map(|(t, v)| format!("\"{}\" {}", String::from_utf8_lossy(t), num(*v))).collect::<Vec<_>>().join(", "),
         "text-align" => st.talign.name().into(),
         "text-indent" => lp(&st.indent.0),
         "text-transform" => ["none", "capitalize", "uppercase", "lowercase", "math-auto"].get(st.ttransform.0 as usize).copied().unwrap_or("none").into(),
