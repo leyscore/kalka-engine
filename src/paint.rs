@@ -1975,7 +1975,7 @@ impl<'a> Painter<'a> {
             if mask {
                 self.mask(&mut l, &f, &st, &r, &h)
             }
-            out.compose(&l, &whole, op, st.blend)
+            out.compose_as(&l, &whole, op, st.blend, !st.backdrop.is_empty())
         }
         self.depth.set(self.depth.get() - 1)
     }

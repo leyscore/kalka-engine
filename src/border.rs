@@ -275,8 +275,10 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
             // Pas de couture entre deux côtés identiques et opaques
             if same_c(p) || w[p] == 0.0 && !sq {
                 let e = 1.0f32;
-                match k {
-                    0 => v[0].0 -= e, 1 => v[0].1 -= e, 2 => v[0].0 += e, _ => v[0].1 += e,
+                for i in [0, 3] {
+                    match k {
+                        0 => v[i].0 -= e, 1 => v[i].1 -= e, 2 => v[i].0 += e, _ => v[i].1 += e,
+                    }
                 }
             }
             let path = vec![Seg::M(v[0].0, v[0].1), Seg::L(v[1].0, v[1].1), Seg::L(v[2].0, v[2].1), Seg::L(v[3].0, v[3].1), Seg::Z];

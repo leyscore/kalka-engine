@@ -605,6 +605,10 @@ impl Layer {
     }
     /// Pose un calque sur celui-ci.
     pub fn compose(&mut self, l: &Layer, clip: &Clip, alpha: f32, blend: Blend) {
+        self.compose_as(l, clip, alpha, blend, false)
+    }
+    /// `fine` : arrondi au plus proche, comme les couches que Chromium assemble après la peinture.
+    pub fn compose_as(&mut self, l: &Layer, clip: &Clip, alpha: f32, blend: Blend, fine: bool) {
         let c = clip.cut(self.bounds()).cut(l.bounds());
         if c.empty() {
             return;
@@ -620,7 +624,16 @@ impl Layer {
                 let v = c.cov(x, y, al);
                 let j = (((y - self.y) * self.w + x - self.x) * 4) as usize;
                 let d = &mut self.px[j..j + 4];
-                if blend == Blend::Normal { over(d, s, v) } else { mixpx(d, s, v, blend) }
+                if blend != Blend::Normal {
+                    mixpx(d, s, v, blend)
+                } else if fine && v == 255 {
+                    let k = 255 - s[3] as u32;
+                    for i in 0..4 {
+                        d[i] = (s[i] as u32 + (d[i] as u32 * k + 127) / 255).min(255) as u8
+                    }
+                } else {
+                    over(d, s, v)
+                }
             }
         }
     }

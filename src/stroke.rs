@@ -94,6 +94,38 @@ impl RRect {
             return;
         }
         let d = &self.rad;
+        // Un rayon plus grand que la boîte (bord intérieur) : la courbe s'arrête aux bords
+        let over = |a: f32, b: f32, l: f32| a + b > l + 0.01;
+        if self.shape == [2.0; 4] && (over(d[0].0, d[1].0, r.w) || over(d[3].0, d[2].0, r.w) || over(d[0].1, d[3].1, r.h) || over(d[1].1, d[2].1, r.h)) {
+            // Chaque coin retranche à la boîte ce qui dépasse de son quart d'ellipse
+            let mut v = vec![(r.x, r.y), (r.r(), r.y), (r.r(), r.b()), (r.x, r.b())];
+            for (i, (rx, ry)) in d.iter().copied().enumerate().filter(|x| x.1.0 > 0.0 && x.1.1 > 0.0) {
+                let (sx, sy) = ([-1.0, 1.0, 1.0, -1.0][i], [-1.0, -1.0, 1.0, 1.0][i]);
+                let (cx, cy) = (if sx < 0.0 { r.x + rx } else { r.r() - rx }, if sy < 0.0 { r.y + ry } else { r.b() - ry });
+                let n = ((rx.max(ry)).sqrt() * 4.0).ceil().clamp(8.0, 200.0) as usize;
+                let at = |k: usize| {
+                    let (s, c) = (k as f32 / n as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+                    (cx + sx * rx * c, cy + sy * ry * s)
+                };
+                for k in 0..n {
+                    let (a, b) = (at(k), at(k + 1));
+                    let side = |p: P| ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)) * sx * sy;
+                    v = (0..v.len()).flat_map(|j| {
+                        let (p, q) = (v[j], v[(j + 1) % v.len()]);
+                        let (s, t) = (side(p), side(q));
+                        let cut = ((s >= 0.0) != (t >= 0.0)).then(|| (p.0 + (q.0 - p.0) * s / (s - t), p.1 + (q.1 - p.1) * s / (s - t)));
+                        (s >= 0.0).then_some(p).into_iter().chain(cut)
+                    }).collect();
+                }
+            }
+            for (i, a) in v.iter().enumerate() {
+                p.push(if i == 0 { Seg::M(a.0, a.1) } else { Seg::L(a.0, a.1) })
+            }
+            if !v.is_empty() {
+                p.push(Seg::Z)
+            }
+            return;
+        }
         // Départ en haut à gauche : les tirets d'une bordure en dépendent
         let any = self.shape.iter().any(|s| *s < 2.0);
         if !any {

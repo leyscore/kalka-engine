@@ -301,7 +301,9 @@ impl Shader for Tile {
             }
             Src::Bmp(b, kx, ky, near) => {
                 let (w, h, d) = (b.w as i64, b.h as i64, b.px());
-                let (wx, wy) = (self.sx == Some(self.w), self.sy == Some(self.h));
+                // Dès qu'un espace sépare les carreaux, aucun bord ne se mélange à celui d'en face
+                let gap = self.sx.is_some_and(|s| s != self.w) || self.sy.is_some_and(|s| s != self.h);
+                let (wx, wy) = (!gap && self.sx == Some(self.w), !gap && self.sy == Some(self.h));
                 let px = |i: i64, j: i64| -> [u8; 4] {
                     let i = if wx { i.rem_euclid(w) } else { i.clamp(0, w - 1) };
                     let j = if wy { j.rem_euclid(h) } else { j.clamp(0, h - 1) };

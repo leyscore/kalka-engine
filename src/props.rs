@@ -529,7 +529,11 @@ impl<'a> Cx<'a> {
                 let [l, d] = &p[..] else { return None };
                 let ([l], [d]) = (&l[..], &d[..]) else { return None };
                 let (l, d) = (self.image(st, l)?, self.image(st, d)?);
-                Some(if st.dark { d } else { l })
+                Some(match if st.dark { d } else { l } {
+                    // « none » y devient une image vide : elle remplace la puce d'une liste
+                    Img::None => Img::Color(Color::CLEAR),
+                    i => i,
+                })
             }
             T::Url(u) => Some(Img::Url(match crate::res::themed(u, st.dark) {
                 std::borrow::Cow::Borrowed(_) => u.clone(),
