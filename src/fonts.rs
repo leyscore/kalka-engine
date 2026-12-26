@@ -301,6 +301,15 @@ pub struct Store {
     sized: RefCell<HashMap<(usize, u32, bool, u32), Rc<SFont>>>,
     fall: RefCell<HashMap<(u32, u32, bool, u32), Option<Rc<SFont>>>>,
     count: Cell<usize>,
+    words: RefCell<HashMap<u64, Rc<Said>>>,
+}
+/// Un texte simple déjà mis en forme : police, sens, langue et lettres.
+struct Said {
+    font: usize,
+    flags: u8,
+    lang: Rc<str>,
+    text: Box<[char]>,
+    glyphs: Box<[Glyph]>,
 }
 impl Store {
     fn next(&self) -> usize {
@@ -309,6 +318,7 @@ impl Store {
     }
     /// Oublie les polices de page que plus aucune page n'utilise.
     pub fn sweep(&self) {
+        self.words.borrow_mut().retain(|_, w| w.glyphs.iter().all(|g| g.font.face.own.is_none()));
         self.sized.borrow_mut().retain(|_, f| f.face.own.is_none() || Rc::strong_count(f) > 1);
         self.faces.borrow_mut().retain(|_, f| f.own.is_none() || Rc::strong_count(f) > 1);
     }
@@ -1088,11 +1098,54 @@ impl Fonts {
 
     /// Met en forme une suite de caractères d'un seul style et d'un seul sens.
     pub fn shape(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool) -> Vec<Glyph> {
-        let mut out: Vec<Glyph> = vec![];
         if a >= b {
-            return out;
+            return vec![];
         }
         let l = self.list(st);
+        // Le même texte latin dans la même police revient souvent, d'une page à l'autre surtout
+        let plain = |c: &char| matches!(*c, ' '..='~' | '\u{a1}'..='\u{24f}') && !matches!(*c, '\u{ad}' | '\u{a9}' | '\u{ae}');
+        let first = l.first().filter(|p| {
+            b - a <= 200
+                && p.ranges.is_empty()
+                && p.feats.is_empty()
+                && st.kerning
+                && st.caps == 0
+                && st.font_pos == 0
+                && st.emoji_variant == 0
+                && !st.wm.vertical()
+                && st.lang_ov.is_empty()
+                && st.alt_names.is_empty()
+                && [&st.ligatures, &st.numeric, &st.east_asian, &st.alternates, &st.feat_low, &st.features].iter().all(|v| v.is_empty())
+                && tx[a..b].iter().all(plain)
+                && !tx.get(b).is_some_and(|c| matches!(c, '\u{fe0e}' | '\u{fe0f}'))
+        });
+        let Some(p) = first else { return self.shape_new(tx, a, b, st, rtl, &l) };
+        use std::hash::Hasher;
+        let flags = rtl as u8 | (!st.letter.is_zero() as u8) << 1;
+        let mut h = crate::hash::Quick::default();
+        h.write_u64(p.f.key as u64 ^ (flags as u64) << 60);
+        h.write(st.lang.as_bytes());
+        // Six lettres à la fois : elles tiennent toutes sur dix bits
+        tx[a..b].chunks(6).for_each(|c| h.write_u64(c.iter().fold(1, |h, c| h << 10 | *c as u64)));
+        let key = h.finish();
+        let old = self.store.words.borrow().get(&key).filter(|w| w.font == p.f.key && w.flags == flags && *w.text == tx[a..b] && w.lang == st.lang).cloned();
+        if let Some(w) = old {
+            return w.glyphs.iter().map(|g| Glyph { cl: g.cl + a as u32, ..g.clone() }).collect();
+        }
+        let out = self.shape_new(tx, a, b, st, rtl, &l);
+        // Une lettre prise ailleurs dépend du reste de la liste de polices
+        if out.iter().any(|g| g.font.key != p.f.key) {
+            return out;
+        }
+        let mut words = self.store.words.borrow_mut();
+        if words.len() >= 8000 {
+            words.clear()
+        }
+        words.insert(key, Rc::new(Said { font: p.f.key, flags, lang: st.lang.clone(), text: tx[a..b].into(), glyphs: out.iter().map(|g| Glyph { cl: g.cl - a as u32, ..g.clone() }).collect() }));
+        out
+    }
+    fn shape_new(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool, l: &[Pick]) -> Vec<Glyph> {
+        let mut out: Vec<Glyph> = Vec::with_capacity(b - a);
         let vert = st.wm.vertical() && !matches!(st.wm, Wm::Srl | Wm::Slr);
         // Découpe en suites : même police, même écriture, même orientation
         struct Run {
@@ -1120,7 +1173,7 @@ impl Fonts {
                 if (c == 0xFE0F || keycap) && !r.f.face.bitmap && r.b == i {
                     let prev = tx[i - 1] as u32;
                     if prev > 0x7f || tx[i..b].contains(&'\u{20e3}') {
-                        let (f, fe) = self.pick(&l, prev, st, true);
+                        let (f, fe) = self.pick(l, prev, st, true);
                         if r.a == i - 1 {
                             r.f = f;
                             r.fe = fe
@@ -1166,7 +1219,7 @@ impl Fonts {
             let line = !em && (next == 0xFE0E || st.emoji_variant & 1 != 0 && c > 0x7f) && (is_emoji(c) || matches!(c, 0xa9 | 0xae | 0x203C..=0x3299));
             let (f, fe) = match l.iter().find(|p| line && p.covers(c) && !p.f.face.color && !p.f.face.bitmap) {
                 Some(p) => (p.f.clone(), p.feats.clone()),
-                None => self.pick(&l, c, st, em),
+                None => self.pick(l, c, st, em),
             };
             let up = vert && match st.orient {
                 TextOrient::Upright => true,

@@ -2213,6 +2213,9 @@ impl<'a> Cascade<'a> {
             }
         }
         // La puce d'un ::before ou d'un ::after hérite de lui
+        if !ms.keys().flatten().any(|k| k.ends_with("::marker")) {
+            return;
+        }
         for k in ["before", "after"] {
             let (Some(m), Some(p)) = (ms.get(&Some(format!("{k}::marker").into())), self.pseudo.get(&(n, k.into())).cloned()) else { continue };
             let mut l: Vec<M> = ms.get(&Some("marker".into())).into_iter().flat_map(|v| v.iter()).filter(|m| m.origin == 0).cloned().collect();

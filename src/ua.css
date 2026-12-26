@@ -94,8 +94,8 @@ input:is([type=radio i],[type=checkbox i],[type=range i]):disabled{background-co
 option{font-weight:normal;padding:0 2px 1px;white-space:nowrap;min-height:1.2em}
 optgroup{font-weight:bolder}
 optgroup::before{content:attr(label);display:block;padding:0 2px 1px;min-height:1.2em}optgroup option{padding-inline-start:20px}
-::file-selector-button{appearance:auto;display:inline-block;text-align:center;white-space:pre;padding-block:1px;padding-inline:6px;margin-inline-end:4px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText}
-::placeholder{color:light-dark(#757575,#757575);white-space:pre}
+input::file-selector-button{appearance:auto;display:inline-block;text-align:center;white-space:pre;padding-block:1px;padding-inline:6px;margin-inline-end:4px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText}
+input::placeholder,textarea::placeholder{color:light-dark(#757575,#757575);white-space:pre}
 textarea::placeholder{white-space:pre-wrap;overflow-wrap:break-word}
 progress{appearance:auto;box-sizing:border-box;display:inline-block;height:1em;width:10em;vertical-align:-.2em}
 meter{appearance:auto;box-sizing:border-box;display:inline-block;height:1em;width:5em;vertical-align:-.2em}
@@ -111,6 +111,5 @@ input[type=color i]::-webkit-color-swatch-wrapper{display:flex;padding:4px 2px;b
 input[type=color i]::-webkit-color-swatch{background-color:#000;border:1px solid #777;min-width:0;flex:1}
 marquee{display:inline-block;width:-webkit-fill-available;overflow:hidden;text-align:initial}
 ::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0!important;text-align:start!important}
-::backdrop{position:fixed;inset:0;background-color:rgba(0,0,0,.1)}
-::details-content{display:block}
+details::details-content{display:block}
 details:not([open])::details-content{content-visibility:hidden}
