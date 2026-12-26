@@ -1816,7 +1816,7 @@ impl<'a> Cascade<'a> {
                     let l: Vec<u32> = if mm.important { mm.key.2.iter().map(|x| u32::MAX - *x).collect() } else { mm.key.2.to_vec() };
                     lsnap.iter().find(|s| s.0 == o && s.1 == l).map(|s| s.2.clone())
                 };
-                if mm.origin != 0 && (d.name.starts_with("background") || d.name.starts_with("border")) {
+                if mm.origin != 0 && (d.name.starts_with("background") || d.name.starts_with("border")) && !matches!(trim(&d.value), [t] if t.is("revert")) {
                     st.themed = true
                 }
                 self.one(&mut st, d, pass, &cx, parent, el, &back);

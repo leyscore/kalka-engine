@@ -66,14 +66,14 @@ fn pair(a: &(LP, LP), b: &(LP, LP), t: f32) -> (LP, LP) {
     (a.0.lerp(&b.0, t), a.1.lerp(&b.1, t))
 }
 fn no_shadow(inset: bool) -> Shadow {
-    Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: Color::CLEAR, inset }
+    Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: Color::CLEAR, own: false, inset }
 }
 pub fn shadows(a: &[Shadow], b: &[Shadow], t: f32) -> Option<Vec<Shadow>> {
     (0..a.len().max(b.len()))
         .map(|i| {
             let x = a.get(i).cloned().unwrap_or_else(|| no_shadow(b[i].inset));
             let y = b.get(i).cloned().unwrap_or_else(|| no_shadow(a[i].inset));
-            (x.inset == y.inset).then(|| Shadow { x: n(x.x, y.x, t), y: n(x.y, y.y, t), blur: n(x.blur, y.blur, t), spread: n(x.spread, y.spread, t), color: col(&x.color, &y.color, t), inset: x.inset })
+            (x.inset == y.inset).then(|| Shadow { x: n(x.x, y.x, t), y: n(x.y, y.y, t), blur: n(x.blur, y.blur, t), spread: n(x.spread, y.spread, t), color: col(&x.color, &y.color, t), own: x.own && y.own, inset: x.inset })
         })
         .collect()
 }

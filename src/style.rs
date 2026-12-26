@@ -404,7 +404,14 @@ pub struct Shadow {
     pub blur: f32,
     pub spread: f32,
     pub color: Color,
+    /// Sans couleur à elle : chaque texte qui en hérite y met la sienne
+    pub own: bool,
     pub inset: bool,
+}
+impl Shadow {
+    pub fn ink(&self, st: &Style) -> Color {
+        if self.own { st.color } else { self.color }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

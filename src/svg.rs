@@ -1231,7 +1231,7 @@ impl S<'_> {
                     let r = &runs[a];
                     let mut b = a + 1;
                     let mut w = r.g.adv;
-                    if !r.decos.is_empty() {
+                    if !r.decos.is_empty() || !r.st.tshadow.is_empty() {
                         while let Some(q) = runs.get(b) {
                             let (o, p) = (r.m.at(w - r.g.xo, -r.g.yo), q.m.at(-q.g.xo, -q.g.yo));
                             if !Rc::ptr_eq(&q.st, &r.st) || q.on || (o.0 - p.0).abs() > 0.01 || (o.1 - p.1).abs() > 0.01 || q.m.0[..2] != r.m.0[..2] {
@@ -1242,6 +1242,9 @@ impl S<'_> {
                         }
                     }
                     if r.st.vis == Vis::Visible {
+                        for s in r.st.tshadow.iter().rev().filter(|s| !s.ink(&r.st).is_clear()) {
+                            self.shade(out, &runs[a..b], w, s, &bb, m, clip, e)
+                        }
                         self.deco(out, r, w, 0, &bb, m, clip, e);
                         self.deco(out, r, w, 1, &bb, m, clip, e);
                         for r in &runs[a..b] {
@@ -1909,6 +1912,45 @@ impl S<'_> {
             }
         }
     }
+    /// Ombre d'une suite de lettres : les mêmes traits d'une seule couleur, décalés puis flous.
+    #[allow(clippy::too_many_arguments)]
+    fn shade(&self, out: &mut Layer, runs: &[Run], w: f32, s: &Shadow, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
+        let c = s.ink(&runs[0].st);
+        let dark = |st: &Rc<Style>| {
+            let mut n = (**st).clone();
+            let one = |p: &SvgPaint| if *p == SvgPaint::None { SvgPaint::None } else { SvgPaint::Color(c) };
+            let (f, k) = (one(&n.fill), one(&n.stroke));
+            n.fill = f;
+            n.stroke = k;
+            n.fill_op = 1.0;
+            n.stroke_op = 1.0;
+            n.deco.color = n.deco.color.map(|_| c);
+            Rc::new(n)
+        };
+        let (st, decos) = (dark(&runs[0].st), Rc::new(runs[0].decos.iter().map(dark).collect::<Vec<_>>()));
+        let v: Vec<Run> = runs.iter().map(|r| Run { st: st.clone(), decos: decos.clone(), ..r.clone() }).collect();
+        let m = m.mul(&H::tr(s.x, s.y));
+        let draw = |l: &mut Layer, k: &Clip| {
+            self.deco(l, &v[0], w, 0, bb, &m, k, e);
+            self.deco(l, &v[0], w, 1, bb, &m, k, e);
+            v.iter().for_each(|r| self.run(l, r, bb, &m, k, e));
+            self.deco(l, &v[0], w, 2, bb, &m, k, e)
+        };
+        let sg = s.blur / 2.0 * m.scale_of();
+        if sg <= 0.0 {
+            return draw(out, clip);
+        }
+        let (c, x) = (clip.cut(out.bounds()).r, (sg * 3.0).ceil() as i32 + 2);
+        let Some(b) = v.iter().fold(None, |a, r| uni(a, Some(r.bounds()))) else { return };
+        let b = map_rect(&b, &m).grow((st.stroke_w.raw(e.diag()) * st.miter.max(1.0) + st.font_size) * m.scale_of());
+        let b = [(c[0] - x).max(b.x as i32), (c[1] - x).max(b.y as i32), (c[2] + x).min(b.r() as i32 + 1), (c[3] + x).min(b.b() as i32 + 1)];
+        if c[0] >= c[2] || c[1] >= c[3] || b[0] >= b[2] || b[1] >= b[3] {
+            return;
+        }
+        let mut l = Layer::new(b);
+        draw(&mut l, &Clip { r: b, m: None });
+        out.compose(&crate::raster::blur_layer(&l, sg, sg), clip, 1.0, Blend::Normal)
+    }
     /// Traits de décoration (0 dessous, 1 dessus, 2 en travers) d'une suite de lettres large de `w`.
     #[allow(clippy::too_many_arguments)]
     fn deco(&self, out: &mut Layer, r: &Run, w: f32, k: u8, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
@@ -2370,6 +2412,7 @@ struct Txt {
     paths: Vec<(Option<Path>, NodeId, Rc<Style>, Option<f32>)>,
 }
 /// Un glyphe posé.
+#[derive(Clone)]
 pub struct Run {
     /// Nœud texte, premier caractère, fin
     pub src: (NodeId, u32, u32),

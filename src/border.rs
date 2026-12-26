@@ -199,6 +199,11 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
         band(l, m, &b, &i, clip, &p, blend);
         return;
     }
+    // Les côtés absents n'ont pas de largeur : les autres, tous pareils, forment un seul contour
+    let k = vis[0];
+    if !sq && (0..4).all(|j| if vis.contains(&j) { st[j] == BStyle::Solid && c[j].srgb() == c[k].srgb() } else { w[j] <= 0.0 }) {
+        return band(l, m, o, &i, clip, &solid(&c[k]), blend);
+    }
     // Côté par côté
     let mut order = vis.clone();
     let pri = |k: usize| [0, 2, 1, 3][k];

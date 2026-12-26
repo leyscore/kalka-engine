@@ -1743,7 +1743,7 @@ impl<'a> Painter<'a> {
                         a.max(o)
                     });
                     let r = Rect::new(*x, *y, f.w, f.h);
-                    let e = st.tshadow.iter().filter(|s| !s.color.is_clear()).fold(r, |a, s| a.union(&r.grow(s.blur * 1.5).off(s.x, s.y)));
+                    let e = st.tshadow.iter().filter(|s| !s.ink(st).is_clear()).fold(r, |a, s| a.union(&r.grow(s.blur * 1.5).off(s.x, s.y)));
                     (f, *x, *y, c, e, st.font_size * 2.0 + 20.0 + line)
                 }
                 Op::Repl(f, x, y, c) => {
@@ -2581,17 +2581,11 @@ impl<'a> Painter<'a> {
             rr = RRect::rect(s)
         }
         if let FK::Inline(a, z) = f.k {
-            let ltr = !st.rtl();
-            let (l, q) = if ltr { (a, z) } else { (z, a) };
-            if !st.wm.vertical() {
-                if !l {
-                    rr.rad[0] = (0.0, 0.0);
-                    rr.rad[3] = (0.0, 0.0)
-                }
-                if !q {
-                    rr.rad[1] = (0.0, 0.0);
-                    rr.rad[2] = (0.0, 0.0)
-                }
+            // Le côté coupé n'est pas arrondi, et ne serre pas l'arrondi de l'autre
+            let (s, e) = if st.rtl() { (z, a) } else { (a, z) };
+            let keep = if st.wm.vertical() { [s, s, e, e] } else { [s, e, e, s] };
+            if !(a && z) {
+                rr = corners(st, &snap(&r), keep)
             }
         }
         let is_canvas = self.canvas == Some(b.id);
@@ -3434,16 +3428,17 @@ impl<'a> Painter<'a> {
         let lines = self.lines_of(f, t, decos, lb, x, y, wdt, line);
         // Ombres : du dernier au premier, sous tout le texte
         for s in st.tshadow.iter().rev() {
-            if s.color.is_clear() {
+            let ink = s.ink(st);
+            if ink.is_clear() {
                 continue;
             }
             let h = H::tr(m.0[0] * s.x + m.0[1] * s.y, m.0[3] * s.x + m.0[4] * s.y).mul(&lh);
-            let p = solid(&s.color);
+            let p = solid(&ink);
             let sg = s.blur / 2.0 * m.scale_of();
             if sg <= 0.0 {
-                self.deco_lines(out, &h, clip, &lines, t, st, false, Some(&s.color));
-                run(out, &h, clip, &p, &s.color);
-                self.deco_lines(out, &h, clip, &lines, t, st, true, Some(&s.color));
+                self.deco_lines(out, &h, clip, &lines, t, st, false, Some(&ink));
+                run(out, &h, clip, &p, &ink);
+                self.deco_lines(out, &h, clip, &lines, t, st, true, Some(&ink));
                 continue;
             }
             let e = (sg * 3.0).ceil() as i32 + 2;
@@ -3461,9 +3456,9 @@ impl<'a> Painter<'a> {
             }
             let mut l = Layer::new(bx);
             let k = Clip { r: bx, m: None };
-            self.deco_lines(&mut l, &h, &k, &lines, t, st, false, Some(&s.color));
-            run(&mut l, &h, &k, &p, &s.color);
-            self.deco_lines(&mut l, &h, &k, &lines, t, st, true, Some(&s.color));
+            self.deco_lines(&mut l, &h, &k, &lines, t, st, false, Some(&ink));
+            run(&mut l, &h, &k, &p, &ink);
+            self.deco_lines(&mut l, &h, &k, &lines, t, st, true, Some(&ink));
             let l = blur_layer(&l, sg, sg);
             out.compose(&l, clip, 1.0, Blend::Normal)
         }
@@ -3937,7 +3932,11 @@ pub fn snap(r: &Rect) -> Rect {
 }
 /// Rectangle arrondi d'une boîte.
 pub fn rrect(st: &Style, r: &Rect) -> RRect {
-    RRect { r: *r, rad: std::array::from_fn(|i| (st.radius[i].0.raw(r.w).max(0.0), st.radius[i].1.raw(r.h).max(0.0))), shape: st.corner, cut: [(0.0, 0.0); 4] }.fit()
+    corners(st, r, [true; 4])
+}
+/// Arrondis d'une boîte ; `keep` : les coins qui en gardent un, depuis celui en haut à gauche.
+fn corners(st: &Style, r: &Rect, keep: [bool; 4]) -> RRect {
+    RRect { r: *r, rad: std::array::from_fn(|i| if !keep[i] { (0.0, 0.0) } else { (st.radius[i].0.raw(r.w).max(0.0), st.radius[i].1.raw(r.h).max(0.0)) }), shape: st.corner, cut: [(0.0, 0.0); 4] }.fit()
 }
 fn sticky(st: &Style, r: &Rect, e: &Env) -> (f32, f32) {
     let g = |s: &Size, b: f32| if let Size::Len(l) = s { Some(l.get(b)) } else { None };

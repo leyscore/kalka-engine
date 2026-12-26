@@ -186,6 +186,10 @@ fn exif(d: &[u8], f: Option<ImageFormat>) -> u8 {
             let mut i = 8;
             loop {
                 let Some(h) = d.get(i..i + 8) else { break None };
+                // Après les pixels, il est ignoré
+                if &h[4..] == b"IDAT" {
+                    break None;
+                }
                 if &h[4..] == b"eXIf" {
                     break Some(&d[i + 8..]);
                 }

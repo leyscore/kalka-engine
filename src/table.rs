@@ -641,7 +641,10 @@ impl L<'_> {
             // Une cellule vide n'a pas de ligne de base
             let base = !f.kids.is_empty() && matches!(k.st.valign, VAlign::Baseline | VAlign::Sub | VAlign::Super | VAlign::TextTop | VAlign::TextBottom | VAlign::Len(_)) && k.st.wm.vertical() == v;
             let (kb, kp) = (self.border(k), self.padding(k, w));
-            let asc = f.base.map(|b| b.0).unwrap_or(h - kb[a.be] - kp[a.be]);
+            // Bas du contenu, sans la hauteur demandée
+            let foot = |from: f32| f.kids.iter().filter(|k| !k.f.st.is_abs()).map(|k| if v { if wm.flipped() { f.w - k.x } else { k.x + k.f.w } } else { k.y + k.f.h }).fold(from, f32::max);
+            let end = h - kb[a.be] - kp[a.be];
+            let asc = f.base.map(|b| b.0).unwrap_or_else(|| if sz(&k.st, !v).is_auto() { end } else { foot(kb[a.bs] + kp[a.bs]).min(end) });
             if base && c.rs >= 1 && k.st.wm.vertical() == v {
                 ra[c.r] = ra[c.r].max(asc)
             }
@@ -655,7 +658,7 @@ impl L<'_> {
             }
             // Sous la ligne de base ne compte que le contenu, pas la hauteur demandée
             let low = if base && !sz(&k.st, !v).is_auto() {
-                f.kids.iter().filter(|k| !k.f.st.is_abs()).map(|k| if v { if wm.flipped() { f.w - k.x } else { k.x + k.f.w } } else { k.y + k.f.h }).fold(asc, f32::max).max(kb[a.bs] + kp[a.bs]) + kb[a.be] + kp[a.be]
+                foot(asc).max(kb[a.bs] + kp[a.bs]) + kb[a.be] + kp[a.be]
             } else {
                 h
             };

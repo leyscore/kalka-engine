@@ -822,7 +822,7 @@ impl<'a> Cx<'a> {
     }
 
     fn shadow(&self, st: &Style, t: &[T], text: bool) -> Option<Shadow> {
-        let mut s = Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: st.color, inset: false };
+        let mut s = Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: st.color, own: true, inset: false };
         let mut l = vec![];
         let mut col = false;
         let mut brk = false;
@@ -840,6 +840,7 @@ impl<'a> Cx<'a> {
                     return None;
                 }
                 s.color = self.color(st, &x)?;
+                s.own = x.is("currentcolor");
                 col = true;
                 brk = !l.is_empty()
             }
