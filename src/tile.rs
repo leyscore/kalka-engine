@@ -526,7 +526,8 @@ impl Shader for Tile {
                 };
                 let (s, t) = (u * kx, v * ky);
                 if *near {
-                    return px((s + 1e-3).floor() as i64, (t + 1e-3).floor() as i64);
+                    // Exactly between two texels, Skia takes the first
+                    return px((s - 1e-3).floor() as i64, (t - 1e-3).floor() as i64);
                 }
                 let k = &self.inv.0;
                 if k[1] != 0.0 || k[3] != 0.0 {

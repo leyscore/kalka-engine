@@ -1454,7 +1454,7 @@ impl Shader for ImgSh {
     fn at(&self, x: f32, y: f32) -> [u8; 4] {
         let (u, v) = self.inv.at(x, y);
         if self.near {
-            return self.px((u + 1e-4).floor() as i64, (v + 1e-4).floor() as i64);
+            return self.px((u - 1e-4).floor() as i64, (v - 1e-4).floor() as i64);
         }
         let k = &self.inv.0;
         if k[1] != 0.0 || k[3] != 0.0 {

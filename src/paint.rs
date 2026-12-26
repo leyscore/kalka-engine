@@ -3396,7 +3396,7 @@ impl<'a> Painter<'a> {
                     let w = (left + 0.5).floor().max(1.0f32.min(left));
                     // What sticks out of the frame is cut on both sides of the rounding
                     let (ex, end) = (wide - o.max(0.0), (from + wide + 0.5).floor() - x);
-                    if ex > 0.0 && ex < left && end > 0.0 && end <= w { (x - hid, None, Some((x, end, ex))) } else { (x - hid, None, Some((x, w, left))) }
+                    if ex > 0.0 && ex <= left && end > 0.0 && end <= w { (x - hid, None, Some((x, end, ex))) } else { (x - hid, None, Some((x, w, left))) }
                 }
                 _ => (at + p.get(area - t), Some(t), None),
             }
@@ -3423,6 +3423,25 @@ impl<'a> Painter<'a> {
             (Some((s, w, u)), Some((t, h, v))) => {
                 let (i, j) = (w / u, h / v);
                 Some((s - (s - x) * i, t - (t - y) * j, i, j))
+            }
+            // A repeated picture of which a single tile covers the box is drawn once: the part
+            // that the exact box shows fills the snapped box
+            _ if !matches!(l.image, Img::Grad(_) | Img::Color(_)) => {
+                let e = match l.clip {
+                    BoxRef::Border => Some(*r),
+                    BoxRef::Padding => Some(r.inset(bor)),
+                    BoxRef::Content => Some(r.inset(std::array::from_fn(|i| bor[i] + pad[i]))),
+                    _ => None,
+                };
+                e.and_then(|e| {
+                    let one = |k: Option<(f32, f32, f32)>, x: f32, t: f32, (ax, aw): (f32, f32), ew: f32| {
+                        let (s, w, u) = k.unwrap_or((ax, aw, ew));
+                        ((w - u).abs() < 1.0 && u > 0.0 && s >= x - 1e-3 && s + u <= x + t + 1e-3).then(|| (s - (s - x) * w / u, w / u))
+                    };
+                    let (x, i) = one(kx, x, tw, (a.x, a.w), e.w)?;
+                    let (y, j) = one(ky, y, th, (a.y, a.h), e.h)?;
+                    Some((x, y, i, j))
+                })
             }
             _ => None,
         };
