@@ -4114,7 +4114,14 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             "none" => 2,
             _ => return None,
         }),
-        "appearance" | "-webkit-appearance" | "-moz-appearance" => set!(appearance = ids? != "none"),
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => {
+            let v = ids?;
+            set!(appearance = v != "none");
+            if st.bare_sel != (v == "base-select") {
+                st.bare_sel = v == "base-select"
+            }
+            Some(())
+        }
         "-webkit-text-security" => set!(veil = match ids? {
             "none" => None,
             "disc" => Some('•'),

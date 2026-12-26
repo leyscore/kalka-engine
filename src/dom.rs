@@ -84,6 +84,8 @@ pub struct Dom {
     pub limited_quirks: bool,
     pub xml: bool,
     pub shadow: crate::hash::HashMap<NodeId, NodeId>,
+    /// Attributs remplacés par les animations d'un dessin SVG
+    pub over: Option<crate::smil::Over>,
 }
 
 impl Dom {
@@ -125,6 +127,9 @@ impl Dom {
         self.elem(n).is_some_and(|e| e.ns == Ns::Html && e.name == name)
     }
     pub fn attr(&self, n: NodeId, a: &str) -> Option<&str> {
+        if let Some(v) = self.over.as_ref().and_then(|o| o.get(&n)?.iter().find(|x| x.0 == a)) {
+            return Some(&v.1);
+        }
         self.elem(n).and_then(|e| e.attr(a))
     }
     pub fn parent(&self, n: NodeId) -> Option<NodeId> {

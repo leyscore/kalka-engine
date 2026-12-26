@@ -117,6 +117,9 @@ pub struct Reach {
     pub kin: bool,
     pub attrs: Vec<Rc<str>>,
 }
+/// Style de départ d'une liste déroulante en `appearance: base-select`.
+const BARE: &str = "display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal";
+
 impl Reach {
     fn selector(&mut self, s: &Selector) {
         for (c, l) in &s.parts {
@@ -533,13 +536,33 @@ impl<'a> Cascade<'a> {
                     let u = crate::res::join(base, &url);
                     if depth < 8 {
                         if let Some((d, _)) = self.res.fetch(&u) {
-                            self.parse_sheet(&css_text(d), &u, anon, nl, nc, depth + 1, out)
+                            self.parse_sheet(&css_text_as(d, self.charset().as_deref()), &u, anon, nl, nc, depth + 1, out)
                         }
                     }
                 }
                 x => out.push(x),
             }
         }
+    }
+    /// Encodage écrit dans la page, quand ce n'est pas UTF-8 : il vaut pour ses feuilles sans encodage à elles.
+    fn charset(&self) -> Option<String> {
+        let dom = self.dom;
+        let clean = |s: &str| {
+            let s = s.trim_start_matches([' ', '=', '"', '\'']);
+            s.split(['"', '\'', ' ', ';', '?']).next().unwrap_or("").to_string()
+        };
+        let mut l = None;
+        if dom.xml {
+            if let Some(Kind::ProcessingInstruction(p)) = dom.nodes[0].children.first().map(|&c| &dom.nodes[c].kind) {
+                l = p.strip_prefix("xml ").and_then(|p| p.split_once("encoding")).map(|x| clean(x.1))
+            }
+        } else {
+            l = dom.nodes.iter().take(200).find_map(|n| match &n.kind {
+                Kind::Element(e) if e.name == "meta" => e.attr("charset").map(|c| c.trim().to_string()).or_else(|| e.attr("content").and_then(|c| c.split_once("charset")).map(|x| clean(x.1))),
+                _ => None,
+            })
+        }
+        l.filter(|l| encoding_rs::Encoding::for_label(l.as_bytes()).is_some_and(|e| e != encoding_rs::UTF_8 && e != encoding_rs::UTF_16LE && e != encoding_rs::UTF_16BE))
     }
     /// Feuilles de style d'un arbre, dans l'ordre du document : (texte, adresse de base).
     fn sheets(&self, r: NodeId) -> Vec<(String, String)> {
@@ -566,7 +589,7 @@ impl<'a> Cascade<'a> {
                     }
                     None => {
                         if let Some((d, _)) = self.res.fetch(&u) {
-                            src.push((css_text(d), u))
+                            src.push((css_text_as(d, self.charset().as_deref()), u))
                         }
                     }
                 }
@@ -586,7 +609,7 @@ impl<'a> Cascade<'a> {
                         let u = crate::res::join(&self.url, h);
                         if let Some((d, m)) = self.res.fetch(&u) {
                             if m.is_empty() || m.contains("css") || dom.quirks {
-                                src.push((wrap(e, css_text_as(d, e.attr("charset"))), u))
+                                src.push((wrap(e, css_text_as(d, e.attr("charset").or(self.charset().as_deref()))), u))
                             }
                         }
                     }
@@ -1320,6 +1343,26 @@ impl<'a> Cascade<'a> {
                 if d.iter().any(|x| x.important == imp) {
                     own.push(M { key: (if imp { 6 } else { 3 }, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: d.clone(), origin: 2, important: imp })
                 }
+            }
+        }
+        let l = crate::hints::moved(self.dom, n);
+        if !l.is_empty() {
+            own.push(M { key: (5, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: Rc::new(l), origin: 2, important: false })
+        }
+        let ua = |s: &str| M { key: (0, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: Rc::new(crate::css::style_attr(s, "")), origin: 0, important: false };
+        if e.name == "button" && self.dom.parent_elem(n).is_some_and(|p| self.dom.is_html(p, "select")) {
+            own.push(ua("font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit"))
+        }
+        if e.name == "select" && e.ns == Ns::Html && e.attr("multiple").is_none() && e.attr("size").and_then(crate::hints::int).unwrap_or(0) <= 1 {
+            // `appearance: base-select` change le style de départ du navigateur
+            own.sort_by(|a, b| a.key.cmp(&b.key));
+            let last = own.iter().rev().find_map(|m| m.decls.iter().rev().find(|d| d.important == m.important && matches!(&*d.name, "appearance" | "-webkit-appearance")).map(|d| d.value.iter().any(|t| t.is("base-select"))));
+            if last == Some(true) {
+                own.push(ua(BARE));
+                if self.disabled(n) {
+                    own.push(ua("color:color-mix(in lab,currentColor 50%,transparent)"))
+                }
+                out.entry(Some("picker-icon".into())).or_default().push(ua("content:counter(-kalka-none,disclosure-open);display:block;margin-inline-start:auto"))
             }
         }
         out.into_iter()
@@ -2202,6 +2245,7 @@ impl<'a> Cascade<'a> {
                         "placeholder" => !matches!(tag, "input" | "textarea"),
                         "file-selector-button" => tag != "input",
                         "details-content" => tag != "details",
+                        "picker-icon" => tag != "select" || !st.bare_sel,
                         "first-line" | "first-letter" => false,
                         "before" | "after" => !m.iter().any(|m| m.decls.iter().any(|d| matches!(&*d.name, "content" | "all"))),
                         "-webkit-progress-bar" | "-webkit-progress-value" => tag != "progress",
@@ -2493,6 +2537,8 @@ impl<'a> Cascade<'a> {
     pub fn fallback(&self, st: &mut Style, name: &str, el: Option<NodeId>) {
         let r = el.map(|e| self.root_of(e));
         let d = r.and_then(|r| self.trees.get(&r)).and_then(|t| t.tries.get(name)).or_else(|| self.trees.get(&0).and_then(|t| t.tries.get(name)));
+        // Nom écrit dans l'arbre caché de l'hôte, par ::slotted() ou ::part()
+        let d = d.or_else(|| self.trees.values().find_map(|t| t.tries.get(name)));
         for d in d.into_iter().flatten() {
             let v = if d.has_var { self.subst(&d.value, &st.vars, None, 0) } else { None };
             self.set(st, &d.name, v.as_deref().unwrap_or(&d.value))

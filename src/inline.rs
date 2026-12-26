@@ -742,7 +742,7 @@ impl L<'_> {
         if st.text_fit.0 == 9 && st.line_height == Lh::Normal {
             // Chromium garde l'interligne entier sous le texte, et en ajoute la moitié au-dessus
             let g = self.lh(st) - a - d;
-            return (a + (g / 2.0).floor(), d + g);
+            return (a + (g / 2.0 + 0.01).floor(), d + g);
         }
         leading(a, d, self.lh(st))
     }
@@ -815,9 +815,14 @@ impl L<'_> {
             } else {
                 let mut lev = lv.get(it.a).copied().unwrap_or(base);
                 if it.k == IK::Oof {
-                    // Sans caractère à lui, il suit ses voisins s'ils sont d'accord, sinon le paragraphe
+                    // Sans caractère à lui, il suit ses voisins s'ils sont d'accord, sinon la boîte isolée autour, ou le paragraphe
+                    let mut u = up;
+                    while u != NO && out[u].st.ubidi == UBidi::Normal {
+                        u = out[u].up
+                    }
+                    let base = if u == NO { base } else if out[u].st.rtl() { (out[u].lev + 1) | 1 } else { (out[u].lev + 2) & !1 };
                     let prev = if it.a > 0 { lv[it.a - 1] } else { base };
-                    lev = if it.a < lv.len() { lev.min(prev) } else { base }
+                    lev = if it.a < lv.len() && lev == prev { lev } else { base }
                 }
                 out.push(It { lev, up, ..it })
             }
@@ -2831,6 +2836,7 @@ impl L<'_> {
             // Espaces et tabulations de fin : niveau du paragraphe
             for n in (0..li.len()).rev() {
                 match li[n].k {
+                    LK::Text(_) if li[n].b <= li[n].a => {}
                     LK::Text(_) if (li[n].a..li[n].b).all(|c| f.tx[c] == ' ') => lev[n] = base,
                     LK::Tab => lev[n] = base,
                     LK::Close | LK::Br | LK::Oof => {}
@@ -3195,7 +3201,9 @@ impl L<'_> {
                 LK::Oof => {
                     let inl = holders(f, x.it);
                     let blk = !it.st.orig_inline;
-                    let i = (0..*n).any(|m| matches!(li[m].k, LK::Text(_)) && li[m].b > li[m].a || matches!(li[m].k, LK::Atom(..) | LK::Tab) || matches!(li[m].k, LK::Open) && edged(&f.it[li[m].it].st, wm));
+                    let real = |m: usize| matches!(li[m].k, LK::Text(_)) && li[m].b > li[m].a || matches!(li[m].k, LK::Atom(..) | LK::Tab) || matches!(li[m].k, LK::Open) && edged(&f.it[li[m].it].st, wm);
+                    // Seul compte ce qui le précède à l'écran
+                    let i = if !b.st.rtl() { order.iter().take_while(|m| *m != n).any(|m| real(*m)) } else { (0..*n).any(real) };
                     if blk && i {
                         before = true
                     }
@@ -3454,7 +3462,7 @@ impl L<'_> {
             }
             for mut k in v {
                 let (a, z) = (ox + k.x, ox + k.x + k.f.w);
-                let fits = if ltr { z <= hi + 0.02 } else { a >= lo - 0.02 };
+                let fits = if ltr { z <= hi + 0.001 } else { a >= lo - 0.001 };
                 if stop {
                     continue;
                 }
@@ -3470,7 +3478,7 @@ impl L<'_> {
                     FK::Text(t) => {
                         let n = t.gl.len();
                         if ltr {
-                            let mut m = (0..n).take_while(|i| a + t.pos[i + 1] <= hi + 0.02).count();
+                            let mut m = (0..n).take_while(|i| a + t.pos[i + 1] <= hi + 0.001).count();
                             while m > 0 && m < n && t.gl[m].cl > 0 && (t.gl[m].cl == t.gl[m - 1].cl || t.text.get(t.gl[m].cl as usize).is_some_and(|c| joins(*c))) {
                                 m -= 1
                             }
@@ -3490,7 +3498,7 @@ impl L<'_> {
                                 out.push(k)
                             }
                         } else {
-                            let s = (0..n).find(|i| a + t.pos[*i] >= lo - 0.02).unwrap_or(n);
+                            let s = (0..n).find(|i| a + t.pos[*i] >= lo - 0.001).unwrap_or(n);
                             if s < n {
                                 let p0 = t.pos[s];
                                 if t.rtl && s > 0 {

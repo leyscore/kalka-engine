@@ -1583,6 +1583,7 @@ pub fn parse_html(src: &str) -> Dom {
         frameset_ok: true,
     };
     b.run();
+    crate::smil::freeze(&mut b.dom);
     b.dom
 }
 
@@ -1648,5 +1649,6 @@ pub fn parse_xml(src: &str) -> Dom {
             Tok::Doctype { .. } | Tok::Comment => {}
         }
     }
+    crate::smil::freeze(&mut d);
     d
 }

@@ -82,7 +82,7 @@ impl Face {
         let upem = fref.head().ok()?.units_per_em() as f32;
         let hhea = fref.hhea().ok();
         let os2 = fref.os2().ok();
-        let (mut a, mut d, mut g) = hhea.as_ref().map(|h| (h.ascender().to_i16() as f32, -h.descender().to_i16() as f32, h.line_gap().to_i16() as f32)).unwrap_or((0.0, 0.0, 0.0));
+        let (mut a, mut d, mut g) = hhea.as_ref().map(|h| (h.ascender().to_i16() as f32, (h.descender().to_i16() as f32).abs(), h.line_gap().to_i16() as f32)).unwrap_or((0.0, 0.0, 0.0));
         if let Some(o) = &os2 {
             let typo = (o.s_typo_ascender() as f32, -o.s_typo_descender() as f32, o.s_typo_line_gap() as f32);
             if o.fs_selection().bits() & 128 != 0 {

@@ -199,7 +199,7 @@ impl Env<'_, '_> {
     }
     /// Place où un débordement reste visible : la page entière si elle défile.
     fn limit(&self, cb: Rect) -> Rect {
-        (self.seen)().iter().filter(|(_, _, f)| f.bx.as_ref().is_some_and(|b| b.root)).fold(cb, |r, (x, y, f)| r.union(&Rect::new(*x, *y, f.w, f.h)))
+        (self.seen)().iter().filter(|(_, _, f)| f.bx.as_ref().is_some_and(|b| b.root)).fold(self.l.wide.get().map_or(cb, |w| w.union(&cb)), |r, (x, y, f)| r.union(&Rect::new(*x, *y, f.w, f.h)))
     }
     /// Ancre par défaut (position-anchor, ou l'élément qui porte le pseudo-élément).
     fn default(&self, st: &Style) -> Option<(Rect, bool)> {

@@ -929,7 +929,7 @@ impl S<'_> {
         let l = |v: &Option<LP>, b: f32| v.as_ref().map(|l| l.raw(b)).unwrap_or(0.0);
         let (w, h, d) = (e.vp.0, e.vp.1, e.diag());
         let pts = |close: bool| {
-            let v = nums(el.attr("points").unwrap_or(""));
+            let v = nums(self.c.dom.attr(n, "points").unwrap_or(""));
             let mut p = vec![];
             for c in v.chunks_exact(2) {
                 p.push(if p.is_empty() { Seg::M(c[0], c[1]) } else { Seg::L(c[0], c[1]) })
@@ -2001,8 +2001,22 @@ impl S<'_> {
         }
         let a = t.ch.len();
         let slot = t.els.len();
+        let lift = t.lift;
         if !ct {
-            t.els.push((n, st.clone(), a, a))
+            t.els.push((n, st.clone(), a, a));
+            // Indice et exposant : une demi-hauteur de lettre
+            let half = || {
+                let sf = self.f.primary(st);
+                let k = self.k.get().clamp(1e-3, 1e4);
+                let rd = |v: f32| (v * sf.size * k).round() / k;
+                (rd(sf.face.m[0]) + rd(sf.face.m[1])) / 2.0
+            };
+            t.lift += match &st.valign {
+                VAlign::Sub => -half(),
+                VAlign::Super => half(),
+                VAlign::Len(l) => l.raw(st.font_size),
+                _ => 0.0,
+            }
         }
         for c in self.c.dom.nodes[n].children.clone() {
             match &self.c.dom.nodes[c].kind {
@@ -2033,7 +2047,7 @@ impl S<'_> {
                         if ch == '\r' {
                             continue;
                         }
-                        t.ch.push(Ch { c: if sp { ' ' } else { ch }, src: (c, at as u32), st: st.clone(), pre, x: None, y: None, dx: 0.0, dy: 0.0, rot: None, pos: false, tp, decos: decos.clone() })
+                        t.ch.push(Ch { c: if sp { ' ' } else { ch }, src: (c, at as u32), st: st.clone(), pre, x: None, y: None, dx: 0.0, dy: 0.0, rot: None, pos: false, tp, decos: decos.clone(), lift: t.lift })
                     }
                 }
                 Kind::Element(el) if el.ns == Ns::Svg => {
@@ -2057,6 +2071,7 @@ impl S<'_> {
                 _ => {}
             }
         }
+        t.lift = lift;
         if !ct {
             t.els[slot].3 = t.ch.len()
         }
@@ -2095,7 +2110,7 @@ impl S<'_> {
     }
     /// Où irait la première lettre d'un text sans caractère.
     fn void(&self, n: NodeId, st: &Rc<Style>, e: &Env) -> Option<(NodeId, H, f32, f32)> {
-        let mut t = Txt { ch: vec![], els: vec![], paths: vec![] };
+        let mut t = Txt { lift: 0.0, ch: vec![], els: vec![], paths: vec![] };
         self.gather(n, st, e, None, &Rc::default(), &mut t);
         if t.ch.iter().any(|c| c.c != ' ') {
             return None;
@@ -2133,7 +2148,7 @@ impl S<'_> {
         false
     }
     fn text(&self, n: NodeId, st: &Rc<Style>, e: &Env) -> Vec<Run> {
-        let mut t = Txt { ch: vec![], els: vec![], paths: vec![] };
+        let mut t = Txt { lift: 0.0, ch: vec![], els: vec![], paths: vec![] };
         self.gather(n, st, e, None, &Rc::default(), &mut t);
         while t.ch.last().is_some_and(|c| c.c == ' ' && !c.pre) {
             t.ch.pop();
@@ -2248,12 +2263,7 @@ impl S<'_> {
                     VAlign::TextBottom => -desc,
                     _ => sh,
                 };
-                sh -= match &cs.valign {
-                    VAlign::Sub => -(cs.font_size / 5.0 + 1.0).trunc().min(cs.font_size / 2.0),
-                    VAlign::Super => cs.font_size / 3.0,
-                    VAlign::Len(l) => l.raw(cs.font_size),
-                    _ => 0.0,
-                };
+                sh -= c0.lift;
                 let mut cuts: Vec<usize> = gl.iter().map(|g| g.cl as usize).collect();
                 cuts.sort_unstable();
                 for g in gl {
@@ -2405,8 +2415,11 @@ struct Ch {
     pos: bool,
     tp: Option<usize>,
     decos: Rc<Vec<Rc<Style>>>,
+    /// Décalage de la ligne de base, avec ceux des éléments autour
+    lift: f32,
 }
 struct Txt {
+    lift: f32,
     ch: Vec<Ch>,
     els: Vec<(NodeId, Rc<Style>, usize, usize)>,
     paths: Vec<(Option<Path>, NodeId, Rc<Style>, Option<f32>)>,

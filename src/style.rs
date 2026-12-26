@@ -951,6 +951,8 @@ pub struct Own {
     pub sb_width: u8,
     pub appearance: bool,
     pub field_content: bool,
+    /// appearance: base-select
+    pub bare_sel: bool,
     /// baseline-source : première (1) ou dernière (2) ligne de base
     pub base_src: u8,
     pub initial_letter: Option<(f32, f32)>,
@@ -1298,6 +1300,7 @@ impl Default for Style {
             sb_width: 0,
             appearance: false,
             field_content: false,
+            bare_sel: false,
             base_src: 0,
             initial_letter: None,
             anchor_name: Rc::default(),

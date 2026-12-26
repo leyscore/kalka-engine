@@ -141,33 +141,45 @@ const SVG_PRES: &[&str] = &[
     "text-decoration", "text-overflow", "text-rendering", "transform-origin", "unicode-bidi", "vector-effect", "visibility", "white-space", "word-spacing", "writing-mode",
 ];
 
+/// Attributs de présentation d'un élément SVG.
+fn drawn(nm: &str, attrs: &[(String, String)]) -> Vec<Decl> {
+    let mut o = vec![];
+    for (k, v) in attrs {
+        let k = k.as_str();
+        if SVG_PRES.contains(&k) {
+            d(&mut o, k, v)
+        } else if (k == "transform" && !matches!(nm, "linearGradient" | "radialGradient" | "pattern")) || (k == "gradientTransform" && nm.ends_with("Gradient")) || (k == "patternTransform" && nm == "pattern") {
+            if svg_transform(v) {
+                d(&mut o, "transform", v)
+            }
+        } else if matches!(k, "x" | "y" | "cx" | "cy" | "r" | "rx" | "ry") && matches!(nm, "rect" | "circle" | "ellipse" | "image" | "use" | "svg" | "foreignObject") {
+            d(&mut o, k, v)
+        } else if matches!(k, "width" | "height") && matches!(nm, "rect" | "image" | "svg" | "foreignObject") {
+            let t = v.trim();
+            if t.parse::<f32>().is_ok() {
+                d(&mut o, k, &format!("{t}px"))
+            } else {
+                d(&mut o, k, t)
+            }
+        } else if k == "d" && nm == "path" {
+            o.push(Decl { name: "d".into(), value: Rc::new(vec![T::Func("path".into(), Rc::new(vec![T::Str(v.as_str().into())]))]), important: false, has_var: false })
+        }
+    }
+    o
+}
+/// Attributs remplacés par une animation : ils passent avant les règles de l'auteur.
+pub fn moved(dom: &Dom, n: NodeId) -> Vec<Decl> {
+    match dom.over.as_ref().and_then(|o| o.get(&n)) {
+        Some(l) => drawn(&dom.elem(n).unwrap().name, l),
+        None => vec![],
+    }
+}
 pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
     let e = dom.elem(n).unwrap();
     let mut o = vec![];
     let nm = e.name.as_str();
     if e.ns == Ns::Svg {
-        for (k, v) in &e.attrs {
-            let k = k.as_str();
-            if SVG_PRES.contains(&k) {
-                d(&mut o, k, v)
-            } else if (k == "transform" && !matches!(nm, "linearGradient" | "radialGradient" | "pattern")) || (k == "gradientTransform" && nm.ends_with("Gradient")) || (k == "patternTransform" && nm == "pattern") {
-                if svg_transform(v) {
-                    d(&mut o, "transform", v)
-                }
-            } else if matches!(k, "x" | "y" | "cx" | "cy" | "r" | "rx" | "ry") && matches!(nm, "rect" | "circle" | "ellipse" | "image" | "use" | "svg" | "foreignObject") {
-                d(&mut o, k, v)
-            } else if matches!(k, "width" | "height") && matches!(nm, "rect" | "image" | "svg" | "foreignObject") {
-                let t = v.trim();
-                if t.parse::<f32>().is_ok() {
-                    d(&mut o, k, &format!("{t}px"))
-                } else {
-                    d(&mut o, k, t)
-                }
-            } else if k == "d" && nm == "path" {
-                o.push(Decl { name: "d".into(), value: Rc::new(vec![T::Func("path".into(), Rc::new(vec![T::Str(v.as_str().into())]))]), important: false, has_var: false })
-            }
-        }
-        return o;
+        return drawn(nm, &e.attrs);
     }
     if e.ns != Ns::Html {
         return o;

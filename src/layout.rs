@@ -529,6 +529,8 @@ pub struct L<'a> {
     pub tied: std::cell::Cell<bool>,
     /// Orphelines et veuves permises, pour garder ensemble deux boîtes
     pub loose: std::cell::Cell<bool>,
+    /// Place où un positionné ancré peut déborder, quand elle dépasse son bloc conteneur
+    pub wide: std::cell::Cell<Option<Rect>>,
     /// On mesure le contenu de colonnes à équilibrer : celles d'en dedans s'équilibrent aussi
     pub probe: std::cell::Cell<bool>,
     /// Bande de colonnes de la boîte qui pose ses positionnés
@@ -628,6 +630,7 @@ impl<'a> L<'a> {
             viol: Default::default(),
             tied: Default::default(),
             loose: Default::default(),
+            wide: Default::default(),
             probe: Default::default(),
             oof_frag: Default::default(),
             known: Default::default(),
@@ -2009,7 +2012,7 @@ impl<'a> L<'a> {
         base = base.or(r.1);
         end.join(r.2);
         if let Some((_, _, ih)) = b.ctl {
-            if let Some(h) = ih {
+            if let Some(h) = ih.filter(|_| !(st.box_trim.0 || st.box_trim.1)) {
                 content = h.max(if matches!(b.ctl, Some((Ctl::Area | Ctl::List | Ctl::Text, ..))) { 0.0 } else { content })
             }
         }
@@ -3851,6 +3854,16 @@ impl<'a> L<'a> {
     /// Met en page un positionné dans le rectangle donné et l'ajoute au fragment.
     pub fn put_oof(&self, f: &mut Frag, o: &Oof, cb: Rect, cst: &Style) {
         let frag = self.oof_frag.take();
+        let wide = if f.bx.as_ref().is_none_or(|b| b.id == usize::MAX >> 1) {
+            // Page : elle défile du côté de la fin des lignes et des blocs
+            let a = Ax::of(cst);
+            let far = |side: usize| if a.ie == side || a.be == side { 1e6 } else { 0.0 };
+            let (t, r, b, l) = (far(0), far(1), far(2), far(3));
+            (o.bx.st.pos != Pos::Fixed).then(|| Rect::new(cb.x - l, cb.y - t, cb.w + l + r, cb.h + t + b))
+        } else {
+            o.area.map(|_| Rect::new(f.bor[3], f.bor[0], f.w - f.bor[1] - f.bor[3], f.h - f.bor[0] - f.bor[2]))
+        };
+        self.wide.set(wide);
         let r = self.absolute(o, cb, cst, &|| f.kids.iter().map(|k| (k.x, k.y, k.f.clone())).collect());
         let Some(r) = r else { return };
         let (x, y, k) = self.oof_brk(o, cb, cst.wm, f.w, frag, r);

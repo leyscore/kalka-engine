@@ -658,6 +658,7 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         }
         "appearance" => {
             d.appearance = s.appearance.clone();
+            d.bare_sel = s.bare_sel;
         }
         "-webkit-text-security" => {
             d.veil = s.veil;

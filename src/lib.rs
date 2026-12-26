@@ -47,6 +47,7 @@ mod res;
 mod shapes;
 mod stroke;
 mod style;
+mod smil;
 mod svg;
 mod table;
 mod text;

@@ -1715,6 +1715,42 @@ impl<'a> Builder<'a> {
         }
         e.attr("src").filter(|s| !s.trim().is_empty()).map(|s| (s.to_string(), 1.0))
     }
+    /// Liste déroulante en `appearance: base-select` : une boîte ordinaire, son choix et sa flèche.
+    fn bare_select(&self, n: NodeId, st: &Rc<Style>, sel: Option<NodeId>, label: &dyn Fn(NodeId) -> String) -> Vec<B> {
+        let dom = self.c.dom;
+        let ist = self.anon_style(st, Disp::Inline);
+        let part = |o: &mut Vec<B>| {
+            let t = sel.map(label).unwrap_or_default();
+            if !t.is_empty() {
+                o.push(Rc::new(self.bx(None, self.anon_style(st, Disp::Block), K::Box, vec![self.text(&ist, &t)])))
+            }
+        };
+        let mut kids = self.pseudo(n, "before", &None);
+        // Un bouton en premier enfant remplace le contenu
+        let own = dom.nodes[n].children.iter().copied().find(|&c| dom.elem(c).is_some()).filter(|&c| dom.is_html(c, "button"));
+        match own {
+            Some(b) => {
+                for &c in &dom.nodes[b].children {
+                    match &dom.nodes[c].kind {
+                        Kind::Element(e) if e.name == "selectedcontent" => match sel.filter(|&s| dom.nodes[s].children.iter().any(|&k| dom.elem(k).is_some())) {
+                            Some(s) => {
+                                let k = self.children(s, st, &None);
+                                kids.push(Rc::new(self.bx(Some(c), self.c.styles[c].clone().unwrap_or(self.anon_style(st, Disp::Block)), K::Box, self.block_kids(st, k))))
+                            }
+                            None => part(&mut kids),
+                        },
+                        Kind::Element(_) => kids.extend(self.elem(c, &None)),
+                        Kind::Text(t) if !t.trim().is_empty() => kids.push(self.text(&ist, t)),
+                        _ => {}
+                    }
+                }
+            }
+            None => part(&mut kids),
+        }
+        kids.extend(self.pseudo(n, "picker-icon", &None));
+        kids.extend(self.pseudo(n, "after", &None));
+        self.wrap(Some(n), n, st.clone(), kids, None)
+    }
     fn control(&self, n: NodeId, e: &Elem, nm: &str, st: &Rc<Style>) -> Option<Vec<B>> {
         let dom = self.c.dom;
         let z = st.zoom;
@@ -1823,6 +1859,9 @@ impl<'a> Builder<'a> {
                     return make(Ctl::List, 0.0, Some((rows * rh).round()), kids);
                 }
                 let sel = opts.iter().rev().copied().find(|&o| dom.attr(o, "selected").is_some()).or(opts.first().copied());
+                if st.bare_sel {
+                    return Some(self.bare_select(n, st, sel, &label));
+                }
                 if st.contain & 1 != 0 {
                     opts.clear()
                 }
