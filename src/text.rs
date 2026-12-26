@@ -231,14 +231,23 @@ impl Glyphs {
     #[allow(clippy::too_many_arguments)]
     pub fn outlined(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, w: f32, c: &Clip, p: &Paint) {
         let z = m.scale_of();
-        let s = Stroke::new(w);
         if !m.affine() || z * f.size > 256.0 {
-            return l.fill(&m.mul(&H::tr(x, y)), &stroke(&outline(f, id), &s, z), false, c, p, Blend::Normal);
+            return l.fill(&m.mul(&H::tr(x, y)), &stroke(&outline(f, id), &Stroke::new(w), z), false, c, p, Blend::Normal);
         }
         let Some((at, sx, sy)) = seat(m, x, y) else { return };
         let v = &m.0;
         let t = H::new(v[0], v[3], v[1], v[4], sx as f32 / 4.0, sy as f32 / 4.0);
-        self.stamp(l, &cover(&t, &stroke(&outline(f, id), &s, z), false, BIG), at, c, p, Blend::Normal)
+        // Le trait suit la lettre calée au soixante-quatrième de pixel, comme son remplissage
+        let k = f.skew;
+        let path: Path = f.face.drawn(id, f.size * z).iter().map(|g| match *g {
+            Seg::M(x, y) => Seg::M(x - y * k, y),
+            Seg::L(x, y) => Seg::L(x - y * k, y),
+            Seg::Q(a, b, x, y) => Seg::Q(a - b * k, b, x - y * k, y),
+            Seg::C(a, b, c, d, x, y) => Seg::C(a - b * k, b, c - d * k, d, x - y * k, y),
+            g => g,
+        }).collect();
+        let t = H::new(t.0[0] / z, t.0[3] / z, t.0[1] / z, t.0[4] / z, sx as f32 / 4.0, sy as f32 / 4.0);
+        self.stamp(l, &cover(&t, &stroke(&path, &Stroke::new(w * z), 1.0), false, BIG), at, c, p, Blend::Normal)
     }
     fn stamp(&self, l: &mut Layer, k: &Mask, (ix, iy): (i32, i32), c: &Clip, p: &Paint, blend: Blend) {
         if k.a.is_empty() {

@@ -297,7 +297,9 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                 rr(&Rect { x: if st.rtl() { r.r() - w } else { r.x }, w, ..q }, 40.0, &accent)
             }
             if k == Ctl::Progress {
-                edge(&q0, h / 2.0, &ring)
+                // Le bord ne sort pas de la barre : ses pixels partagés pâlissent deux fois
+                let cl = clip.path(m, &RRect { r: q0, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);
+                self::rim(&mut sink.borrow_mut(), m, &q0, h / 2.0, 1.0, &cl, &ring)
             }
         }
         Ctl::Select => {
