@@ -10,7 +10,8 @@ pub enum T {
     Hash(Rc<str>, bool),
     Str(Rc<str>),
     Url(Rc<str>),
-    Num(f32, bool),
+    /// Nombre, et sa valeur exacte quand il est écrit comme un entier
+    Num(f32, Option<i32>),
     Pct(f32),
     Dim(f32, Rc<str>),
     Delim(char),
@@ -121,7 +122,7 @@ impl<'a> Tokenizer<'a> {
         let st = self.s[..self.i].iter().rposition(|c| matches!(c, ';' | '{' | '}')).map(|x| x + 1).unwrap_or(0);
         self.s[st..self.i].iter().collect::<String>().to_ascii_lowercase().contains("unicode-range")
     }
-    fn number(&mut self) -> (f32, bool) {
+    fn number(&mut self) -> (f32, Option<i32>) {
         let st = self.i;
         let mut int = true;
         if matches!(self.at(0), '+' | '-') {
@@ -145,7 +146,8 @@ impl<'a> Tokenizer<'a> {
             }
         }
         let s: String = self.s[st..self.i].iter().collect();
-        (s.parse::<f64>().unwrap_or(0.0).clamp(-3.4e38, 3.4e38) as f32, int)
+        let v = s.parse::<f64>().unwrap_or(0.0);
+        (v.clamp(-3.4e38, 3.4e38) as f32, int.then_some(v as i32))
     }
     fn string(&mut self, q: char) -> T {
         let mut o = String::new();
@@ -395,6 +397,7 @@ pub fn to_text(t: &[T]) -> String {
                 o.push_str(s);
                 o.push(')')
             }
+            T::Num(_, Some(n)) if n.abs_diff(0) < i32::MAX as u32 => o.push_str(&n.to_string()),
             T::Num(v, _) => o.push_str(&v.to_string()),
             T::Pct(v) => {
                 o.push_str(&v.to_string());
@@ -757,7 +760,7 @@ impl<'a> Parser<'a> {
                         let k: Rc<str> = k.to_ascii_lowercase().into();
                         for d in d.split(|x| matches!(x, T::Semi)) {
                             if let [T::Ident(n), T::Colon, r @ ..] = &no_ws(d)[..] {
-                                let v: Option<Vec<u32>> = r.iter().map(|t| if let T::Num(v, true) = t { (*v >= 0.0).then_some(*v as u32) } else { None }).collect();
+                                let v: Option<Vec<u32>> = r.iter().map(|t| if let T::Num(v, Some(_)) = t { (*v >= 0.0).then_some(*v as u32) } else { None }).collect();
                                 if let Some(v) = v.filter(|v| !v.is_empty()) {
                                     vals.push((k.clone(), n.clone(), v))
                                 }

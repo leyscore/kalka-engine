@@ -265,6 +265,8 @@ pub struct Bfc {
     pub top: f32,
     /// Jusqu'où descendent le texte déjà posé et ses annotations : une annotation ne monte pas plus haut
     pub ann: (f32, Option<f32>),
+    /// Bas des lignes déjà posées
+    pub low: f32,
 }
 /// Flottants déjà rencontrés en remontant une suite de marges encore ouvertes.
 #[derive(Default)]
@@ -1809,7 +1811,8 @@ impl<'a> L<'a> {
         let (x0, y0) = (bx + ll, by + top);
         let start = bo[a.is] + pa[a.is];
         if top > 0.0 {
-            bfc.ann.0 = bfc.ann.0.max(by + bo[a.bs])
+            bfc.ann.0 = bfc.ann.0.max(by + bo[a.bs]);
+            bfc.low = bfc.low.max(by + bo[a.bs])
         }
         let frag = cs.frag.filter(|_| !(st.scrolls() && root) && st.contain & 1 == 0);
         let mut end = Strut::default();
@@ -2259,7 +2262,8 @@ impl<'a> L<'a> {
             // Coupure imposée
             if let Some(f) = fr {
                 let (eb, ea) = (crate::brk::edge(k, true), crate::brk::edge(k, false));
-                let must = eb.0 || brk_after || early.contains(&(seq.len(), false));
+                // Demandée avant le premier enfant, elle est déjà prise avant la boîte entière
+                let must = eb.0 && seen || brk_after || early.contains(&(seq.len(), false));
                 kcs.tail = early.contains(&(seq.len(), true));
                 nob = eb.1 || nob_after;
                 nob_after = ea.1;
@@ -4092,7 +4096,7 @@ fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
     let t = T::Func("calc".into(), Rc::new(sub(e, base)));
     let st = Style::default();
     let m = |_: &Style| [8.0, 8.0, 12.0, 16.0, 18.0];
-    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false };
+    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false };
     cx.len_(&st, &t, true).map(|l| l.get(pct.unwrap_or(0.0))).unwrap_or(base)
 }
 /// Une coupure de colonne est-elle imposée dans cette boîte ?

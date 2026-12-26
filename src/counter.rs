@@ -127,9 +127,6 @@ fn cjk(n: i32, name: &str) -> Option<String> {
         return Some(dg[0].clone());
     }
     let m = n.unsigned_abs();
-    if m > 9999 && kind == 0 {
-        return None;
-    }
     let informal = name.contains("informal") || name == "cjk-ideographic";
     let grp = |g: u32, first: bool| {
         let ds = [g / 1000, g / 100 % 10, g / 10 % 10, g % 10];
@@ -144,7 +141,7 @@ fn cjk(n: i32, name: &str) -> Option<String> {
                 o.push_str(&dg[0])
             }
             zero = false;
-            let drop1 = d == 1 && i < 3 && ((kind == 0 && informal && i == 2 && o.is_empty() && first) || (kind == 1 && informal) || (kind == 2 && informal));
+            let drop1 = d == 1 && i < 3 && ((kind == 0 && informal && i == 2 && g < 20) || (kind == 1 && informal) || (kind == 2 && informal));
             if !drop1 {
                 o.push_str(&dg[d as usize])
             }
@@ -276,7 +273,7 @@ fn builtin(name: &str, n: i32) -> Option<Option<String>> {
         }
         "disc" => Some("•".into()),
         "circle" => Some("◦".into()),
-        "square" => Some("▪".into()),
+        "square" => Some("■".into()),
         "disclosure-open" => Some("▾".into()),
         "disclosure-closed" => Some("▸".into()),
         "none" => Some(String::new()),
@@ -308,12 +305,12 @@ fn sym(t: &T) -> Option<String> {
 }
 fn int(t: &T) -> Option<i32> {
     match t {
-        T::Num(v, true) => Some(*v as i32),
+        T::Num(_, Some(n)) => Some(*n),
         T::Func(n, _) if &**n == "calc" => {
             // Une valeur calculée hors des bornes est ramenée dans les bornes
             let st = crate::style::Style::default();
             let m = |_: &crate::style::Style| [8.0, 8.0, 12.0, 16.0, 18.0];
-            let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false };
+            let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false };
             cx.num(&st, t).map(|v| (v.round() as i32).max(0))
         }
         _ => None,
@@ -377,7 +374,10 @@ fn def(c: &Cascade, name: &str) -> Option<Def> {
     if matches!(&*name.to_ascii_lowercase(), "decimal" | "disc" | "square" | "circle" | "disclosure-open" | "disclosure-closed" | "none") {
         return None;
     }
-    let d = c.counter_style(name)?;
+    // Un nom prédéfini se lit sans tenir compte des majuscules
+    let low = name.to_ascii_lowercase();
+    let known = low != name && builtin(&low, 1).is_some();
+    let d = c.counter_style(if known { &low } else { name })?;
     // La dernière déclaration valable gagne
     fn last<R>(d: &[Decl], k: &str, f: impl Fn(&[T]) -> Option<R>) -> Option<R> {
         d.iter().rev().filter(|x| &*x.name == k).find_map(|x| f(&no_ws(&x.value)))
@@ -387,7 +387,7 @@ fn def(c: &Cascade, name: &str) -> Option<Def> {
         let k = v.first()?.ident()?.to_ascii_lowercase();
         let ok = match (&*k, v.len()) {
             ("cyclic" | "numeric" | "alphabetic" | "symbolic" | "additive" | "fixed", 1) => true,
-            ("fixed", 2) => matches!(v[1], T::Num(_, true)),
+            ("fixed", 2) => int(&v[1]).is_some(),
             ("extends", 2) => v[1].ident().is_some(),
             _ => false,
         };
@@ -473,7 +473,7 @@ fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
     let v = n.saturating_neg();
     let extra = neg.0.chars().count() + neg.1.chars().count();
     let out = if let Some(d) = top {
-        let first = if let Some(T::Num(v, _)) = d.sys_arg { v as i32 } else { 1 };
+        let first = d.sys_arg.as_ref().and_then(int).unwrap_or(1);
         let ok = given.unwrap_or(match d.system.as_str() {
             "alphabetic" | "symbolic" => n >= 1,
             "additive" => n >= 0,
@@ -530,13 +530,13 @@ fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
             let s = pad(s, &pd, if uses { extra } else { 0 });
             if uses { format!("{}{}{}", neg.0, s, neg.1) } else { s }
         }
-        None => rep(c, fall.as_deref().filter(|f| *f != name).unwrap_or(if cur.starts_with("cjk-") { "cjk-decimal" } else { "decimal" }), n, depth + 1),
+        None => rep(c, fall.as_deref().filter(|f| *f != name).unwrap_or(if cur.starts_with("cjk-") || cur.contains("chinese") || cur.contains("japanese") || cur.contains("korean") { "cjk-decimal" } else { "decimal" }), n, depth + 1),
     }
 }
 fn pad(s: String, p: &Option<(i32, String)>, extra: usize) -> String {
     match p {
         Some((n, x)) => {
-            let k = (*n as usize).saturating_sub(s.chars().count() + extra);
+            let k = (*n as usize).saturating_sub(s.chars().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).count() + extra);
             x.repeat(k.min(10000)) + &s
         }
         None => s,
@@ -587,14 +587,29 @@ pub fn text(c: &Cascade, style: &str, n: i32) -> String {
     }
     rep(c, style, n, 0)
 }
+/// Triangle dessiné (3 ouvert, 4 fermé) : le style lui-même ou un style qui en hérite.
+pub fn triangle(c: &Cascade, name: &str) -> Option<u8> {
+    let mut x = name.to_string();
+    for _ in 0..50 {
+        match &*x.to_ascii_lowercase() {
+            "disclosure-open" => return Some(3),
+            "disclosure-closed" => return Some(4),
+            _ => {}
+        }
+        let d = def(c, &x)?;
+        x = base_of(c, &x, &d)?
+    }
+    None
+}
 pub fn marker(c: &Cascade, name: &str, n: i32) -> Marker {
+    if let Some(k) = triangle(c, name) {
+        return Marker::Sym(k);
+    }
     {
         let k = match &*name.to_ascii_lowercase() {
             "disc" => 0,
             "circle" => 1,
             "square" => 2,
-            "disclosure-open" => 3,
-            "disclosure-closed" => 4,
             _ => 9,
         };
         if k < 9 {

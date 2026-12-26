@@ -408,7 +408,15 @@ impl<'a> Builder<'a> {
                 Content::Counter(n, sty) => {
                     self.uses(n);
                     let v = self.counters.borrow().get(n).and_then(|l| l.last()).map(|i| i.val).unwrap_or(0);
-                    s.push_str(&counter::text(self.c, sty, v))
+                    if let Some(k) = counter::triangle(self.c, sty) {
+                        if !s.is_empty() {
+                            o.push(self.text(&ist, &std::mem::take(&mut s)))
+                        }
+                        // Un triangle occupe 0,66 fois le texte
+                        o.push(Rc::new(self.bx(None, ist.clone(), K::Sym(k), vec![])))
+                    } else {
+                        s.push_str(&counter::text(self.c, sty, v))
+                    }
                 }
                 Content::Counters(n, sep, sty) => {
                     self.uses(n);
@@ -1605,7 +1613,7 @@ impl<'a> Builder<'a> {
                     let Some((l, m)) = p.split_last() else { continue };
                     let st = Style::default();
                     let m0 = |_: &Style| [8.0, 8.0, 12.0, 16.0, 18.0];
-                    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: self.c.vw, vh: self.c.vh, cq: (0.0, 0.0), quirks: false, metrics: &m0, svg: false };
+                    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: self.c.vw, vh: self.c.vh, cq: (0.0, 0.0), quirks: false, metrics: &m0, svg: false, night: false };
                     if crate::css::trim(m).is_empty() || crate::css::media_query(m, &env) {
                         if let Some(v) = cx.px(&st, l) {
                             sw = v

@@ -1515,8 +1515,15 @@ impl L<'_> {
                 let narrow = br.l > x0 + 0.01 || br.r < x0 + cw - 0.01;
                 if narrow && !st.nowrap && br.content && line.w + ind > br.r - br.l + 0.02 {
                     // Rien ne tient à côté des flottants : descendre
-                    if let Some(n) = bfc.next(ly) {
+                    if let Some(mut n) = bfc.next(ly) {
                         {
+                            // Le long d'un contour, passer d'un coup les hauteurs où cela ne tient pas non plus
+                            while let (true, Some(m)) = ({
+                                let (l, r) = bfc.bounds(n, line.h, x0, x0 + cw);
+                                (l > x0 + 0.01 || r < x0 + cw - 0.01) && line.w + ind > r - l + 0.02
+                            }, bfc.next(n)) {
+                                n = m
+                            }
                             fixed.extend(br.placed.iter().cloned());
                             save.fl = bfc.fl.clone();
                             save.top = bfc.top;
@@ -1526,7 +1533,7 @@ impl L<'_> {
                         }
                     }
                 }
-                let tall = if br.content { line.sink(bfc.ann, ly) + line.h.max(line.ann.map_or(0.0, |a| a.1)) } else { line.h };
+                let tall = if br.content { line.sink(bfc, ly) + line.h.max(line.ann.map_or(0.0, |a| a.1)) } else { line.h };
                 if br.content && tall > h {
                     let (l, r) = bfc.bounds(ly, tall, x0, x0 + cw);
                     if l > br.l + 0.01 || r < br.r - 0.01 {
@@ -1547,19 +1554,23 @@ impl L<'_> {
             let mut low = 0.0;
             if br.content && lh > 0.0 {
                 // L'annotation prend d'abord la place laissée au-dessus, puis la ligne descend
-                if let (Some(fr), Some(_)) = (frag, line.ann) {
-                    let s = line.sink(bfc.ann, y0 + y);
+                if let (Some(fr), true) = (frag, line.ann.is_some() || line.dots.is_some()) {
+                    let s = line.sink(bfc, y0 + y);
                     if s > 0.0 && Self::crosses((fr.0, fr.1), y, s + lh) {
                         y = Self::push(fr, y, s + lh);
-                        bfc.ann = (y0 + y, None)
+                        bfc.ann = (y0 + y, None);
+                        bfc.low = y0 + y
                     }
                 }
                 if !(trim.0 && base.is_none()) {
-                    low = line.sink(bfc.ann, y0 + y);
+                    low = line.sink(bfc, y0 + y);
                     y += low
                 }
                 let at = y0 + y;
                 bfc.ann.0 = bfc.ann.0.max(at + line.em.1);
+                // L'interligne de la police, sous le texte, reste libre
+                let free = if st.line_height == Lh::Normal { (line.h - line.asc - self.fmet(st).1).max(0.0) } else { 0.0 };
+                bfc.low = bfc.low.max(at + line.h - free);
                 if let Some(a) = line.ann.filter(|a| a.1 > line.em.1) {
                     bfc.ann.1 = Some(at + a.1)
                 }
@@ -2379,6 +2390,15 @@ impl L<'_> {
         let a = (p.face.em.0 * p.size - 0.001).ceil();
         (a, p.size - a)
     }
+    /// Distance de la ligne de base au bord extérieur des signes de text-emphasis : contre le cadratin du texte.
+    fn mark_ext(&self, st: &Style) -> Option<f32> {
+        st.emphasis.as_ref()?.mark.as_ref()?;
+        let mut s = st.clone();
+        s.font_size *= 0.5;
+        let t = if st.wm.vertical() && central(st) { self.fmet(st) } else { self.em(st) };
+        let e = self.em(&s);
+        Some(if st.emph_under { t.1 } else { t.0 } + e.0 + e.1)
+    }
     /// Étendue du texte d'une boîte, du dessus de la ligne vers le dessous.
     fn em_box(&self, f: &Frag, wm: Wm, at: f32, o: &mut Option<(f32, f32)>) {
         for k in &f.kids {
@@ -2783,14 +2803,8 @@ impl L<'_> {
                         }
                     }
                 }
-                if let Some(em) = &it.st.emphasis {
-                    if em.mark.is_some() {
-                        let mut s = (*it.st).clone();
-                        s.font_size *= 0.5;
-                        let (a, d) = self.fmet(&s);
-                        let t = self.fmet(&it.st);
-                        if it.st.emph_under { join(&mut ext[nd], 0.0, t.1 + a + d) } else { join(&mut ext[nd], t.0 + a + d, 0.0) }
-                    }
+                if let Some(e) = self.mark_ext(&it.st).filter(|_| it.st.emph_under) {
+                    join(&mut ext[nd], 0.0, e)
                 }
             }
         }
@@ -2869,6 +2883,7 @@ impl L<'_> {
         }
         let h = a + d;
         // Fragments
+        let mut dots: Option<f32> = None;
         let mut leaves: Vec<Leaf> = vec![];
         // Dans l'ordre du document, pas dans l'ordre visuel
         let (mut oof, mut oof_n) = (vec![], vec![]);
@@ -2933,6 +2948,10 @@ impl L<'_> {
                         p += g.adv
                     }
                     pos.push(p);
+                    if let Some(e) = self.mark_ext(&it.st).filter(|_| !it.st.emph_under) {
+                        let t = a + nodes[nd].by - e;
+                        dots = Some(dots.map_or(t, |d: f32| d.min(t)))
+                    }
                     let tm = self.fmet(&it.st);
                     let t = Txt { gl, pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: tx.map(|t| Rc::new(Words { tx: t, map: f.rtx.map.clone() })).unwrap_or_else(|| f.rtx.clone()), at: (x.a as u32, x.b as u32), rtl: it.lev % 2 == 1, sym: None };
                     let fr = Frag::new(Some(it.bx.clone()), it.st.clone(), FK::Text(t));
@@ -3069,7 +3088,7 @@ impl L<'_> {
         }
         fr.kids = kids;
         let oof = oof.into_iter().map(|(x, below, blk, bx, inl)| (if blk { 0.0 } else { x }, blk && (below || true) && blk, bx, inl)).collect();
-        Line { ann, em, f: fr, h, asc: if wm == Wm::Vlr { d } else { a }, w: total - hang, oof, before }
+        Line { ann, dots, em, f: fr, h, asc: if wm == Wm::Vlr { d } else { a }, w: total - hang, oof, before }
     }
     #[allow(clippy::too_many_arguments)]
     fn nest(&self, v: &[Leaf], d: usize, nodes: &[Node], a: f32, lw: f32, lh: f32, wm: Wm, ox: f32, oy: f32) -> (Vec<Kid>, ()) {
@@ -3141,8 +3160,15 @@ impl L<'_> {
     fn ellipsis(&self, b: &Bx, line: &mut Frag, room: (f32, f32), t: &str, force: bool) {
         let wm = b.st.wm;
         if wm.vertical() {
+            // Couchée, la ligne se coupe comme les autres
+            lay_down(line, wm == Wm::Slr, false);
+            self.ellipsis_flat(b, line, room, t, force);
+            lay_down(line, wm == Wm::Slr, true);
             return;
         }
+        self.ellipsis_flat(b, line, room, t, force)
+    }
+    fn ellipsis_flat(&self, b: &Bx, line: &mut Frag, room: (f32, f32), t: &str, force: bool) {
         let plain = b.st.ubidi == UBidi::Plaintext;
         // Sens de la ligne : celui de son premier caractère fort quand il n'est pas imposé
         let strong = |c: &char| match unicode_bidi::bidi_class(*c) {
@@ -3301,6 +3327,27 @@ impl L<'_> {
         }
     }
 }
+/// Couche une ligne verticale (début du texte à gauche, dessus en haut) ou la redresse.
+fn lay_down(f: &mut Frag, slr: bool, back: bool) {
+    let (w, h) = (f.w, f.h);
+    for k in &mut f.kids {
+        let mut c = Rc::try_unwrap(dup(&k.f)).ok().unwrap();
+        let (cw, ch) = (c.w, c.h);
+        (k.x, k.y) = match (slr, back) {
+            (false, false) => (k.y, w - k.x - cw),
+            (false, true) => (h - k.y - ch, k.x),
+            (true, false) => (h - k.y - ch, k.x),
+            (true, true) => (k.y, w - k.x - cw),
+        };
+        if matches!(c.k, FK::Inline(..)) {
+            lay_down(&mut c, slr, back)
+        } else {
+            (c.w, c.h) = (ch, cw)
+        }
+        k.f = Rc::new(c);
+    }
+    (f.w, f.h) = (h, w)
+}
 /// Colonne de ruby sur une ligne : morceaux d'ouverture et de fermeture, débordements au début et à la fin.
 struct Col {
     o: usize,
@@ -3340,6 +3387,8 @@ struct Leaf {
 pub struct Line {
     /// Haut et bas des annotations, puis du texte
     ann: Option<(f32, f32)>,
+    /// Haut des signes de text-emphasis
+    dots: Option<f32>,
     em: (f32, f32),
     f: Frag,
     h: f32,
@@ -3352,13 +3401,15 @@ pub struct Line {
 
 impl Line {
     /// Ce dont la ligne descend pour que ses annotations ne touchent pas ce qui est au-dessus.
-    fn sink(&self, over: (f32, Option<f32>), at: f32) -> f32 {
+    fn sink(&self, bfc: &Bfc, at: f32) -> f32 {
+        let over = bfc.ann;
         let s = match (self.ann, over.1) {
             (Some(a), z) => z.map_or(over.0, |z| z.max(over.0)) - (at + a.0.min(self.em.0)),
             (None, Some(z)) => z - (at + self.em.0),
             _ => 0.0,
         };
-        s.round().max(0.0)
+        let d = self.dots.map_or(0.0, |t| bfc.low - (at + t));
+        s.max(d).round().max(0.0)
     }
 }
 /// Fait remonter à la ligne les positionnés des atomes ; `up` : les boîtes en ligne traversées, du dehors au dedans,

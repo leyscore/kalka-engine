@@ -867,7 +867,7 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         "background-image" => layers(&mut d.bg, &s.bg, |a, b| a.image = b.image.clone()),
         "background-size" => layers(&mut d.bg, &s.bg, |a, b| a.size = b.size.clone()),
         "background-repeat" => layers(&mut d.bg, &s.bg, |a, b| a.repeat = b.repeat.clone()),
-        "background-attachment" => layers(&mut d.bg, &s.bg, |a, b| a.fixed = b.fixed.clone()),
+        "background-attachment" => layers(&mut d.bg, &s.bg, |a, b| (a.fixed, a.local) = (b.fixed, b.local)),
         "background-origin" => layers(&mut d.bg, &s.bg, |a, b| a.origin = b.origin.clone()),
         "background-clip" => layers(&mut d.bg, &s.bg, |a, b| a.clip = b.clip.clone()),
         "background-position-x" => layers(&mut d.bg, &s.bg, |a, b| a.pos.0 = b.pos.0.clone()),

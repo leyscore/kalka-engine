@@ -500,7 +500,7 @@ impl<'a> Cascade<'a> {
     pub fn supported(&self, n: &str, v: &[T]) -> bool {
         let i = Style::default();
         let mut st = i.clone();
-        let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: 800.0, vh: 600.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false };
+        let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: 800.0, vh: 600.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false };
         if let [t] = trim(v) {
             if WIDE.iter().any(|k| t.is(k)) {
                 let p = props::physical(n, &i);
@@ -714,7 +714,7 @@ impl<'a> Cascade<'a> {
         let mut over = vec![];
         if let Some(v) = f("override-colors") {
             let st = Style::default();
-            let cx = Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false };
+            let cx = Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false };
             for p in split_comma(&v) {
                 let p = no_ws(p);
                 if let (Some(i), Some(c)) = (p.first().and_then(|t| cx.num(&st, t)), p.get(1).and_then(|t| cx.color(&st, t))) {
@@ -1567,7 +1567,7 @@ impl<'a> Cascade<'a> {
 
     // ------------------------------------------------------------ valeurs
     fn cx<'b>(&'b self, parent: &'b Style, m: &'b dyn Fn(&Style) -> [f32; 5], svg: bool) -> Cx<'b> {
-        Cx { parent, init: &self.init, root_fs: self.root_fs, root_lh: self.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: self.dom.quirks, metrics: m, svg }
+        Cx { parent, init: &self.init, root_fs: self.root_fs, root_lh: self.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: self.dom.quirks, metrics: m, svg, night: self.dark }
     }
     /// Remplace var(), env(), attr() et if(). None si une référence manque sans valeur de secours.
     fn subst(&self, t: &[T], vars: &Vars, el: Option<NodeId>, depth: u32) -> Option<Vec<T>> {
@@ -1590,7 +1590,7 @@ impl<'a> Cascade<'a> {
                         _ => attr_value(el.and_then(|e| self.dom.elem(e)).and_then(|e| if e.ns == Ns::Html && !self.dom.xml { e.attr(&name.to_ascii_lowercase()) } else { e.attr(name) }), head.get(1), k.is_none()).filter(|v| match head.get(1) {
                             Some(T::Func(_, a)) => {
                                 let i = Style::default();
-                                let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: self.vw, vh: self.vh, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false };
+                                let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: self.vw, vh: self.vh, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false };
                                 // Une valeur du mauvais type laisse la place à celle de secours
                                 !matches!(typed(to_text(a).trim(), v, &i, &cx), Some(None)) || v.iter().any(|t| matches!(t, T::Func(n, _) if matches!(&**n, "var" | "attr" | "env")))
                             }
@@ -1608,7 +1608,10 @@ impl<'a> Cascade<'a> {
                         k = self.siblings(e).count().max(1);
                         i = self.siblings(e).position(|x| x == e).map_or(1, |i| i + 1)
                     }
-                    o.push(T::Num(if &**n == "sibling-index" { i } else { k } as f32, true))
+                    o.push({
+                        let n = if &**n == "sibling-index" { i } else { k };
+                        T::Num(n as f32, Some(n as i32))
+                    })
                 }
                 T::Func(n, a) if &**n == "if" => {
                     for br in a.split(|x| matches!(x, T::Semi)) {
@@ -2486,7 +2489,7 @@ impl<'a> Cascade<'a> {
             let Some(fr) = fr else { continue };
             // Une animation finie est montrée à sa fin, une infinie ou en pause à son début
             let total = a.dur * a.iter;
-            let t = if a.iter.is_finite() && !a.paused && total + a.delay < 600.0 { total } else { -a.delay };
+            let t = if a.iter.is_finite() && !a.paused && total + a.delay < 60.0 { total } else { -a.delay };
             let phase = if t < 0.0 {
                 0
             } else if t >= total {
@@ -2588,15 +2591,15 @@ impl<'a> Cascade<'a> {
             let c = mix(&cx.color(st, a)?, &cx.color(st, b)?, t, Sp::Srgb, Hue::Shorter).srgb();
             let mut v = vec![T::Ident("srgb".into())];
             for x in &c[..3] {
-                v.extend([T::Ws, T::Num(*x, false)])
+                v.extend([T::Ws, T::Num(*x, None)])
             }
-            v.extend([T::Ws, T::Delim('/'), T::Ws, T::Num(c[3], false)]);
+            v.extend([T::Ws, T::Delim('/'), T::Ws, T::Num(c[3], None)]);
             T::Func("color".into(), Rc::new(v))
         } else if syntax.contains("<angle>") {
             T::Dim(n(cx.angle(st, a)?, cx.angle(st, b)?), "deg".into())
         } else if syntax.contains("<number>") || syntax.contains("<integer>") {
             let v = n(cx.num(st, a)?, cx.num(st, b)?);
-            T::Num(if syntax.contains("integer") { v.round() } else { v }, false)
+            T::Num(if syntax.contains("integer") { v.round() } else { v }, None)
         } else if syntax.contains("<length") || syntax.contains("<percentage>") {
             match (a, b) {
                 (T::Pct(a), T::Pct(b)) => T::Pct(n(*a, *b)),
@@ -2639,8 +2642,8 @@ fn typed(sy: &str, x: &[T], st: &Style, cx: &Cx) -> Option<Option<Vec<T>>> {
     let one = if let [t] = t { Some(t) } else { None };
     Some(match sy {
         "<length>" => one.and_then(|t| cx.px(st, t)).map(|v| vec![T::Dim(v / st.zoom, "px".into())]),
-        "<number>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v, v.fract() == 0.0)]),
-        "<integer>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v.round(), true)]),
+        "<number>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v, (v.fract() == 0.0).then_some(v as i32))]),
+        "<integer>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v.round(), Some(v.round() as i32))]),
         "<angle>" => one.and_then(|t| cx.angle(st, t)).map(|v| vec![T::Dim(v, "deg".into())]),
         "<color>" => one.and_then(|t| cx.color(st, t)).map(|_| t.to_vec()),
         "<percentage>" => one.filter(|t| matches!(t, T::Pct(_) | T::Func(..))).map(|_| t.to_vec()),
@@ -2656,7 +2659,7 @@ fn attr_value(raw: Option<&str>, ty: Option<&T>, bare: bool) -> Option<Vec<T>> {
         Some(t) if t.is("raw-string") => Some(vec![T::Str(r.into())]),
         Some(T::Ident(u)) => {
             let v: f32 = r.trim().parse().ok()?;
-            Some(vec![if &**u == "number" { T::Num(v, false) } else { T::Dim(v, u.to_ascii_lowercase().into()) }])
+            Some(vec![if &**u == "number" { T::Num(v, None) } else { T::Dim(v, u.to_ascii_lowercase().into()) }])
         }
         Some(T::Delim('%')) => Some(vec![T::Pct(r.trim().parse().ok()?)]),
         _ => None,

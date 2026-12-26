@@ -16,6 +16,8 @@ pub struct Cx<'a> {
     /// (ex, ch, cap, ic, hauteur de ligne normale) pour un style
     pub metrics: &'a dyn Fn(&Style) -> [f32; 5],
     pub svg: bool,
+    /// Page regardée en thème sombre
+    pub night: bool,
 }
 
 /// Lecteur de jetons qui saute les blancs.
@@ -404,7 +406,7 @@ impl<'a> Cx<'a> {
     }
     pub fn int(&self, st: &Style, t: &T) -> Option<i32> {
         match t {
-            T::Num(v, true) => Some(*v as i32),
+            T::Num(_, Some(n)) => Some(*n),
             T::Func(..) => self.num(st, t).map(|x| (x + 0.5).floor() as i32),
             _ => None,
         }
@@ -1574,7 +1576,7 @@ impl<'a> Cx<'a> {
                             auto = true;
                             r.auto = x(0)?
                         } else {
-                            let T::Num(n, true) = k.first()? else { return None };
+                            let T::Num(n, Some(_)) = k.first()? else { return None };
                             if *n < 1.0 {
                                 return None;
                             }
@@ -1764,6 +1766,7 @@ impl<'a> Cx<'a> {
                     }
                 }
                 if x.is("scroll") || x.is("local") {
+                    l.local = x.is("local");
                     k += 1;
                     continue;
                 }
@@ -2710,7 +2713,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "color-scheme" => {
             let d = nw.iter().any(|x| x.is("dark"));
             let l = nw.iter().any(|x| x.is("light"));
-            set!(dark = if ids == Some("normal") { cx.init.dark } else { d && !l })
+            set!(dark = if ids == Some("normal") { cx.init.dark } else { d && (!l || cx.night) })
         }
         "accent-color" => set!(accent = if ids == Some("auto") { None } else { Some(cx.color(s, one?)?) }),
         "orphans" => set!(orphans = cx.int(s, one?).filter(|x| *x > 0)?),
@@ -3499,11 +3502,12 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     }
                     "attachment" => {
                         let f = match t.ident()? {
-                            "fixed" => true,
-                            "scroll" | "local" => false,
+                            "fixed" => (true, false),
+                            "scroll" => (false, false),
+                            "local" => (false, true),
                             _ => return None,
                         };
-                        Box::new(move |l| l.fixed = f)
+                        Box::new(move |l| (l.fixed, l.local) = f)
                     }
                     "origin" | "clip" => {
                         let b = match t.ident()? {
@@ -3533,6 +3537,17 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                         // Une seule dimension : on complète avec 0
                         let r = if p.len() == 1 && cx.len_(s, &t, true).is_some() {
                             cx.len_(s, &t, true)?
+                        } else if p.len() == 2 {
+                            // Un côté et sa distance
+                            let zero = T::Num(0.0, Some(0));
+                            let k = |a: &str| T::Ident(a.into());
+                            let v = if x { vec![p[0].clone(), p[1].clone(), k("top"), zero] } else { vec![k("left"), zero, p[0].clone(), p[1].clone()] };
+                            let mut q = P::new(&v);
+                            let r = cx.position(s, &mut q)?;
+                            if !q.end() || !p[0].ident().is_some_and(|i| if x { matches!(i, "left" | "right") } else { matches!(i, "top" | "bottom") }) {
+                                return None;
+                            }
+                            if x { r.0 } else { r.1 }
                         } else {
                             let r = cx.position(s, &mut q)?;
                             if !q.end() {

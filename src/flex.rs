@@ -869,7 +869,7 @@ impl L<'_> {
                         let (_, i, bb) = put[z];
                         let t = &items[i];
                         let (eb, ea) = (edge(&t.b, true), edge(&t.b, false));
-                        let must = after || eb.0 || early.contains(&(n, false));
+                        let must = after || eb.0 && (n > 0 || li > 0) || early.contains(&(n, false));
                         let stay = nob || eb.1;
                         nob = ea.1;
                         // La marge du début vient après la coupure, l'espace entre deux enfants s'y perd

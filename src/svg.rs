@@ -489,7 +489,11 @@ impl Doc {
     /// La même image vue en thème sombre, si elle en tient compte.
     pub fn night(&self) -> Option<Doc> {
         let d = &self.dom;
-        let asks = d.nodes.iter().any(|n| matches!(&n.kind, Kind::Text(t) if t.contains("prefers-color-scheme")));
+        let asks = d.nodes.iter().any(|n| match &n.kind {
+            Kind::Text(t) => t.contains("prefers-color-scheme") || t.contains("color-scheme:"),
+            Kind::Element(e) => e.attrs.iter().any(|a| a.0 == "style" && a.1.contains("color-scheme")),
+            _ => false,
+        });
         asks.then(|| Doc { dom: d.clone(), url: format!("{}\0", self.url), size: self.size })
     }
     pub fn size(&self) -> Size3 {

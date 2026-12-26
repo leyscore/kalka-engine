@@ -563,6 +563,8 @@ pub struct Painter<'a> {
     bmask: RefCell<Option<Rc<Mask>>>,
     /// Boîte en ligne coupée : toutes ses lignes bout à bout, où se posent ses images
     strip: std::cell::Cell<Option<Rect>>,
+    /// Zone défilée d'une boîte dont le fond suit le contenu
+    inside: std::cell::Cell<Option<Rect>>,
     /// Dans un élément transformé, un fond fixe défile comme les autres
     moved: std::cell::Cell<bool>,
     runs: RefCell<HashMap<usize, Rc<RefCell<Run>>>>,
@@ -725,6 +727,13 @@ pub fn mask_with(acc: &mut Option<Layer>, mut k: Layer, comp: MaskComp, lum: boo
         d[3] = v.min(255) as u8
     }
 }
+/// Fin du contenu d'une boîte, vers la droite et vers le bas.
+fn far(f: &Frag) -> (f32, f32) {
+    f.kids.iter().filter(|k| !k.f.hide).fold((0.0, 0.0), |a: (f32, f32), k| {
+        let b = if k.f.st.scrolls() { (0.0, 0.0) } else { far(&k.f) };
+        (a.0.max(k.x + k.f.w.max(b.0)), a.1.max(k.y + k.f.h.max(b.1)))
+    })
+}
 /// Les lignes d'une boîte en ligne posées bout à bout.
 fn strip(f: &Frag, r: &Rect) -> Option<Rect> {
     let z = &f.rules.first().filter(|_| matches!(f.k, FK::Inline(..)))?.0;
@@ -755,6 +764,8 @@ fn bullet(a: f32, asc: f32) -> Rect {
 }
 /// Contour d'une puce dans le repère de la ligne. `a` : ascendante de la police, `asc` : du morceau.
 pub fn symbol(st: &Style, a: f32, asc: f32, k: u8) -> Path {
+    let v = st.wm.vertical();
+    let asc = if v { a } else { asc };
     let r = bullet(a, asc);
     let e = |r: &Rect| ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
     match k {
@@ -766,8 +777,11 @@ pub fn symbol(st: &Style, a: f32, asc: f32, k: u8) -> Path {
             let y = asc - s;
             let v: [(f32, f32); 3] = match (k == 3, st.rtl()) {
                 // Ouvert : dans le sens des blocs
-                (true, _) if st.wm == Wm::Vlr => [(0.0, 0.93), (0.5, 0.07), (1.0, 0.93)],
+                (true, _) if st.wm == Wm::Vlr => [(0.0, 1.0), (0.5, 0.14), (1.0, 1.0)],
+                (true, _) if v => [(0.0, 0.0), (0.5, 0.86), (1.0, 0.0)],
                 (true, _) => [(0.0, 0.07), (0.5, 0.93), (1.0, 0.07)],
+                (_, true) if v => [(0.93, 0.0), (0.07, 0.5), (0.93, 1.0)],
+                _ if v && !st.rtl() => [(0.07, 0.0), (0.93, 0.5), (0.07, 1.0)],
                 (_, true) => [(1.0, 0.0), (0.14, 0.5), (1.0, 1.0)],
                 _ => [(0.0, 0.0), (0.86, 0.5), (0.0, 1.0)],
             };
@@ -830,7 +844,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), bmask: RefCell::default(), strip: Default::default(), moved: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), bmask: RefCell::default(), strip: Default::default(), inside: Default::default(), moved: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
     }
 
     /// Le fond de la page a-t-il des images ?
@@ -2570,6 +2584,12 @@ impl<'a> Painter<'a> {
             let round = !rr.square();
             let all_op = (0..4).all(|i| vis_b(i) && matches!(st.border[i].s, BStyle::Solid | BStyle::Double | BStyle::Groove | BStyle::Ridge | BStyle::Inset | BStyle::Outset) && self.bc(st, i).srgb()[3] == 1.0);
             let any_b = (0..4).any(vis_b);
+            if st.scrolls() && st.bg.iter().any(|l| l.local) {
+                // Du coin de la boîte à la fin du contenu
+                let (w, h) = far(f);
+                let p = snap(&r).inset(bor);
+                self.inside.set(Some(Rect::new(p.x, p.y, p.w.max(w - bor[3]), p.h.max(h - bor[0]))))
+            }
             let bleed = if !round || !any_b || st.bimage.src != Img::None || collapsed { 0 } else if all_op { 1 } else { 2 };
             if bleed == 2 && st.bg.iter().all(|l| l.clip == BoxRef::Border) {
                 // Fond et bordure découpés ensemble
@@ -2583,12 +2603,14 @@ impl<'a> Painter<'a> {
                     self.borders(&mut l, m, &k, st, &e, bor, collapsed);
                     out.compose(&l, &c, 1.0, Blend::Normal)
                 }
+                self.inside.set(None);
                 return;
             }
             let shape = if bleed == 1 { rr.inset(std::array::from_fn(|i| bor[i] * if st.border[i].s == BStyle::Double { 1.0 / 6.0 } else { 0.5 })) } else { rr };
             self.strip.set(strip(f, &r));
             self.background(out, m, clip, st, &r, bor, f.pad, Some(shape), false);
-            self.strip.set(None)
+            self.strip.set(None);
+            self.inside.set(None)
         }
         self.inset_shadows(out, m, clip, st, &rr, bor);
         if collapsed {
@@ -2818,6 +2840,8 @@ impl<'a> Painter<'a> {
         let full_rr = if cell { RRect::rect(s) } else { rrect(st, &s) };
         let clipped = |b: BoxRef| -> RRect {
             match b {
+                // Le fond qui défile s'arrête à la bordure
+                BoxRef::Border if self.inside.get().is_some() => full_rr.inset(bor),
                 BoxRef::Padding => full_rr.inset(bor),
                 BoxRef::Content => full_rr.inset(std::array::from_fn(|i| bor[i] + pad[i])),
                 BoxRef::BorderArea | BoxRef::BorderText => RRect::rect(s),
@@ -2876,6 +2900,12 @@ impl<'a> Painter<'a> {
         let mut area = *area;
         let pos = if l.fixed && !self.moved.get() {
             Rect::new(0.0, 0.0, self.vw, self.vh)
+        } else if let Some(z) = self.inside.get().filter(|_| l.local) {
+            match l.origin {
+                BoxRef::Border => z.inset(bor.map(|b| -b)),
+                BoxRef::Content => z.inset(pad),
+                _ => z,
+            }
         } else {
             let s = snap(r);
             match l.origin {
@@ -3432,7 +3462,7 @@ impl<'a> Painter<'a> {
         let a = self.l.f.primary(&f.st).asc;
         let p = solid(c);
         match k {
-            2 => out.frect(lh, &bullet(a, t.asc), clip, &p, Blend::Normal),
+            2 => out.frect(lh, &bullet(a, if f.st.wm.vertical() { a } else { t.asc }), clip, &p, Blend::Normal),
             _ => out.fill(lh, &symbol(&f.st, a, t.asc, k), false, clip, &p, Blend::Normal),
         }
     }
@@ -3449,6 +3479,9 @@ impl<'a> Painter<'a> {
                 let (gm, gx, gy) = place(g, *u, t.asc, b);
                 let q = if g.up { lh.mul(&gm) } else { lh };
                 self.g.glyph(l, &q, &g.font, g.id, gx, gy, clip, &solid(&Color::BLACK), &Color::BLACK, Blend::Normal)
+            }
+            if let Some(e) = &st.emphasis {
+                self.emphasis(l, f, t, &Emphasis { color: Some(Color::BLACK), ..(**e).clone() }, &lh, clip)
             }
         }
         for k in &f.kids {

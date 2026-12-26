@@ -467,6 +467,8 @@ pub struct BgLayer {
     pub size: BgSize,
     pub repeat: (Rep, Rep),
     pub fixed: bool,
+    /// Défile avec le contenu
+    pub local: bool,
     pub origin: BoxRef,
     pub clip: BoxRef,
     pub blend: Blend,
@@ -483,6 +485,7 @@ impl Default for BgLayer {
             size: BgSize::Len(None, None),
             repeat: (Rep::Repeat, Rep::Repeat),
             fixed: false,
+            local: false,
             origin: BoxRef::Padding,
             clip: BoxRef::Border,
             blend: Blend::Normal,
