@@ -18,6 +18,8 @@ pub struct Cx<'a> {
     pub svg: bool,
     /// Page regardée en thème sombre
     pub night: bool,
+    /// Facteur de « font-size: math »
+    pub script: f32,
 }
 
 /// Lecteur de jetons qui saute les blancs.
@@ -2264,6 +2266,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "xxx-large" | "-webkit-xxx-large" => 48.0 * z,
                     "smaller" => pz / 1.2,
                     "larger" => pz * 1.2,
+                    "math" => {
+                        key = 0;
+                        ab = cx.parent.fabs;
+                        pz * cx.script
+                    }
                     _ => return None,
                 },
                 None => {
@@ -2961,6 +2968,21 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             st.box_trim = tr;
             st.text_box_edge = e;
             Some(())
+        }
+        "math-style" => set!(math_style = match ids? { "normal" => true, "compact" => false, _ => return None }),
+        "math-shift" => set!(math_shift = match ids? { "normal" => true, "compact" => false, _ => return None }),
+        "math-depth" => {
+            let up = cx.parent.math_depth;
+            let v = match one? {
+                T::Num(v, _) if v.fract() == 0.0 => *v,
+                T::Ident(_) if ids == Some("auto-add") => (up + !cx.parent.math_style as i32) as f32,
+                T::Func(n, a) if n.eq_ignore_ascii_case("add") => match trim(a) {
+                    [T::Num(v, _)] if v.fract() == 0.0 => up as f32 + v,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            set!(math_depth = v.clamp(-32768.0, 32767.0) as i32)
         }
         "text-fit" => {
             // none | [grow | shrink] [consistent | per-line | per-line-all]? <percentage>?
@@ -4704,7 +4726,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "cursor" | "user-select" | "-webkit-user-select" | "scroll-behavior" | "touch-action" | "-webkit-font-smoothing" | "text-rendering" | "caret-color"
         | "scroll-snap-type" | "scroll-snap-align" | "scroll-margin" | "scroll-padding" | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "timeline-scope"
-        | "interpolate-size" | "animation-timeline" | "math-depth" | "math-style" | "math-shift" | "color-adjust" | "speak" | "size" | "page"
+        | "interpolate-size" | "animation-timeline" | "color-adjust" | "speak" | "size" | "page"
         | "overlay" => Some(()),
         _ => None,
     }

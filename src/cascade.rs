@@ -182,7 +182,7 @@ pub struct Cascade<'a> {
     /// Éléments dont une règle retenue dépend d'un conteneur
     fluid: RefCell<HashSet<NodeId>>,
     pub root_fs: f32,
-    root_lh: f32,
+    pub root_lh: f32,
     /// Mesures de la police de la racine, que lisent les unités rex, rch, rcap et ric
     root_m: [f32; 4],
     reach: std::cell::OnceCell<Reach>,
@@ -512,7 +512,7 @@ impl<'a> Cascade<'a> {
     pub fn supported(&self, n: &str, v: &[T]) -> bool {
         let i = Style::default();
         let mut st = i.clone();
-        let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: 800.0, vh: 600.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false };
+        let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: 800.0, vh: 600.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false, script: 1.0 };
         if let [t] = trim(v) {
             if WIDE.iter().any(|k| t.is(k)) {
                 let p = props::physical(n, &i);
@@ -639,6 +639,7 @@ impl<'a> Cascade<'a> {
             let mut ua = vec![];
             self.parse_sheet(include_str!("ua.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
             self.parse_sheet(include_str!("ua-svg.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
+            self.parse_sheet(include_str!("ua-math.css"), "", &mut anon, vec![], vec![], 0, &mut ua);
             if self.dom.quirks {
                 self.parse_sheet(include_str!("ua-quirks.css"), "", &mut anon, vec![], vec![], 0, &mut ua)
             }
@@ -748,7 +749,7 @@ impl<'a> Cascade<'a> {
         let mut over = vec![];
         if let Some(v) = f("override-colors") {
             let st = Style::default();
-            let cx = Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false };
+            let cx = Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false, script: 1.0 };
             for p in split_comma(&v) {
                 let p = no_ws(p);
                 if let (Some(i), Some(c)) = (p.first().and_then(|t| cx.num(&st, t)), p.get(1).and_then(|t| cx.color(&st, t))) {
@@ -1149,7 +1150,7 @@ impl<'a> Cascade<'a> {
                 Kind::Text(t) => !t.is_empty(),
                 _ => false,
             }),
-            "link" | "any-link" | "-webkit-any-link" => (html && matches!(nm, "a" | "area") && e.attr("href").is_some() && (&*p != "link" || !self.visited(e))) || (e.ns == Ns::Svg && nm == "a" && (e.attr("href").is_some() || e.attr("xlink:href").is_some())),
+            "link" | "any-link" | "-webkit-any-link" => (html && matches!(nm, "a" | "area") && e.attr("href").is_some() && (&*p != "link" || !self.visited(e))) || (matches!(e.ns, Ns::Svg | Ns::MathMl) && nm == "a" && (e.attr("href").is_some() || e.attr("xlink:href").is_some())),
             "visited" => self.visited(e),
             "enabled" => form && !self.disabled(n),
             "disabled" => form && self.disabled(n),
@@ -1633,7 +1634,7 @@ impl<'a> Cascade<'a> {
 
     // ------------------------------------------------------------ valeurs
     fn cx<'b>(&'b self, parent: &'b Style, m: &'b dyn Fn(&Style) -> [f32; 5], svg: bool) -> Cx<'b> {
-        Cx { parent, init: &self.init, root_fs: self.root_fs, root_lh: self.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: self.dom.quirks, metrics: m, svg, night: self.dark }
+        Cx { parent, init: &self.init, root_fs: self.root_fs, root_lh: self.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: self.dom.quirks, metrics: m, svg, night: self.dark, script: 1.0 }
     }
     /// Remplace var(), env(), attr() et if(). None si une référence manque sans valeur de secours.
     fn subst(&self, t: &[T], vars: &Vars, el: Option<NodeId>, depth: u32) -> Option<Vec<T>> {
@@ -1656,7 +1657,7 @@ impl<'a> Cascade<'a> {
                         _ => attr_value(el.and_then(|e| self.dom.elem(e)).and_then(|e| if e.ns == Ns::Html && !self.dom.xml { e.attr(&name.to_ascii_lowercase()) } else { e.attr(name) }), head.get(1), k.is_none()).filter(|v| match head.get(1) {
                             Some(T::Func(_, a)) => {
                                 let i = Style::default();
-                                let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: self.vw, vh: self.vh, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false };
+                                let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: self.vw, vh: self.vh, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false, script: 1.0 };
                                 // Une valeur du mauvais type laisse la place à celle de secours
                                 !matches!(typed(to_text(a).trim(), v, &i, &cx), Some(None)) || v.iter().any(|t| matches!(t, T::Func(n, _) if matches!(&**n, "var" | "attr" | "env")))
                             }
@@ -1924,6 +1925,9 @@ impl<'a> Cascade<'a> {
                     st.themed = true
                 }
                 self.one(&mut st, d, pass, &cx, parent, el, &back);
+            }
+            if pass == 0 && st.math_depth != parent.math_depth {
+                cx.script = crate::math::script(&self.fonts.primary(parent), parent.math_depth, st.math_depth)
             }
             if pass == 1 {
                 if !over.iter().any(|o| matches!(&*o.0, "font-size" | "font-family" | "font")) {
@@ -2558,6 +2562,10 @@ impl<'a> Cascade<'a> {
                 st.dir = if self.auto_dir(n).unwrap_or(false) { Dir::Rtl } else { Dir::Ltr }
             }
         }
+        // `math` ne vaut que pour les éléments de formule
+        if matches!(st.display, Disp::Math | Disp::BlockMath) && (pseudo || self.dom.elem(n).unwrap().ns != Ns::MathMl) {
+            st.display = if st.display == Disp::Math { Disp::Inline } else { Disp::Block }
+        }
         adjust(&mut st, parent, is_root);
         // Dans un espace 3D, une face cachée de dos se peint à part
         if st.backface_hidden && parent.preserve3d {
@@ -2760,7 +2768,7 @@ fn list(m: &[M]) -> impl Iterator<Item = (&M, &Decl)> {
 /// 0 : ce qui change le sens des autres ; 1 : polices et couleur ; 2 : le reste.
 fn phase(n: &str) -> u8 {
     match n {
-        "zoom" | "direction" | "writing-mode" | "-webkit-writing-mode" | "color-scheme" | "text-orientation" | "-webkit-text-orientation" => 0,
+        "zoom" | "direction" | "writing-mode" | "-webkit-writing-mode" | "color-scheme" | "text-orientation" | "-webkit-text-orientation" | "math-depth" | "math-style" | "math-shift" => 0,
         "color" | "font" | "line-height" => 1,
         n if n.starts_with("font-") => 1,
         _ => 2,
@@ -2864,7 +2872,7 @@ pub fn strong(t: &str) -> Option<bool> {
 /// Corrections finales imposées par le CSS.
 pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
     st.orig_inline = st.display.inline_level();
-    let item = parent.display.is_flex() || parent.display.is_grid() || parent.items;
+    let item = parent.display.is_flex() || parent.display.is_grid() || matches!(parent.display, Disp::Math | Disp::BlockMath) || parent.items;
     st.items = item && st.display == Disp::Contents;
     if st.display != Disp::None && st.display != Disp::Contents {
         if is_root || st.is_abs() || st.float != FloatK::None || item {

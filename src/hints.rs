@@ -174,12 +174,59 @@ pub fn moved(dom: &Dom, n: NodeId) -> Vec<Decl> {
         None => vec![],
     }
 }
+/// Longueur écrite dans une formule, sans calcul, et sans pourcentage ni signe moins si demandé.
+pub fn math_len(v: &str, strict: bool) -> bool {
+    match trim(&tokenize(v)) {
+        [T::Dim(v, ..)] => *v >= 0.0 || !strict,
+        [T::Num(v, _)] => *v == 0.0,
+        [T::Pct(_)] => !strict,
+        _ => false,
+    }
+}
+fn math(o: &mut Vec<Decl>, e: &Elem) {
+    let nm = e.name.as_str();
+    let len = |k: &str| e.attr(k).filter(|v| math_len(v, true));
+    for (k, v) in e.attrs.iter() {
+        let is = |x: &str| v.eq_ignore_ascii_case(x);
+        match &**k {
+            "dir" if is("ltr") || is("rtl") => d(o, "direction", v),
+            "mathsize" => {
+                let l = v.to_ascii_lowercase();
+                if !(matches!(&*l, "medium" | "smaller" | "larger" | "math") || l.ends_with("large") || l.ends_with("small")) {
+                    d(o, "font-size", v)
+                }
+            }
+            "mathbackground" => d(o, "background-color", v),
+            "mathcolor" => d(o, "color", v),
+            "scriptlevel" => {
+                let n = v.strip_prefix(['+', '-']).unwrap_or(v);
+                if !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) {
+                    if n.len() < v.len() { d(o, "math-depth", &format!("add({v})")) } else { d(o, "math-depth", v) }
+                }
+            }
+            "displaystyle" if is("true") => d(o, "math-style", "normal"),
+            "displaystyle" if is("false") => d(o, "math-style", "compact"),
+            "mathvariant" if nm == "mi" && is("normal") => d(o, "text-transform", "none"),
+            "width" if matches!(nm, "mspace" | "mpadded") && math_len(v, true) => d(o, "width", v),
+            "height" | "depth" if nm == "mspace" => match (len("height"), len("depth")) {
+                (Some(a), Some(b)) => d(o, "height", &format!("calc({a} + {b})")),
+                _ if math_len(v, true) => d(o, "height", v),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
 pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
     let e = dom.elem(n).unwrap();
     let mut o = vec![];
     let nm = e.name.as_str();
     if e.ns == Ns::Svg {
         return drawn(nm, &e.attrs);
+    }
+    if e.ns == Ns::MathMl {
+        math(&mut o, e);
+        return o;
     }
     if e.ns != Ns::Html {
         return o;

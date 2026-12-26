@@ -147,7 +147,7 @@ impl L<'_> {
                     while busy.get(c).copied().unwrap_or(0) > 0 {
                         c += 1
                     }
-                    let cs = attr(k, "colspan").filter(|v| *v > 0).unwrap_or(1).min(1000) as usize;
+                    let cs = attr(k, if k.node.is_some_and(|x| self.c.dom.elem(x).is_some_and(|e| e.ns == crate::dom::Ns::MathMl)) { "columnspan" } else { "colspan" }).filter(|v| *v > 0).unwrap_or(1).min(1000) as usize;
                     let rs = match attr(k, "rowspan") {
                         Some(0) => nr - ri,
                         Some(v) if v > 0 => (v as usize).min(nr - ri),
@@ -170,6 +170,17 @@ impl L<'_> {
             }
         }
         // Colonnes qui ne servent qu'à des colspan : fusionnées par Chromium si aucune cellule n'y commence
+        if cols.is_empty() && !self.is_fixed(t) {
+            let mut on = vec![0usize; n + 1];
+            cells.iter().for_each(|x| on[x.c] = 1);
+            let mut at = 0;
+            // Rang de chaque colonne parmi celles qui restent
+            on.iter_mut().for_each(|x| at += std::mem::replace(x, at));
+            for x in cells.iter_mut().filter(|_| at < n) {
+                (x.c, x.cs) = (on[x.c], on[x.c + x.cs] - on[x.c])
+            }
+            n = at
+        }
         cols.resize(n, (None, None));
         let mut i = Info { secs, rows, cells, n, cols, caps, edge: None, vb: vec![], hb: vec![] };
         if t.st.bcollapse == BorderCollapse::Collapse {
@@ -1018,6 +1029,11 @@ impl L<'_> {
         for (z, o) in b.kids.iter().enumerate().filter(|k| k.1.oof()) {
             let at = b.kids[..z].iter().rev().find_map(|k| i.secs.iter().position(|s| s.id == k.id)).and_then(|s| (0..nr).rev().find(|r| i.rows[*r].sec == s)).map_or(top, |r| re[r]);
             asm.oof.push((start, at, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
+        }
+        // Le milieu d'un tableau de formule est sur l'axe
+        if b.node.is_some_and(|x| self.c.dom.elem(x).is_some_and(|e| e.ns == crate::dom::Ns::MathMl && e.name == "mtable")) {
+            let y = q(grid_h / 2.0 + self.math_axis(st));
+            base = Some((y, y))
         }
         let mut g = self.make(b, FK::Box, w, grid_h, asm, &Cs { frag, ..*cs }, base);
         g.cellbg = colbg.into();

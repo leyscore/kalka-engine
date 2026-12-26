@@ -1956,6 +1956,13 @@ impl<'a> Painter<'a> {
                             },
                             None => c,
                         };
+                        if *v & 4 != 0 {
+                            // La barre d'une formule est centrée sur sa place, au pixel près
+                            let mut r = snap(&r.off(*x, *y));
+                            r.y -= (r.h / 2.0).floor();
+                            border::bar(out, m, &r, BStyle::Solid, &f.st.color, true, 0, c, Blend::Normal);
+                            continue;
+                        }
                         let v = *v & 1 != 0;
                         border::bar(out, m, &snap(&r.off(*x, *y)), tone(b.s), &b.c.unwrap_or(f.st.color), !v, if v { 3 } else { 0 }, c, Blend::Normal)
                     }

@@ -310,7 +310,7 @@ fn int(t: &T) -> Option<i32> {
             // Une valeur calculée hors des bornes est ramenée dans les bornes
             let st = crate::style::Style::default();
             let m = |_: &crate::style::Style| [8.0, 8.0, 12.0, 16.0, 18.0];
-            let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false };
+            let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false, script: 1.0 };
             cx.num(&st, t).map(|v| (v.round() as i32).max(0))
         }
         _ => None,

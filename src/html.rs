@@ -101,6 +101,10 @@ pub fn decode_entities(s: &str, attr: bool, extra: &[(String, String)]) -> Strin
     o
 }
 
+/// Annotation d'une formule écrite en HTML.
+fn written_html(e: &Elem) -> bool {
+    e.ns == Ns::MathMl && e.name == "annotation-xml" && e.attr("encoding").is_some_and(|v| v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml"))
+}
 impl<'a> Lexer<'a> {
     fn starts(&self, t: &str) -> bool {
         self.s[self.i..].len() >= t.len() && self.s[self.i..self.i + t.len()].eq_ignore_ascii_case(t.as_bytes())
@@ -676,7 +680,9 @@ impl<'a> Builder<'a> {
             return false;
         }
         let html_ip = e.ns == Ns::Svg && matches!(e.name.as_str(), "foreignObject" | "desc" | "title");
-        let math_ip = e.ns == Ns::MathMl && matches!(e.name.as_str(), "mi" | "mo" | "mn" | "ms" | "mtext");
+        let html_ip = html_ip || written_html(e);
+        let math_ip = e.ns == Ns::MathMl && matches!(e.name.as_str(), "mi" | "mo" | "mn" | "ms" | "mtext") && !matches!(t, Tok::Start { name, .. } if matches!(name.as_str(), "mglyph" | "malignmark"));
+        let math_ip = math_ip || e.name == "annotation-xml" && matches!(t, Tok::Start { name, .. } if name == "svg");
         !(matches!(t, Tok::Start { .. } | Tok::Text(_)) && (html_ip || math_ip))
     }
     fn foreign_step(&mut self, t: Tok) {
@@ -691,6 +697,7 @@ impl<'a> Builder<'a> {
                 if BREAK.contains(&name.as_str()) || (name == "font" && attrs.iter().any(|a| matches!(a.0.as_str(), "color" | "face" | "size"))) {
                     while self.dom.elem(self.cur()).is_some_and(|e| e.ns != Ns::Html)
                         && !matches!(self.dom.name(self.cur()), "foreignObject" | "desc" | "mi" | "mo" | "mn" | "ms" | "mtext")
+                        && !self.dom.elem(self.cur()).is_some_and(written_html)
                     {
                         self.open.pop();
                     }

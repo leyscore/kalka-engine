@@ -784,7 +784,7 @@ impl S<'_> {
     /// Attributs qui réservent un élément à certaines langues ou à des extensions.
     fn fits(&self, n: NodeId) -> bool {
         let d = &self.c.dom;
-        d.attr(n, "systemLanguage").is_none_or(|l| l.split(',').any(|x| x.trim().to_ascii_lowercase().starts_with("en"))) && d.attr(n, "requiredExtensions").is_none()
+        d.attr(n, "systemLanguage").is_none_or(|l| l.split(',').any(|x| x.trim().to_ascii_lowercase().starts_with("en"))) && d.attr(n, "requiredExtensions").is_none_or(|l| l.split_whitespace().next().is_some() && l.split_whitespace().all(|x| matches!(x, "http://www.w3.org/1998/Math/MathML" | "http://www.w3.org/1999/xhtml")))
     }
     pub fn style(&self, n: NodeId, p: &Rc<Style>, e: &Env) -> Option<Rc<Style>> {
         if e.inst { Some(self.c.with_parent(n, None, p)) } else { self.c.styles[n].clone() }

@@ -32,6 +32,7 @@ mod icc;
 mod inline;
 mod brk;
 mod layout;
+mod math;
 mod media;
 mod motion;
 mod page;

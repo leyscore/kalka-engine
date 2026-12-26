@@ -73,10 +73,12 @@ pub struct Cs {
     pub root: bool,
     /// Enfant direct d'une cellule
     pub incell: bool,
+    /// Formules : hauteur au-dessus et sous la ligne de base, ou largeur, qu'un opérateur doit couvrir
+    pub reach: Option<(bool, f32, f32)>,
 }
 impl Cs {
     pub fn new(aw: f32, ah: Option<f32>) -> Cs {
-        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), ctrim: (false, false), tail: false, root: false, incell: false }
+        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), ctrim: (false, false), tail: false, root: false, incell: false, reach: None }
     }
 }
 
@@ -183,7 +185,7 @@ pub struct Frag {
     /// Filets entre colonnes : (rectangle, vertical ?)
     pub rules: Thin<(Rect, bool)>,
     /// Filets des espaces : rectangle, trait, vertical
-    /// Rectangle, trait, bits : 1 vertical, 2 propre à une colonne
+    /// Rectangle, trait, bits : 1 vertical, 2 propre à une colonne, 4 barre de formule
     pub bars: Thin<(Rect, Border, u8)>,
     /// Bordures fusionnées d'un tableau : (rectangle, bordure, couleur, horizontal)
     pub cborders: Thin<(Rect, Border, crate::color::Color, bool)>,
@@ -1324,6 +1326,9 @@ impl<'a> L<'a> {
                 _ => {}
             }
         }
+        if matches!(st.display, Disp::Math | Disp::BlockMath) {
+            return self.mm_math(b);
+        }
         if st.display.is_flex() {
             return self.mm_flex(b);
         }
@@ -1788,6 +1793,9 @@ impl<'a> L<'a> {
     }
     /// Met en page une boîte qui ouvre son propre contexte.
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
+        if cs.reach.is_some() {
+            return Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut Bfc::default(), 0.0, 0.0));
+        }
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
         let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9 | (cs.incell as u32) << 10 | ((self.loose.get() && cs.frag.is_some()) as u32) << 11 | ((self.probe.get() && cs.frag.is_none()) as u32) << 12;
@@ -1856,6 +1864,7 @@ impl<'a> L<'a> {
                 self.clamp_trim.set(ot);
                 f
             }
+            Math | BlockMath => self.math(b, cs, bfc, bx, by),
             _ if st.display.is_flex() => self.footed(b, cs, self.flex(b, cs)),
             _ if st.display.is_grid() => self.footed(b, cs, self.grid(b, cs)),
             Table | InlineTable => self.table(b, cs),
@@ -1894,7 +1903,7 @@ impl<'a> L<'a> {
     }
 
     // ------------------------------------------------------------ blocs
-    fn block(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Frag {
+    pub fn block(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Frag {
         let st = &b.st;
         let a = Ax::of(st);
         let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
@@ -4365,7 +4374,7 @@ fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
     let t = T::Func("calc".into(), Rc::new(sub(e, base)));
     let st = Style::default();
     let m = |_: &Style| [8.0, 8.0, 12.0, 16.0, 18.0];
-    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false };
+    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false, script: 1.0 };
     cx.len_(&st, &t, true).map(|l| l.get(pct.unwrap_or(0.0))).unwrap_or(base)
 }
 /// Une coupure de colonne est-elle imposée dans cette boîte ?

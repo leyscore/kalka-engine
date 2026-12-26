@@ -641,6 +641,22 @@ impl<'a> Builder<'a> {
         o.src = (u32::MAX, u32::MAX);
         Rc::new(o)
     }
+    /// Dans une formule, seuls les éléments de formule ont une boîte.
+    fn parts(&self, kids: Vec<B>) -> Vec<B> {
+        kids.into_iter().filter(|k| k.node.is_some_and(|n| self.c.dom.elem(n).is_some_and(|e| e.ns == Ns::MathMl))).collect()
+    }
+    fn formula(&self, n: NodeId, nm: &str, st: Rc<Style>) -> Vec<B> {
+        let mut kids = if nm == "mspace" { vec![] } else { self.children(n, &st, &None) };
+        if crate::math::TOKENS.contains(&nm) {
+            kids = self.block_kids(&st, kids)
+        } else {
+            kids = self.parts(kids);
+            if matches!(nm, "msqrt" | "mpadded") && !kids.is_empty() {
+                kids = vec![self.anon(&st, Disp::BlockMath, kids)]
+            }
+        }
+        vec![Rc::new(self.bx(Some(n), st, K::Box, kids))]
+    }
     fn elem(&self, n: NodeId, fl: &Option<Rc<Style>>) -> Vec<B> {
         let Some(st) = self.c.styles[n].clone() else { return vec![] };
         if st.display == Disp::None {
@@ -812,6 +828,9 @@ impl<'a> Builder<'a> {
             true => self.control_style(&st),
             _ => st,
         };
+        if e.ns == Ns::MathMl && matches!(st.display, Disp::Math | Disp::BlockMath) {
+            return self.formula(n, nm, st);
+        }
         let fls = self.first_line(n, &st, fl);
         if st.display.list_item() {
             let m = self.marker(Some(n), n, &st);
@@ -821,6 +840,10 @@ impl<'a> Builder<'a> {
         match e.attr("label").filter(|l| html && nm == "option" && !l.is_empty()) {
             Some(l) => kids.push(self.text(&self.anon_style(&st, Disp::Inline), l)),
             None => kids.extend(self.children(n, &st, &fls)),
+        }
+        if e.ns == Ns::MathMl && nm == "mtd" && st.display == Disp::Cell && !kids.is_empty() {
+            let k = self.parts(kids);
+            kids = vec![self.anon(&st, Disp::BlockMath, k)]
         }
         kids.extend(self.pseudo(n, "after", &fls));
         if st.content_vis == 2 && st.contain & 1 != 0 && st.display != Disp::Inline {
@@ -1698,7 +1721,7 @@ impl<'a> Builder<'a> {
                     let Some((l, m)) = p.split_last() else { continue };
                     let st = Style::default();
                     let m0 = |_: &Style| [8.0, 8.0, 12.0, 16.0, 18.0];
-                    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: self.c.vw, vh: self.c.vh, cq: (0.0, 0.0), quirks: false, metrics: &m0, svg: false, night: false };
+                    let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: self.c.vw, vh: self.c.vh, cq: (0.0, 0.0), quirks: false, metrics: &m0, svg: false, night: false, script: 1.0 };
                     if crate::css::trim(m).is_empty() || crate::css::media_query(m, &env) {
                         if let Some(v) = cx.px(&st, l) {
                             sw = v
