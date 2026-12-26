@@ -449,6 +449,8 @@ pub struct L<'a> {
     pub line_brk: RefCell<(Vec<usize>, Vec<bool>)>,
     /// Plus petite hauteur qui a manqué à un enfant à garder avec le précédent
     pub short: std::cell::Cell<f32>,
+    /// Colonnes de la ligne en cours, pour les flottants qu'elle contient
+    pub line_fr: std::cell::Cell<Option<(f32, f32)>>,
     /// Une ligne orpheline est restée faute de place avant elle
     pub viol: std::cell::Cell<bool>,
     /// Bande de colonnes de la boîte qui pose ses positionnés
@@ -515,6 +517,7 @@ impl<'a> L<'a> {
             item_tail: Default::default(),
             line_brk: Default::default(),
             short: std::cell::Cell::new(f32::MAX),
+            line_fr: Default::default(),
             viol: Default::default(),
             oof_frag: Default::default(),
             known: Default::default(),
@@ -1717,7 +1720,13 @@ impl<'a> L<'a> {
             if self.quirky(b) {
                 end.q = 0.0
             }
-            content += end.sum();
+            let m = end.sum();
+            // Une marge ne passe pas la fin d'une colonne
+            let m = match frag.filter(|_| m > 0.0 && content > 0.0) {
+                Some(f) => m.min((Self::next_col((f.0, f.1 + top), (content - 0.03).max(0.0)) - content).max(0.0)),
+                None => m,
+            };
+            content += m;
             if content < 0.0 {
                 content = 0.0
             }
@@ -1779,7 +1788,12 @@ impl<'a> L<'a> {
         };
         // Dans une cellule ou une boîte défilante, un contenu trop grand reste au début sauf « unsafe »
         let safe = st.ac.safe || !st.ac.hard && (st.scrolls() || st.display == Disp::Cell);
-        if k != Al::Start && (free > 0.0 || (st.ac.k != Al::Normal && !safe && matches!(st.ac.k, Al::Center | Al::End | Al::FlexEnd))) {
+        // Un bloc coupé entre des colonnes n'aligne pas son contenu
+        let cut = frag.is_some_and(|f| {
+            let e = Self::next_col((f.0, f.1), 0.0);
+            top + content > e + 0.02 || h > e + 0.02
+        });
+        if k != Al::Start && !cut && (free > 0.0 || (st.ac.k != Al::Normal && !safe && matches!(st.ac.k, Al::Center | Al::End | Al::FlexEnd))) {
             let d = if k == Al::Center { q(free / 2.0) } else { free };
             for x in asm.v.iter_mut() {
                 x.1 += d

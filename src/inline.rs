@@ -1189,7 +1189,7 @@ impl L<'_> {
                         sp = f.px[*z] - f.px[e]
                     }
                     if o.pend.is_empty() && (empty || w - sp + fw <= lim(&o)) {
-                        let (x, fy, fr) = self.float(k, &b.st, cw, hdef, bfc, x0, y, None);
+                        let (x, fy, fr) = self.float(k, &b.st, cw, hdef, bfc, x0, y, self.line_fr.get());
                         o.placed.push((x, fy, fr, i));
                         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
                         o.l = l;
@@ -1422,7 +1422,9 @@ impl L<'_> {
             let mut fixed: Vec<(f32, f32, Rc<Frag>, usize)> = vec![];
             let (br, line) = loop {
                 *bfc = save.clone();
+                let old = self.line_fr.replace(frag.map(|f| (f.0, f.1 - y0)));
                 let br = self.brkline(b, f, pt, ind, cw, hdef, bfc, x0, ly, h, limit, &fixed);
+                self.line_fr.set(old);
                 let line = self.build(b, f, &br, &lst, ind, cw, x0, first && base.is_none(), hdef);
                 tries += 1;
                 if tries > 40 {
