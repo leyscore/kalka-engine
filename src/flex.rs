@@ -901,6 +901,8 @@ impl L<'_> {
         match f.base {
             Some(b) => {
                 let b = if last { b.1 } else { b.0 };
+                // Une boîte qui défile garde la sienne dans ses bords
+                let b = if k.st.scrolls() { b.clamp(0.0, h) } else { b };
                 if k.st.wm.flipped() != p.wm.flipped() { h - b } else { b }
             }
             None => none,

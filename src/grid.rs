@@ -13,6 +13,8 @@ pub struct Sub {
     pub ax: [Option<(Vec<f32>, f32, Names)>; 2],
     /// Lignes de base partagées avec la grille du dessus, dans les pistes d'ici
     base: [Vec<Joint>; 2],
+    /// Ce qui manque à chaque piste pour ses bords et son écart : les suivantes commencent plus tôt
+    lack: [Vec<f32>; 2],
     /// Nombre et noms des pistes dont la taille n'est pas encore connue
     count: [Option<(usize, Names)>; 2],
     pub ver: u32,
@@ -25,6 +27,8 @@ struct Axis {
     /// Pistes d'un auto-fit : (début, fin)
     fit: Option<(usize, usize)>,
     sub: bool,
+    /// Noms écrits après « subgrid » sans parent à reprendre : seules les sous-grilles d'ici les voient
+    lost: Names,
 }
 #[derive(Clone)]
 struct Gi {
@@ -47,6 +51,8 @@ struct C {
     minc: f32,
     maxc: f32,
     j: Option<Joint>,
+    /// Marges, bordures et retraits : le minimum ne descend pas dessous
+    pad: f32,
     /// Vient d'une sous-grille
     deep: bool,
 }
@@ -67,7 +73,7 @@ fn along(k: &Style, p: &Style, i: usize) -> usize {
 }
 /// L'enfant reprend-il les pistes de son parent le long de l'axe `i` du parent ?
 fn takes(k: &Style, p: &Style, i: usize) -> bool {
-    k.display.is_grid() && [&k.trows, &k.tcols][along(k, p, i)].subgrid
+    k.display.is_grid() && k.contain & (2 | 4) == 0 && k.ctype == 0 && [&k.trows, &k.tcols][along(k, p, i)].subgrid
 }
 /// Cet axe est-il parcouru à contresens du parent ?
 fn against(k: &Style, p: &Style, i: usize) -> bool {
@@ -138,7 +144,7 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
             v.splice(at..at, (0..n).flat_map(|_| one.clone()));
         }
         v.push(vec![]);
-        return Axis { tracks: tr, names: v, fit, sub: true };
+        return Axis { tracks: tr, names: v, fit, sub: true, lost: vec![] };
     }
     for x in &t.list {
         match x {
@@ -171,7 +177,7 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
             x => flat(std::slice::from_ref(x), &mut tr, &mut nm),
         }
     }
-    Axis { tracks: tr, names: nm, fit, sub: false }
+    Axis { tracks: tr, names: nm, fit, sub: false, lost: vec![] }
 }
 
 impl L<'_> {
@@ -197,7 +203,7 @@ impl L<'_> {
                     }
                     None => {
                         ax[i].tracks.clear();
-                        ax[i].names = vec![vec![]];
+                        ax[i].lost = std::mem::replace(&mut ax[i].names, vec![vec![]]);
                         ax[i].sub = false
                     }
                 }
@@ -274,6 +280,10 @@ impl L<'_> {
                 loop {
                     k += if back { -1 } else { 1 };
                     let inside = k >= 0 && k <= expl[i];
+                    if !inside && ax[i].sub {
+                        // Pas de ligne de plus dans une sous-grille : une seule piste
+                        return (if back { from - 1 } else { from + 1 }, 1);
+                    }
                     if !inside || ax[i].names.get(k as usize).is_some_and(|v| v.contains(nm)) {
                         left -= 1
                     }
@@ -286,7 +296,11 @@ impl L<'_> {
         };
         let resolve = |i: usize, st: &Style| -> (Option<i32>, i32) {
             let (s, e) = (&st.gline[i], &st.gline[i + 2]);
-            let (a, z) = (line(i, s, false), line(i, e, true));
+            let (mut a, mut z) = (line(i, s, false), line(i, e, true));
+            if let Some(n) = sp[i].filter(|_| ax[i].sub) {
+                a = a.map(|a| a.clamp(0, n as i32));
+                z = z.map(|z| z.clamp(0, n as i32))
+            }
             let r = match (a, z) {
                 (Some(a), Some(z)) => if a == z { (Some(a), 1) } else { (Some(a.min(z)), (a - z).abs()) },
                 (Some(a), None) => if e.span { (Some(a), span(i, e, a, false).1) } else { (Some(a), 1) },
@@ -464,6 +478,29 @@ impl L<'_> {
         let x = self.mm(k);
         Some(((x.0 + e).min(hi).max(lo) + m, (x.1 + e).min(hi).max(lo) + m))
     }
+    /// Rangées estimées d'une grille de hauteur connue `h`, pour les enfants dont la largeur en dépend.
+    fn guess_rows(&self, b: &Bx, pl: &Placed, gap: f32, h: f32) -> Option<Vec<Track>> {
+        let st = &b.st;
+        let (v, a) = (st.wm.vertical(), Ax::of(st));
+        let turned = |k: &B| !k.is_repl() && k.st.wm.vertical() != v && sz(&k.st, v).is_auto() || self.ratio(k).is_some() && sz(&k.st, v).is_auto();
+        let t = &pl.ax[0].tracks;
+        if !pl.items.iter().any(|g| turned(&g.b)) || pl.items.iter().any(|g| takes(&g.b.st, st, 0)) {
+            return None;
+        }
+        let mut c = vec![];
+        for g in &pl.items {
+            let k = &g.b;
+            let w = self.mm_outer(k, st).1;
+            let ma = self.margin(&k.st, w);
+            let m = sum(&ma, a.bs, a.be);
+            let x = self.across(k, st, w, None, m).unwrap_or_else(|| {
+                let x = self.lay_item(st, k, w, None, None, None, false, false).bs(st.wm) + m;
+                (x, x)
+            });
+            c.push(C { s: g.s[0] as usize, n: g.n[0] as usize, min: x.0, minc: x.0, maxc: x.1, j: None, pad: 0.0, deep: false })
+        }
+        Some(given(&tracks(t, &c, Mode::Def(h), &vec![gap; t.len()], matches!(st.ac.k, Al::Normal | Al::Stretch), 0.0, &[])))
+    }
     /// Rangées d'une grille de hauteur connue, quand leur contenu n'y change rien.
     fn known_rows(&self, b: &Bx, pl: &Placed, gap: f32, h: Option<f32>) -> Option<Vec<Track>> {
         let t = &pl.ax[0].tracks;
@@ -473,7 +510,10 @@ impl L<'_> {
             Some((h - sum(&bo, a.bs, a.be) - sum(&pa, a.bs, a.be)).max(0.0))
         })?;
         let own = |t: &Track| matches!((&t.min, &t.max), (Ts::Len(_), Ts::Len(_)) | (_, Ts::Fr(_)));
-        (t.iter().any(|t| matches!(t.max, Ts::Fr(_))) && t.iter().all(own)).then(|| given(&tracks(t, &[], Mode::Def(h), &vec![gap; t.len()], false, 0.0, &[])))
+        if t.iter().any(|t| matches!(t.max, Ts::Fr(_))) && t.iter().all(own) {
+            return Some(given(&tracks(t, &[], Mode::Def(h), &vec![gap; t.len()], false, 0.0, &[])));
+        }
+        self.guess_rows(b, pl, gap, h)
     }
     fn gaps(&self, st: &Style, w: f32, h: Option<f32>) -> [f32; 2] {
         [st.gap.0.as_ref().map(|g| g.get(h.unwrap_or(0.0))).unwrap_or(0.0), st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(0.0)]
@@ -497,7 +537,10 @@ impl L<'_> {
             let bh = bh?;
             let bh = lim(sz_max(ks, !v)).map_or(bh, |x| bh.min(x));
             let bh = lim(sz_min(ks, !v)).map_or(bh, |x| bh.max(x));
-            let x = if ks.wm.vertical() == v { self.ratio_is(k, bh, r, bb, &bo, &pa) } else { self.ratio_bs(k, bh, r, bb, &bo, &pa) } + m;
+            let x = if ks.wm.vertical() == v { self.ratio_is(k, bh, r, bb, &bo, &pa) } else { self.ratio_bs(k, bh, r, bb, &bo, &pa) };
+            let lim = |s: &Size| self.item_size(p, k, s, true, None, w, None);
+            let x = lim(sz_max(ks, v)).map_or(x, |y| x.min(y));
+            let x = lim(sz_min(ks, v)).map_or(x, |y| x.max(y)) + m;
             return Some((x, x));
         }
         if ks.wm.vertical() != v && !k.is_repl() {
@@ -528,9 +571,9 @@ impl L<'_> {
             let v = p.wm.vertical();
             let ax = Ax::of(p);
             let c = self.by_height(k, p, w, fixed_area(pl, g, rg)).unwrap_or(c);
+            let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
+            let mbp = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie) + sum(&ma, ax.is, ax.ie);
             let min = if sz(ks, v).is_auto() || matches!(sz(ks, v), Size::Len(l) if l.has_pct()) {
-                let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
-                let mbp = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie) + sum(&ma, ax.is, ax.ie);
                 match sz_min(ks, v) {
                     Size::Auto if ks.scrolls() || loose(pl, 1, s, n) => mbp,
                     Size::Auto => c.0,
@@ -539,8 +582,8 @@ impl L<'_> {
             } else {
                 c.0
             };
-            let j = self.grid_joint(g, p, true, None, w).map(|j| (j.0 + base as i32, j.1, j.2 + if j.1 { ee } else { es }));
-            out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e, j, deep: false })
+            let j = self.grid_joint(pl, g, p, true, None, w).map(|j| (j.0 + base as i32, j.1, j.2 + if j.1 { ee } else { es }));
+            out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e, j, pad: mbp + e, deep: false })
         }
     }
     /// Contributions des enfants d'une sous-grille le long de l'axe `i` de son parent. `aw` : sa zone sur l'autre axe si `i` = 1, sinon sur l'axe en ligne.
@@ -593,7 +636,7 @@ impl L<'_> {
         let ngap = (own, gap.1 + (gap.0 - own) / 2.0);
         let mut c = vec![];
         if ci == 1 {
-            if let Some(t) = self.known_rows(k, &kp, kg[0], None).filter(|_| sp[0].is_none()) {
+            if let Some(t) = self.known_rows(k, &kp, kg[0], aw.filter(|_| sz(ks, !ks.wm.vertical()).is_auto()).map(|h| (h - mbp(ka.bs) - mbp(ka.be)).max(0.0))).filter(|_| sp[0].is_none()) {
                 kp.ax[0].tracks = t
             }
             self.col_contrib(ks, &kp, w, &mut c, 0, e, n, ngap, kg[0])
@@ -614,7 +657,7 @@ impl L<'_> {
         // Chaque bord compte dans sa piste, même sans enfant dedans
         let (e0, e1) = (x + edge.0, y + edge.1);
         for (at, t) in if n == 1 { vec![(0, e0 + e1)] } else { vec![(0, e0), (n - 1, e1)] } {
-            out.push(C { s: base + s + at, n: 1, min: t, minc: t, maxc: t, j: None, deep: true })
+            out.push(C { s: base + s + at, n: 1, min: t, minc: t, maxc: t, j: None, pad: 0.0, deep: true })
         }
         for mut x in c {
             if back {
@@ -650,8 +693,8 @@ impl L<'_> {
             let h = f.bs(st.wm) + m;
             let (h, hmax) = self.across(k, st, aw, None, m).unwrap_or((h, h));
             let (h, hmax) = (h + es + ee, hmax + es + ee);
-            let j = self.grid_joint(g, st, false, Some(&f), aw).map(|j| (j.0, j.1, j.2 + if j.1 { ee } else { es }));
-            out.push(C { s: rs, n: rn, min: h, minc: h, maxc: hmax, j, deep: false })
+            let j = self.grid_joint(pl, g, st, false, Some(&f), aw).map(|j| (j.0, j.1, j.2 + if j.1 { ee } else { es }));
+            out.push(C { s: rs, n: rn, min: h, minc: h, maxc: hmax, j, pad: 0.0, deep: false })
         }
     }
     /// Donne à une sous-grille les pistes de son parent : colonnes, et rangées quand elles sont connues.
@@ -679,7 +722,14 @@ impl L<'_> {
             let (s, n) = (g.s[i] as usize, g.n[i] as usize);
             let mut v: Vec<f32> = sizes[s.min(sizes.len())..(s + n).min(sizes.len())].to_vec();
             let pg = gaps.get(s).copied().unwrap_or(0.0);
-            let own = if [&ks.gap.0, &ks.gap.1][c].is_some() { kg[c] } else { pg };
+            let own = match [&ks.gap.0, &ks.gap.1][c] {
+                Some(g) if g.has_pct() => {
+                    let t = v.iter().sum::<f32>() + gaps.iter().skip(s).take(n.saturating_sub(1)).sum::<f32>();
+                    g.get((t - e0 - e1).max(0.0))
+                }
+                Some(_) => kg[c],
+                None => pg,
+            };
             // La différence d'écart se prend sur les pistes voisines
             let d = (pg - own) / 2.0;
             let m = v.len();
@@ -692,15 +742,17 @@ impl L<'_> {
                 }
             }
             if let Some(x) = v.first_mut() {
-                *x = (*x - e0).max(0.0)
+                *x -= e0
             }
             if let Some(x) = v.last_mut() {
-                *x = (*x - e1).max(0.0)
+                *x -= e1
             }
             let back = against(ks, st, i);
             if back {
                 v.reverse()
             }
+            e.lack[c] = v.iter().map(|x| (-x).max(0.0)).collect();
+            v.iter_mut().for_each(|x| *x = x.max(0.0));
             let (s, n) = (s as i32, n as i32);
             e.base[c].extend(base[i].iter().filter(|j| j.0 >= s && j.0 < s + n).map(|j| {
                 let t = j.0 - s;
@@ -711,7 +763,7 @@ impl L<'_> {
         }
     }
     /// Ligne de base partagée d'un enfant sur l'un des axes : (piste, côté, distance au bord de ce côté).
-    fn grid_joint(&self, g: &Gi, p: &Style, inline: bool, f: Option<&Frag>, aw: f32) -> Option<(i32, bool, f32)> {
+    fn grid_joint(&self, pl: &Placed, g: &Gi, p: &Style, inline: bool, f: Option<&Frag>, aw: f32) -> Option<(i32, bool, f32)> {
         let (k, a, i) = (&g.b, Ax::of(p), inline as usize);
         let ks = &k.st;
         if takes(ks, p, i) {
@@ -722,6 +774,11 @@ impl L<'_> {
             (Al::Auto, false) => p.ai.k,
             (x, _) => x,
         };
+        // Une taille en pourcentage d'une piste qui dépend de son contenu : pas de partage
+        let soft = |t: &Track| !matches!((&t.min, &t.max), (Ts::Len(_), Ts::Len(_)));
+        if matches!(sz(ks, p.wm.vertical() == inline), Size::Len(l) if l.has_pct()) && pl.ax[i].tracks.iter().skip(g.s[i] as usize).take(g.n[i] as usize).any(soft) {
+            return None;
+        }
         let (b0, b1) = if inline { (a.is, a.ie) } else { (a.bs, a.be) };
         if !matches!(al, Al::Baseline | Al::LastBaseline) || ks.margin[b0].is_auto() || ks.margin[b1].is_auto() {
             return None;
@@ -751,7 +808,16 @@ impl L<'_> {
         let rows = sub.as_ref().and_then(|s| s.ax[0].as_ref());
         let g = [rows.map_or(g[0], |r| r.1), g[1]];
         let count = sub.as_ref().and_then(|s| s.count[0].as_ref());
-        let mut pl = self.grid_place(b, [None, None], g, [false; 2], [count.map(|r| r.0), None], [count.map(|r| &r.1), None]);
+        let lim = |s: &Size| match s {
+            Size::Len(l) if !l.has_pct() => {
+                let (a, bo, pa) = (Ax::of(st), self.border(b), self.padding(b, 0.0));
+                Some((l.get(0.0) - if st.border_box { sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie) } else { 0.0 }).max(0.0))
+            }
+            _ => None,
+        };
+        let v = st.wm.vertical();
+        let (most, least) = (lim(sz_max(st, v)), lim(sz_min(st, v)).filter(|x| *x > 0.0));
+        let mut pl = self.grid_place(b, [None, most.or(least)], g, [false, most.is_none()], [count.map(|r| r.0), None], [count.map(|r| &r.1), None]);
         if let Some(r) = rows {
             pl.ax[0].tracks = given(&r.0)
         } else if let Some(t) = self.known_rows(b, &pl, g[0], None) {
@@ -864,7 +930,17 @@ impl L<'_> {
             }
             v
         };
-        let cp = pos(&cols, &gc, if sub.ax[1].is_some() { al(Al::Start) } else { jc }, cw, 1);
+        let early = |mut v: Vec<(f32, f32)>, i: usize| {
+            if sub.ax[i].is_some() {
+                let mut t = 0.0;
+                for (p, l) in v.iter_mut().zip(&sub.lack[i]) {
+                    p.0 -= t;
+                    t += l
+                }
+            }
+            v
+        };
+        let cp = early(pos(&cols, &gc, if sub.ax[1].is_some() { al(Al::Start) } else { jc }, cw, 1), 1);
         let area = |p: &[(f32, f32)], s: usize, n: usize| -> (f32, f32) {
             if p.is_empty() {
                 return (0.0, 0.0);
@@ -964,11 +1040,11 @@ impl L<'_> {
                     };
                     let f = self.lay_item(st, k, aw, ahd, fi(k, aw), None, false, false);
                     let h = f.bs(wm) + m;
-                    let across = self.across(k, st, aw, ahd.or(hdef), m);
+                    let across = self.across(k, st, aw, ahd, m);
                     let (h, hmax) = across.unwrap_or((h, h));
-                    let min = if sz(ks, !v).is_auto() {
-                        let (bo, pa) = (self.border(k), self.padding(k, aw));
-                        let mbp = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) + m;
+                    let (bo, pa) = (self.border(k), self.padding(k, aw));
+                    let mbp = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) + m;
+                    let min = if sz(ks, !v).is_auto() || ahd.is_none() && matches!(sz(ks, !v), Size::Len(l) if l.has_pct()) {
                         match sz_min(ks, !v) {
                             Size::Auto if ks.scrolls() || loose(&pl, 0, s, n) => mbp,
                             Size::Auto => h,
@@ -977,8 +1053,8 @@ impl L<'_> {
                     } else {
                         h
                     };
-                    let j = self.grid_joint(g, st, false, Some(&f), aw);
-                    c.push(C { s, n, min, minc: h, maxc: hmax, j, deep: false })
+                    let j = self.grid_joint(&pl, g, st, false, Some(&f), aw);
+                    c.push(C { s, n, min, minc: h, maxc: hmax, j, pad: mbp, deep: false })
                 }
                 // Lignes de base partagées
                 (all[0], deep[0]) = gather(&c);
@@ -1024,7 +1100,7 @@ impl L<'_> {
             return self.grid(b, &Cs { fh: Some(h), fdef: true, ..*cs });
         }
         let ih = (h - top - bot).max(0.0);
-        let mut rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih, 0);
+        let mut rp = early(pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih, 0), 0);
         let rp0 = rp.clone();
         known.set(true);
         let mut asm = Asm::new(st);
@@ -1086,7 +1162,7 @@ impl L<'_> {
             let x = place(aw - fw - sum(&ma, a.is, a.ie), ja, a.is, a.ie, &mut ma, true);
             let y = place(ah - fh - sum(&ma, a.bs, a.be), aa, a.bs, a.be, &mut ma, false);
             for (i, v) in joints.iter_mut().enumerate() {
-                v.push(self.grid_joint(g, st, i == 1, Some(&f), aw).map(|j| (j, if i == 1 { aw - fw - sum(&ma, a.is, a.ie) } else { ah - fh - sum(&ma, a.bs, a.be) })))
+                v.push(self.grid_joint(&pl, g, st, i == 1, Some(&f), aw).map(|j| (j, if i == 1 { aw - fw - sum(&ma, a.is, a.ie) } else { ah - fh - sum(&ma, a.bs, a.be) })))
             }
             raw.push((ax + x, ay + y, f))
         }
@@ -1222,7 +1298,7 @@ impl L<'_> {
                     *(if want > 0 { v.get(want as usize - 1) } else { v.len().checked_sub((-want) as usize).and_then(|k| v.get(k)) })? as i32
                 } else {
                     let ex = pl.off[i];
-                    let tpl = expand(if i == 0 { &st.trows } else { &st.tcols }, if i == 0 { hdef } else { Some(cw) }, gap[i], false, sp[i]).tracks.len().max(if i == 0 { st.areas.len() } else { st.areas.first().map(|r| r.len()).unwrap_or(0) }) as i32;
+                    let tpl = if pl.ax[i].sub { pl.ax[i].tracks.len() as i32 } else { expand(if i == 0 { &st.trows } else { &st.tcols }, if i == 0 { hdef } else { Some(cw) }, gap[i], false, sp[i]).tracks.len().max(if i == 0 { st.areas.len() } else { st.areas.first().map(|r| r.len()).unwrap_or(0) }) as i32 };
                     if g.n > 0 { ex + g.n - 1 } else { ex + tpl + 1 + g.n }
                 };
                 Some(ln)
@@ -1235,6 +1311,10 @@ impl L<'_> {
                     return None;
                 }
                 let ln = ln as usize;
+                if pl.ax[i].sub && ln == p.len() {
+                    // La dernière ligne reste au bord intérieur, même si les marges mangent la piste
+                    return Some(o + if i == 1 { cw } else { ih });
+                }
                 Some(o + if end && ln > 0 || ln == p.len() { p[ln - 1].0 + p[ln - 1].1 } else { p[ln].0 })
             };
             let (gs, ge) = (&ks.gline[i], &ks.gline[i + 2]);
@@ -1366,6 +1446,11 @@ fn given(v: &[f32]) -> Vec<Track> {
 fn names_for(pl: &Placed, g: &Gi, i: usize, back: bool) -> Names {
     let (s, n, l) = (g.s[i] as usize, g.n[i] as usize, pl.ax[i].names.len());
     let mut v = pl.ax[i].names[s.min(l)..(s + n + 1).min(l)].to_vec();
+    for (k, x) in pl.ax[i].lost.iter().enumerate() {
+        if let Some(y) = (k + pl.off[i] as usize).checked_sub(s).and_then(|k| v.get_mut(k)) {
+            y.extend(x.iter().cloned())
+        }
+    }
     if back {
         v.reverse()
     }
@@ -1536,12 +1621,12 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                             // Le minimum automatique ne dépasse pas des pistes à limite fixe
                             let mut m = c.min;
                             if (s..e).all(|i| kmax[i] == K::Fix) {
-                                m = m.min((s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e)).max(0.0)
+                                m = m.min(((s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e)).max(c.pad)).max(0.0)
                             }
                             m
                         }
-                        Mode::Min => c.minc.min(if (s..e).all(|i| kmax[i] == K::Fix) { (s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e) } else { INF }).max(0.0),
-                        Mode::Max => c.maxc.min(if (s..e).all(|i| kmax[i] == K::Fix || cap[i] < INF) { (s..e).map(|i| if kmax[i] == K::Fix { lim[i] } else { cap[i] }).sum::<f32>() + gsum(s, e) } else { INF }).max(0.0).max(c.min.min(c.maxc) * 0.0),
+                        Mode::Min => c.minc.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e)).max(c.pad) } else { INF }).max(0.0),
+                        Mode::Max => c.maxc.min(if (s..e).all(|i| kmax[i] == K::Fix || cap[i] < INF) { (s..e).map(|i| if kmax[i] == K::Fix { lim[i] } else { cap[i] }).sum::<f32>() + gsum(s, e) } else { INF }.max(c.pad)).max(0.0),
                     },
                     1 | 3 => c.minc,
                     _ => {
@@ -1578,7 +1663,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                             let v: Vec<usize> = tr.iter().copied().filter(|i| if step == 2 { matches!(kmax[*i], K::Max | K::Auto) } else { kmax[*i] != K::Fix }).collect();
                             if v.is_empty() { tr.clone() } else { v }
                         };
-                        share(space, b.iter().map(|i| (i - s, INF)).collect(), &mut add);
+                        share(space, b.iter().map(|i| (i - s, if limits && cap[*i] < INF { (cap[*i] - cur(*i)).max(0.0) } else { INF })).collect(), &mut add);
                     }
                 }
                 for i in &tr {
