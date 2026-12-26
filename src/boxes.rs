@@ -1523,11 +1523,15 @@ impl<'a> Builder<'a> {
             Rc::new(self.bx(None, Rc::new(s), k, vec![]))
         };
         let text = |p: &Rc<Style>| (!alt.is_empty()).then(|| self.text(&self.anon_style(p, Disp::Inline), alt));
-        let whole = !st.width.is_auto() && !st.height.is_auto();
+        let whole = !(st.width.is_auto() && st.height.is_auto()) && (st.aspect.is_some() || !st.width.is_auto() && !st.height.is_auto());
         if whole && (quirks || alt.is_empty()) {
             // Taille connue : un cadre, avec la vignette si elle y tient
             let small = |s: &Size| matches!(s, Size::Len(l) if !l.has_pct() && l.get(0.0) < 18.0 * z);
-            if small(&st.width) || small(&st.height) {
+            // Un `src` ou un `srcset` vide compte comme une image perdue
+            let e = self.c.dom.elem(n);
+            let src = src || ["src", "srcset"].iter().any(|a| e.is_some_and(|e| e.attr(a).is_some_and(|v| v.is_empty() || !v.trim().is_empty())));
+            let bare = (src || !alt.is_empty()) && (small(&st.width) || small(&st.height));
+            if bare && alt.is_empty() {
                 return nothing();
             }
             let mut s = (*self.control_style(st)).clone();
@@ -1535,15 +1539,18 @@ impl<'a> Builder<'a> {
             let s = Rc::new(s);
             let mut bs = Style::child_of(&s, &self.c.init);
             bs.display = Disp::Block;
-            for b in bs.border.iter_mut() {
-                *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
+            if !bare {
+                for b in bs.border.iter_mut() {
+                    *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
+                }
+                bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
             }
-            bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
             bs.border_box = true;
-            (bs.width, bs.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)));
+            // Avec un côté libre, tenu par `aspect-ratio`, le cadre reprend les tailles écrites
+            (bs.width, bs.height) = if st.width.is_auto() || st.height.is_auto() { (st.width.clone(), st.height.clone()) } else { (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0))) };
             let bs = Rc::new(bs);
             let mut kids = vec![];
-            if src || !alt.is_empty() {
+            if !bare && (src || !alt.is_empty()) {
                 kids.push(icon(&bs))
             }
             kids.extend(text(&bs));
@@ -1552,7 +1559,11 @@ impl<'a> Builder<'a> {
         }
         let told = self.c.dom.elem(n).is_some_and(|e| e.attr("alt").is_some());
         if alt.is_empty() && (told || !src) {
-            return nothing();
+            let mut s = (**st).clone();
+            if st.display == Disp::Inline {
+                (s.width, s.height) = (Size::Auto, Size::Auto)
+            }
+            return Some(vec![Rc::new(self.bx(Some(n), Rc::new(s), hollow(0.0, 0.0), vec![]))]);
         }
         // Sinon un simple bout de texte précédé de la vignette
         let input = self.c.dom.elem(n).is_some_and(|e| e.name == "input");
