@@ -2363,7 +2363,10 @@ impl L<'_> {
                         // Sans l'espace, la dernière lettre perd son crénage avec lui
                         let sp = if t > c && t < e && (f.uns[t] || f.uns[c]) { full - self.piece(&f, it, c, t).1 } else { f.px[e] - f.px[t] };
                         cur += cq(full);
-                        if t > c { tc = sp } else { tc += sp }
+                        // Ce qui pend s'ôte d'une largeur déjà arrondie : le reste s'arrondit donc à part
+                        let hang = |w: f32| cq(w) - cq(w - sp);
+                        if t > c { tc = hang(full) } else { tc += hang(full) }
+                        let sp = hang(f.px[e] - f.px[a]);
                         line = l0 + cq(f.px[e] - f.px[a]);
                         if t > c { tl = 0.0 }
                         if soft(st, ' ') { tl += sp } else { tl = 0.0 }
@@ -2949,7 +2952,7 @@ impl L<'_> {
                 VAlign::TextBottom => p.tm.1 - e.1,
                 VAlign::Middle => {
                     let xh = self.f.primary(ps).xh();
-                    (e.0 - e.1) / 2.0 - q(xh / 2.0)
+                    q((e.0 - e.1) / 2.0) - (xh * 32.0).round() / 64.0
                 }
                 VAlign::Len(l) => -l.get(self.lh(own)),
                 _ => 0.0,

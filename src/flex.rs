@@ -1054,6 +1054,10 @@ pub fn spread(a: Align, free: f32, n: usize, rev: bool, _main: bool) -> (f32, f3
         _ => (0.0, 0.0),
     }
 }
+/// La part de place d'un élément s'arrondit au 64e le plus proche.
+fn near64(v: f64) -> f32 {
+    if v.is_finite() { ((v * 64.0).round() / 64.0) as f32 } else { 0.0 }
+}
 /// Longueurs flexibles (§ 9.7).
 fn resolve(v: &mut [It], inner: f32, gap: f32) {
     let gaps = gap * (v.len() as f32 - 1.0).max(0.0);
@@ -1087,9 +1091,9 @@ fn resolve(v: &mut [It], inner: f32, gap: f32) {
             let x = if f == 0.0 {
                 t.base
             } else if growing {
-                t.base + if ks > 0.0 { f * t.grow / ks } else { 0.0 }
+                t.base + if ks > 0.0 { near64(f as f64 * t.grow as f64 / ks as f64) } else { 0.0 }
             } else if sc > 0.0 {
-                (t.base as f64 + f as f64 * (t.shrink * (t.base - t.pb)) as f64 / sc as f64) as f32
+                t.base + near64(f as f64 * (t.shrink * (t.base - t.pb)) as f64 / sc as f64)
             } else {
                 t.base
             };
