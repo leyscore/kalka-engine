@@ -2860,10 +2860,7 @@ impl<'a> Painter<'a> {
                     let k = Clip { r: c.r, m: None };
                     self.background(&mut l, m, &k, st, &r, bor, f.pad, Some(RRect::rect(rr.r)), false);
                     self.inset_shadows(&mut l, m, &k, st, &rr, bor);
-                    let e = RRect { r: rr.r, ..rr };
-                    if !collapsed {
-                        self.borders(&mut l, m, &k, st, &e, bor, None)
-                    }
+                    self.lines(&mut l, m, &k, st, &rr, bor, true);
                     out.compose(&l, &c, 1.0, Blend::Normal)
                 }
                 self.inside.set(None);
@@ -3103,7 +3100,11 @@ impl<'a> Painter<'a> {
         if bor.iter().all(|b| *b <= 0.0) {
             return;
         }
-        border::border(out, m, rr, bor, std::array::from_fn(|i| if bor[i] > 0.0 { st.border[i].s } else { BStyle::None }), std::array::from_fn(|i| self.bc(st, i)), clip, Blend::Normal)
+        self.lines(out, m, clip, st, rr, bor, false)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn lines(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Style, rr: &RRect, bor: [f32; 4], spill: bool) {
+        border::lined(out, m, rr, bor, std::array::from_fn(|i| if bor[i] > 0.0 { st.border[i].s } else { BStyle::None }), std::array::from_fn(|i| self.bc(st, i)), clip, Blend::Normal, spill)
     }
     fn outline(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let st = &f.st;
