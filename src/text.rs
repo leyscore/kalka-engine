@@ -1,4 +1,5 @@
 //! Dessin des lettres et des traits de texte.
+use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::{Glyph, SFont, Seg};
 use crate::geom::*;
@@ -40,36 +41,97 @@ pub fn embolden(size: f32) -> f32 {
     let k = if size <= 9.0 { 1.0 / 24.0 } else if size >= 36.0 { 1.0 / 32.0 } else { 1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * (size - 9.0) / 27.0 };
     size * k
 }
-fn union(a: Mask, b: Mask) -> Mask {
-    if a.a.is_empty() {
-        return b;
-    }
-    if b.a.is_empty() {
-        return a;
-    }
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    let (r, t) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
-    let mut o = Mask { x, y, w: r - x, h: t - y, a: vec![0; ((r - x) * (t - y)) as usize] };
-    for m in [&a, &b] {
-        for j in 0..m.h {
-            for i in 0..m.w {
-                let k = ((j + m.y - y) * o.w + i + m.x - x) as usize;
-                o.a[k] = o.a[k].max(m.a[(j * m.w + i) as usize])
+/// Lettre en faux gras : son contour épaissi et son intérieur dans un même tracé, tournant dans le même sens.
+fn fat(p: &Path, w: f32, res: f32) -> Path {
+    let mut o = stroke(p, &Stroke { join: 0, ..Stroke::new(w) }, res);
+    // Sens du contour qui descend le plus bas : celui du dehors
+    let (mut low, mut turn) = (f32::MIN, 0.0);
+    let (mut y1, mut area) = (f32::MIN, 0.0f32);
+    let (mut a, mut b) = ((0.0, 0.0), (0.0, 0.0));
+    let mut parts: Vec<Vec<Seg>> = vec![];
+    for g in p.iter().chain([&Seg::M(0.0, 0.0)]) {
+        let mut to = |z: (f32, f32), b: &mut (f32, f32)| {
+            area += b.0 * z.1 - z.0 * b.1;
+            y1 = y1.max(z.1);
+            *b = z
+        };
+        match *g {
+            Seg::M(x, y) => {
+                to(a, &mut b);
+                if !parts.is_empty() && y1 > low {
+                    (low, turn) = (y1, area)
+                }
+                (y1, area) = (y, 0.0);
+                (a, b) = ((x, y), (x, y));
+                parts.push(vec![])
             }
+            Seg::L(x, y) => to((x, y), &mut b),
+            Seg::Q(c, d, x, y) => {
+                to((c, d), &mut b);
+                to((x, y), &mut b)
+            }
+            Seg::C(c, d, e, f, x, y) => {
+                to((c, d), &mut b);
+                to((e, f), &mut b);
+                to((x, y), &mut b)
+            }
+            Seg::Z => {}
         }
+        parts.last_mut().unwrap().push(*g)
+    }
+    parts.pop();
+    if turn >= 0.0 {
+        o.extend(p.iter().copied());
+        return o;
+    }
+    for c in parts {
+        let end = |g: &Seg| match *g {
+            Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) => Some((x, y)),
+            Seg::Z => None,
+        };
+        let c: Vec<Seg> = c.into_iter().filter(|g| !matches!(g, Seg::Z)).collect();
+        let z = end(c.last().unwrap()).unwrap();
+        o.push(Seg::M(z.0, z.1));
+        for i in (1..c.len()).rev() {
+            let (x, y) = end(&c[i - 1]).unwrap();
+            o.push(match c[i] {
+                Seg::Q(a, b, ..) => Seg::Q(a, b, x, y),
+                Seg::C(a, b, c, d, ..) => Seg::C(c, d, a, b, x, y),
+                _ => Seg::L(x, y),
+            })
+        }
+        o.push(Seg::Z)
     }
     o
 }
 const BIG: [i32; 4] = [-4000, -4000, 4000, 4000];
 
+/// Pixel où une lettre se pose, et le quart de pixel où elle y commence.
+fn seat(m: &H, x: f32, y: f32) -> Option<((i32, i32), u8, u8)> {
+    let (dx, dy) = m.at(x, y);
+    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1e6 || dy.abs() > 1e6 {
+        return None;
+    }
+    let v = &m.0;
+    let sub = |a: f32| {
+        let a = a + 0.125;
+        let i = a.floor();
+        (i as i32, ((a - i) * 4.0) as u8 & 3)
+    };
+    // Pile entre deux pixels, aux erreurs de calcul près, on arrondit vers le bas de la page
+    let whole = |a: f32| ((a + 0.50003).floor() as i32, 0u8);
+    // La ligne de base est calée sur un pixel entier quand le texte est droit
+    let ((ix, sx), (iy, sy)) = if v[3] == 0.0 && v[1] == 0.0 { (sub(dx), whole(dy)) } else if v[0] == 0.0 && v[4] == 0.0 { (whole(dx), sub(dy)) } else { (sub(dx), sub(dy)) };
+    Some(((ix, iy), sx, sy))
+}
 impl Glyphs {
     /// Correction de contraste de Skia (contraste 0,2, gamma 1,2).
     fn lut(&self, c: [u8; 4]) -> Rc<[u8; 256]> {
-        let f = |v: u8| (v as f32 / 255.0).powf(1.1875);
+        let f = |v: u8| (v as f32 / 255.0).powf_(1.1875);
         let a = c[3].max(1) as f32;
         let un = |v: u8| ((v as f32 * 255.0 / a).round().min(255.0)) as u8;
         let l = 0.2126 * f(un(c[0])) + 0.7152 * f(un(c[1])) + 0.0722 * f(un(c[2]));
-        let l = (l.powf(1.0 / 1.1875) * 255.0).round() as u8;
+        let l = (l.powf_(1.0 / 1.1875) * 255.0).round() as u8;
         let q = l >> 5;
         let l = (q << 5) | (q << 2) | (q >> 1);
         self.luts
@@ -79,12 +141,12 @@ impl Glyphs {
                 let g = 1.1875f32;
                 let src = l as f32 / 255.0;
                 let dst = 1.0 - src;
-                let (ls, ld) = (src.powf(g), dst.powf(g));
+                let (ls, ld) = (src.powf_(g), dst.powf_(g));
                 let ac = 0.2 * ld;
                 Rc::new(std::array::from_fn(|i| {
                     let a = i as f32 / 255.0;
                     let b = a + (1.0 - a) * ac * a;
-                    let r = if (dst - src).abs() < 1.0 / 256.0 { b } else { ((ls * b + (1.0 - b) * ld).powf(1.0 / g) - dst) / (src - dst) };
+                    let r = if (dst - src).abs() < 1.0 / 256.0 { b } else { ((ls * b + (1.0 - b) * ld).powf_(1.0 / g) - dst) / (src - dst) };
                     (r * 255.0 + 0.5).clamp(0.0, 255.0) as u8
                 }))
             })
@@ -110,22 +172,32 @@ impl Glyphs {
             Seg::Z => Seg::Z,
         }).collect();
         let t = H::new(v[0] / z, v[3] / z, v[1] / z, v[4] / z, sx as f32 / 4.0, sy as f32 / 4.0);
-        let mut k = cover(&t, &p, false, BIG);
-        if f.bold {
-            let w = embolden(f.size * z);
-            k = union(k, cover(&t, &stroke(&p, &Stroke { join: 0, ..Stroke::new(w) }, t.scale_of()), false, BIG))
-        }
-        let k = Rc::new(k);
+        let p = if f.bold { fat(&p, embolden(f.size * z), t.scale_of()) } else { p };
+        let k = Rc::new(cover(&t, &p, false, BIG));
         self.masks.borrow_mut().insert(key, k.clone());
         k
     }
     /// Pose un glyphe dont l'origine est (x, y) dans le repère m.
+    /// Lettre d'une ombre : un emoji n'y laisse que sa forme, dans la couleur de l'ombre.
     #[allow(clippy::too_many_arguments)]
-    pub fn glyph(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, fg: &Color, blend: Blend) {
-        if f.face.bitmap && self.bitmap(l, m, f, id, x, y, c, p, blend) {
+    pub fn shade(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, ink: &Color) {
+        if !f.face.bitmap && !f.face.color {
+            return self.glyph(l, m, f, id, x, y, c, p, ink, Blend::Normal);
+        }
+        let ((a, b), e) = (m.at(x, y), m.scale_of() * f.size * 2.0 + 2.0);
+        let r = c.cut(l.bounds()).cut([(a - e) as i32, (b - e) as i32, (a + e) as i32, (b + e) as i32]).r;
+        if r[0] >= r[2] || r[1] >= r[3] {
             return;
         }
-        if f.face.color {
+        let mut o = Layer::new(r);
+        let black = Color::BLACK;
+        self.glyph(&mut o, m, f, id, x, y, &Clip { r, m: None }, &crate::raster::solid(&black), &black, Blend::Normal);
+        let k = Mask { x: o.x, y: o.y, w: o.w, h: o.h, a: o.px.chunks_exact(4).map(|p| p[3]).collect() };
+        l.mask(&k, c, p, Blend::Normal)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn glyph(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, fg: &Color, blend: Blend) {
+        if f.face.bitmap || f.face.color {
             // Mêmes places que les autres lettres : quart de pixel le long d'une ligne droite, ligne de base sur un pixel entier
             let v = &m.0;
             let (qx, qy) = if m.scale_of() * f.size <= 256.0 && v[1] == 0.0 && v[3] == 0.0 && v[0] != 0.0 && v[4] != 0.0 && m.affine() {
@@ -134,7 +206,10 @@ impl Glyphs {
             } else {
                 (x, y)
             };
-            if crate::colr::draw(l, m, f, id, qx, qy, c, fg, blend) {
+            if f.face.bitmap && self.bitmap(l, m, f, id, qx, qy, c, p, blend) {
+                return;
+            }
+            if f.face.color && crate::colr::draw(l, m, f, id, qx, qy, c, fg, blend) {
                 return;
             }
         }
@@ -142,27 +217,27 @@ impl Glyphs {
         if !m.affine() || sc > 256.0 {
             let t = m.mul(&H::tr(x, y));
             let o = outline(f, id);
+            let o = if f.bold { fat(&o, embolden(f.size), sc / f.size) } else { o.to_vec().into() };
             l.fill(&t, &o, false, c, p, blend);
-            if f.bold {
-                l.fill(&t, &stroke(&o, &Stroke::new(embolden(f.size)), sc / f.size), false, c, p, blend)
-            }
             return;
         }
-        let (dx, dy) = m.at(x, y);
-        if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1e6 || dy.abs() > 1e6 {
-            return;
+        let Some((at, sx, sy)) = seat(m, x, y) else { return };
+        self.stamp(l, &self.mask(f, id, m, sx, sy), at, c, p, blend)
+    }
+    /// Contour d'une lettre, d'épaisseur `w`, posé comme elle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn outlined(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, w: f32, c: &Clip, p: &Paint) {
+        let z = m.scale_of();
+        let s = Stroke::new(w);
+        if !m.affine() || z * f.size > 256.0 {
+            return l.fill(&m.mul(&H::tr(x, y)), &stroke(&outline(f, id), &s, z), false, c, p, Blend::Normal);
         }
+        let Some((at, sx, sy)) = seat(m, x, y) else { return };
         let v = &m.0;
-        let sub = |a: f32| {
-            let a = a + 0.125;
-            let i = a.floor();
-            (i as i32, ((a - i) * 4.0) as u8 & 3)
-        };
-        // Pile entre deux pixels, aux erreurs de calcul près, on arrondit vers le bas de la page
-        let whole = |a: f32| ((a + 0.50003).floor() as i32, 0u8);
-        // La ligne de base est calée sur un pixel entier quand le texte est droit
-        let ((ix, sx), (iy, sy)) = if v[3] == 0.0 && v[1] == 0.0 { (sub(dx), whole(dy)) } else if v[0] == 0.0 && v[4] == 0.0 { (whole(dx), sub(dy)) } else { (sub(dx), sub(dy)) };
-        let k = self.mask(f, id, m, sx, sy);
+        let t = H::new(v[0], v[3], v[1], v[4], sx as f32 / 4.0, sy as f32 / 4.0);
+        self.stamp(l, &cover(&t, &stroke(&outline(f, id), &s, z), false, BIG), at, c, p, Blend::Normal)
+    }
+    fn stamp(&self, l: &mut Layer, k: &Mask, (ix, iy): (i32, i32), c: &Clip, p: &Paint, blend: Blend) {
         if k.a.is_empty() {
             return;
         }
@@ -171,7 +246,7 @@ impl Glyphs {
             return;
         }
         let t = if let Paint::Solid(s) = p { self.lut(*s) } else { Rc::new(std::array::from_fn(|i| i as u8)) };
-        l.mask_lut(&k, (ix, iy), &t, c, p, blend)
+        l.mask_lut(k, (ix, iy), &t, c, p, blend)
     }
     #[allow(clippy::too_many_arguments)]
     fn bitmap(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, blend: Blend) -> bool {
@@ -189,8 +264,17 @@ impl Glyphs {
         let Some(b) = b else { return false };
         let k = f.size / b.3;
         let t = m.mul(&H::tr(x + b.1 * k, y - b.2 * k)).mul(&H::sc(k, k));
-        if let Some(s) = ImgSh::new(&b.0, &t, false, (false, false)) {
+        if let Some(s) = ImgSh::glyph(&b.0, &t) {
             let r = Rect::new(0.0, 0.0, b.0.w as f32, b.0.h as f32);
+            // Droite, l'image remplit des pixels entiers, sans bord adouci
+            let v = &t.0;
+            let (t, r) = if t.affine() && v[1] == 0.0 && v[3] == 0.0 {
+                let ((x, y), (z, w)) = (t.at(0.0, 0.0), t.at(r.w, r.h));
+                let (x, z, y, w) = (x.min(z).round(), x.max(z).round(), y.min(w).round(), y.max(w).round());
+                (H::ID, Rect::new(x, y, z - x, w - y))
+            } else {
+                (t, r)
+            };
             match p {
                 Paint::Solid(q) if q[3] < 255 => {
                     let mut tmp = Layer::new(c.cut(l.bounds()).r);
@@ -233,9 +317,18 @@ pub fn line_h(wm: Wm, r: &Rect) -> H {
         _ => H::new(0.0, 1.0, -1.0, 0.0, r.x + r.w, r.y),
     }
 }
+/// Axe des lettres debout et ligne de base des lettres couchées. Dans une ligne verticale, tout part du haut du texte
+/// selon sa première police `p`  ; les lettres debout se centrent d’après les hauteurs de leur police `f`.
+pub fn axes(central: bool, asc: f32, p: &SFont, f: &SFont) -> (f32, f32) {
+    if !central {
+        return (asc, asc);
+    }
+    let top = asc - ((p.asc + p.desc) / 2.0).ceil();
+    (top + p.asc - (f.asc - f.desc) / 2.0, top + p.asc)
+}
 /// Matrice et origine d'un glyphe dans le repère de la ligne.
-/// `base` : ligne de base des lettres couchées ; `asc` : axe central.
-pub fn place(g: &Glyph, u: f32, asc: f32, base: f32) -> (H, f32, f32) {
+/// `asc` : axe des lettres debout ; `base` : ligne de base des lettres couchées.
+pub fn place(g: &Glyph, u: f32, (asc, base): (f32, f32)) -> (H, f32, f32) {
     if g.up {
         // Debout dans une ligne tournée : on annule la rotation autour du point
         // Repère local : x' = -v, y' = u

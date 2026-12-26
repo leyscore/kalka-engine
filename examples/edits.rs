@@ -1,6 +1,6 @@
 //! Vérifie les modifications : après chacune, la page doit être identique à la même page relue de zéro,
 //! et tout ce qui a changé à l'image doit tomber dans les zones annoncées.
-//! `edits liste.tsv [graine]` ; `edits --temps page.html` pour mesurer.
+//! `edits liste.tsv [graine]` (avec COULEURS=1, seulement des couleurs et des ombres) ; `edits --temps page.html` pour mesurer.
 use std::time::Instant;
 fn url(p: &str) -> String {
     if p.contains("://") { p.into() } else { format!("file://{p}") }
@@ -27,12 +27,21 @@ const STYLES: [(&str, &str); 26] = [
 ];
 const HTML: [&str; 6] = ["<b>gras</b> et suite", "<div style='width:40px;height:20px;background:orange'></div>", "<p class=x>Un paragraphe</p>", "<ul><li>un<li>deux</ul>", "mots", "<span style='position:absolute;left:5px;top:6px'>posé</span>"];
 const MASKS: [(&str, &str); 6] = [("-kalka-mask", "none"), ("-kalka-mask", "alpha"), ("-kalka-mask", "luminance"), ("-kalka-mask", "outline"), ("left", "25px"), ("transform", "rotate(30deg)")];
+const INKS: [(&str, &str); 14] = [
+    ("color", "rgb(200, 30, 90)"), ("color", "rgba(0, 90, 200, 0.5)"), ("color", ""), ("background-color", "rgb(30, 160, 220)"), ("background-color", "rgba(230, 60, 20, 0.4)"), ("background-color", "transparent"), ("background-color", ""),
+    ("border-color", "green"), ("border-top-color", "currentcolor"), ("box-shadow", "2px 4px 9px black"), ("box-shadow", "0 0 0 3px red, inset 2px 2px 4px blue"), ("text-decoration-color", "orange"), ("outline-color", "teal"), ("background", "linear-gradient(red, blue)"),
+];
 fn edit(p: &mut kalka_engine::Page, r: &mut Rng) -> String {
     let all: Vec<usize> = p.query_all("body *, body");
     if all.is_empty() {
         return "rien".into();
     }
     let n = *r.of(&all);
+    if std::env::var("COULEURS").is_ok() {
+        let (k, v) = *r.of(&INKS);
+        p.set_style(n, k, v);
+        return format!("style {k}: {v} sur {n}");
+    }
     let what = match r.n(10) {
         0..=3 => {
             let (mut k, mut v) = *r.of(&STYLES);
@@ -49,7 +58,7 @@ fn edit(p: &mut kalka_engine::Page, r: &mut Rng) -> String {
                 return "rien".into();
             }
             let t = *r.of(&t);
-            p.set_text(t, r.of(&["Autre texte", "x", "", "Un texte nettement plus long que celui d'avant"]));
+            p.set_text(t, *r.of(&["Autre texte", "x", "", "Un texte nettement plus long que celui d'avant"]));
             "texte".into()
         }
         6 => {

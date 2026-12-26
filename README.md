@@ -22,9 +22,9 @@ Measured on 26 December 2026 against Chromium 159, on the display tests of the [
 
 | | Passed | Share |
 | --- | --- | --- |
-| The test's own rule **and** at most 1 % of pixels away from Chromium | 17,269 of 17,431 | 99.1 % |
-| The test's own rule alone | 17,295 of 17,431 | 99.2 % |
-| At most 1 % of pixels away from Chromium | 17,365 of 17,431 | 99.6 % |
+| The test's own rule **and** at most 1 % of pixels away from Chromium | 17,280 of 17,431 | 99.1 % |
+| The test's own rule alone | 17,300 of 17,431 | 99.2 % |
+| At most 1 % of pixels away from Chromium | 17,373 of 17,431 | 99.6 % |
 
 These tests are not in the total:
 
@@ -40,7 +40,7 @@ A second list of 944 newer or harder tests (MathML, form controls, scroll snap) 
 
 Most of the remaining failures are about content split between columns.
 
-Measurements were made on Linux. Fonts are looked up per system on macOS and Windows too, but the scores there have not been measured yet.
+The engine built on a Windows 11 PC draws all 25,597 test images exactly like Linux, pixel for pixel, with the same fonts, and gets the same 17,280. On a Mac (M4, macOS 27), an earlier build of the same day matched 25,595 of them; the last two came from the system's own sine and power functions, which the engine no longer uses. Without those fonts, each system uses its own, as browsers do.
 
 ## Next to other engines
 

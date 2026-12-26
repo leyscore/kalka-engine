@@ -483,7 +483,7 @@ pub fn cover(m: &H, p: &Path, eo: bool, r: [i32; 4]) -> Option<Mask> {
         let snap = !small && cuts[y] != 0;
         while x < w {
             if line[x] == 0 {
-                let e = line[x..w].iter().position(|v| *v != 0).map_or(w, |n| x + n);
+                let e = x + crate::raster::zeros(&line[x..w]);
                 if last != 0 {
                     row[x..e].fill(last)
                 }

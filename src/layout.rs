@@ -273,6 +273,8 @@ pub struct Bfc {
     pub ann: (f32, Option<f32>),
     /// Bas des lignes déjà posées
     pub low: f32,
+    /// Marge juste au-dessus du bloc à poser
+    pub gap: f32,
 }
 /// Flottants déjà rencontrés en remontant une suite de marges encore ouvertes.
 #[derive(Default)]
@@ -528,6 +530,8 @@ pub struct L<'a> {
     pub guess: RefCell<Option<(usize, Vec<f32>, f32)>>,
     /// Colonnes de la ligne en cours, pour les flottants qu'elle contient
     pub line_fr: std::cell::Cell<Option<(f32, f32)>>,
+    /// Annotation coupée en cours de mise en page : sa boîte, et le morceau à poser
+    pub rt_part: std::cell::Cell<Option<(usize, usize, usize)>>,
     /// Une ligne orpheline est restée faute de place avant elle
     pub viol: std::cell::Cell<bool>,
     /// Coupure faite là où elle était à éviter
@@ -602,6 +606,10 @@ pub fn sum(a: &[f32; 4], i: usize, j: usize) -> f32 {
 
 impl<'a> L<'a> {
     pub fn new(c: &'a Cascade<'a>, vw: f32, vh: f32) -> L<'a> {
+        let lang = c.dom.root().and_then(|r| c.dom.attr(r, "lang")).unwrap_or("");
+        if &**c.fonts.lang.borrow() != lang {
+            *c.fonts.lang.borrow_mut() = lang.into()
+        }
         L {
             c,
             f: c.fonts,
@@ -634,6 +642,7 @@ impl<'a> L<'a> {
             guess: RefCell::new(None),
             rows1: Default::default(),
             line_fr: Default::default(),
+            rt_part: Default::default(),
             viol: Default::default(),
             tied: Default::default(),
             loose: Default::default(),
@@ -716,6 +725,19 @@ impl<'a> L<'a> {
                 same.insert(b.id);
             }
         }
+        // Boîtes refaites pour une couleur ou une ombre : leurs calculs valent encore
+        let mut inks = Inks::default();
+        if let Some(r) = o.root.as_ref().filter(|r| !Rc::ptr_eq(r, root)) {
+            inks.pair(r, root)
+        }
+        let mut again = vec![];
+        for (id, (_, b)) in &inks.boxes {
+            if o.cbor.contains_key(id) || o.odd.contains(id) {
+                continue;
+            }
+            let whole = |l: &Vec<(BKey, Rc<Frag>)>| l.iter().filter(|x| x.0[7] & 16 == 0).map(|x| Some((x.0, inks.frag(&x.1, None)?))).collect::<Option<Vec<_>>>();
+            again.push((b.id, o.cache.get(id).and_then(whole), o.calm.get(id).copied(), o.mmc.get(id).copied(), o.tmc.get(id).cloned()))
+        }
         // Une cellule aux bordures fusionnées dépend de ses voisines
         for id in o.cbor.keys().chain(old.iter().filter(|i| !same.contains(i))).chain(&o.odd) {
             o.cache.remove(id);
@@ -736,6 +758,12 @@ impl<'a> L<'a> {
             if let Some(k) = o.known.get_mut(id) {
                 *k = None
             }
+        }
+        for (id, cache, calm, mmc, tmc) in again {
+            cache.map(|v| o.cache.insert(id, v));
+            calm.map(|v| o.calm.insert(id, v));
+            mmc.map(|v| o.mmc.insert(id, v));
+            tmc.map(|v| o.tmc.insert(id, v));
         }
         for b in &fresh {
             if o.known.len() <= b.id {
@@ -1180,8 +1208,10 @@ impl<'a> L<'a> {
         let hs = sz(st, !v);
         let w0 = cs.fw.or_else(|| if intr(ws) { None } else { self.is_of(b, ws, cs, pi, mi) });
         let h0 = cs.fh.or_else(|| if intr(hs) { None } else { self.bs_of(b, hs, cs, None) }).or_else(|| if cs.hstretch { self.bs_of(b, &Size::Stretch, cs, None) } else { None });
-        let natw = nw.map(|w| w + pi);
-        let nath = nh.map(|h| h + pbk);
+        // Les tailles d'une image s'arrondissent au plus près
+        let near = |v: f32| (v * 64.0).round() / 64.0;
+        let natw = nw.map(|w| near(w) + pi);
+        let nath = nh.map(|h| near(h) + pbk);
         // Un mot-clé suit la hauteur donnée par le rapport de forme
         let tied = h0.and_then(to_w);
         let maxw = if intr(sz_max(st, v)) { tied.or(natw).unwrap_or(f32::MAX) } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
@@ -1302,7 +1332,7 @@ impl<'a> L<'a> {
             c.st = Rc::new(x);
             let a = Ax::of(st);
             let (bo, pa) = (self.border(b), self.padding(b, 0.0));
-            let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
+            let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && (r.ratio.is_some() || st.aspect.is_some()));
             let w = self.repl_size(&c, &cs).0 - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
             // Des marges négatives ne lui donnent pas de largeur
             let ma = self.margin(st, 0.0);
@@ -1793,7 +1823,7 @@ impl<'a> L<'a> {
     }
     /// Met en page une boîte qui ouvre son propre contexte.
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
-        if cs.reach.is_some() {
+        if cs.reach.is_some() || self.rt_part.get().is_some_and(|p| p.0 == b.id) {
             return Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut Bfc::default(), 0.0, 0.0));
         }
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
@@ -1931,7 +1961,15 @@ impl<'a> L<'a> {
         let ll = if a.is == 3 || (a.is == 0 && st.wm != Wm::Slr) || (st.wm == Wm::Slr && a.is == 2) { bo[a.is] + pa[a.is] } else { bo[a.ie] + pa[a.ie] };
         let (x0, y0) = (bx + ll, by + top);
         let start = bo[a.is] + pa[a.is];
-        if top > 0.0 {
+        // Seules les lignes du bloc lui-même peuvent laisser une annotation monter dans sa marge intérieure
+        if !b.has_lines() {
+            if top > 0.0 {
+                bfc.gap = 0.0
+            }
+            bfc.ann.0 = bfc.ann.0.max(by + top - bfc.gap)
+        }
+        // En colonnes, un bloc n'emprunte rien à celui qui le précède
+        if top > 0.0 || cs.frag.is_some() {
             bfc.ann.0 = bfc.ann.0.max(by + bo[a.bs]);
             bfc.low = bfc.low.max(by + bo[a.bs])
         }
@@ -2309,6 +2347,7 @@ impl<'a> L<'a> {
         let wm = st.wm;
         let a = Ax::of(st);
         let mut y = 0f32;
+        let gap = bfc.gap;
         let mut s = Strut::default();
         // La marge du premier enfant est déjà dans celle du bloc
         let mut at_top = !root && self.no_edge(b, cs.mp, a.bs);
@@ -2602,6 +2641,7 @@ impl<'a> L<'a> {
                 i = place_i(w, 0.0, cw);
                 kcs.fw = Some(w);
                 let left = if rtl { cw - i - w } else { i };
+                bfc.gap = if at_top { gap } else { (pos - y).max(0.0) };
                 let save = bfc.clone();
                 let mut c = kcs;
                 c.frag = fr.map(|f| (f.0, f.1 + pos));
@@ -4218,6 +4258,103 @@ fn has_span(b: &Bx) -> bool {
     b.kids.iter().any(|k| !k.oof() && !k.floating() && ((k.st.col_span && !k.inline_level()) || (matches!(k.k, K::Box) && !bfc_root(k) && !L::fixed_cb(&k.st) && has_span(k))))
 }
 /// Copie superficielle d'un fragment (les enfants sont partagés, la liste des positionnés est à soi).
+/// Boîtes d'avant et de maintenant qui ne diffèrent que par ce qui se peint, avec tous leurs descendants.
+#[derive(Default)]
+struct Inks {
+    boxes: HashMap<usize, (B, B)>,
+    /// Styles déjà comparés
+    styles: HashMap<(usize, usize), bool>,
+    /// Fragments déjà repris
+    frags: RefCell<HashMap<usize, Option<Rc<Frag>>>>,
+}
+impl Inks {
+    /// Cherche ces boîtes sous `a` et `b`. Les parents dont le reste a changé n'en sont pas.
+    fn pair(&mut self, a: &B, b: &B) {
+        if !self.same(a, b) && a.node == b.node && a.kids.len() == b.kids.len() {
+            for (x, y) in a.kids.iter().zip(&b.kids) {
+                if !Rc::ptr_eq(x, y) {
+                    self.pair(x, y)
+                }
+            }
+        }
+    }
+    fn same(&mut self, a: &B, b: &B) -> bool {
+        if Rc::ptr_eq(a, b) {
+            return true;
+        }
+        let r = a.id != b.id
+            && a.node == b.node
+            && match (&a.k, &b.k) {
+                (K::Box, K::Box) | (K::Inline, K::Inline) | (K::Br, K::Br) => true,
+                (K::Text(x), K::Text(y)) => x == y,
+                _ => false,
+            }
+            && a.fl.is_none()
+            && b.fl.is_none()
+            && a.ctl == b.ctl
+            && a.ctl.is_none_or(|c| matches!(c.0, Ctl::Button))
+            && a.wrap.is_empty()
+            && b.wrap.is_empty()
+            && a.shell.is_none()
+            && b.shell.is_none()
+            && !a.st.display.table_part()
+            && (a.anon, a.edges, a.legend, a.lent, a.letter, a.root, a.of, a.mark, a.src) == (b.anon, b.edges, b.legend, b.lent, b.letter, b.root, b.of, b.mark, b.src)
+            && a.kids.len() == b.kids.len()
+            && a.marker.is_some() == b.marker.is_some()
+            && self.style(&a.st, &b.st)
+            && a.kids.iter().zip(&b.kids).chain(a.marker.iter().zip(&b.marker)).all(|(a, b)| self.same(a, b));
+        if r {
+            self.boxes.insert(a.id, (a.clone(), b.clone()));
+        }
+        r
+    }
+    fn style(&mut self, a: &Rc<Style>, b: &Rc<Style>) -> bool {
+        if Rc::ptr_eq(a, b) {
+            return true;
+        }
+        let k = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+        if let Some(r) = self.styles.get(&k) {
+            return *r;
+        }
+        // Comparer deux styles en entier est long : au-delà, refaire la mise en page vaut mieux
+        let r = self.styles.len() < 24 && a.same_layout(b);
+        self.styles.insert(k, r);
+        r
+    }
+    /// Le fragment tel que la mise en page l'aurait refait, si rien d'autre que des couleurs ne l'en sépare.
+    fn frag(&self, f: &Rc<Frag>, up: Option<&(B, B)>) -> Option<Rc<Frag>> {
+        let k = Rc::as_ptr(f) as usize;
+        if let Some(r) = self.frags.borrow().get(&k) {
+            return r.clone();
+        }
+        let r = self.frag_new(f, up);
+        self.frags.borrow_mut().insert(k, r.clone());
+        r
+    }
+    fn frag_new(&self, f: &Rc<Frag>, up: Option<&(B, B)>) -> Option<Rc<Frag>> {
+        let to = match &f.bx {
+            Some(b) => match self.boxes.get(&b.id) {
+                Some(p) if Rc::ptr_eq(&p.0, b) => Some(p),
+                None if b.id < 1 << 28 => return Some(f.clone()),
+                _ => return None,
+            },
+            None => None,
+        };
+        // Filets, traits et positionnés tiennent leurs propres couleurs ou leurs propres boîtes
+        if !(f.rules.is_empty() && f.bars.is_empty() && f.cborders.is_empty() && f.cellbg.is_empty() && f.oof.borrow().is_empty()) || f.void.is_some() {
+            return None;
+        }
+        // Une ligne a le style de son bloc
+        let from = to.or(up).filter(|p| Rc::ptr_eq(&p.0.st, &f.st))?;
+        let mut g = Rc::try_unwrap(dup(f)).ok()?;
+        g.st = from.1.st.clone();
+        g.bx = to.map(|p| p.1.clone());
+        for k in &mut g.kids {
+            k.f = self.frag(&k.f, Some(from))?
+        }
+        Some(Rc::new(g))
+    }
+}
 pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
     Rc::new(Frag {
         bx: f.bx.clone(),
@@ -4385,4 +4522,8 @@ fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
 const LOOSE: usize = 1 << 32;
 fn has_forced(k: &Bx, d: usize) -> bool {
     crate::brk::forced(k.st.br_before) || crate::brk::forced(k.st.br_after) || d < 40 && k.kids.iter().any(|k| has_forced(k, d + 1))
+}
+#[test]
+fn tailles_zz() {
+    println!("Frag {} Kid {} Txt {} FK {} Bx {} Style {} Own {} Inh {} Glyph {} Ifc {} Node {}", std::mem::size_of::<Frag>(), std::mem::size_of::<Kid>(), std::mem::size_of::<Txt>(), std::mem::size_of::<FK>(), std::mem::size_of::<Bx>(), std::mem::size_of::<Style>(), std::mem::size_of::<crate::style::Own>(), std::mem::size_of::<crate::style::Inh>(), std::mem::size_of::<crate::fonts::Glyph>(), std::mem::size_of::<crate::inline::Ifc>(), std::mem::size_of::<crate::dom::Node>());
 }

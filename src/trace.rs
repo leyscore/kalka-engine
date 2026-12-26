@@ -1,5 +1,6 @@
 //! Traits : contour d'un trait épais, en courbes, et trait fin d'un pixel ou moins.
 //! Mêmes choix que Chromium : tolérance d'un quart de pixel, raccords et bouts identiques.
+use crate::maths::Maths;
 use crate::fonts::Seg;
 use crate::geom::*;
 use crate::raster::{Mask, Path};
@@ -23,7 +24,7 @@ fn far2(a: P, b: P) -> f32 {
     dot(d, d)
 }
 fn unit(a: P) -> Option<P> {
-    let l = a.0.hypot(a.1);
+    let l = a.0.hypot_(a.1);
     (l > 1e-12 && l.is_finite()).then(|| (a.0 / l, a.1 / l))
 }
 fn mix(a: P, b: P, t: f32) -> P {
@@ -40,7 +41,7 @@ pub fn corner(c: P, q: P, r: P, e: P) -> Option<P> {
 }
 /// Quart d'ellipse en courbes simples, à un quart de pixel près.
 pub fn arc(a: P, p: P, e: P, mut f: impl FnMut(P, P, P)) {
-    let d = ((a.0 - 2.0 * p.0 + e.0).hypot(a.1 - 2.0 * p.1 + e.1)) * 0.042_893_22;
+    let d = ((a.0 - 2.0 * p.0 + e.0).hypot_(a.1 - 2.0 * p.1 + e.1)) * 0.042_893_22;
     let (mut n, mut err) = (1, d);
     while err > 0.25 && n < 32 {
         err /= 4.0;
@@ -48,10 +49,10 @@ pub fn arc(a: P, p: P, e: P, mut f: impl FnMut(P, P, P)) {
     }
     let c = (a.0 + e.0 - p.0, a.1 + e.1 - p.1);
     let at = |t: f32, z: f32| {
-        let (s, k) = (t * std::f32::consts::FRAC_PI_2).sin_cos();
+        let (s, k) = (t * std::f32::consts::FRAC_PI_2).sin_cos_();
         add(add(c, sub(a, c), k * z), sub(e, c), s * z)
     };
-    let z = 1.0 / (std::f32::consts::FRAC_PI_4 / n as f32).cos();
+    let z = 1.0 / (std::f32::consts::FRAC_PI_4 / n as f32).cos_();
     let mut o = a;
     for i in 0..n {
         let v = if i + 1 == n { e } else { at((i + 1) as f32 / n as f32, 1.0) };
@@ -351,7 +352,7 @@ fn round(o: &mut Path, c: P, r: f32, a: P, b: P, tol: f32) {
     let side = cross(a, b).signum();
     let turn = |v: P| (-v.1 * side, v.0 * side);
     let mut u = a;
-    let mut ang = cross(a, b).abs().atan2(dot(a, b));
+    let mut ang = cross(a, b).abs().atan2_(dot(a, b));
     while ang >= std::f32::consts::FRAC_PI_2 - 1e-4 {
         let v = turn(u);
         let (p, q) = (add(c, u, r), add(c, v, r));
@@ -362,7 +363,7 @@ fn round(o: &mut Path, c: P, r: f32, a: P, b: P, tol: f32) {
         ang -= std::f32::consts::FRAC_PI_2
     }
     if ang > 1e-4 {
-        let w = (ang / 2.0).cos();
+        let w = (ang / 2.0).cos_();
         let mut n = 1;
         let mut err = 2.0 * r * (1.0 / w - w) * (1.0 - w) / (4.0 * (1.0 + w));
         while err > tol && n < 32 {
@@ -371,10 +372,10 @@ fn round(o: &mut Path, c: P, r: f32, a: P, b: P, tol: f32) {
         }
         let v = turn(u);
         let at = |t: f32, z: f32| {
-            let (s, k) = (t * ang).sin_cos();
+            let (s, k) = (t * ang).sin_cos_();
             add(add(c, u, r * k * z), v, r * s * z)
         };
-        let z = 1.0 / (ang / 2.0 / n as f32).cos();
+        let z = 1.0 / (ang / 2.0 / n as f32).cos_();
         for i in 0..n {
             let q = at((i as f32 + 0.5) / n as f32, z);
             let e = if i + 1 == n { add(c, b, r) } else { at((i + 1) as f32 / n as f32, 1.0) };
@@ -707,7 +708,7 @@ fn bends(c: [P; 4]) -> Vec<f32> {
 pub fn hair(m: &H, p: &Path, s: &Stroke, cov: f32, r: [i32; 4]) -> Mask {
     let mut l = runs(p);
     if !s.dash.is_empty() {
-        l = dashes(l, &s.dash, s.off, m.0[0].hypot(m.0[3]).max(m.0[1].hypot(m.0[4])).max(1e-3))
+        l = dashes(l, &s.dash, s.off, m.0[0].hypot_(m.0[3]).max(m.0[1].hypot_(m.0[4])).max(1e-3))
     }
     // Lignes brisées dans l'image
     let mut lines: Vec<Vec<P>> = vec![];
@@ -789,7 +790,7 @@ pub fn hair(m: &H, p: &Path, s: &Stroke, cov: f32, r: [i32; 4]) -> Mask {
                 }
                 _ => {
                     let (a, e) = (to(b.from()), to(b.to()));
-                    let k = ((a.0 - e.0).hypot(a.1 - e.1) / 4.0).ceil().clamp(2.0, 64.0) as usize;
+                    let k = ((a.0 - e.0).hypot_(a.1 - e.1) / 4.0).ceil().clamp(2.0, 64.0) as usize;
                     v.push(a);
                     v.extend((1..k).map(|i| to(b.c.at(b.a + (b.b - b.a) * i as f32 / k as f32).0)));
                     v.push(e);

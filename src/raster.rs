@@ -1,4 +1,5 @@
 //! Dessin des pixels : couverture exacte des tracés, découpes, calques, mélanges, flous.
+use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::Seg;
 use crate::geom::*;
@@ -400,7 +401,7 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
             let d = line[x];
             if d == 0.0 {
                 // Rien ne change jusqu'au prochain bord
-                let e = line[x..w].iter().position(|v| *v != 0.0).map_or(w, |n| x + n);
+                let e = x + zeros(&line[x..w]);
                 if last != 0 {
                     row[x..e].fill(last)
                 }
@@ -428,6 +429,10 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
 }
 
 pub trait Shader {
+    /// Lui-même, s'il peut être lu depuis plusieurs cœurs.
+    fn shared(&self) -> Option<&(dyn Shader + Sync)> {
+        None
+    }
     /// Couleur prémultipliée au centre du pixel (x, y) de l'image.
     fn at(&self, x: f32, y: f32) -> [u8; 4];
     /// Les couleurs de pixels voisins sur une ligne, à partir de (x, y).
@@ -483,6 +488,85 @@ fn over(d: &mut [u8], s: [u8; 4], c: u32) {
         }
     }
 }
+/// Combien de valeurs nulles au début, comptées par paquets.
+pub fn zeros<T: Copy + Default + PartialEq>(l: &[T]) -> usize {
+    let z = T::default();
+    let mut n = 0;
+    while let Some(p) = l[n..].first_chunk::<16>() {
+        if p.iter().fold(false, |a, v| a | (*v != z)) {
+            break;
+        }
+        n += 16
+    }
+    n + l[n..].iter().position(|v| *v != z).unwrap_or(l.len() - n)
+}
+/// `over` d'une seule couleur à travers une ligne de couverture, plusieurs pixels à la fois.
+fn ink(d: &mut [u8], s: [u8; 4], row: &[u8]) {
+    let mut cs = [[0u8; 4]; 32];
+    let mut ks = [[0u8; 4]; 32];
+    let ss: [u8; 128] = std::array::from_fn(|i| s[i & 3]);
+    for (d, c) in d.chunks_mut(128).zip(row.chunks(32)) {
+        let (mut any, mut all) = (0, 255);
+        for v in c {
+            any |= v;
+            all &= v
+        }
+        if any == 0 {
+            continue;
+        }
+        if all == 255 {
+            if s[3] == 255 {
+                d.copy_from_slice(&ss[..d.len()])
+            } else {
+                let k = 255 - s[3] as u16;
+                for (d, s) in d.iter_mut().zip(&ss) {
+                    *d = s.saturating_add(((*d as u16 * k + 255) >> 8) as u8)
+                }
+            }
+            continue;
+        }
+        if c.len() < 8 {
+            for (d, c) in d.chunks_exact_mut(4).zip(c) {
+                over(d, s, *c as u32)
+            }
+            continue;
+        }
+        for ((c4, k4), c) in cs.iter_mut().zip(&mut ks).zip(c) {
+            let v = s[3] as u16 * *c as u16 + 127;
+            *c4 = [*c; 4];
+            *k4 = [255 - ((v + 1 + (v >> 8)) >> 8) as u8; 4]
+        }
+        for (((d, s), c), k) in d.iter_mut().zip(&ss).zip(cs.as_flattened()).zip(ks.as_flattened()) {
+            // La division par 255 est exacte dans ces bornes ; à pleine couverture, l'arrondi de `over`
+            let v = *s as u16 * *c as u16 + *d as u16 * *k as u16 + 127;
+            let part = (v + 1 + (v >> 8)) >> 8;
+            let full = *s as u16 + ((*d as u16 * *k as u16 + 255) >> 8);
+            *d = if *c == 255 { full.min(255) } else { part.min(255) } as u8
+        }
+    }
+}
+/// `over` à pleine couverture pour toute une suite de pixels, écrit pour que le processeur en fasse plusieurs à la fois.
+/// `FINE` : l'arrondi au plus proche des calques, au lieu de celui des couleurs posées une à une.
+fn lay<const FINE: bool>(d: &mut [u8], s: &[[u8; 4]]) {
+    let (mut ks, mut cs) = ([[0u8; 4]; 64], [[0u8; 4]; 64]);
+    for (d, s) in d.chunks_mut(256).zip(s.chunks(64)) {
+        for ((k, c), s) in ks.iter_mut().zip(&mut cs).zip(s) {
+            *k = [255 - s[3]; 4];
+            *c = if s[3] == 0 { [0; 4] } else { *s }
+        }
+        for ((d, s), k) in d.iter_mut().zip(cs.as_flattened()).zip(ks.as_flattened()) {
+            let v = *d as u16 * *k as u16;
+            let v = if FINE {
+                // Division exacte par 255, arrondie au plus proche
+                let v = v as u32 + 128;
+                (v + (v >> 8)) >> 8
+            } else {
+                (v as u32 + 255) >> 8
+            };
+            *d = s.saturating_add(v as u8)
+        }
+    }
+}
 impl Layer {
     pub fn new(r: [i32; 4]) -> Layer {
         let (w, h) = ((r[2] - r[0]).max(0), (r[3] - r[1]).max(0));
@@ -494,7 +578,7 @@ impl Layer {
     /// Peint à travers un masque.
     pub fn mask(&mut self, m: &Mask, clip: &Clip, p: &Paint, blend: Blend) {
         let c = clip.cut(self.bounds()).cut([m.x, m.y, m.x + m.w, m.y + m.h]);
-        self.spans(&c, p, blend, |y, row| {
+        self.spans::<false>(&c, p, blend, |y, row| {
             let i = ((y - m.y) * m.w + c.r[0] - m.x) as usize;
             row.copy_from_slice(&m.a[i..i + row.len()])
         })
@@ -504,7 +588,7 @@ impl Layer {
     pub fn mask_lut(&mut self, m: &Mask, at: (i32, i32), t: &[u8; 256], clip: &Clip, p: &Paint, blend: Blend) {
         let (mx, my) = (m.x + at.0, m.y + at.1);
         let c = clip.cut(self.bounds()).cut([mx, my, mx + m.w, my + m.h]);
-        self.spans(&c, p, blend, |y, row| {
+        self.spans::<false>(&c, p, blend, |y, row| {
             let i = ((y - my) * m.w + c.r[0] - mx) as usize;
             for (d, s) in row.iter_mut().zip(&m.a[i..]) {
                 *d = t[*s as usize]
@@ -513,20 +597,46 @@ impl Layer {
     }
     /// Peint ligne par ligne ; `cov` remplit la couverture d'une ligne de la découpe.
     #[inline]
-    fn spans(&mut self, c: &Clip, p: &Paint, blend: Blend, cov: impl Fn(i32, &mut [u8])) {
+    fn spans<const WHOLE: bool>(&mut self, c: &Clip, p: &Paint, blend: Blend, cov: impl Fn(i32, &mut [u8])) {
         if c.empty() {
             return;
         }
         let n = (c.r[2] - c.r[0]) as usize;
         let mut row = vec![0u8; n];
-        let mut tint = vec![[0u8; 4]; if matches!(p, Paint::Sh(_)) { n } else { 0 }];
+        // Une grande surface : ses couleurs se calculent sur plusieurs cœurs, par bandes
+        const BAND: usize = 256;
+        let wide = match p {
+            Paint::Sh(f) if WHOLE && n * (c.r[3] - c.r[1]) as usize >= 400_000 && cores() > 1 => f.shared(),
+            _ => None,
+        };
+        let mut tints = vec![[0u8; 4]; if !matches!(p, Paint::Sh(_)) { 0 } else if wide.is_some() { n * BAND } else { n }];
         for y in c.r[1]..c.r[3] {
             // Jusqu'où les couleurs de la ligne sont connues
             let mut known = 0;
+            let mut tint = &mut tints[..];
+            if let Some(f) = wide {
+                let k = (y - c.r[1]) as usize % BAND;
+                if k == 0 {
+                    let (m, x) = (BAND.min((c.r[3] - y) as usize), c.r[0] as f32 + 0.5);
+                    par(&mut tint[..m * n], n, m, &|y0, t| {
+                        for (i, t) in t.chunks_exact_mut(n).enumerate() {
+                            f.row(x, (y + (y0 + i) as i32) as f32 + 0.5, t)
+                        }
+                    })
+                }
+                tint = &mut tint[k * n..(k + 1) * n];
+                known = n
+            }
             cov(y, &mut row);
             c.thin(y, &mut row);
             let o = (((y - self.y) * self.w + c.r[0] - self.x) * 4) as usize;
             let line = &mut self.px[o..o + n * 4];
+            if let (Paint::Solid(s), Blend::Normal) = (p, blend) {
+                if s[3] > 0 {
+                    ink(line, *s, &row)
+                }
+                continue;
+            }
             let mut i = 0;
             while i < n {
                 // Saute vite ce qui est vide
@@ -541,19 +651,17 @@ impl Layer {
                 let j = i + row[i..].iter().position(|x| *x != v).unwrap_or(n - i);
                 let d = &mut line[i * 4..j * 4];
                 match p {
-                    Paint::Solid(s) if blend == Blend::Normal => {
-                        if v == 255 && s[3] == 255 {
-                            d.chunks_exact_mut(4).for_each(|d| d.copy_from_slice(s))
-                        } else if s[3] > 0 {
-                            d.chunks_exact_mut(4).for_each(|d| over(d, *s, v as u32))
-                        }
-                    }
                     _ => {
                         if let (Paint::Sh(f), true) = (p, known < j) {
                             // Tout ce qui se touche se calcule d'un coup
                             let e = j + row[j..].iter().position(|x| *x == 0).unwrap_or(n - j);
                             f.row(c.r[0] as f32 + i as f32 + 0.5, y as f32 + 0.5, &mut tint[i..e]);
                             known = e
+                        }
+                        if let (Paint::Sh(_), Blend::Normal, 255) = (p, blend, v) {
+                            lay::<false>(d, &tint[i..j]);
+                            i = j;
+                            continue;
                         }
                         for (k, d) in d.chunks_exact_mut(4).enumerate() {
                             let s = match p {
@@ -586,7 +694,7 @@ impl Layer {
                 return;
             }
         }
-        self.spans(&c, p, blend, |_, row| row.fill(255))
+        self.spans::<true>(&c, p, blend, |_, row| row.fill(255))
     }
     pub fn fill(&mut self, m: &H, path: &Path, eo: bool, clip: &Clip, p: &Paint, blend: Blend) {
         let c = clip.cut(self.bounds());
@@ -602,7 +710,7 @@ impl Layer {
         if c.empty() || s.w <= 0.0 {
             return;
         }
-        let z = [m.0[0].hypot(m.0[3]), m.0[1].hypot(m.0[4])];
+        let z = [m.0[0].hypot_(m.0[3]), m.0[1].hypot_(m.0[4])];
         let z = z[0].max(z[1]);
         // Un cadre droit garde ses bords exacts
         if let (Some(r), true) = (straight(path), s.dash.is_empty() && s.join == 0 && s.miter >= 1.415 && m.axis()) {
@@ -719,6 +827,10 @@ impl Layer {
             c.thin(y, &mut row);
             let j = (((y - self.y) * self.w + c.r[0] - self.x) * 4) as usize;
             let d = &mut self.px[j..j + n * 4];
+            if fine && blend == Blend::Normal && row[a..].iter().all(|v| *v == 255) {
+                lay::<true>(&mut d[a * 4..], &s[a..]);
+                continue;
+            }
             for ((d, s), v) in d.chunks_exact_mut(4).zip(s).zip(&row).skip(a) {
                 let (s, v) = (*s, *v as u32);
                 if s[3] == 0 {
@@ -842,7 +954,7 @@ pub fn mixpx(d: &mut [u8], s: [u8; 4], cov: u32, b: Blend) {
 /// Noyau d'un flou gaussien.
 fn kernel(s: f32) -> Vec<f32> {
     let r = (s * 3.0).ceil() as i32;
-    let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * s * s)).exp()).collect();
+    let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * s * s)).exp_()).collect();
     let t: f32 = k.iter().sum();
     k.iter_mut().for_each(|x| *x /= t);
     k
@@ -1048,6 +1160,24 @@ fn rows<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, h: usi
         }
     }
 }
+/// Raccourcit les suites de rangs identiques plus longues que la portée `r` du flou :
+/// les rangs gardés, puis pour chaque rang d'origine celui où lire le résultat.
+fn shorten(n: usize, r: usize, same: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<usize>) {
+    let (mut keep, mut at) = (vec![], Vec::with_capacity(n));
+    let mut i = 0;
+    while i < n {
+        let mut j = i + 1;
+        while j < n && same(j) {
+            j += 1
+        }
+        let (l, k) = (j - i, keep.len());
+        let m = l.min(2 * r + 1);
+        keep.extend(i..i + m);
+        at.extend((0..l).map(|t| k + if t <= r { t.min(m - 1) } else if t + r >= l { t + m - l } else { r }));
+        i = j
+    }
+    (keep, at)
+}
 /// Au-delà, un flou ne change plus rien de visible.
 pub const BLUR_MAX: f32 = 500.0;
 pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
@@ -1056,6 +1186,38 @@ pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
     }
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32 + 1, (sy * 3.0).ceil() as i32 + 1);
+    // Des colonnes ou des lignes toutes pareilles, comme au milieu d'une ombre : une seule suffit
+    let (iw, ih) = (m.w.max(0) as usize, m.h.max(0) as usize);
+    if iw > 2 * rx as usize + 32 || ih > 2 * ry as usize + 32 {
+        let line = |y: usize| &m.a[y * iw..(y + 1) * iw];
+        let mut same = vec![0u8; iw];
+        for y in 0..ih {
+            let l = line(y);
+            for (s, (a, b)) in same[1..].iter_mut().zip(l[1..].iter().zip(l)) {
+                *s |= a ^ b
+            }
+        }
+        let xs = shorten(iw, rx as usize, |x| same[x] == 0);
+        let ys = shorten(ih, ry as usize, |y| line(y) == line(y - 1));
+        if xs.0.len() * ys.0.len() * 4 < iw * ih * 3 {
+            let small = Mask { x: 0, y: 0, w: xs.0.len() as i32, h: ys.0.len() as i32, a: ys.0.iter().flat_map(|&y| xs.0.iter().map(move |&x| m.a[y * iw + x])).collect() };
+            let b = blur_mask(&small, sx, sy);
+            // Le bord ajouté par le flou reste entier
+            let wide = |v: &[usize], n: usize, r: usize| -> Vec<usize> { (0..r).chain(v.iter().map(|x| x + r)).chain((0..r).map(|i| r + n + i)).collect() };
+            let (cx, cy) = (wide(&xs.1, xs.0.len(), rx as usize), wide(&ys.1, ys.0.len(), ry as usize));
+            let mut a: Vec<u8> = Vec::with_capacity(cx.len() * cy.len());
+            for (i, &y) in cy.iter().enumerate() {
+                if i > 0 && cy[i - 1] == y {
+                    let n = a.len();
+                    a.extend_from_within(n - cx.len()..)
+                } else {
+                    let l = &b.a[y * b.w as usize..][..b.w as usize];
+                    a.extend(cx.iter().map(|&x| l[x]))
+                }
+            }
+            return Mask { x: m.x - rx, y: m.y - ry, w: cx.len() as i32, h: cy.len() as i32, a };
+        }
+    }
     let (w, h) = ((m.w + 2 * rx) as usize, (m.h + 2 * ry) as usize);
     let mut p = vec![[0f32; 1]; w * h];
     for y in 0..m.h {
@@ -1079,7 +1241,7 @@ pub fn bell_small(s: f32) -> Vec<f32> {
             sum += t;
             k += 1.0
         }
-        sum / v.exp()
+        sum / v.exp_()
     };
     let mut g = vec![term(0)];
     for n in 1..8 {
@@ -1253,17 +1415,20 @@ pub struct ImgSh {
 impl ImgSh {
     /// `m` : repère de l'image (1 unité = 1 pixel de l'image) vers l'écran.
     pub fn new(b: &Bitmap, m: &H, near: bool, tile: (bool, bool)) -> Option<ImgSh> {
+        let v = &m.0;
+        let n = if near || !m.affine() { b.full() } else { b.fit((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt()) };
+        ImgSh::of(b, n, m, near, tile)
+    }
+    /// Lettre en image.
+    pub fn glyph(b: &Bitmap, m: &H) -> Option<ImgSh> {
+        ImgSh::of(b, if m.affine() { b.fit_glyph(m.scale_of()) } else { b.full() }, m, false, (false, false))
+    }
+    fn of(b: &Bitmap, n: std::sync::Arc<crate::photos::Pixels>, m: &H, near: bool, tile: (bool, bool)) -> Option<ImgSh> {
         let mut m = *m;
-        let b = if near || !m.affine() {
-            b.full()
-        } else {
-            let v = &m.0;
-            let n = b.fit((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
-            if (n.w, n.h) != (b.w, b.h) {
-                m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32))
-            }
-            n
-        };
+        if (n.w, n.h) != (b.w, b.h) {
+            m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32))
+        }
+        let b = n;
         let whole = m.is_tr() && m.0[2].fract() == 0.0 && m.0[5].fract() == 0.0;
         Some(ImgSh { inv: m.inv()?, b, near: near || whole, tile })
     }
@@ -1321,6 +1486,65 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fast {
+    use super::*;
+    /// Les versions rapides rendent exactement les pixels de `over`.
+    #[test]
+    fn same_pixels() {
+        let mut z = 1u32;
+        let mut next = || {
+            z = z.wrapping_mul(1664525).wrapping_add(1013904223);
+            (z >> 16) as u8
+        };
+        for t in 0..20_000 {
+            let mut px = |solid: bool| {
+                let a = if solid { 255 } else { next() };
+                [0; 3].map(|_: u8| (next() as u32 * a as u32 / 255) as u8).into_iter().chain([a]).collect::<Vec<u8>>()
+            };
+            let n = 1 + t % 90;
+            let d: Vec<u8> = (0..n).flat_map(|i| px(i % 3 == 0)).collect();
+            let colors: Vec<[u8; 4]> = (0..n).map(|_| px(false).try_into().unwrap()).collect();
+            let s = colors[0];
+            let row: Vec<u8> = (0..n).map(|_| [0, 255, next(), next()][t % 4]).collect();
+            let (mut a, mut b) = (d.clone(), d.clone());
+            if s[3] > 0 {
+                ink(&mut a, s, &row);
+                b.chunks_exact_mut(4).zip(&row).for_each(|(d, c)| over(d, s, *c as u32));
+                assert_eq!(a, b)
+            }
+            let (mut a, mut b) = (d.clone(), d);
+            lay::<false>(&mut a, &colors);
+            b.chunks_exact_mut(4).zip(&colors).filter(|(_, s)| s[3] > 0).for_each(|(d, s)| over(d, *s, 255));
+            assert_eq!(a, b)
+        }
+    }
+    /// Un flou dont on a raccourci le milieu rend le même masque qu'un flou entier.
+    #[test]
+    fn short_blur() {
+        for (w, h, s) in [(300, 260, 7.0), (500, 90, 14.0), (90, 420, 13.3), (400, 400, 20.0)] {
+            let mut m = Mask { x: 0, y: 0, w: w as i32, h: h as i32, a: vec![0; w * h] };
+            for y in 0..h {
+                for x in 0..w {
+                    m.a[y * w + x] = if x > 20 && y > 11 && x + 9 < w && y + 14 < h { if x + y < 60 { 120 } else { 255 } } else { 0 }
+                }
+            }
+            let a = blur_mask(&m, s, s);
+            let r = (s * 3.0).ceil() as i32 + 1;
+            let (bw, bh) = ((w as i32 + 2 * r) as usize, (h as i32 + 2 * r) as usize);
+            let mut p = vec![[0f32; 1]; bw * bh];
+            for y in 0..h {
+                for x in 0..w {
+                    p[(y + r as usize) * bw + x + r as usize][0] = m.a[y * w + x] as f32
+                }
+            }
+            blur_f(&mut p, bw, bh, s, s);
+            assert_eq!((a.w, a.h), (bw as i32, bh as i32));
+            assert!(a.a.iter().zip(&p).all(|(a, p)| *a == (p[0] + 0.5) as u8))
         }
     }
 }

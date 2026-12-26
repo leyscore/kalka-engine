@@ -380,9 +380,7 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
             dimh(&mut o, "width", "width");
             let solid = a("noshade").is_some() || a("color").is_some();
             if let Some(s) = a("size").and_then(int) {
-                if solid {
-                    d(&mut o, "border-width", &format!("{}px", s as f32 / 2.0))
-                } else if s <= 1 {
+                if s <= 1 {
                     d(&mut o, "border-bottom-width", "0")
                 } else {
                     d(&mut o, "height", &format!("{}px", s - 2))

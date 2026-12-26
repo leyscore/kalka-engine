@@ -1,4 +1,5 @@
 //! Couleurs CSS : espaces, conversions, mélange.
+use crate::maths::Maths;
 use crate::css::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,11 +94,11 @@ fn inv(m: &M3) -> M3 {
 }
 fn lin(x: f64) -> f64 {
     let a = x.abs();
-    x.signum() * if a <= 0.04045 { a / 12.92 } else { ((a + 0.055) / 1.055).powf(2.4) }
+    x.signum() * if a <= 0.04045 { a / 12.92 } else { ((a + 0.055) / 1.055).powf_(2.4) }
 }
 fn gam(x: f64) -> f64 {
     let a = x.abs();
-    x.signum() * if a <= 0.0031308 { a * 12.92 } else { 1.055 * a.powf(1.0 / 2.4) - 0.055 }
+    x.signum() * if a <= 0.0031308 { a * 12.92 } else { 1.055 * a.powf_(1.0 / 2.4) - 0.055 }
 }
 fn hsl_rgb(h: f64, s: f64, l: f64) -> [f64; 3] {
     let f = |n: f64| {
@@ -116,18 +117,18 @@ impl Color {
     }
     fn xyz(&self) -> [f64; 3] {
         let v = self.c.map(|x| if x.is_nan() { 0.0 } else { x as f64 });
-        let pol = |v: [f64; 3]| [v[0], v[1] * v[2].to_radians().cos(), v[1] * v[2].to_radians().sin()];
+        let pol = |v: [f64; 3]| [v[0], v[1] * v[2].to_radians().cos_(), v[1] * v[2].to_radians().sin_()];
         match self.s {
             Sp::Srgb | Sp::Legacy => mul(&SRGB_XYZ, v.map(lin)),
             Sp::SrgbLinear => mul(&SRGB_XYZ, v),
             Sp::P3 => mul(&P3_XYZ, v.map(lin)),
             Sp::P3Linear => mul(&P3_XYZ, v),
-            Sp::A98 => mul(&A98_XYZ, v.map(|x| x.signum() * x.abs().powf(563.0 / 256.0))),
+            Sp::A98 => mul(&A98_XYZ, v.map(|x| x.signum() * x.abs().powf_(563.0 / 256.0))),
             Sp::Prophoto => {
-                let l = v.map(|x| if x.abs() <= 16.0 / 512.0 { x / 16.0 } else { x.signum() * x.abs().powf(1.8) });
+                let l = v.map(|x| if x.abs() <= 16.0 / 512.0 { x / 16.0 } else { x.signum() * x.abs().powf_(1.8) });
                 mul(&inv(&D65_D50), mul(&PRO_XYZ, l))
             }
-            Sp::Rec2020 => mul(&REC_XYZ, v.map(|x| x.signum() * x.abs().powf(2.4))),
+            Sp::Rec2020 => mul(&REC_XYZ, v.map(|x| x.signum() * x.abs().powf_(2.4))),
             Sp::XyzD65 => v,
             Sp::XyzD50 => mul(&inv(&D65_D50), v),
             Sp::Lab | Sp::Lch => {
@@ -194,31 +195,31 @@ impl Color {
         }
         let x = self.xyz();
         let cyl = |v: [f64; 3], e: f64| {
-            let c = v[1].hypot(v[2]);
-            [v[0], c, if c < e { f64::NAN } else { v[2].atan2(v[1]).to_degrees().rem_euclid(360.0) }]
+            let c = v[1].hypot_(v[2]);
+            [v[0], c, if c < e { f64::NAN } else { v[2].atan2_(v[1]).to_degrees().rem_euclid(360.0) }]
         };
         let c = match s {
             Sp::Srgb | Sp::Legacy => mul(&XYZ_SRGB, x).map(gam),
             Sp::SrgbLinear => mul(&XYZ_SRGB, x),
             Sp::P3 => mul(&inv(&P3_XYZ), x).map(gam),
             Sp::P3Linear => mul(&inv(&P3_XYZ), x),
-            Sp::A98 => mul(&inv(&A98_XYZ), x).map(|x| x.signum() * x.abs().powf(256.0 / 563.0)),
+            Sp::A98 => mul(&inv(&A98_XYZ), x).map(|x| x.signum() * x.abs().powf_(256.0 / 563.0)),
             Sp::Prophoto => {
-                mul(&inv(&PRO_XYZ), mul(&D65_D50, x)).map(|x| if x.abs() >= 1.0 / 512.0 { x.signum() * x.abs().powf(1.0 / 1.8) } else { 16.0 * x })
+                mul(&inv(&PRO_XYZ), mul(&D65_D50, x)).map(|x| if x.abs() >= 1.0 / 512.0 { x.signum() * x.abs().powf_(1.0 / 1.8) } else { 16.0 * x })
             }
-            Sp::Rec2020 => mul(&inv(&REC_XYZ), x).map(|x| x.signum() * x.abs().powf(1.0 / 2.4)),
+            Sp::Rec2020 => mul(&inv(&REC_XYZ), x).map(|x| x.signum() * x.abs().powf_(1.0 / 2.4)),
             Sp::XyzD65 => x,
             Sp::XyzD50 => mul(&D65_D50, x),
             Sp::Lab | Sp::Lch => {
                 let v = mul(&D65_D50, x);
                 let v = [v[0] / (0.3457 / 0.3585), v[1], v[2] / ((1.0 - 0.3457 - 0.3585) / 0.3585)];
                 let (k, e) = (24389.0 / 27.0, 216.0 / 24389.0);
-                let f = v.map(|t| if t > e { t.cbrt() } else { (k * t + 16.0) / 116.0 });
+                let f = v.map(|t| if t > e { t.cbrt_() } else { (k * t + 16.0) / 116.0 });
                 let l = [116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2])];
                 if s == Sp::Lch { cyl(l, 0.0015) } else { l }
             }
             Sp::Oklab | Sp::Oklch => {
-                let l = mul(&LMS_OK, mul(&LMS, x).map(f64::cbrt));
+                let l = mul(&LMS_OK, mul(&LMS, x).map(crate::maths::Maths::cbrt_));
                 if s == Sp::Oklch { cyl(l, 0.000004) } else { l }
             }
             _ => unreachable!(),
@@ -434,7 +435,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                 "canvastext" | "windowtext" | "menutext" | "infotext" | "captiontext" | "windowframe" | "activeborder" | "inactiveborder" | "threeddarkshadow" | "threedhighlight" | "threedlightshadow" | "threedshadow" | "buttonborder" | "buttontext" | "fieldtext" => (0, 0xffffff),
                 "linktext" | "-webkit-link" => (0x0000ee, 0x9e9eff),
                 "visitedtext" => (0x551a8b, 0xd0adf0),
-                "-webkit-focus-ring-color" => (0, 0xffffff),
+                "-webkit-focus-ring-color" => (0x101010, 0xeeeeee),
                 "activetext" | "-webkit-activelink" => (0xff0000, 0xff0000),
                 "buttonface" | "threedface" | "buttonshadow" | "buttonhighlight" => (0xefefef, 0x6b6b6b),
                 "field" => (0xffffff, 0x3b3b3b),

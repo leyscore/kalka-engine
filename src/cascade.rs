@@ -64,7 +64,7 @@ pub struct Gauge {
     pub inline: bool,
 }
 /// Style d'origine d'un bouton de défilement : celui d'un bouton ordinaire.
-const SCROLL_BUTTON: &str = "writing-mode:horizontal-tb;margin:0;font:400 13.333px Arial;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;appearance:auto;align-items:flex-start;text-align:center;padding:1px 6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText";
+const SCROLL_BUTTON: &str = "writing-mode:horizontal-tb;margin:0;font:400 13.3333333px Arial;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;appearance:auto;align-items:flex-start;text-align:center;padding:1px 6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText";
 const SCROLL_BUTTON_OFF: &str = "color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))";
 /// Les déclarations retenues, par adresse, avec la nature de l'élément (SVG, pseudo-élément).
 type ShareKey = (Vec<(usize, bool)>, u8);
@@ -120,10 +120,10 @@ pub struct Reach {
     pub attrs: Vec<Rc<str>>,
 }
 /// Style de départ d'une liste déroulante en `appearance: base-select`.
-const BARE: &str = "display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal;white-space:normal";
+const BARE: &str = "opacity:1;display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal;white-space:normal";
 /// Le même pour une liste ouverte (`size`, `multiple`), puis pour ce qu'elle contient.
-const LIST: &str = "font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:0;overflow-inline:auto;overflow-block:auto;box-sizing:content-box;align-items:normal;vertical-align:baseline;white-space:normal;block-size:calc(max(24px,1lh)*";
-const ITEM: &str = "min-inline-size:24px;min-block-size:max(24px,1lh);padding:0 .5em;display:flex;align-items:center;gap:.5em;white-space:nowrap;font-weight:inherit";
+const LIST: &str = "opacity:1;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:0;overflow-inline:auto;overflow-block:auto;box-sizing:content-box;align-items:normal;vertical-align:baseline;white-space:normal;block-size:calc(max(24px,1lh)*";
+const ITEM: &str = "background-color:transparent;min-inline-size:24px;min-block-size:max(24px,1lh);padding:0 .5em;display:flex;align-items:center;gap:.5em;white-space:nowrap;font-weight:inherit";
 const TITLE: &str = "font-weight:bolder;padding:0 .5em;min-block-size:1lh";
 const DIM: &str = "color:color-mix(in lab,currentColor 50%,transparent)";
 
@@ -1989,9 +1989,12 @@ impl<'a> Cascade<'a> {
                     let slash = d.value.iter().position(|t| matches!(t, T::Delim('/')));
                     let late = match &*d.name {
                         "line-height" => Some(d.clone()),
-                        "font" => slash.map(|i| {
-                            let value: Vec<T> = d.value[i + 1..].iter().skip_while(|t| matches!(t, T::Ws)).take(1).cloned().collect();
-                            Decl { name: "line-height".into(), has_var: false, value: value.into(), important: false }
+                        "font" => slash.and_then(|i| {
+                            let mut rest = d.value[i + 1..].iter().skip_while(|t| matches!(t, T::Ws)).cloned();
+                            let value: Vec<T> = rest.next().into_iter().collect();
+                            // Un raccourci refusé ne laisse rien
+                            crate::props::parse_family(&rest.collect::<Vec<_>>())?;
+                            Some(Decl { name: "line-height".into(), has_var: false, value: value.into(), important: false })
                         }),
                         _ => None,
                     };
@@ -2617,6 +2620,14 @@ impl<'a> Cascade<'a> {
         // `math` ne vaut que pour les éléments de formule
         if matches!(st.display, Disp::Math | Disp::BlockMath) && (pseudo || self.dom.elem(n).unwrap().ns != Ns::MathMl) {
             st.display = if st.display == Disp::Math { Disp::Inline } else { Disp::Block }
+        }
+        // Une liste fermée au dessin d'origine ignore l'interligne de la page
+        if !pseudo && st.appearance && !st.bare_sel && self.dom.is_html(n, "select") && !self.open_list(n) {
+            st.line_height = Lh::Normal
+        }
+        // Un tableau ne transmet pas le centrage de `center` ou de `align`
+        if !pseudo && matches!(st.talign, TAlign::WLeft | TAlign::WRight | TAlign::WCenter) && self.dom.is_html(n, "table") {
+            st.talign = TAlign::Start
         }
         adjust(&mut st, parent, is_root);
         // Dans un espace 3D, une face cachée de dos se peint à part

@@ -1,4 +1,5 @@
 //! SVG : lecture des tracés, formes, dégradés, motifs, marqueurs, texte, découpes et masques.
+use crate::maths::Maths;
 use crate::cascade::Cascade;
 use crate::color::Color;
 use crate::dom::*;
@@ -122,6 +123,17 @@ pub fn path_mix(a: &str, b: &str, t: f32) -> Option<String> {
     }
     Some(o)
 }
+/// Cubique écrite dans un tracé. Celle qui suit un quart de cercle est décalée d'un rien :
+/// le navigateur la garde en cubique, alors que nos propres quarts de cercle deviennent des arcs exacts.
+fn cubic(c: (f32, f32), q: (f32, f32), r: (f32, f32), e: (f32, f32)) -> Seg {
+    let k = if crate::trace::corner(c, q, r, e).is_some() {
+        let tol = 1e-4 * (1.0 + (e.0 - c.0).abs() + (e.1 - c.1).abs() + 0.01 * (c.0.abs() + c.1.abs()));
+        2.0 * tol / ((q.0 - c.0).abs() + (q.1 - c.1).abs()).max(1e-6)
+    } else {
+        0.0
+    };
+    Seg::C(q.0 + (q.0 - c.0) * k, q.1 + (q.1 - c.1) * k, r.0, r.1, e.0, e.1)
+}
 pub fn path(d: &str) -> Vec<Seg> {
     path_with(d, &mut None)
 }
@@ -190,7 +202,7 @@ fn path_with(d: &str, inner: &mut Option<Vec<usize>>) -> Vec<Seg> {
             }
             'C' => {
                 let v = [n!(), n!(), n!(), n!(), n!(), n!()];
-                o.push(Seg::C(bx + v[0], by + v[1], bx + v[2], by + v[3], bx + v[4], by + v[5]));
+                o.push(cubic((x, y), (bx + v[0], by + v[1]), (bx + v[2], by + v[3]), (bx + v[4], by + v[5])));
                 keep = Some(('C', bx + v[2], by + v[3]));
                 x = bx + v[4];
                 y = by + v[5]
@@ -198,7 +210,7 @@ fn path_with(d: &str, inner: &mut Option<Vec<usize>>) -> Vec<Seg> {
             'S' => {
                 let v = [n!(), n!(), n!(), n!()];
                 let (a, b) = if let Some(('C', p, q)) = last { (2.0 * x - p, 2.0 * y - q) } else { (x, y) };
-                o.push(Seg::C(a, b, bx + v[0], by + v[1], bx + v[2], by + v[3]));
+                o.push(cubic((x, y), (a, b), (bx + v[0], by + v[1]), (bx + v[2], by + v[3])));
                 keep = Some(('C', bx + v[0], by + v[1]));
                 x = bx + v[2];
                 y = by + v[3]
@@ -254,7 +266,7 @@ fn arc(o: &mut Path, x0: f32, y0: f32, rx: f32, ry: f32, rot: f32, large: bool, 
         o.push(Seg::L(x, y));
         return;
     }
-    let (sn, cs) = (rot as f64).to_radians().sin_cos();
+    let (sn, cs) = (rot as f64).to_radians().sin_cos_();
     let (x0, y0, x1, y1) = (x0 as f64, y0 as f64, x as f64, y as f64);
     let (dx, dy) = ((x0 - x1) / 2.0, (y0 - y1) / 2.0);
     let (px, py) = (cs * dx + sn * dy, -sn * dx + cs * dy);
@@ -267,8 +279,8 @@ fn arc(o: &mut Path, x0: f32, y0: f32, rx: f32, ry: f32, rot: f32, large: bool, 
     let k = (n / (rx * rx * py * py + ry * ry * px * px)).max(0.0).sqrt() * if large == sweep { -1.0 } else { 1.0 };
     let (cx1, cy1) = (k * rx * py / ry, -k * ry * px / rx);
     let (cx, cy) = (cs * cx1 - sn * cy1 + (x0 + x1) / 2.0, sn * cx1 + cs * cy1 + (y0 + y1) / 2.0);
-    let a0 = ((py - cy1) / ry).atan2((px - cx1) / rx);
-    let a1 = ((-py - cy1) / ry).atan2((-px - cx1) / rx);
+    let a0 = ((py - cy1) / ry).atan2_((px - cx1) / rx);
+    let a1 = ((-py - cy1) / ry).atan2_((-px - cx1) / rx);
     let mut d = a1 - a0;
     use std::f64::consts::PI;
     if sweep && d < 0.0 {
@@ -278,13 +290,13 @@ fn arc(o: &mut Path, x0: f32, y0: f32, rx: f32, ry: f32, rot: f32, large: bool, 
     }
     let n = (d.abs() / (PI / 2.0) - 1e-6).ceil().max(1.0) as i32;
     let s = d / n as f64;
-    let t = 4.0 / 3.0 * (s / 4.0).tan();
+    let t = 4.0 / 3.0 * (s / 4.0).tan_();
     let at = |u: f64, v: f64| ((cs * u * rx - sn * v * ry + cx) as f32, (sn * u * rx + cs * v * ry + cy) as f32);
     for i in 0..n {
         let (a, b) = (a0 + s * i as f64, a0 + s * (i + 1) as f64);
-        let p = at(a.cos() - t * a.sin(), a.sin() + t * a.cos());
-        let q = at(b.cos() + t * b.sin(), b.sin() - t * b.cos());
-        let e = if i + 1 == n { (x, y) } else { at(b.cos(), b.sin()) };
+        let p = at(a.cos_() - t * a.sin_(), a.sin_() + t * a.cos_());
+        let q = at(b.cos_() + t * b.sin_(), b.sin_() - t * b.cos_());
+        let e = if i + 1 == n { (x, y) } else { at(b.cos_(), b.sin_()) };
         o.push(Seg::C(p.0, p.1, q.0, q.1, e.0, e.1))
     }
 }
@@ -456,8 +468,8 @@ fn tf_attr(s: &str) -> Option<H> {
             ("scale", [x, y]) => H::sc(*x, *y),
             ("rotate", [a]) => rot(*a),
             ("rotate", [a, x, y]) => H::tr(*x, *y).mul(&rot(*a)).mul(&H::tr(-x, -y)),
-            ("skewX", [a]) => H::new(1.0, 0.0, a.to_radians().tan(), 1.0, 0.0, 0.0),
-            ("skewY", [a]) => H::new(1.0, a.to_radians().tan(), 0.0, 1.0, 0.0, 0.0),
+            ("skewX", [a]) => H::new(1.0, 0.0, a.to_radians().tan_(), 1.0, 0.0, 0.0),
+            ("skewY", [a]) => H::new(1.0, a.to_radians().tan_(), 0.0, 1.0, 0.0, 0.0),
             _ => return None,
         });
         s = r.trim_start_matches([' ', ',', '\n', '\t', '\r'])
@@ -1655,7 +1667,7 @@ impl S<'_> {
         }
         let ctx = Rc::new(Ctx { st: st.clone(), bb: *bb, m: *m, up: e.ctx.clone() });
         for (i, q) in v.iter().enumerate() {
-            let an = |d: &D| d.map(|d| d.1.atan2(d.0));
+            let an = |d: &D| d.map(|d| d.1.atan2_(d.0));
             let a = match (an(&q.2), an(&q.3)) {
                 (Some(a), Some(b)) => {
                     use std::f32::consts::PI;
@@ -2341,7 +2353,7 @@ impl S<'_> {
                 let (gm, gx, gy) = if vert && !matches!(st.wm, Wm::Srl | Wm::Slr) {
                     let f = &r.g.font;
                     let h = H::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
-                    let q = place(&r.g, 0.0, 0.0, (f.asc - f.desc) / 2.0);
+                    let q = place(&r.g, 0.0, (0.0, (f.asc - f.desc) / 2.0));
                     (h.mul(&q.0), q.1, q.2)
                 } else {
                     (H::ID, r.g.xo, r.g.yo)

@@ -401,6 +401,7 @@ dependencies = [
  "icu_locale_core",
  "icu_segmenter",
  "image",
+ "libm",
  "memmap2",
  "rav1d",
  "read-fonts",

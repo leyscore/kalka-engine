@@ -1,4 +1,5 @@
 //! Polices en couleur (tables COLR).
+use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::{SFont, Seg};
 use crate::geom::*;
@@ -63,7 +64,7 @@ impl Shader for Sh {
             match self.g.k {
                 GK::Lin(a, b, c) => u * a + v * b + c,
                 GK::Con(cx, cy, _) => {
-                    let d = (-(v - cy)).atan2(u - cx).to_degrees().rem_euclid(360.0);
+                    let d = (-(v - cy)).atan2_(u - cx).to_degrees().rem_euclid(360.0);
                     let (s, e) = self.span;
                     (d - s) / (e - s)
                 }

@@ -1,6 +1,7 @@
 //! Profils de couleur ICC posés dans les images : passage vers sRGB des profils à matrice (photos, captures d'écran).
 //! Un profil à tables, ou un profil d'imprimante, laisse l'image telle quelle.
 
+use crate::maths::Maths;
 /// XYZ (blanc D50) vers sRGB linéaire.
 const OUT: [[f32; 3]; 3] = [[3.133_856, -1.616_866_7, -0.490_614_6], [-0.978_768_4, 1.916_141_5, 0.033_454], [0.071_945_3, -0.228_991_4, 1.405_242_7]];
 
@@ -26,7 +27,7 @@ fn curve(t: &[u8]) -> Option<[f32; 256]> {
             0 => Box::new(|x| x),
             1 => {
                 let g = u16_at(t, 12)? as f32 / 256.0;
-                Box::new(move |x| x.powf(g))
+                Box::new(move |x| x.powf_(g))
             }
             n => {
                 let v: Vec<f32> = t.get(12..12 + n.checked_mul(2)?)?.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]) as f32 / 65535.0).collect();
@@ -50,14 +51,14 @@ fn curve(t: &[u8]) -> Option<[f32; 256]> {
                 3 => (q(3), q(4), 0.0, 0.0),
                 _ => (q(3), q(4), q(5), q(6)),
             };
-            Box::new(move |x| if x >= d { (a * x + b).max(0.0).powf(g) + e } else { c * x + f })
+            Box::new(move |x| if x >= d { (a * x + b).max(0.0).powf_(g) + e } else { c * x + f })
         }
         _ => return None,
     };
     Some(std::array::from_fn(|i| f(i as f32 / 255.0).clamp(0.0, 1.0)))
 }
 fn encode(x: f32) -> f32 {
-    if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+    if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf_(1.0 / 2.4) - 0.055 }
 }
 
 /// Convertit des pixels RVBA non prémultipliés vers sRGB.
@@ -121,7 +122,7 @@ pub fn png(d: &[u8], px: &mut [u8]) -> Option<()> {
     });
     let m = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| OUT[i][k] * v[j][k]).sum()));
     let g = 1e5 / g as f32;
-    turn(&[std::array::from_fn(|i| (i as f32 / 255.0).powf(g)); 3], &m, px)
+    turn(&[std::array::from_fn(|i| (i as f32 / 255.0).powf_(g)); 3], &m, px)
 }
 fn apply3(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])

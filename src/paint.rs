@@ -1,4 +1,5 @@
 //! Peinture d'une page : ordre d'empilement, fonds, ombres, effets.
+use crate::maths::Maths;
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use crate::border;
 use crate::boxes::*;
@@ -67,6 +68,8 @@ struct Env {
     /// Les décalages et transformations déplacent les colonnes avec le contenu.
     base: Clip,
     cols: Rc<Vec<(Rect, Rect)>>,
+    /// Dans des colonnes, même sorti de leur découpe : chaque fragment y est parcouru une fois par colonne
+    split: bool,
     /// Bloc conteneur, pour les tracés de mouvement seulement
     room: Option<(Rect, Rc<Frag>)>,
 }
@@ -151,7 +154,7 @@ struct Key {
 }
 impl Key {
     fn of(e: &Env, ctx: bool) -> Option<Key> {
-        let plain = e.decos.is_empty() && e.cols.is_empty() && e.persp.is_none() && !e.p3d && e.inside && e.clip.m.is_none() && e.base.m.is_none();
+        let plain = e.decos.is_empty() && e.cols.is_empty() && !e.split && e.persp.is_none() && !e.p3d && e.inside && e.clip.m.is_none() && e.base.m.is_none();
         plain.then(|| Key { clip: e.clip.r, base: e.base.r, port: e.port.arr(), cb: e.cb.arr(), flags: (e.cbh, e.cdir, e.cwm, ctx) })
     }
 }
@@ -212,6 +215,8 @@ struct Ctx {
     f: Rc<Frag>,
     x: f32,
     y: f32,
+    /// Arrondi de la place, que les mesures ne doivent pas voir
+    slip: (f32, f32),
     env: Env,
     /// Les autres lignes du même élément, peintes avec la première
     more: Vec<Ctx>,
@@ -782,15 +787,18 @@ fn bullet(a: f32, asc: f32) -> Rect {
     let w = ((t + 1.0) / 2.0).trunc();
     Rect::new(1.0, asc - a + (3.0 * (a - t) / 2.0).trunc(), w, w)
 }
+/// Disque, ou cercle dont le trait déborde d'un demi-pixel.
+fn round(r: &Rect, k: u8) -> Path {
+    let e = ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
+    if k == 0 { e } else { stroke(&e, &Stroke::new(1.0), 2.0) }
+}
 /// Contour d'une puce dans le repère de la ligne. `a` : ascendante de la police, `asc` : du morceau.
 pub fn symbol(st: &Style, a: f32, asc: f32, k: u8) -> Path {
     let v = st.wm.vertical();
     let asc = if v { a } else { asc };
     let r = bullet(a, asc);
-    let e = |r: &Rect| ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
     match k {
-        0 => e(&r),
-        1 => stroke(&e(&r.inset([0.5; 4])), &Stroke::new(1.0), 2.0),
+        0 | 1 => round(&r, k),
         2 => vec![Seg::M(r.x, r.y), Seg::L(r.r(), r.y), Seg::L(r.r(), r.b()), Seg::L(r.x, r.b()), Seg::Z],
         _ => {
             let s = crate::style::q(st.font_size * 0.66);
@@ -979,7 +987,7 @@ impl<'a> Painter<'a> {
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, itop: 0.0, flow: 0, base: clip.clone(), cols: Rc::default(), room: None };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, itop: 0.0, flow: 0, base: clip.clone(), cols: Rc::default(), split: false, room: None };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y).filter(|s| self.solo.as_ref().is_none_or(|o| o.has(&s.0))) {
@@ -1061,6 +1069,7 @@ impl<'a> Painter<'a> {
             }
             let mut e = env.clone();
             e.cols = Rc::default();
+            e.split = true;
             e.refit(&self.cur_m(), self.probe.is_some());
             lone = Some(e)
         }
@@ -1096,6 +1105,21 @@ impl<'a> Painter<'a> {
                 return self.item(&g, x, y, env, Some(ctx), zs);
             }
         }
+        let item = !b.oof() && (p.st.display.is_flex() || p.st.display.is_grid()) && matches!(p.k, FK::Box);
+        if b.floating() && !item {
+            // Un flottant suit le décalage des boîtes en ligne qui le contiennent
+            let mut id = b.id;
+            while let Some((q, _, _)) = self.up(id) {
+                let Some((_, s, _)) = self.up(*q).filter(|u| u.1.display == Disp::Inline) else { break };
+                if s.pos == Pos::Relative {
+                    let o = self.l.rel_offset(s, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
+                    x += o.0;
+                    y += o.1;
+                    env.shift(&self.cur_m(), o, self.probe.is_some())
+                }
+                id = *q
+            }
+        }
         if st.pos == Pos::Relative && !b.oof() {
             let o = self.l.rel_offset(st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
             x += o.0;
@@ -1110,7 +1134,6 @@ impl<'a> Painter<'a> {
             env.persp = None;
             env.p3d = false
         }
-        let item = !b.oof() && (p.st.display.is_flex() || p.st.display.is_grid()) && matches!(p.k, FK::Box);
         let ctx = is_ctx(st, item, inline) || b.root && (st.border.iter().any(|b| b.width() > 0.0) || !st.bshadow.is_empty()) || b.node.is_some_and(|n| self.masks.contains_key(&n));
         // Un positionné peut appartenir à un contexte situé entre lui et son bloc conteneur
         if b.oof() {
@@ -1167,6 +1190,9 @@ impl<'a> Painter<'a> {
             let mut id = b.id;
             while let Some((q, _, _)) = self.up(id) {
                 let Some((_, s, _)) = self.up(*q).filter(|u| u.1.display == Disp::Inline) else { break };
+                if s.pos == Pos::Relative && !is_ctx(s, false, true) {
+                    return self.item(f, x, y, env, Some(false), zs);
+                }
                 if is_ctx(s, false, true) {
                     self.jumps.borrow_mut().push(self.rank(f).0);
                     let mut z = vec![];
@@ -1235,6 +1261,13 @@ impl<'a> Painter<'a> {
         }
     }
     fn item(&self, f: &Rc<Frag>, x: f32, y: f32, env: Env, ctx: Option<bool>, zs: &mut Vec<ZItem>) {
+        // Une transformation autre qu'un déplacement part d'un pixel entier : la fraction de la place se perd
+        let (x, y, slip) = if f.st.has_transform() && !matches!(f.k, FK::Inline(..)) && !self.slides(f) {
+            let (a, b) = ((x + 0.5).floor(), (y + 0.5).floor());
+            (a, b, (a - x, b - y))
+        } else {
+            (x, y, (0.0, 0.0))
+        };
         // z-index ne vaut que pour les positionnés et les enfants de flex ou de grille
         let z = match f.st.z {
             ZIndex::N(n) if f.st.pos != Pos::Static || f.bx.as_ref().and_then(|b| self.up(b.id)).is_some_and(|u| u.2) => n,
@@ -1242,7 +1275,7 @@ impl<'a> Painter<'a> {
         };
         let o = self.rank(f).0 as usize;
         if ctx.unwrap_or(true) {
-            zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, env, more: vec![] })) });
+            zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, slip, env, more: vec![] })) });
             return;
         }
         if let Some(v) = self.sizes.borrow_mut().as_mut() {
@@ -2008,6 +2041,13 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// La transformation d'un fragment n'est-elle qu'un déplacement ?
+    fn slides(&self, f: &Frag) -> bool {
+        f.st.offset_path.is_none() && {
+            let m = self.tf(f, &Rect::new(0.0, 0.0, f.w, f.h), &None).0;
+            (0..12).all(|i| (m[i] - if i % 5 == 0 { 1.0 } else { 0.0 }).abs() < 1e-6)
+        }
+    }
     /// Matrice de transformation d'un fragment, dans le repère de son parent.
     fn tf(&self, f: &Frag, r: &Rect, cb: &Option<(Rect, Rc<Frag>)>) -> M4 {
         let st = &f.st;
@@ -2058,7 +2098,7 @@ impl<'a> Painter<'a> {
         place(&f.st, (r.w, r.h), o, &room, false, |u| crate::svg::outline(self, u, f.st.zoom))
     }
     fn ctx(&self, out: &mut Layer, c: Ctx, pm: &M4) {
-        let Ctx { f, x, y, mut env, more } = c;
+        let Ctx { f, x, y, slip, mut env, more } = c;
         let st = f.st.clone();
         if let Some(s) = self.solo.as_ref().filter(|_| !env.inside) {
             env.clip = s.clip.clone();
@@ -2072,6 +2112,9 @@ impl<'a> Painter<'a> {
         if !inline {
             if let Some(p) = &env.persp {
                 m = m.mul(p)
+            }
+            if self.probe.is_some() && slip != (0.0, 0.0) {
+                m = m.mul(&M4::translate(-slip.0, -slip.1, 0.0))
             }
             m = m.mul(&self.tf(&f, &env.piece(Rect::new(x, y, f.w, f.h)), &env.room))
         }
@@ -2908,9 +2951,12 @@ impl<'a> Painter<'a> {
             let k = cover(m, &p, false, b);
             // Tout sauf le trou
             let mut z = Mask { x: b[0], y: b[1], w: b[2] - b[0], h: b[3] - b[1], a: vec![255; ((b[2] - b[0]) * (b[3] - b[1])) as usize] };
-            for y in 0..k.h {
-                for x in 0..k.w {
-                    z.a[((y + k.y - z.y) * z.w + x + k.x - z.x) as usize] = 255 - k.a[(y * k.w + x) as usize]
+            if k.w > 0 {
+                for (y, k_row) in k.a.chunks_exact(k.w as usize).enumerate() {
+                    let i = ((y as i32 + k.y - z.y) * z.w + k.x - z.x) as usize;
+                    for (z, k) in z.a[i..].iter_mut().zip(k_row) {
+                        *z = 255 - k
+                    }
                 }
             }
             out.mask(&blur_mask(&z, sg, sg), &c, &solid(&h.color), Blend::Normal)
@@ -3228,21 +3274,24 @@ impl<'a> Painter<'a> {
         }
         let m = *m;
         let mut area = *area;
-        let pos = if l.fixed && !self.moved.get() {
-            Rect::new(0.0, 0.0, self.vw, self.vh)
+        let within = |s: Rect| match l.origin {
+            BoxRef::Border => s,
+            BoxRef::Content => s.inset(std::array::from_fn(|i| bor[i] + pad[i])),
+            _ => s.inset(bor),
+        };
+        // Zone de placement calée au pixel, la même avec ses fractions, et le cadre d'où elle se mesure
+        let (pos, exact, from) = if l.fixed && !self.moved.get() {
+            let v = Rect::new(0.0, 0.0, self.vw, self.vh);
+            (v, v, v)
         } else if let Some(z) = self.inside.get().filter(|_| l.local) {
-            match l.origin {
+            let v = match l.origin {
                 BoxRef::Border => z.inset(bor.map(|b| -b)),
                 BoxRef::Content => z.inset(pad),
                 _ => z,
-            }
+            };
+            (v, v, v)
         } else {
-            let s = snap(r);
-            match l.origin {
-                BoxRef::Border => s,
-                BoxRef::Content => s.inset(std::array::from_fn(|i| bor[i] + pad[i])),
-                _ => s.inset(bor),
-            }
+            (within(snap(r)), within(*r), *r)
         };
         if matches!(l.clip, BoxRef::Padding | BoxRef::Content) && shape.is_none() && area.w < 1e5 {
             let s = snap(r);
@@ -3269,7 +3318,7 @@ impl<'a> Painter<'a> {
             }
         };
         let (mut tw, mut th) = match &l.size {
-            BgSize::Len(w, h) => concrete(w.as_ref().map(|w| w.get(pw).max(0.0)), h.as_ref().map(|h| h.get(ph).max(0.0))),
+            BgSize::Len(w, h) => concrete(w.as_ref().map(|w| w.get(exact.w).max(0.0)), h.as_ref().map(|h| h.get(exact.h).max(0.0))),
             k => match ir {
                 None => (pw, ph),
                 Some(a) => {
@@ -3306,49 +3355,71 @@ impl<'a> Painter<'a> {
             }
             th = k
         }
-        let axis = |rep: Rep, p: &LP, area: f32, t: f32| -> (f32, Option<f32>) {
-            let o = p.get(area - t);
+        // Une image seule garde ses fractions jusqu'au bout : son départ et sa taille s'arrondissent chacun de leur côté.
+        // Rend le début du carreau, son pas s'il se répète, ce qui se peint, et l'étirement qui remplit les pixels entiers.
+        let axis = |rep: Rep, p: &LP, (at, area): (f32, f32), (xat, xarea): (f32, f32), (from, wide): (f32, f32), t: f32| -> (f32, Option<f32>, Option<(f32, f32, f32)>) {
+            let n = (area / t + 1e-3).floor();
             match rep {
-                Rep::No => ((o + 0.5).floor(), None),
-                Rep::Space => {
-                    let n = (area / t + 1e-3).floor();
-                    if n >= 2.0 { (0.0, Some(t + (area - n * t) / (n - 1.0))) } else { ((o + 0.5).floor(), None) }
+                Rep::Space if n >= 2.0 => (at, Some(t + (area - n * t) / (n - 1.0)), None),
+                Rep::No | Rep::Space => {
+                    let o = crate::style::q(xat - from + p.get(xarea - t));
+                    let (x, hid) = if o > 0.0 { ((from + o + 0.5).floor(), 0.0) } else { ((from + 0.5).floor(), -o) };
+                    let left = t - hid;
+                    let w = (left + 0.5).floor().max(1.0f32.min(left));
+                    // Ce qui dépasse du cadre est coupé des deux côtés de l'arrondi
+                    let (ex, end) = (wide - o.max(0.0), (from + wide + 0.5).floor() - x);
+                    if ex > 0.0 && ex < left && end > 0.0 && end <= w { (x - hid, None, Some((x, end, ex))) } else { (x - hid, None, Some((x, w, left))) }
                 }
-                _ => (o, Some(t)),
+                _ => (at + p.get(area - t), Some(t), None),
             }
         };
-        let (ox, sx) = axis(l.repeat.0, &l.pos.0, pw, tw);
-        let (oy, sy) = axis(l.repeat.1, &l.pos.1, ph, th);
-        let (x, y) = (pos.x + ox, pos.y + oy);
+        // Un fond de page ou un masque sans coupe se peint au-delà du cadre
+        let far = |a: f32, b: f32, w: f32| if a < b - 1.0 { (a, f32::INFINITY) } else { (b, w) };
+        let (mut x, sx, kx) = axis(l.repeat.0, &l.pos.0, (pos.x, pw), (exact.x, exact.w), far(area.x, from.x, from.w), tw);
+        let (mut y, sy, ky) = axis(l.repeat.1, &l.pos.1, (pos.y, ph), (exact.y, exact.h), far(area.y, from.y, from.h), th);
         let mut a = area;
-        if sx.is_none() {
-            let e = (x + tw + 0.5).floor().max(x + 1.0f32.min(tw));
-            let (l, r) = (a.x.max(x), a.r().min(e));
+        if let Some((s, w, _)) = kx {
+            let (l, r) = (a.x.max(s), a.r().min(s + w));
             a.x = l;
             a.w = r - l
         }
-        if sy.is_none() {
-            let e = (y + th + 0.5).floor().max(y + 1.0f32.min(th));
-            let (t, b) = (a.y.max(y), a.b().min(e));
+        if let Some((s, h, _)) = ky {
+            let (t, b) = (a.y.max(s), a.b().min(s + h));
             a.y = t;
             a.h = b - t
         }
         if a.empty() {
             return;
         }
-        if let (Img::Url(u), None, None) = (&l.image, sx, sy) {
+        let stretch = match (kx, ky) {
+            (Some((s, w, u)), Some((t, h, v))) => {
+                let (i, j) = (w / u, h / v);
+                Some((s - (s - x) * i, t - (t - y) * j, i, j))
+            }
+            _ => None,
+        };
+        if let (Img::Url(u), Some((x, y, i, j))) = (&l.image, stretch) {
             if let Some(Image::Svg(s)) = self.res.image(u).as_deref() {
-                // Très agrandi, un dessin se peint sur place : il ne tiendrait pas en mémoire
-                if tw as f64 * th as f64 * (m.scale_of() as f64).powi(2) > 3e7 && blend == Blend::Normal {
+                // Un dessin se peint sur place s'il tombe entre deux pixels, ou si, très agrandi, il ne tiendrait pas en mémoire
+                let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+                let ((p, q), (r, b)) = (m.at(x, y), m.at(x + tw * i, y + th * j));
+                let odd = !(whole(p) && whole(q) && whole(r) && whole(b));
+                if blend == Blend::Normal && (odd || tw as f64 * th as f64 * (m.scale_of() as f64).powi(2) > 3e7) {
                     let mut c = clip.rect(&m, &a);
                     if let Some(s) = shape {
                         c = c.path(&m, &s.path(), false)
                     }
-                    return s.draw(self, out, &m, &c, &Rect::new(x, y, tw, th), st.zoom);
+                    let m = m.mul(&H::new(i, 0.0, 0.0, j, x, y));
+                    return s.draw(self, out, &m, &c, &Rect::new(0.0, 0.0, tw, th), st.zoom);
                 }
             }
         }
-        let Some(src) = self.src(&l.image, tw, th, &m, st) else { return };
+        let Some(mut src) = self.src_for(&l.image, tw, th, &m, st, stretch.is_none()) else { return };
+        if let (Src::Bmp(_, ku, kv, _), Some((px, py, i, j))) = (&mut src, stretch) {
+            (x, y) = (px, py);
+            (*ku, *kv) = (*ku / i, *kv / j);
+            (tw, th) = (tw * i, th * j)
+        }
         let Some(inv) = m.inv() else { return };
         // Une image non répétée remplit son rectangle calé au pixel
         // Un seul carreau couvre tout : ses bords ne se mélangent pas à ceux d'en face
@@ -3388,6 +3459,10 @@ impl<'a> Painter<'a> {
     }
     /// Prépare une image pour un rectangle w × h.
     pub fn src(&self, i: &Img, w: f32, h: f32, m: &H, st: &Style) -> Option<Src> {
+        self.src_for(i, w, h, m, st, false)
+    }
+    /// `many` : le carreau se répète ; un dessin y est alors préparé un peu plus grand, au pixel entier suivant.
+    fn src_for(&self, i: &Img, w: f32, h: f32, m: &H, st: &Style, many: bool) -> Option<Src> {
         let near = st.img_render == ImgRender::Pixelated;
         Some(match i {
             Img::None => return None,
@@ -3397,7 +3472,8 @@ impl<'a> Painter<'a> {
                 Image::Bitmap(b) => Tile::bmp(b, w, h, m, near),
                 Image::Svg(s) => {
                     let k = m.scale_of().clamp(0.01, 20.0);
-                    let (pw, ph) = (((w * k).round().max(1.0)) as u32, ((h * k).round().max(1.0)) as u32);
+                    let near = |v: f32| (if many { (v - 1e-3).ceil() } else { v.round() }).max(1.0) as u32;
+                    let (pw, ph) = (near(w * k), near(h * k));
                     if pw as u64 * ph as u64 > 80_000_000 {
                         return None;
                     }
@@ -3411,7 +3487,7 @@ impl<'a> Painter<'a> {
                     Src::Bmp(b.clone(), b.w as f32 / w, b.h as f32 / h, false)
                 }
             },
-            Img::Dense(i, _) => return self.src(i, w, h, m, st),
+            Img::Dense(i, _) => return self.src_for(i, w, h, m, st, many),
             Img::CrossFade(v) => {
                 let (pw, ph) = (w.ceil().max(1.0) as i32, h.ceil().max(1.0) as i32);
                 if pw as i64 * ph as i64 > 50_000_000 {
@@ -3678,20 +3754,26 @@ impl<'a> Painter<'a> {
             }
         }
         let lh = m.mul(&line_h(st.wm, &r));
-        let base = |f: &crate::fonts::SFont| if central(st) { t.asc + (f.asc - f.desc) / 2.0 } else { t.asc };
+        let first = self.l.f.primary(st);
+        let base = |f: &crate::fonts::SFont| axes(central(st), t.asc, &first, f);
         let fill = st.fill_color.unwrap_or(st.color);
         if let Some(k) = t.sym {
-            return self.symbol(out, f, k, t, &lh, clip, &fill);
+            return self.symbol(out, f, k, t, &lh, clip, &fill, (x, y));
         }
-        let run = |l: &mut Layer, h: &H, c: &Clip, p: &Paint, col: &Color| {
+        let run = |l: &mut Layer, c: &Clip, p: &Paint, col: &Color, shade: Option<&H>| {
             for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                 let ch = t.text.get(g.cl as usize).copied().unwrap_or(' ');
                 if matches!(ch, '\n' | '\t' | '\u{200b}') {
                     continue;
                 }
-                let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
-                let q = if g.up { h.mul(&gm) } else { *h };
-                self.g.glyph(l, &q, &g.font, g.id, gx, gy, c, p, col, Blend::Normal)
+                let (gm, gx, gy) = place(g, *u, base(&g.font));
+                let mut q = if g.up { lh.mul(&gm) } else { lh };
+                if let Some(d) = shade {
+                    q = q.mul(d);
+                    self.g.shade(l, &q, &g.font, g.id, gx, gy, c, p, col)
+                } else {
+                    self.g.glyph(l, &q, &g.font, g.id, gx, gy, c, p, col, Blend::Normal)
+                }
             }
         };
         let wdt = *t.pos.last().unwrap_or(&0.0);
@@ -3702,19 +3784,22 @@ impl<'a> Painter<'a> {
             if ink.is_clear() {
                 continue;
             }
-            let h = H::tr(m.0[0] * s.x + m.0[1] * s.y, m.0[3] * s.x + m.0[4] * s.y).mul(&lh);
+            // Le décalage tourne avec les lettres couchées, comme dans Chromium
+            let d = H::tr(s.x, s.y);
+            let h = lh.mul(&d);
             let p = solid(&ink);
             let sg = s.blur / 2.0 * m.scale_of();
             if sg <= 0.0 {
                 self.deco_lines(out, &h, clip, &lines, t, st, false, Some(&ink));
-                run(out, &h, clip, &p, &ink);
+                run(out, clip, &p, &ink, Some(&d));
                 self.deco_lines(out, &h, clip, &lines, t, st, true, Some(&ink));
                 continue;
             }
             let e = (sg * 3.0).ceil() as i32 + 2;
             let c = clip.cut(out.bounds()).r;
             // Limite le calque au voisinage du texte
-            let q = [h.at(-t.asc, -t.asc), h.at(wdt + t.asc, -t.asc), h.at(wdt + t.asc, t.asc * 2.0 + t.desc), h.at(-t.asc, t.asc * 2.0 + t.desc)];
+            let g = t.asc + if st.wm.vertical() { s.x.abs() + s.y.abs() } else { 0.0 };
+            let q = [h.at(-g, -g), h.at(wdt + g, -g), h.at(wdt + g, t.asc + g + t.desc), h.at(-g, t.asc + g + t.desc)];
             let (mut a, mut b) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
             for z in q {
                 a = (a.0.min(z.0), a.1.min(z.1));
@@ -3727,7 +3812,7 @@ impl<'a> Painter<'a> {
             let mut l = Layer::new(bx);
             let k = Clip { r: bx, m: None };
             self.deco_lines(&mut l, &h, &k, &lines, t, st, false, Some(&ink));
-            run(&mut l, &h, &k, &p, &ink);
+            run(&mut l, &k, &p, &ink, Some(&d));
             self.deco_lines(&mut l, &h, &k, &lines, t, st, true, Some(&ink));
             let l = blur_layer(&l, sg, sg);
             out.compose(&l, clip, 1.0, Blend::Normal)
@@ -3740,10 +3825,9 @@ impl<'a> Painter<'a> {
                 let c = sc.unwrap_or(st.color);
                 let p = solid(&c);
                 for (g, u) in t.gl.iter().zip(t.pos.iter()) {
-                    let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
-                    let q = if g.up { lh.mul(&gm) } else { lh }.mul(&H::tr(gx, gy));
-                    let s = Stroke::new(*sw);
-                    out.fill(&q, &stroke(&outline(&g.font, g.id), &s, q.scale_of()), false, clip, &p, Blend::Normal)
+                    let (gm, gx, gy) = place(g, *u, base(&g.font));
+                    let q = if g.up { lh.mul(&gm) } else { lh };
+                    self.g.outlined(out, &q, &g.font, g.id, gx, gy, *sw, clip, &p)
                 }
             }
         };
@@ -3751,7 +3835,7 @@ impl<'a> Painter<'a> {
             do_stroke(out)
         }
         if !fill.is_clear() {
-            run(out, &lh, clip, &solid(&fill), &fill)
+            run(out, clip, &solid(&fill), &fill, None)
         }
         if !stroke_first {
             do_stroke(out)
@@ -3765,15 +3849,16 @@ impl<'a> Painter<'a> {
         let st = &f.st;
         let Some(mk) = &e.mark else { return };
         let mut s = (**st).clone();
-        s.font_size *= 0.5;
+        s.font_size = (s.font_size * 0.5).round();
+        s.letter = LP::ZERO;
         let tx: Vec<char> = mk.chars().collect();
         let g = self.l.glyphs(&tx, 0, tx.len(), &s, false);
         if g.is_empty() {
             return;
         }
-        let w: f32 = g.iter().map(|g| g.adv).sum();
         let mf = &g[0].font;
-        let (eb, em) = (self.l.em(st), self.l.em(&s));
+        let (eb, em) = (self.l.em_of(st, &t.gl), self.l.mark_em(&s, &g[0]));
+        let mid = mf.face.center(g[0].id, mf.size);
         let c = e.color.unwrap_or(st.fill_color.unwrap_or(st.color));
         let under = st.emph_under;
         let vc = st.wm.vertical() && central(st);
@@ -3788,15 +3873,21 @@ impl<'a> Painter<'a> {
                 continue;
             }
             let adv: f32 = t.gl[i..].iter().take_while(|g| g.cl == x.cl).map(|g| g.adv).sum();
-            let u = t.pos[i] + (adv - w) / 2.0;
+            if adv <= 0.0 {
+                continue;
+            }
+            // Au milieu de la lettre, sans son espacement
+            let half = (adv - st.letter.raw(st.font_size)) / 2.0;
+            let u = t.pos[i] + half - mid.0;
             let y = if under { t.asc + eb.1 + em.0 } else { (t.asc - eb.0 - em.1).floor() };
             let mut p = u;
             for z in &g {
-                if z.up || vc {
-                    let v = if under { t.asc + t.desc + mf.size / 2.0 } else { -mf.size / 2.0 };
-                    let gm = H::new(0.0, -1.0, 1.0, 0.0, t.pos[i] + adv / 2.0, v);
+                if z.up {
+                    // Debout dans une colonne : le milieu du dessin sur l'axe des signes
+                    let v = if under { t.asc + t.desc + em.0 } else { -em.1 };
+                    let gm = H::new(0.0, -1.0, 1.0, 0.0, t.pos[i] + half, v);
                     let q = lh.mul(&gm);
-                    self.g.glyph(out, &q, &z.font, z.id, -z.adv / 2.0, z.font.asc - (z.font.asc + z.font.desc) / 2.0, clip, &solid(&c), &c, Blend::Normal)
+                    self.g.glyph(out, &q, &z.font, z.id, -mid.0, -mid.1, clip, &solid(&c), &c, Blend::Normal)
                 } else {
                     self.g.glyph(out, lh, &z.font, z.id, p + z.xo, y + z.yo, clip, &solid(&c), &c, Blend::Normal)
                 }
@@ -3806,12 +3897,20 @@ impl<'a> Painter<'a> {
     }
     /// Puces dessinées : disque, cercle, carré, triangles.
     #[allow(clippy::too_many_arguments)]
-    fn symbol(&self, out: &mut Layer, f: &Frag, k: u8, t: &Txt, lh: &H, clip: &Clip, c: &Color) {
+    fn symbol(&self, out: &mut Layer, f: &Frag, k: u8, t: &Txt, lh: &H, clip: &Clip, c: &Color, at: (f32, f32)) {
         let a = self.l.f.primary(&f.st).asc;
         let p = solid(c);
+        if k > 2 || f.st.wm.vertical() {
+            return out.fill(lh, &symbol(&f.st, a, t.asc, k), false, clip, &p, Blend::Normal);
+        }
+        // La puce occupe des pixels entiers
+        let r = bullet(a, t.asc);
+        let r = snap(&Rect::new(r.x + at.0, r.y + at.1, r.w, r.h));
+        let r = Rect::new(r.x - at.0, r.y - at.1, r.w, r.h);
         match k {
-            2 => out.frect(lh, &bullet(a, if f.st.wm.vertical() { a } else { t.asc }), clip, &p, Blend::Normal),
-            _ => out.fill(lh, &symbol(&f.st, a, t.asc, k), false, clip, &p, Blend::Normal),
+            2 => out.frect(lh, &r, clip, &p, Blend::Normal),
+            0 => out.fill(lh, &round(&r, 0), false, clip, &p, Blend::Normal),
+            _ => out.stroke(lh, &round(&r, 0), &Stroke::new(1.0), clip, &p, Blend::Normal),
         }
     }
     /// Texte d'une boîte en noir : sert de découpe à background-clip: text.
@@ -3824,8 +3923,7 @@ impl<'a> Painter<'a> {
                 if t.text.get(g.cl as usize).is_some_and(|c| c.is_whitespace()) {
                     continue;
                 }
-                let b = if central(st) { t.asc + (g.font.asc - g.font.desc) / 2.0 } else { t.asc };
-                let (gm, gx, gy) = place(g, *u, t.asc, b);
+                let (gm, gx, gy) = place(g, *u, axes(central(st), t.asc, &self.l.f.primary(st), &g.font));
                 let q = if g.up { lh.mul(&gm) } else { lh };
                 self.g.glyph(l, &q, &g.font, g.id, gx, gy, clip, &solid(&Color::BLACK), &Color::BLACK, Blend::Normal)
             }
@@ -3908,8 +4006,8 @@ impl<'a> Painter<'a> {
                 }
             }
             let vert_c = central(ds);
-            let (a2, d2) = if vert_c { ((asc + desc) / 2.0, (asc + desc) / 2.0) } else { (asc, desc) };
-            let base_a = if vert_c { bl + (asc - desc) / 2.0 } else { bl };
+            let (a2, d2) = if vert_c { (((asc + desc) / 2.0).ceil(), ((asc + desc) / 2.0).floor()) } else { (asc, desc) };
+            let base_a = if vert_c { bl + asc - a2 } else { bl };
             // Bits : 1 under, 2 left, 4 right, 8 from-font
             let up = ds.under_pos;
             // À droite d'un texte vertical, le soulignement prend la place du surlignement
@@ -3931,12 +4029,12 @@ impl<'a> Painter<'a> {
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink != 0, x0, raw })
             }
             if ds.deco.over {
-                let yy = if right { bl + d2 } else { -th };
+                let yy = if right { bl + d2 } else if vert_c { d2 - a2 - th } else { -th };
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink != 0, x0, raw })
             }
             if ds.deco.through {
                 // Mesuré depuis le haut du texte, comme Chromium
-                let yy = if vert_c { a2 } else { 2.0 * asc / 3.0 } - raw / 2.0;
+                let yy = 2.0 * asc / 3.0 - raw / 2.0;
                 o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false, x0, raw })
             }
         }
@@ -3950,14 +4048,12 @@ impl<'a> Painter<'a> {
                 continue;
             }
             let p = solid(&c);
-            // Le trait se cale sur les pixels de l'écran
+            // Le trait se cale sur les pixels de l'écran, sauf en texte vertical
             let mut d = d.clone();
             let (o, u) = (h.at(0.0, d.y), h.at(0.0, d.y + 1.0));
             let e = (u.0 - o.0, u.1 - o.1);
             if e.0.abs() < 1e-4 && (e.1.abs() - 1.0).abs() < 1e-4 {
                 d.y += ((o.1 + 0.001).round() - o.1) * e.1
-            } else if e.1.abs() < 1e-4 && (e.0.abs() - 1.0).abs() < 1e-4 {
-                d.y += ((o.0 + 0.001).round() - o.0) * e.0
             }
             let d = &d;
             let (tot, y0) = match d.st {
@@ -3984,7 +4080,7 @@ impl<'a> Painter<'a> {
                     if st.skip_ink < 2 && ((0x2e80..0xa000).contains(&ch) || (0xac00..0xd7b0).contains(&ch)) {
                         continue;
                     }
-                    let by = if central(st) { t.asc + (g.font.asc - g.font.desc) / 2.0 } else { t.asc };
+                    let by = axes(central(st), t.asc, &self.l.f.primary(st), &g.font).1;
                     crossings(&g.font, g.id, u + g.xo, by + g.yo, a, b, &mut x)
                 }
                 if !x.is_empty() {
@@ -4025,17 +4121,37 @@ impl<'a> Painter<'a> {
                     bar(out, if d.down { d.y + g } else { d.y - g })
                 }
                 DecoStyle::Dotted | DecoStyle::Dashed => {
-                    let mut s = Stroke::new(d.th);
+                    let round = d.st == DecoStyle::Dotted && d.th > 3.0;
+                    // Le trait part d'un pixel entier de l'écran, son milieu aussi si son épaisseur est paire
+                    let (o, e) = (h.at(d.a, 0.0), h.at(d.a + 1.0, 0.0));
+                    let e = (e.0 - o.0, e.1 - o.1);
+                    let whole = |x: f32| match (e.0.abs() < 1e-4, e.1.abs() < 1e-4) {
+                        (false, true) if (e.0 - 1.0).abs() < 1e-4 => (o.0 + x + 0.001).floor() - o.0,
+                        (true, false) if (e.1 - 1.0).abs() < 1e-4 => (o.1 + x + 0.001).floor() - o.1,
+                        _ => x,
+                    };
+                    let (a, w) = (whole(0.0), whole(d.w));
+                    let (a, w) = (d.a + a, w - a);
+                    let y = d.y + (d.raw / 2.0).floor() + if d.th % 2.0 == 1.0 { 0.5 } else { 0.0 };
                     let sty = if d.st == DecoStyle::Dotted { BStyle::Dotted } else { BStyle::Dashed };
-                    let round = sty == BStyle::Dotted && d.th > 3.0;
-                    let y = d.y + d.th / 2.0;
+                    let dash = border::dashes(sty, d.th, w.floor(), false);
+                    if sty == BStyle::Dotted && !round && dash.is_some() {
+                        // Petits points carrés : un espacement exact, coupés au bout du texte
+                        let mut x = 0.0;
+                        let n = if w <= 2.0 * d.th { w } else { d.th };
+                        while x < w {
+                            out.frect(h, &Rect::new(a + x, y - d.raw / 2.0, n.min(w - x), d.raw), &cl, &p, Blend::Normal);
+                            x += 2.0 * d.th
+                        }
+                        continue;
+                    }
+                    let mut s = Stroke::new(d.raw);
                     let i = if round { d.th / 2.0 } else { 0.0 };
-                    if let Some((v, cap)) = border::dashes(sty, d.th, d.w.floor(), false) {
-                        // Les petits points carrés gardent un espacement exact, coupés au bout du texte
-                        s.dash = if sty == BStyle::Dotted && !round { vec![d.th; 2] } else { v };
+                    if let Some((v, cap)) = dash {
+                        s.dash = v;
                         s.cap = cap
                     }
-                    out.stroke(h, &vec![Seg::M(d.a + i, y), Seg::L(d.a + d.w - i, y)], &s, &cl, &p, Blend::Normal)
+                    out.stroke(h, &vec![Seg::M(a + i, y), Seg::L(a + w - i, y)], &s, &cl, &p, Blend::Normal)
                 }
                 DecoStyle::Wavy => {
                     let (cp, step) = (0.5 + (3.0 * d.raw + 0.5).round(), 0.5 + (2.0 * d.raw + 0.5).round());
@@ -4387,13 +4503,13 @@ fn rounded(v: &[(f32, f32)], r: f32) -> Path {
         let (a, p, b) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
         let to = |q: (f32, f32)| {
             let (x, y) = (q.0 - p.0, q.1 - p.1);
-            let l = x.hypot(y).max(1e-6);
+            let l = x.hypot_(y).max(1e-6);
             (x / l, y / l, l)
         };
         let (u, w) = (to(a), to(b));
-        let half = (u.0 * w.0 + u.1 * w.1).clamp(-1.0, 1.0).acos() / 2.0;
-        let d = (r / half.tan().max(1e-6)).min(u.2 / 2.0).min(w.2 / 2.0);
-        let k = d * half.tan() * 4.0 / 3.0 * ((std::f32::consts::FRAC_PI_2 - half) / 2.0).tan();
+        let half = (u.0 * w.0 + u.1 * w.1).clamp(-1.0, 1.0).acos_() / 2.0;
+        let d = (r / half.tan_().max(1e-6)).min(u.2 / 2.0).min(w.2 / 2.0);
+        let k = d * half.tan_() * 4.0 / 3.0 * ((std::f32::consts::FRAC_PI_2 - half) / 2.0).tan_();
         let (s, e) = ((p.0 + u.0 * d, p.1 + u.1 * d), (p.0 + w.0 * d, p.1 + w.1 * d));
         o.push(if i == 0 { Seg::M(s.0, s.1) } else { Seg::L(s.0, s.1) });
         o.push(Seg::C(s.0 - u.0 * k, s.1 - u.1 * k, e.0 - w.0 * k, e.1 - w.1 * k, e.0, e.1))

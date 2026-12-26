@@ -52,7 +52,7 @@ pub enum Ctl {
     Clock,
 }
 /// Vignette d'une image absente : une page cornée et déchirée.
-const TORN: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><clipPath id='c'><path d='M0 0H11L16 4.5V8L7 16H0ZM16 11V16H10Z'/></clipPath><g clip-path='url(%23c)'><path fill='%23c8d8f5' d='M0 0H11V4.5H16V16H0Z'/><path fill='%23fff' d='M2 6Q2 5 3.5 4.7Q4 3 5.5 3Q7 3 7.4 4.6Q8 5 8 6Z'/><path fill='%235a3' d='M1 15Q4 10 7.5 10Q10 10 12 13L13 13.5L15 15.5H1Z'/><path fill='none' stroke='%23999' d='M.5 0V15.5H15.5V4.5H10.5V.5H0M10.5 .5L15.5 4.5'/></g></svg>";
+const TORN: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='1' y2='11'><stop stop-color='%23dfe9fc'/><stop offset='.25' stop-color='%23cedef9'/><stop offset='.5' stop-color='%23c8d9f5'/><stop offset='1' stop-color='%23bfd0ef'/></linearGradient><linearGradient id='h' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='0' y2='16'><stop stop-color='%23a3a3a3'/><stop offset='1' stop-color='%23868687'/></linearGradient><clipPath id='c'><path d='M0 0H11L16 4.5V8L7 16H0ZM16 11V16H10Z'/></clipPath><g clip-path='url(%23c)'><path fill='url(%23g)' d='M0 0H11V4.5H16V16H0Z'/><path fill='%23fff' d='M2 6Q2 5 3.5 4.7Q4 3 5.5 3Q7 3 7.4 4.6Q8 5 8 6Z'/><path fill='%2358ae39' d='M1 15Q4 10 7.5 10Q10 10 12 13L13 13.5L15 15.5H1Z'/><path fill='none' stroke='url(%23h)' d='M.5 0V15.5H15.5V4.5H10.5V.5H0M10.5 .5L15.5 4.5'/></g></svg>";
 #[derive(Clone)]
 pub enum K {
     Box,
@@ -631,6 +631,13 @@ impl<'a> Builder<'a> {
         let e = Size::Len(LP::Px((fs - w) / 2.0));
         s.margin[1] = e.clone();
         s.margin[3] = e;
+        // Le texte se centre dans son carré, au pixel du dessous, et le carré sur le vrai milieu de la ligne
+        let f = self.c.fonts.primary(&s);
+        let tall = f.asc + f.desc;
+        let half = |x: f32| x - x.floor();
+        s.pos = Pos::Relative;
+        s.inset[0] = Size::Len(LP::Px(half((fs - tall) / 2.0).round()));
+        s.inset[3] = Size::Len(LP::Px(half(tall / 2.0)));
         if w > fs * 1.1 {
             s.transform = Rc::new(vec![Tf::Scale(fs * 1.1 / w, 1.0, 1.0)])
         }
@@ -1083,12 +1090,13 @@ impl<'a> Builder<'a> {
             _ => "after::marker",
         };
         let ms = match self.c.pseudo.get(&(el, name.into())) {
-            Some(m) => {
-                let mut m = (**m).clone();
-                if matches!(m.display, Disp::None) {
-                    return None;
-                }
+            Some(p) => {
+                // Une puce n'accepte que les propriétés du texte et son contenu : ni marge, ni fond, ni taille
+                let mut m = Style::child_of(p, &self.c.init);
                 m.display = Disp::InlineBlock;
+                for k in ["content", "unicode-bidi"] {
+                    crate::copy::copy(&mut m, p, k);
+                }
                 m
             }
             None => {
@@ -1112,11 +1120,6 @@ impl<'a> Builder<'a> {
             ms.ws = WsCollapse::Preserve;
             ms.nowrap = true
         }
-        // Une puce n'accepte ni marge, ni bord, ni fond
-        crate::copy::copy(&mut ms, &self.c.init, "margin");
-        crate::copy::copy(&mut ms, &self.c.init, "padding");
-        crate::copy::copy(&mut ms, &self.c.init, "border");
-        ms.pos = Pos::Static;
         let normal = !matches!(&*ms.content, ContentV::List(_));
         if matches!(&*ms.content, ContentV::None) {
             return None;
@@ -1968,7 +1971,8 @@ impl<'a> Builder<'a> {
                 }
                 let w = match sel.filter(|_| st.field_content) {
                     Some(o) => self.width(st, &label(o)),
-                    None => opts.iter().map(|&o| self.width(st, &label(o))).fold(0.0, f32::max),
+                    // Une option de groupe compte quatre espaces de plus, comme dans la liste ouverte
+                    None => opts.iter().map(|&o| self.width(st, &(if dom.ups(o).any(|p| dom.is_html(p, "optgroup")) { "    " } else { "" }.to_string() + &label(o)))).fold(0.0, f32::max),
                 };
                 let mut s = (*block(st, true, false)).clone();
                 let mut extra = 0.0;

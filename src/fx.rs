@@ -1,4 +1,5 @@
 //! Filtres : fonctions CSS et primitives SVG (fe*).
+use crate::maths::Maths;
 use crate::color::Color;
 use crate::dom::NodeId;
 use crate::geom::*;
@@ -20,10 +21,10 @@ struct Buf {
     r: Rect,
 }
 fn s2l(v: f32) -> f32 {
-    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf_(2.4) }
 }
 fn l2s(v: f32) -> f32 {
-    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf_(1.0 / 2.4) - 0.055 }
 }
 fn conv(px: &[Px], to_lin: bool) -> Vec<Px> {
     let mut last = ([-1f32; 4], [0f32; 4]);
@@ -79,7 +80,7 @@ fn sat_m(k: f32) -> [f32; 20] {
     [0.213 + 0.787 * k, 0.715 - 0.715 * k, 0.072 - 0.072 * k, 0.0, 0.0, 0.213 - 0.213 * k, 0.715 + 0.285 * k, 0.072 - 0.072 * k, 0.0, 0.0, 0.213 - 0.213 * k, 0.715 - 0.715 * k, 0.072 + 0.928 * k, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
 }
 fn hue_m(a: f32) -> [f32; 20] {
-    let (n, c) = (a.to_radians().sin(), a.to_radians().cos());
+    let (n, c) = (a.to_radians().sin_(), a.to_radians().cos_());
     [
         0.213 + c * 0.787 - n * 0.213, 0.715 - c * 0.715 - n * 0.715, 0.072 - c * 0.072 + n * 0.928, 0.0, 0.0,
         0.213 - c * 0.213 + n * 0.143, 0.715 + c * 0.285 + n * 0.140, 0.072 - c * 0.072 - n * 0.283, 0.0, 0.0,
@@ -387,7 +388,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Opt
                             }
                             "discrete" if !t.is_empty() => t[((x * t.len() as f32) as usize).min(t.len() - 1)],
                             "linear" => a("slope", 1.0) * x + a("intercept", 0.0),
-                            "gamma" => a("amplitude", 1.0) * x.powf(a("exponent", 1.0)) + a("offset", 0.0),
+                            "gamma" => a("amplitude", 1.0) * x.powf_(a("exponent", 1.0)) + a("offset", 0.0),
                             _ => x,
                         }
                         .clamp(0.0, 1.0)
@@ -683,13 +684,13 @@ fn light(s: &S, p: NodeId, st: &Style, i: &Buf, w: usize, h: usize, wb: [i32; 4]
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let kind = dom.name(l).to_string();
     let (az, el) = (a("azimuth", 0.0).to_radians(), a("elevation", 0.0).to_radians());
-    let far = [az.cos() * el.cos(), az.sin() * el.cos(), el.sin()];
+    let far = [az.cos_() * el.cos_(), az.sin_() * el.cos_(), el.sin_()];
     let lp = pos("x", "y", "z");
     let tgt = pos("pointsAtX", "pointsAtY", "pointsAtZ");
     let axis = nrm([tgt[0] - lp[0], tgt[1] - lp[1], tgt[2] - lp[2]]);
     let se = a("specularExponent", 1.0).clamp(1.0, 128.0);
     let cone = dom.attr(l, "limitingConeAngle").and_then(|v| nums(v).first().copied()).filter(|v| *v != 0.0).unwrap_or(90.0).abs().min(90.0);
-    let cc = cone.to_radians().cos();
+    let cc = cone.to_radians().cos_();
     let (x0, y0) = ((i.r.x.round() as i32 - wb[0]).max(0), (i.r.y.round() as i32 - wb[1]).max(0));
     let (x1, y1) = ((i.r.r().round() as i32 - wb[0]).min(w as i32), (i.r.b().round() as i32 - wb[1]).min(h as i32));
     let _ = st;
@@ -724,7 +725,7 @@ fn light(s: &S, p: NodeId, st: &Style, i: &Buf, w: usize, h: usize, wb: [i32; 4]
                 if q < cc {
                     c = [0.0; 3]
                 } else {
-                    let mut f = q.max(0.0).powf(se);
+                    let mut f = q.max(0.0).powf_(se);
                     if q < cc + 0.016 {
                         f *= (q - cc) / 0.016
                     }
@@ -733,7 +734,7 @@ fn light(s: &S, p: NodeId, st: &Style, i: &Buf, w: usize, h: usize, wb: [i32; 4]
             }
             let px = if spec {
                 let hv = nrm([lv[0], lv[1], lv[2] + 1.0]);
-                let f = kd * dot(n, hv).max(0.0).powf(ex);
+                let f = kd * dot(n, hv).max(0.0).powf_(ex);
                 let c = c.map(|v| (v * f).clamp(0.0, 1.0));
                 [c[0], c[1], c[2], c[0].max(c[1]).max(c[2])]
             } else {

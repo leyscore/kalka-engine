@@ -1,4 +1,5 @@
 //! Lecture des propriétés CSS et application sur un style.
+use crate::maths::Maths;
 use crate::color::{self, Cc, Color, Hue, Sp};
 use crate::css::*;
 use crate::style::*;
@@ -663,7 +664,7 @@ impl<'a> Cx<'a> {
             stops.sort_by(|a, b| a.pos.as_ref().unwrap().raw(1.0).total_cmp(&b.pos.as_ref().unwrap().raw(1.0)));
             let d = |a: &LP, b: &LP| b.raw(100.0) - a.raw(100.0);
             let (dx, dy) = (d(&p0.0, &p1.0), d(&p0.1, &p1.1));
-            let kind = if dx != 0.0 && dy != 0.0 { GKind::Corner(dx.signum(), dy.signum()) } else { GKind::Angle(dx.atan2(-dy).to_degrees()) };
+            let kind = if dx != 0.0 && dy != 0.0 { GKind::Corner(dx.signum(), dy.signum()) } else { GKind::Angle(dx.atan2_(-dy).to_degrees()) };
             return Some(Grad { kind, repeating: false, stops, space: Sp::Srgb, hue: Hue::Shorter });
         }
         let mut space = None;
@@ -704,7 +705,7 @@ impl<'a> Cx<'a> {
                             x = -x;
                             y = -y
                         }
-                        k = if x != 0.0 && y != 0.0 { GKind::Corner(x, y) } else { GKind::Angle(f32::atan2(x, -y).to_degrees()) };
+                        k = if x != 0.0 && y != 0.0 { GKind::Corner(x, y) } else { GKind::Angle(crate::maths::Maths::atan2_(x, -y).to_degrees()) };
                     } else if !webkit {
                         return None;
                     }
@@ -2346,7 +2347,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if let Some(k) = ids {
                 if matches!(k, "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar" | "-webkit-small-control" | "-webkit-mini-control" | "-webkit-control") {
                     st.family = Rc::new(vec![Family::Generic("system-ui")]);
-                    st.font_size = 13.333 * st.zoom;
+                    st.font_size = 13.3333333 * st.zoom;
                     st.weight = 400.0;
                     st.fstyle = FontStyle::Normal;
                     st.line_height = Lh::Normal;
@@ -2721,7 +2722,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "uppercase" => r.0 = 2,
                     "lowercase" => r.0 = 3,
                     "math-auto" => r.0 = 4,
-                    "full-width" => r.1 = true,
+                    // Chromium accepte ce mot sans rien changer au texte
+                    "full-width" => {}
                     "full-size-kana" => r.2 = true,
                     _ => return None,
                 }
@@ -2754,6 +2756,10 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 } else {
                     return None;
                 }
+            }
+            // Chaque « none » vaut pour une place encore libre
+            if none > 2 - ty.is_some() as i32 - im.is_some() as i32 {
+                return None;
             }
             if none > 0 && ty.is_none() {
                 ty = Some(ListStyle::None)
@@ -3286,7 +3292,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     if a.is("-infinity") {
                         return Some(0.0);
                     }
-                    Some(2f32.powf(cx.num(s, a)?))
+                    Some(2f32.powf_(cx.num(s, a)?))
                 }
                 _ => None,
             };
@@ -4883,12 +4889,15 @@ pub fn parse_family(v: &[T]) -> Option<Vec<Family>> {
                     "monospace" => "monospace",
                     "cursive" => "cursive",
                     "fantasy" => "fantasy",
-                    "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => "system-ui",
+                    "system-ui" | "-apple-system" | "blinkmacsystemfont" => "system-ui",
+                    "ui-sans-serif" if cfg!(any(not(windows), feature = "linux-fonts")) => "system-ui",
                     // Chromium ne connaît ces trois noms que sur Mac
-                    "ui-rounded" if cfg!(target_os = "macos") => "system-ui",
-                    "ui-serif" if cfg!(target_os = "macos") => "serif",
-                    "ui-monospace" if cfg!(target_os = "macos") => "monospace",
+                    "ui-rounded" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "system-ui",
+                    "ui-serif" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "serif",
+                    "ui-monospace" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "monospace",
                     "math" => "math",
+                    // Ces mots ne nomment pas une police : la déclaration entière tombe
+                    "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "revert-rule" | "default" => return None,
                     _ => {
                         l.push(Family::Name(i.clone()));
                         continue;

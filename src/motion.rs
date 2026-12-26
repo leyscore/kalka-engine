@@ -1,4 +1,5 @@
 //! Tracé de mouvement (offset-path) : où il pose un élément, et avec quel angle.
+use crate::maths::Maths;
 use crate::geom::*;
 use crate::paint::shape_path;
 use crate::fonts::Seg;
@@ -51,9 +52,9 @@ pub fn place(st: &Style, own: (f32, f32), o: (f32, f32), room: &Room, svg: bool,
         },
         Way::Ray(ray) => {
             let (cx, cy) = ray.at.as_ref().map_or(start, |p| (p.0.raw(w), p.1.raw(h)));
-            let (s, c) = ray.angle.to_radians().sin_cos();
+            let (s, c) = ray.angle.to_radians().sin_cos_();
             let corner = |far: bool| {
-                let d = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|p: (f32, f32)| (p.0 - cx).hypot(p.1 - cy));
+                let d = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|p: (f32, f32)| (p.0 - cx).hypot_(p.1 - cy));
                 d.into_iter().reduce(|a, b| if (a > b) == far { a } else { b }).unwrap()
             };
             let sides = [cx.abs(), (w - cx).abs(), cy.abs(), (h - cy).abs()];

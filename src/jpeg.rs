@@ -3,6 +3,7 @@
 //! passer par les pixels. Le résultat est celui d'un décodage entier suivi de réductions, en bien moins de travail.
 //! Tout ce qui sort de l'ordinaire (abîmé, CMJN, 12 bits, codage arithmétique) rend `None` : le décodeur entier s'en charge.
 
+use crate::maths::Maths;
 const ZIG: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
@@ -232,7 +233,7 @@ fn matrix(shift: u32, across: bool) -> Mat {
                 return 0.0;
             }
             let a = if k == 0 { 0.125f64.sqrt() } else { 0.5 };
-            let s: f64 = (0..each).map(|i| ((2 * (x * each + i) + 1) as f64 * k as f64 * std::f64::consts::PI / 16.0).cos()).sum();
+            let s: f64 = (0..each).map(|i| ((2 * (x * each + i) + 1) as f64 * k as f64 * std::f64::consts::PI / 16.0).cos_()).sum();
             (a * s / each as f64 * if across { 16.0 } else { 1.0 }) as f32
         })
     })
