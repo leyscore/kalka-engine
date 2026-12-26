@@ -13,7 +13,7 @@ It aims for the same pixels as Chromium: same line breaks, same text edges, same
 - Live editing: change an attribute, a style or a text, and only the affected areas are redrawn.
 - Layout queries: boxes, hit testing, the place of every letter, computed styles, text outlines for export.
 
-There is no JavaScript, no network access and no video. Your program hands over the files a page asks for. Drawing runs on the processor.
+There is no JavaScript, no network access and no video playback (the player controls are drawn). Your program hands over the files a page asks for. Drawing runs on the processor.
 
 ## How close to Chromium
 
@@ -21,8 +21,8 @@ Measured on 26 December 2026 against Chromium 159, on the display tests of the [
 
 | | Passed | Share |
 | --- | --- | --- |
-| The test's own rule **and** at most 1 % of pixels away from Chromium | 17,264 of 17,431 | 99.0 % |
-| The test's own rule alone | 17,290 of 17,431 | 99.2 % |
+| The test's own rule **and** at most 1 % of pixels away from Chromium | 17,266 of 17,431 | 99.1 % |
+| The test's own rule alone | 17,292 of 17,431 | 99.2 % |
 | At most 1 % of pixels away from Chromium | 17,362 of 17,431 | 99.6 % |
 
 These tests are not in the total:

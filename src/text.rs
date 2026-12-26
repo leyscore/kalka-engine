@@ -96,15 +96,17 @@ impl Glyphs {
         if let Some(m) = self.masks.borrow().get(&key) {
             return m.clone();
         }
-        let p = outline(f, id);
-        // Points calés au soixante-quatrième de pixel, à la taille affichée
+        // Points calés au soixante-quatrième de pixel, à la taille affichée, puis lettre penchée
         let z = m.scale_of().max(1e-6);
-        let r = |a: f32| (a * z * 64.0).round() / 64.0;
-        let p: Path = p.iter().map(|g| match *g {
-            Seg::M(x, y) => Seg::M(r(x), r(y)),
-            Seg::L(x, y) => Seg::L(r(x), r(y)),
-            Seg::Q(a, b, x, y) => Seg::Q(r(a), r(b), r(x), r(y)),
-            Seg::C(a, b, c, d, x, y) => Seg::C(r(a), r(b), r(c), r(d), r(x), r(y)),
+        let k = f.skew;
+        // Une matrice presque entière ne doit pas faire perdre un 64e à la taille
+        let sz = f.size * z * 64.0;
+        let sz = if (sz - sz.round()).abs() < 0.02 { sz.round() } else { sz } / 64.0;
+        let p: Path = f.face.drawn(id, sz).iter().map(|g| match *g {
+            Seg::M(x, y) => Seg::M(x - y * k, y),
+            Seg::L(x, y) => Seg::L(x - y * k, y),
+            Seg::Q(a, b, x, y) => Seg::Q(a - b * k, b, x - y * k, y),
+            Seg::C(a, b, c, d, x, y) => Seg::C(a - b * k, b, c - d * k, d, x - y * k, y),
             Seg::Z => Seg::Z,
         }).collect();
         let t = H::new(v[0] / z, v[3] / z, v[1] / z, v[4] / z, sx as f32 / 4.0, sy as f32 / 4.0);

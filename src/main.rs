@@ -4,7 +4,8 @@ fn shot(g: &kalka_engine::Tools, src: &str, out: &str, w: u32, h: u32) -> Result
         src.to_string()
     } else {
         let p = std::fs::canonicalize(src.split(['#', '?']).next().unwrap()).map_err(|e| format!("{src} : {e}"))?;
-        format!("file://{}", p.display().to_string().replace('%', "%25"))
+        let to = src.find('#').map_or("", |i| &src[i..]);
+        format!("file://{}{to}", p.display().to_string().replace('%', "%25"))
     };
     let l = kalka_engine::shot(g, &url, w, h).ok_or(format!("{src} : page illisible"))?;
     // Sans perte et rapide : le banc relit aussitôt l'image

@@ -512,7 +512,7 @@ impl<'a> Cascade<'a> {
         if let [t] = trim(v) {
             if WIDE.iter().any(|k| t.is(k)) {
                 let p = props::physical(n, &i);
-                return names_of(p.as_deref().unwrap_or(n)).iter().all(|n| copy::copy(&mut st, &i, n));
+                return props::inert(n) || names_of(p.as_deref().unwrap_or(n)).iter().all(|n| copy::copy(&mut st, &i, n));
             }
         }
         props::apply(&mut st, n, v, &cx)

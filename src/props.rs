@@ -1733,6 +1733,7 @@ impl<'a> Cx<'a> {
             let mut boxes = vec![];
             let mut k = 0;
             let (mut hi, mut hp, mut hr) = (false, false, false);
+            let (mut ha, mut hc, mut hm, mut ho) = (false, false, false, false);
             while k < nw.len() {
                 let x = &nw[k];
                 if !hi {
@@ -1766,23 +1767,27 @@ impl<'a> Cx<'a> {
                         continue;
                     }
                 }
-                if x.is("scroll") || x.is("local") {
+                if !mask && !ha && (x.is("scroll") || x.is("local")) {
+                    ha = true;
                     l.local = x.is("local");
                     k += 1;
                     continue;
                 }
-                if x.is("fixed") {
+                if !mask && !ha && x.is("fixed") {
+                    ha = true;
                     l.fixed = true;
                     k += 1;
                     continue;
                 }
                 if mask {
-                    if let Some(c) = MaskComp::parse(x) {
+                    if let Some(c) = MaskComp::parse(x).filter(|_| !ho) {
+                        ho = true;
                         l.comp = c;
                         k += 1;
                         continue;
                     }
-                    if x.is("alpha") || x.is("luminance") || x.is("match-source") {
+                    if !hm && (x.is("alpha") || x.is("luminance") || x.is("match-source")) {
+                        hm = true;
                         l.lum = if x.is("match-source") { None } else { Some(x.is("luminance")) };
                         k += 1;
                         continue;
@@ -1793,7 +1798,8 @@ impl<'a> Cx<'a> {
                     k += 1;
                     continue;
                 }
-                if !mask && i + 1 == parts.len() {
+                if !mask && !hc && i + 1 == parts.len() {
+                    hc = true;
                     col = self.color(st, x)?;
                     k += 1;
                     continue;
@@ -1996,7 +2002,14 @@ fn try_list(v: &[T]) -> Option<Vec<Vec<Rc<str>>>> {
         .iter()
         .map(|p| {
             let w: Vec<Rc<str>> = no_ws(p).iter().map(|t| t.ident().map(|i| i.into())).collect::<Option<_>>()?;
-            if w.is_empty() {
+            let side = |x: &str| {
+                let x = x.strip_prefix("span-").unwrap_or(x);
+                matches!(x, "left" | "right" | "top" | "bottom" | "center" | "all" | "none")
+                    || ["", "x-", "y-", "inline-", "block-", "self-", "self-inline-", "self-block-", "x-self-", "y-self-"].iter().any(|k| x.strip_prefix(k).is_some_and(|e| e == "start" || e == "end"))
+            };
+            let named = w.iter().filter(|x| x.starts_with("--")).count();
+            let flips = w.iter().filter(|x| x.starts_with("flip-")).count();
+            if w.is_empty() || !(named <= 1 && named + flips == w.len() || w.len() <= 2 && w.iter().all(|x| side(x))) {
                 return None;
             }
             if w.iter().all(|x| x.starts_with("--") || x.starts_with("flip-")) { Some(w) } else { Some(vec![w.join(" ").into()]) }
@@ -2026,6 +2039,123 @@ fn absent(name: &str, v: &[T]) -> bool {
         _ => name.starts_with("mask-border"),
     }
 }
+/// Propriétés à mots-clés : la valeur suit-elle la règle ? Les autres sont vérifiées à la lecture.
+fn sound(st: &Style, name: &str, v: &[T], cx: &Cx) -> bool {
+    let name = name.strip_prefix("-webkit-").unwrap_or(name);
+    let word = |l: &[&str]| matches!(no_ws(v).as_slice(), [t] if l.iter().any(|k| t.is(k)));
+    // Chaque mot une seule fois, chacun dans une famille différente
+    let each = |t: &[T], l: &[&[&str]]| {
+        let mut used = 0u32;
+        !t.is_empty() && t.iter().all(|x| l.iter().position(|k| k.iter().any(|k| x.is(k))).is_some_and(|i| {
+            let new = used >> i & 1 == 0;
+            used |= 1 << i;
+            new
+        }))
+    };
+    let wide = |i: &str| ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|k| i.eq_ignore_ascii_case(k));
+    // Nom choisi par l'auteur, hors mots réservés
+    let named = |t: &T, no: &[&str]| t.ident().is_some_and(|i| !wide(i) && !no.iter().any(|k| i.eq_ignore_ascii_case(k)));
+    let dashed = |t: &T| t.ident().is_some_and(|i| i.starts_with("--"));
+    let list = |f: &dyn Fn(&[T]) -> bool| split_comma(v).iter().all(|p| f(&no_ws(p)));
+    match name {
+        "pointer-events" => word(&["auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible", "painted", "fill", "stroke", "all", "bounding-box"]),
+        "user-select" => word(&["auto", "none", "text", "all"]),
+        "scroll-snap-type" => {
+            let t = no_ws(v);
+            word(&["none"]) || t.len() <= 2 && each(&t[..1.min(t.len())], &[&["x", "y", "block", "inline", "both"]]) && t.get(1).is_none_or(|x| x.is("mandatory") || x.is("proximity"))
+        }
+        "cursor" => {
+            let l = split_comma(v);
+            let (last, imgs) = l.split_last().unwrap();
+            let k = "auto default none context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop not-allowed grab grabbing all-scroll col-resize row-resize n-resize e-resize s-resize w-resize ne-resize nw-resize se-resize sw-resize ew-resize ns-resize nesw-resize nwse-resize zoom-in zoom-out -webkit-grab -webkit-grabbing -webkit-zoom-in -webkit-zoom-out";
+            matches!(no_ws(last).as_slice(), [T::Ident(i)] if k.split(' ').any(|k| i.eq_ignore_ascii_case(k)))
+                && imgs.iter().all(|p| {
+                    let p = no_ws(p);
+                    !matches!(p[..], [] | [T::Ident(_), ..]) && matches!(p.len(), 1 | 3) && p[1..].iter().all(|x| cx.num(st, x).is_some())
+                })
+        }
+        "caret-color" => word(&["auto"]) || matches!(no_ws(v).as_slice(), [t] if cx.color(st, t).is_some()),
+        "scrollbar-color" => word(&["auto"]) || matches!(no_ws(v).as_slice(), [a, b] if cx.color(st, a).is_some() && cx.color(st, b).is_some()),
+        "ruby-position" => word(&["over", "under", "before", "after"]),
+        "interpolate-size" => word(&["numeric-only", "allow-keywords"]),
+        "offset-rotate" => {
+            let t = no_ws(v);
+            let k = t.iter().filter(|x| x.is("auto") || x.is("reverse")).count();
+            let a = t.iter().filter(|x| cx.angle(st, x).is_some() && !matches!(x, T::Num(..))).count();
+            !t.is_empty() && k <= 1 && a <= 1 && k + a == t.len()
+        }
+        "transition" => {
+            let n = split_comma(v).len();
+            list(&|p| {
+                let (mut times, mut ease, mut kind, mut prop) = (0, 0, 0, 0);
+                for x in p {
+                    if cx.time(st, x).is_some() {
+                        times += 1
+                    } else if timing(cx, st, x).is_some() {
+                        ease += 1
+                    } else if x.is("normal") || x.is("allow-discrete") {
+                        kind += 1
+                    } else if named(x, if n > 1 { &["none"] } else { &[] }) {
+                        prop += 1
+                    } else {
+                        return false;
+                    }
+                }
+                !p.is_empty() && times <= 2 && ease <= 1 && kind <= 1 && prop <= 1
+            })
+        }
+        "text-emphasis-position" => {
+            let t = no_ws(v);
+            each(&t, &[&["over", "under"], &["left", "right"]]) && t.iter().any(|x| x.is("over") || x.is("under"))
+        }
+        "scrollbar-gutter" => {
+            let t = no_ws(v);
+            word(&["auto"]) || each(&t, &[&["stable"], &["both-edges"]]) && t.iter().any(|x| x.is("stable"))
+        }
+        "offset-path" => {
+            let t = no_ws(v);
+            let k = t.iter().filter(|x| BoxRef::parse(x).is_some()).count();
+            let f = t.iter().filter(|x| matches!(x, T::Func(..) | T::Url(..))).count();
+            word(&["none"]) || !t.is_empty() && k <= 1 && f <= 1 && k + f == t.len()
+        }
+        "color-scheme" => {
+            let t = no_ws(v);
+            let only = t.iter().filter(|x| x.is("only")).count();
+            word(&["normal"]) || only <= 1 && t.len() > only && t.iter().all(|x| named(x, &["normal"])) && (only == 0 || t[0].is("only") || t[t.len() - 1].is("only"))
+        }
+        "will-change" => word(&["auto"]) || list(&|p| matches!(p, [t] if named(t, &["auto", "none", "all", "will-change"]))),
+        "anchor-name" => word(&["none"]) || list(&|p| matches!(p, [t] if dashed(t))),
+        "position-anchor" => word(&["normal", "none", "auto"]) || matches!(no_ws(v).as_slice(), [t] if dashed(t)),
+        "mask-mode" => list(&|p| each(p, &[&["alpha", "luminance", "match-source"]]) && p.len() == 1),
+        "container-name" | "container" => {
+            let t = no_ws(v);
+            let k = if name == "container" { t.iter().position(|x| matches!(x, T::Delim('/'))) } else { None };
+            let t = &t[..k.unwrap_or(t.len())];
+            matches!(t, [x] if x.is("none")) || !t.is_empty() && t.iter().all(|x| named(x, &["none", "and", "or", "not"]))
+        }
+        "animation-name" => list(&|p| matches!(p, [T::Str(_)]) || matches!(p, [t] if named(t, &[]))),
+        "column-span" => word(&["none", "all"]),
+        "column-fill" => word(&["auto", "balance"]),
+        "field-sizing" => word(&["fixed", "content"]),
+        "backface-visibility" => word(&["visible", "hidden"]),
+        "resize" => word(&["none", "both", "horizontal", "vertical", "block", "inline", "auto"]),
+        "empty-cells" => word(&["show", "hide"]),
+        "table-layout" => word(&["auto", "fixed"]),
+        "fill-rule" | "clip-rule" => word(&["nonzero", "evenodd"]),
+        "box-orient" => word(&["horizontal", "vertical", "inline-axis", "block-axis"]),
+        "mask-type" => word(&["luminance", "alpha"]),
+        "text-combine-upright" => word(&["none", "all"]),
+        "text-combine" => word(&["none", "horizontal"]),
+        "transform-style" => word(&["flat", "preserve-3d"]),
+        "box-decoration-break" => word(&["slice", "clone"]),
+        "appearance" => word(&["none", "auto", "button", "checkbox", "radio", "searchfield", "textfield", "textarea", "menulist", "menulist-button", "listbox", "meter", "progress-bar", "push-button", "square-button", "slider-horizontal", "slider-vertical", "searchfield-cancel-button", "inner-spin-button", "base-select", "base"]),
+        _ => true,
+    }
+}
+/// Reconnue, mais sans effet sur une image fixe : rien à copier pour « inherit » et les autres.
+pub fn inert(name: &str) -> bool {
+    matches!(name.strip_prefix("-webkit-").unwrap_or(name), "cursor" | "caret-color" | "interpolate-size" | "scrollbar-color" | "transition" | "user-select" | "pointer-events" | "scroll-snap-type" | "scroll-behavior" | "touch-action" | "position-try-fallbacks" | "animation-duration" | "animation-timing-function" | "image-orientation" | "text-size-adjust" | "offset")
+}
 fn essais() -> bool {
     static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *E.get_or_init(|| std::env::var_os("MOTEUR_ESSAIS").is_some())
@@ -2033,7 +2163,7 @@ fn essais() -> bool {
 
 /// Applique une déclaration. Rend faux, sans rien changer, si la valeur n'est pas valable.
 pub fn apply(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> bool {
-    if !essais() && absent(name, v) {
+    if !essais() && absent(name, v) || !sound(st, name, v, cx) {
         return false;
     }
     let phys = physical(name, st);
@@ -2159,7 +2289,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "ultra-expanded" => 200.0,
                     _ => return None,
                 },
-                None => cx.num_pct(s, one?)? * 100.0,
+                None => cx.num_pct(s, one?).filter(|x| *x >= 0.0)? * 100.0,
             };
             set!(stretch = f)
         }
@@ -2634,6 +2764,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let mut r = (0.0, None);
             for x in &nw {
                 if let Some(p) = cx.px(s, x) {
+                    if p < 0.0 {
+                        return None;
+                    }
                     r.0 = p
                 } else if let Some(w) = cx.border_w(s, x) {
                     r.0 = w
@@ -2658,8 +2791,10 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                             any = true
                         }
                         k @ ("dot" | "circle" | "double-circle" | "triangle" | "sesame") => sh = Some(k.to_string()),
+                        _ if name.ends_with("style") => return None,
                         _ => e.color = cx.ocolor(s, x)?,
                     },
+                    _ if name.ends_with("style") => return None,
                     _ => e.color = cx.ocolor(s, x)?,
                 }
             }
@@ -3242,6 +3377,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if a.k == Al::Auto && !n.ends_with("self") {
                 return None;
             }
+            if n == "justify-content" && (a.legacy || matches!(a.k, Al::Baseline | Al::LastBaseline)) {
+                return None;
+            }
             match n {
                 "justify-content" => st.jc = a,
                 "align-content" => st.ac = a,
@@ -3261,6 +3399,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             } else {
                 cx.align(&mut p, true, ct)?
             };
+            if !p.end() {
+                return None;
+            }
             match name {
                 "place-content" => {
                     st.ac = a;
@@ -3694,6 +3835,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         }
         "outline-width" => set!(outline.w = cx.border_w(s, one?)?),
         "outline-style" => {
+            if ids == Some("hidden") {
+                return None;
+            }
             st.outline_auto = ids == Some("auto");
             set!(outline.s = kwf!(BStyle))
         }
@@ -3821,7 +3965,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 let mut k = 0;
                 while k < nw.len() {
                     let (n, rev) = match &nw[k] {
-                        T::Ident(n) => (n.clone(), false),
+                        T::Ident(n) if !["none", "inherit", "initial", "unset", "revert", "revert-layer", "default"].contains(&n.to_ascii_lowercase().as_str()) => (n.clone(), false),
                         T::Func(f, a) if &**f == "reversed" => (trim(a).first()?.ident()?.into(), true),
                         _ => return None,
                     };
@@ -3890,7 +4034,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "column-span" | "-webkit-column-span" => set!(col_span = ids? == "all"),
         "break-before" | "page-break-before" | "-webkit-column-break-before" => set!(br_before = brk(name, one?)?),
         "break-after" | "page-break-after" | "-webkit-column-break-after" => set!(br_after = brk(name, one?)?),
-        "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => set!(br_inside = brk(name, one?)?),
+        "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => set!(br_inside = brk(name, one.filter(|x| ["auto", "avoid", "avoid-page", "avoid-column"].iter().any(|k| x.is(k)))?)?),
         "object-fit" => set!(fit = kwf!(Fit)),
         "object-view-box" => {
             let t = one?;
@@ -3909,6 +4053,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let mut b = 0;
             for x in &nw {
                 b |= match x.ident()? {
+                    "none" | "strict" | "content" if nw.len() > 1 => return None,
                     "none" => 0,
                     "strict" => 1 | 2 | 4 | 16,
                     "content" => 2 | 4 | 16,
@@ -3923,6 +4068,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             set!(contain = b)
         }
         "container-type" => set!(ctype = match () {
+            _ if nw.is_empty() || nw.len() > 2 || !nw.iter().all(|x| ["normal", "size", "inline-size", "scroll-state"].iter().any(|k| x.is(k))) => return None,
             _ if nw.iter().any(|x| x.is("size")) => 2,
             _ if nw.iter().any(|x| x.is("inline-size")) => 1,
             _ if nw.iter().all(|x| x.is("normal") || x.is("scroll-state")) => 0,
@@ -3969,19 +4115,43 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 let mut a = Anim { name: "none".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) };
                 let mut nt = 0;
                 let mut hn = false;
+                // Chaque sorte de valeur une seule fois
+                let mut seen = 0u32;
+                let mut once = |k: u32| {
+                    let new = seen >> k & 1 == 0;
+                    seen |= 1 << k;
+                    new.then_some(())
+                };
                 for x in no_ws(p) {
                     if let Some(t) = cx.time(s, &x) {
+                        if nt == 2 {
+                            return None;
+                        }
                         if nt == 0 { a.dur = t } else { a.delay = t }
                         nt += 1;
                         continue;
                     }
                     if let Some(t) = timing(cx, s, &x) {
+                        once(0)?;
                         a.timing = t;
                         continue;
                     }
-                    if let Some(n) = cx.num(s, &x) {
+                    if let Some(n) = cx.num(s, &x).filter(|n| *n >= 0.0) {
+                        once(1)?;
                         a.iter = n;
                         continue;
+                    }
+                    if let T::Ident(i) = &x {
+                        match &**i {
+                            "infinite" => once(1)?,
+                            "normal" | "reverse" | "alternate" | "alternate-reverse" => once(2)?,
+                            "forwards" | "backwards" | "both" => once(3)?,
+                            "none" if hn => once(3)?,
+                            "running" | "paused" => once(4)?,
+                            _ => once(5)?,
+                        }
+                    } else {
+                        once(5)?
                     }
                     match &x {
                         T::Ident(i) => match &**i {
@@ -4001,7 +4171,6 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                             }
                         },
                         T::Str(i) => a.name = i.clone(),
-                        T::Func(..) => {}
                         _ => return None,
                     }
                 }
@@ -4012,6 +4181,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         _ if name.starts_with("animation-") || name.starts_with("-webkit-animation-") => {
             let sub = name.trim_start_matches("-webkit-").trim_start_matches("animation-");
             let parts = split_comma(v);
+            if ["name", "duration", "delay", "iteration-count", "direction", "fill-mode", "play-state", "timing-function"].contains(&sub) && parts.iter().any(|p| no_ws(p).len() != 1) {
+                return None;
+            }
             let base = Anim { name: "none".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) };
             let mut l = (*s.anims).clone();
             if l.is_empty() {
@@ -4036,7 +4208,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     }
                     "duration" => a.dur = if x.is("auto") { 0.0 } else { cx.time(s, x)? },
                     "delay" => a.delay = cx.time(s, x)?,
-                    "iteration-count" => a.iter = if x.is("infinite") { f32::INFINITY } else { cx.num(s, x)? },
+                    "iteration-count" => a.iter = if x.is("infinite") { f32::INFINITY } else { cx.num(s, x).filter(|n| *n >= 0.0)? },
                     "direction" => {
                         a.dir = match x.ident()? {
                             "normal" => 0,
@@ -4064,7 +4236,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         }
         "transition" | "transition-property" | "transition-duration" | "transition-delay" | "transition-timing-function" | "transition-behavior" => Some(()),
         "-webkit-line-clamp" | "line-clamp" => set!(line_clamp = if ids == Some("none") { None } else { Some(cx.int(s, one?).filter(|x| *x > 0)? as u32) }),
-        "text-overflow" => set!(text_overflow = match nw.last()? {
+        "text-overflow" => set!(text_overflow = match one? {
             t if t.is("clip") => None,
             t if t.is("ellipsis") => Some("\u{2026}".into()),
             T::Str(x) => Some(x.clone()),
@@ -4347,8 +4519,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             "middle" => 1,
             "central" => 2,
             "hanging" => 3,
-            "text-before-edge" | "text-top" => 4,
-            "text-after-edge" | "text-bottom" => 5,
+            "text-before-edge" => 4,
+            "text-after-edge" => 5,
             "ideographic" => 6,
             "mathematical" => 7,
             _ => return None,
@@ -4408,6 +4580,51 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 }
             }
             set!(offset_path = Some(Rc::new((sh.unwrap_or(Shape::Inset([LP::ZERO, LP::ZERO, LP::ZERO, LP::ZERO], no_radii())), b))))
+        }
+        "offset" => {
+            let k = nw.iter().position(|x| matches!(x, T::Delim('/'))).unwrap_or(nw.len());
+            let t = &nw[..k];
+            let of = |f: &dyn Fn(&T) -> bool| -> Vec<T> { t.iter().filter(|x| f(x)).cloned().collect() };
+            let is_path = |x: &T| matches!(x, T::Url(..)) || matches!(x, T::Func(n, _) if !matches!(&**n, "calc" | "min" | "max" | "clamp")) || BoxRef::parse(x).is_some();
+            let is_turn = |x: &T| x.is("auto") || x.is("reverse") || cx.angle(s, x).is_some() && !matches!(x, T::Num(..));
+            let from = t.iter().position(is_path);
+            let (path, turn) = (of(&is_path), if from.is_some() { of(&is_turn) } else { vec![] });
+            // Avant le chemin : la place de départ ; après : la distance parcourue
+            let (mut place, mut dist) = (vec![], vec![]);
+            for (i, x) in t.iter().enumerate() {
+                if from.is_some_and(|f| i > f) {
+                    if !is_path(x) && !is_turn(x) {
+                        dist.push(x.clone())
+                    }
+                } else if Some(i) != from {
+                    place.push(x.clone())
+                }
+            }
+            let none = place.last().is_some_and(|x| x.is("none"));
+            if none {
+                place.pop();
+            }
+            if t.is_empty() || dist.len() > 1 || none && from.is_some() || !(place.is_empty() || matches!(&place[..], [x] if x.is("normal") || x.is("auto")) || {
+                let mut p = P::new(&place);
+                cx.position(s, &mut p).is_some() && p.end()
+            }) {
+                return None;
+            }
+            let mut n = st.clone();
+            for (p, t) in [("offset-path", &path[..]), ("offset-rotate", &turn), ("offset-distance", &dist), ("offset-anchor", &nw[(k + 1).min(nw.len())..])] {
+                if !t.is_empty() {
+                    if !sound(st, p, t, cx) {
+                        return None;
+                    }
+                    apply2(&mut n, p, t, cx)?
+                } else if p == "offset-anchor" && k < nw.len() {
+                    return None;
+                } else {
+                    crate::copy::copy(&mut n, cx.init, p);
+                }
+            }
+            *st = n;
+            Some(())
         }
         "offset-distance" => set!(offset_dist = cx.len_(s, one?, true)?),
         "offset-rotate" => {

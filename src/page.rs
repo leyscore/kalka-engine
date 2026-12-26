@@ -125,6 +125,27 @@ fn gauges(f: &Frag, c: &Cascade) -> crate::hash::HashMap<usize, crate::cascade::
     walk(f, c, &mut o);
     o
 }
+/// Défilement qui amène l'élément `n` en haut d'un écran haut de `h`.
+fn scroll_to(f: &Frag, n: usize, h: f32) -> Option<f32> {
+    fn walk(f: &Frag, n: usize, y: f32, top: &mut Option<f32>, low: &mut f32) {
+        for k in f.kids.iter().filter(|k| k.f.st.pos != crate::style::Pos::Fixed) {
+            let y = y + k.y;
+            *low = low.max(y + k.f.h);
+            if top.is_none() && k.f.bx.as_ref().is_some_and(|b| b.node == Some(n)) {
+                *top = Some(y)
+            }
+            let shut = k.f.st.clips() && matches!(k.f.k, FK::Box) && !k.f.bx.as_ref().is_some_and(|b| b.root);
+            let old = *low;
+            walk(&k.f, n, y, top, low);
+            if shut {
+                *low = old
+            }
+        }
+    }
+    let (mut top, mut low) = (None, 0.0);
+    walk(f, n, 0.0, &mut top, &mut low);
+    top.map(|t| t.min(low - h).max(0.0).round()).filter(|d| *d > 0.0)
+}
 pub fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {
     let v = root.st.wm.vertical();
     let (aw, ah) = if v { (l.vh, l.vw) } else { (l.vw, l.vh) };
@@ -150,7 +171,13 @@ fn paint((fonts, res, glyphs): (&Fonts, &Res, &Glyphs), dom: &Dom, url: &str, w:
     l.res = Some(res);
     let Some(root) = Builder::new(&c, res, depth).build() else { return };
     lap("boîtes");
-    let (x, y, f) = root_frag(&l, &root);
+    let (x, y, mut f) = root_frag(&l, &root);
+    if let Some(d) = url.split_once('#').and_then(|u| dom.by_id(u.1)).and_then(|n| scroll_to(&f, n, h)) {
+        // Page ouverte sur une ancre : tout défile, sauf ce qui est fixé
+        let mut g = Rc::try_unwrap(dup(&f)).ok().unwrap();
+        g.kids.iter_mut().filter(|k| k.f.st.pos != crate::style::Pos::Fixed).for_each(|k| k.y -= d);
+        f = Rc::new(g)
+    }
     lap("mise en page");
     let p = Painter::new(&l, res, glyphs, &root, depth);
     if std::env::var("MOTEUR_ARBRE").is_ok() && !frame {

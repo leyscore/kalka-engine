@@ -152,11 +152,7 @@ impl Face {
         if let Some(o) = self.outlines.borrow().get(&g) {
             return o.clone();
         }
-        let mut p = Pen(vec![]);
-        if let Some(o) = self.fref.outline_glyphs().get(GlyphId::new(g)) {
-            let _ = o.draw(DrawSettings::unhinted(FSize::new(1.0), LocationRef::new(&self.coords)), &mut p);
-        }
-        // Taille 1 perd de la précision en 26.6 : on trace à la taille du cadratin
+        // Sans taille : aucune perte par arrondi
         let mut q = Pen(vec![]);
         if let Some(o) = self.fref.outline_glyphs().get(GlyphId::new(g)) {
             let _ = o.draw(DrawSettings::unhinted(FSize::unscaled(), LocationRef::new(&self.coords)), &mut q);
@@ -174,6 +170,14 @@ impl Face {
         let r = Rc::new(q.0);
         self.outlines.borrow_mut().insert(g, r.clone());
         r
+    }
+    /// Contour tracé à une taille précise, en pixels, ses points arrondis comme ceux des lettres affichées.
+    pub fn drawn(&self, g: u32, size: f32) -> Vec<Seg> {
+        let mut p = Pen(vec![]);
+        if let Some(o) = self.fref.outline_glyphs().get(GlyphId::new(g)) {
+            let _ = o.draw(DrawSettings::unhinted(FSize::new(size), LocationRef::new(&self.coords)), &mut p);
+        }
+        p.0
     }
     /// Avance d'un glyphe, en cadratins.
     pub fn adv(&self, g: u32) -> f32 {

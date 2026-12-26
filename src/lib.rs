@@ -32,6 +32,7 @@ mod icc;
 mod inline;
 mod brk;
 mod layout;
+mod media;
 mod page;
 mod jpeg;
 mod photos;

@@ -935,6 +935,7 @@ pub fn shorthand(n: &str) -> Option<&'static [&'static str]> {
         "flex" => &["flex-grow", "flex-shrink", "flex-basis"],
         "flex-flow" => &["flex-direction", "flex-wrap"],
         "gap" => &["row-gap", "column-gap"],
+        "offset" => &["offset-path", "offset-distance", "offset-rotate", "offset-anchor"],
         "place-content" => &["align-content", "justify-content"],
         "place-items" => &["align-items", "justify-items"],
         "place-self" => &["align-self", "justify-self"],

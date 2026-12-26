@@ -28,6 +28,8 @@ pub struct Repl {
     pub ratio: Option<f32>,
     /// Partie montrée : x, y, largeur, hauteur, en parts de l'image
     pub view: Option<[f32; 4]>,
+    /// Commandes posées par-dessus
+    pub over: Option<Rc<crate::page::Inner>>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ctl {
@@ -389,7 +391,7 @@ impl<'a> Builder<'a> {
             Img::Url(u) => self.res.image(u).map(|i| (repl(i), d)),
             Img::Dense(i, k) => self.img(i, d * k),
             Img::None => None,
-            x => Some((Repl { k: RK::Paint(x.clone()), w: None, h: None, ratio: None, view: None }, d)),
+            x => Some((Repl { k: RK::Paint(x.clone()), w: None, h: None, ratio: None, view: None, over: None }, d)),
         }
     }
     fn content(&self, st: &Rc<Style>, l: &[Content], el: Option<NodeId>) -> Vec<B> {
@@ -754,7 +756,7 @@ impl<'a> Builder<'a> {
                 return vec![];
             }
             let r = crate::svg::intrinsic(dom, n, &st);
-            return vec![Rc::new(self.bx(Some(n), st, K::Repl(Rc::new(Repl { k: RK::Svg(n), w: r.0, h: r.1, ratio: r.2, view: None })), vec![]))];
+            return vec![Rc::new(self.bx(Some(n), st, K::Repl(Rc::new(Repl { k: RK::Svg(n), w: r.0, h: r.1, ratio: r.2, view: None, over: None })), vec![]))];
         }
         if html {
             if let Some(r) = self.special(n, e, nm, &st, fl) {
@@ -1445,7 +1447,7 @@ impl<'a> Builder<'a> {
     /// Image qui n'a pas pu être lue : une vignette et le texte de remplacement.
     fn missing(&self, n: NodeId, st: &Rc<Style>, alt: &str, src: bool, quirks: bool) -> Option<Vec<B>> {
         let z = st.zoom;
-        let hollow = |w: f32, h: f32| K::Repl(Rc::new(Repl { k: RK::Empty, w: Some(w), h: Some(h), ratio: None, view: None }));
+        let hollow = |w: f32, h: f32| K::Repl(Rc::new(Repl { k: RK::Empty, w: Some(w), h: Some(h), ratio: None, view: None, over: None }));
         let nothing = || Some(vec![Rc::new(self.bx(Some(n), st.clone(), hollow(0.0, 0.0), vec![]))]);
         let icon = |p: &Rc<Style>| {
             let mut s = Style::child_of(p, &self.c.init);
@@ -1509,7 +1511,7 @@ impl<'a> Builder<'a> {
             r.show(&st.oview);
             Some(vec![Rc::new(self.bx(Some(n), st.clone(), K::Repl(Rc::new(r)), vec![]))])
         };
-        let empty = |w: Option<f32>, h: Option<f32>, ratio: Option<f32>| Repl { k: RK::Empty, w, h, ratio, view: None };
+        let empty = |w: Option<f32>, h: Option<f32>, ratio: Option<f32>| Repl { k: RK::Empty, w, h, ratio, view: None, over: None };
         match nm {
             "br" => {
                 let mut b = self.bx(Some(n), st.clone(), K::Br, vec![]);
@@ -1540,12 +1542,11 @@ impl<'a> Builder<'a> {
                 rep(empty(Some(w), Some(h), (h > 0.0).then_some(w / h)))
             }
             "video" => {
-                if let Some(i) = e.attr("poster").and_then(|p| self.res.image(&crate::res::join(&self.c.url, p))) {
-                    return rep(repl(i));
-                }
-                rep(empty(Some(300.0), Some(150.0), Some(2.0)))
+                let i = e.attr("poster").and_then(|p| self.res.image(&crate::res::join(&self.c.url, p)));
+                let over = e.attr("controls").map(|_| crate::media::controls(true, i.is_none(), self.depth));
+                rep(Repl { over, ..i.map_or(empty(Some(300.0), Some(150.0), Some(2.0)), repl) })
             }
-            "audio" => rep(empty(Some(300.0), Some(54.0), None)),
+            "audio" => rep(Repl { over: Some(crate::media::controls(false, false, self.depth)), ..empty(Some(300.0), Some(54.0), None) }),
             "iframe" | "frame" | "object" | "embed" => {
                 let mut r = empty(Some(300.0), Some(150.0), None);
                 let u = match nm {
@@ -1561,7 +1562,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                     match self.res.fetch(&u) {
-                        Some((d, m)) if self.depth < 4 && !m.starts_with("image/") => {
+                        Some((d, m)) if self.depth < 4 && !m.starts_with("image/") && (nm != "object" || m.is_empty() || m.starts_with("text/") || ["xml", "json", "javascript"].iter().any(|x| m.ends_with(x))) => {
                             let s = crate::cascade::css_text(d);
                             r.k = RK::Frame(Rc::new(crate::page::Inner::lazy(s, u, m.contains("xml") || m.contains("xhtml"), self.depth + 1)))
                         }
@@ -2160,7 +2161,7 @@ pub fn repl(i: Rc<Image>) -> Repl {
         Image::Bitmap(b) => (Some(b.w as f32), Some(b.h as f32), (b.h > 0).then_some(b.w as f32 / b.h as f32)),
         Image::Svg(s) => s.size(),
     };
-    Repl { k: RK::Img(i), w, h, ratio, view: None }
+    Repl { k: RK::Img(i), w, h, ratio, view: None, over: None }
 }
 pub fn clone(b: &B) -> Bx {
     Bx {

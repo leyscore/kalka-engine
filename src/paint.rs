@@ -2181,12 +2181,13 @@ impl<'a> Painter<'a> {
                     b = [b[0].max(k[0]), b[1].max(k[1]), b[2].min(k[2]).max(b[0].max(k[0])), b[3].min(k[3]).max(b[1].max(k[1]))]
                 }
             }
-            // Filtré, l'élément emporte le fond relu avec lui
+            // Un filtre qui ne change que les couleurs change aussi le fond relu ; les autres le laissent dessous
+            let tint = !st.filter.is_empty() && st.filter.iter().all(|z| !matches!(z, Filter::Blur(_) | Filter::Drop(_) | Filter::Url(_)));
             let mut under = None;
             // La racine n'a rien derrière elle
             if !st.backdrop.is_empty() && !f.bx.as_ref().is_some_and(|b| b.root) {
                 let k = self.backdrop(out, self.shaped(&f, r.x, r.y), &st, &r, &h, &clip);
-                if st.filter.is_empty() {
+                if !tint {
                     if let Some((l, c)) = k {
                         out.compose(&l, &c, st.opacity, Blend::Normal)
                     }
@@ -2213,12 +2214,16 @@ impl<'a> Painter<'a> {
             };
             // La boîte d'un filtre SVG couvre aussi les calques posés dans l'élément
             let size = st.filter.iter().any(|z| matches!(z, Filter::Url(_))).then(|| more.iter().fold(self.sized(&f, x, y, &env), |r, c| r.union(&self.sized(&c.f, c.x, c.y, &c.env)))).unwrap_or(r);
-            if let Some((k, c)) = under {
-                l.compose(&k, &c, 1.0, Blend::Normal)
-            }
             put(&mut l, &f, x, y, &env);
             for c in &more {
                 put(&mut l, &c.f, c.x, c.y, &c.env)
+            }
+            let mut blend = st.blend;
+            if let Some((k, c)) = under {
+                let top = std::mem::replace(&mut l, Layer::new(b));
+                l.compose(&k, &c, 1.0, Blend::Normal);
+                l.compose(&top, &Clip { r: b, m: None }, 1.0, blend);
+                blend = Blend::Normal
             }
             let mut taint = false;
             for z in st.filter.iter() {
@@ -2228,7 +2233,7 @@ impl<'a> Painter<'a> {
             if mask {
                 self.mask(&mut l, &f, &st, &r, &h)
             }
-            out.compose_as(&l, &whole, op, st.blend, !st.backdrop.is_empty())
+            out.compose_as(&l, &whole, op, blend, !st.backdrop.is_empty())
         }
         self.depth.set(self.depth.get() - 1)
     }
@@ -3607,7 +3612,7 @@ impl<'a> Painter<'a> {
                     Image::Svg(s) => {
                         let d = snap(&r);
                         if !d.empty() {
-                            let clip = if rp.view.is_some() { clip.rect(m, &d) } else { clip };
+                            let clip = if rp.view.is_some() { clip.rect(m, &d) } else { clip.clone() };
                             let (d, r) = (whole(&d), whole(&r));
                             // Dessinée à sa taille exacte, puis posée sur les pixels entiers
                             let m = m.mul(&H::tr(d.x, d.y)).mul(&H::sc(d.w / r.w, d.h / r.h));
@@ -3624,6 +3629,10 @@ impl<'a> Painter<'a> {
             RK::Frame(p) => p.draw(self, out, m, &clip, &snap(&c)),
             RK::Paint(i) => self.draw_img(out, m, i, &snap(&c), &clip, st),
             RK::Empty => {}
+        }
+        if let Some(p) = &rp.over {
+            let (c, z) = (snap(&c), st.zoom);
+            p.draw(self, out, &m.mul(&H::tr(c.x, c.y)).mul(&H::sc(z, z)), &clip, &Rect::new(0.0, 0.0, c.w / z, c.h / z))
         }
     }
 
