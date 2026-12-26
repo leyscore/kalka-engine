@@ -2238,7 +2238,7 @@ impl<'a> L<'a> {
                 f = self.shift_wrap(k, f)
             }
             if let Some(fr) = fr {
-                seq.push((pos, nob, imposed, self.can_tail(k)));
+                seq.push((pos, nob, imposed, self.can_tail(k) && crate::brk::ends_in(&f, wm)));
                 if let Some(j) = crate::brk::back(&seq, fr) {
                     self.redo.set(Some(j));
                     self.short.set(self.short.get().min(f.bs(wm)));

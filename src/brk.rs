@@ -151,6 +151,14 @@ pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
     }
     r
 }
+/// Le dernier enfant commence-t-il avant la fin de sa boîte ? Sinon il en déborde, et couper
+/// avant lui ne déplacerait pas la suite.
+pub fn ends_in(f: &Frag, wm: Wm) -> bool {
+    let pos = |k: &Kid| if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
+    let flow = |k: &&Kid| !k.f.st.is_abs() && !matches!(k.f.k, FK::Text(_)) && k.f.bx.as_ref().is_none_or(|b| !b.floating());
+    let Some(k) = f.kids.iter().filter(flow).last() else { return true };
+    k.f.bs(wm) < 0.02 || pos(k) < f.bs(wm) - 0.02
+}
 /// Enfant posé : place, coupure à éviter avant, imposée avant, peut se couper avant sa fin.
 pub type Seq = (f32, bool, bool, bool);
 /// Coupure tombée entre deux boîtes qui doivent rester ensemble : la boîte d'avant
