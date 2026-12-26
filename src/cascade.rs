@@ -2403,6 +2403,9 @@ impl<'a> Cascade<'a> {
         if let [T::Ident(i)] = trim(v) {
             if matches!(&**i, "unset" | "initial" | "revert" | "revert-layer") {
                 let i = self.init.clone();
+                if st.anchored.iter().any(|a| &*a.0 == name) {
+                    Rc::make_mut(&mut st.anchored).retain(|a| &*a.0 != name)
+                }
                 match name {
                     "left" => st.inset[3] = Size::Auto,
                     "right" => st.inset[1] = Size::Auto,

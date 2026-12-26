@@ -3096,7 +3096,20 @@ impl<'a> L<'a> {
                         let c = crate::brk::col_at((hb, 0.0), x);
                         x - c.1 + top + place(c.0).1
                     };
-                    base = f.base.map(|x| (p(x.0), p(x.1)))
+                    // Première ligne de base : la plus haute de toutes les colonnes
+                    fn first(f: &Frag, wm: Wm, o: f32, d: u32, v: &mut Vec<f32>) {
+                        for k in &f.kids {
+                            let o = o + if !wm.vertical() { k.y } else if wm.flipped() { f.w - k.x - k.f.w } else { k.x };
+                            if let (FK::Line, Some(b)) = (&k.f.k, k.f.base) {
+                                v.push(o + b.0)
+                            } else if d < 20 && k.f.st.wm == wm && !k.f.bx.as_ref().is_some_and(|b| b.oof() || b.floating()) {
+                                first(&k.f, wm, o, d + 1, v)
+                            }
+                        }
+                    }
+                    let mut v = vec![];
+                    first(&f, wm, 0.0, 0, &mut v);
+                    base = f.base.map(|x| (v.iter().fold(p(x.0), |a, b| a.min(p(*b))), p(x.1)))
                 }
                 let oofs: Vec<Oof> = f.oof.take().into_iter().collect();
                 for i in 0..used {
@@ -3219,6 +3232,19 @@ impl<'a> L<'a> {
             if st.gaps.over { bars.extend(l) } else { bars.splice(0..0, l); }
         }
         let h = self.bsize(b, cs, w, y.max(0.0) + top + bot);
+        if st.display == Disp::Cell && cs.fh.is_some() && ofr.is_none() {
+            // Comme le contenu d'une cellule ordinaire
+            let free = h - top - bot - y.max(0.0);
+            let d = match (self.cell_asc.get(), &st.valign) {
+                (Some(x), _) => (x - base.map_or(top + y, |b: (f32, f32)| b.0)).max(0.0),
+                (_, VAlign::Middle) => q(free / 2.0).max(0.0),
+                (_, VAlign::Bottom) => free.max(0.0),
+                _ => 0.0,
+            };
+            asm.v.iter_mut().for_each(|x| x.1 += d);
+            asm.oof.iter_mut().for_each(|x| x.1 += d);
+            base = base.map(|(p, q)| (p + d, q + d))
+        }
         if let Some(m) = &b.marker {
             let mut hh = h;
             self.put_marker(b, m, &mut asm, 0.0, top, &mut base, &mut hh, cs)

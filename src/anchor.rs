@@ -55,6 +55,8 @@ struct Search<'a, 'b> {
     /// Élément visé, pour la portée des noms
     from: Option<usize>,
     skip: usize,
+    /// Contenu du parent, dans le repère de la boîte visitée
+    room: Rect,
     /// (boîte, rang dans l'arbre, rectangle, visible)
     hit: Option<(usize, usize, Rect, bool)>,
 }
@@ -83,13 +85,20 @@ impl Search<'_, '_> {
         let m = m.mul(&H::tr(x, y)).mul(&tf(f));
         let mut clip = clip;
         if let Some(b) = f.bx.as_ref().filter(|b| own && b.id != self.skip) {
-            let node = b.node.or(b.of);
-            let ok = match self.key {
-                Key::Name(n) => st.anchor_name.iter().any(|x| &**x == n) && self.scope(node, n) == self.scope(self.from, n),
-                Key::Node(n) => b.node == Some(n),
-            };
-            if ok {
-                let r = crate::svg::map_rect(&Rect::new(0.0, 0.0, f.w, f.h), &m);
+            // Un bloc qui coupe une boîte en ligne fait aussi partie d'elle
+            let me = b.id;
+            for b in b.wrap.iter().chain([b]) {
+                let node = b.node.or(b.of);
+                let ok = match self.key {
+                    Key::Name(n) => b.st.anchor_name.iter().any(|x| &**x == n) && self.scope(node, n) == self.scope(self.from, n),
+                    Key::Node(n) => b.node == Some(n),
+                };
+                if !ok {
+                    continue;
+                }
+                let all = Rect::new(0.0, 0.0, f.w, f.h);
+                let all = if b.id == me { all } else if b.st.wm.vertical() { Rect { y: self.room.y, h: self.room.h, ..all } } else { Rect { x: self.room.x, w: self.room.w, ..all } };
+                let r = crate::svg::map_rect(&all, &m);
                 let vis = clip.is_none_or(|c| {
                     let i = r.inter(&c);
                     i.w > 0.0 && i.h > 0.0 || (r.w == 0.0 || r.h == 0.0)
@@ -97,7 +106,7 @@ impl Search<'_, '_> {
                 let rank = node.map(|n| n * 4 + b.of.is_some() as usize * 2).unwrap_or(0);
                 self.hit = match self.hit {
                     // Boîte coupée en plusieurs morceaux : on réunit
-                    Some((id, k, q, v)) if id == b.id => Some((id, k, q.union(&r), v || vis)),
+                    Some((id, k, q, v)) if id == b.id || b.node.is_some() && k == rank => Some((id, k, q.union(&r), v || vis)),
                     Some(h) if h.1 > rank => Some(h),
                     _ => Some((b.id, rank, r, vis)),
                 }
@@ -108,6 +117,8 @@ impl Search<'_, '_> {
             }
         }
         for k in &f.kids {
+            let e = [0, 1, 2, 3].map(|i| f.bor[i] + f.pad[i]);
+            self.room = Rect::new(0.0, 0.0, f.w, f.h).inset(e).off(-k.x, -k.y);
             self.go(&k.f, k.x, k.y, &m, clip, false)
         }
     }
@@ -145,6 +156,8 @@ fn side(t: &T, prop: &str, r: &Rect, st: &Style, cwm: Wm, cdir: Dir) -> Option<f
     }
 }
 struct Env<'a, 'b> {
+    /// Contenu du bloc conteneur
+    room: Rect,
     l: &'a L<'b>,
     b: &'a Bx,
     seen: Seen<'a>,
@@ -153,11 +166,16 @@ struct Env<'a, 'b> {
 }
 impl Env<'_, '_> {
     fn find(&self, key: Key) -> Option<(Rect, bool)> {
-        let mut s = Search { l: self.l, key, from: self.b.node.or(self.b.of), skip: self.b.id, hit: None };
+        let mut s = Search { l: self.l, key, from: self.b.node.or(self.b.of), skip: self.b.id, room: self.room, hit: None };
         for (x, y, f) in (self.seen)() {
+            s.room = self.room.off(-x, -y);
             s.go(&f, x, y, &H::ID, None, false)
         }
         s.hit.map(|h| (h.2, h.3))
+    }
+    /// Place où un débordement reste visible : la page entière si elle défile.
+    fn limit(&self, cb: Rect) -> Rect {
+        (self.seen)().iter().filter(|(_, _, f)| f.bx.as_ref().is_some_and(|b| b.root)).fold(cb, |r, (x, y, f)| r.union(&Rect::new(*x, *y, f.w, f.h)))
     }
     /// Ancre par défaut (position-anchor, ou l'élément qui porte le pseudo-élément).
     fn default(&self, st: &Style) -> Option<(Rect, bool)> {
@@ -227,7 +245,7 @@ impl Env<'_, '_> {
     fn resolve(&self, st: &Rc<Style>, cb: Rect) -> (Rc<Style>, Rect, Place) {
         let mut st = st.clone();
         let d = self.default(&st);
-        let mut p = Place { anchor: d.map(|d| d.0), area: None, limit: cb, on: true };
+        let mut p = Place { anchor: d.map(|d| d.0), area: None, limit: self.limit(cb), on: true };
         let mut nb = cb;
         if let (Some((x, y)), Some((a, _))) = (st.pos_area, d) {
             let cut = |k: u8, c0: f32, c1: f32, a0: f32, a1: f32| {
@@ -327,7 +345,9 @@ fn flip(st: &Style, how: &str, cv: bool) -> Style {
 /// Place un élément concerné par les ancres. None : il ne doit pas se voir.
 pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f32, f32, Rc<Frag>)> {
     let base = &o.bx;
-    let e = Env { l, b: base, seen, cwm: cst.wm, cdir: cst.dir };
+    let px = |i: usize| if let LP::Px(v) = &cst.padding[i] { *v } else { 0.0 };
+    let room = Rect::new(cb.x + px(3), cb.y + px(0), cb.w - px(1) - px(3), cb.h - px(0) - px(2));
+    let e = Env { room, l, b: base, seen, cwm: cst.wm, cdir: cst.dir };
     let cv = cst.wm.vertical();
     let mk = |s: Rc<Style>, k: usize| -> B {
         let mut x = crate::boxes::clone(base);
@@ -364,7 +384,6 @@ pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f3
     if base.st.pos_try.1 > 0 {
         r.sort_by(|a, b| key(&b.4).partial_cmp(&key(&a.4)).unwrap())
     }
-    if std::env::var("ANC").is_ok() { for x in &r { eprintln!("{} {:?} {:?} {:?}", x.0, x.4, x.1.inset, x.2) } }
     let only = r.len() == 1;
     let mut first = None;
     for (i, st, nb, p, _) in r {

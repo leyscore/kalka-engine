@@ -905,6 +905,9 @@ impl<'a> Cx<'a> {
             a.safe = t == "safe";
             a.hard = !a.safe;
             t = p.next()?.ident()?.to_ascii_lowercase();
+            if matches!(t.as_str(), "normal" | "auto" | "stretch" | "first" | "last" | "baseline" | "legacy" | "space-between" | "space-around" | "space-evenly") {
+                return None;
+            }
         }
         if t == "first" || t == "last" {
             let l = t == "last";

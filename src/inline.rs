@@ -1705,40 +1705,58 @@ impl L<'_> {
         }
         for (i, bb, o) in oofs {
             // Un positionné dans une boîte en ligne positionnée se cale sur elle
-            let own = o.owner();
-            if let Some(id) = own {
-                if let Some((rect, ist, rel)) = self.inline_rect(asm, v0, id, wm, st.dir, cw, hdef) {
-                    let (x, y) = Asm::phys(wm, st.dir, i, bb, 0.0, 0.0, 0.0, 0.0);
-                    let mut o2 = o.clone();
-                    o2.x = x;
-                    o2.y = y;
-                    if rtl {
-                        if wm.vertical() { o2.ay = 2 } else { o2.ax = 2 }
-                    }
-                    if wm.flipped() {
-                        o2.ax = 2
-                    }
-                    let seen = || {
-                        asm.v.iter().map(|(li, lb, f)| {
-                            let (x, y) = Asm::phys(wm, st.dir, *li, *lb, f.is(wm), f.bs(wm), 0.0, 0.0);
-                            (x, y, f.clone())
-                        }).collect::<Vec<_>>()
-                    };
-                    let Some(r) = self.absolute(&o2, rect, &ist, &seen) else { continue };
-                    let (x, y, k) = self.oof_brk(&o2, rect, wm, 0.0, frag.map(|f| (f.0, f.1 - top)), r);
-                    let (x, y) = (x + rel.0, y + rel.1);
-                    // Retour en coordonnées logiques (la conversion est son propre inverse)
-                    let (wi, wb) = (k.is(wm), k.bs(wm));
-                    let (pi, pb) = if wm.vertical() { (y, x) } else { (x, y) };
-                    let li = if rtl { -pi - wi } else { pi };
-                    let lb = if wm.flipped() { -pb - wb } else { pb };
-                    asm.v.push((li, lb, k));
-                    continue;
-                }
+            let (x, y) = Asm::phys(wm, st.dir, i, bb, 0.0, 0.0, 0.0, 0.0);
+            let mut o2 = o.clone();
+            o2.x = x;
+            o2.y = y;
+            if rtl {
+                if wm.vertical() { o2.ay = 2 } else { o2.ax = 2 }
+            }
+            if wm.flipped() {
+                o2.ax = 2
+            }
+            if self.in_inline(asm, v0, &o2, st, cw, hdef, frag.map(|f| (f.0, f.1 - top))) {
+                continue;
             }
             asm.oof.push((i, bb, o))
         }
+        // Et ceux que contiennent les blocs posés dans les lignes
+        for n in v0..asm.v.len() {
+            let (li, lb, f) = asm.v[n].clone();
+            if !matches!(f.k, FK::Line) || f.oof.borrow().is_empty() {
+                continue;
+            }
+            let (x, y) = Asm::phys(wm, st.dir, li, lb, f.is(wm), f.bs(wm), 0.0, 0.0);
+            for o in f.oof.take().into_iter() {
+                let o2 = Oof { x: o.x + x, y: o.y + y, ..o.clone() };
+                if !self.in_inline(asm, v0, &o2, st, cw, hdef, frag.map(|f| (f.0, f.1 - top))) {
+                    f.oof.borrow_mut().push(o)
+                }
+            }
+        }
         stop.unwrap_or((y, base))
+    }
+    /// Pose un positionné (place physique) dans la boîte en ligne qui le contient. Faux si elle n'est pas ici.
+    #[allow(clippy::too_many_arguments)]
+    fn in_inline(&self, asm: &mut Asm, v0: usize, o: &Oof, st: &Rc<Style>, cw: f32, hdef: Option<f32>, frag: Option<(f32, f32)>) -> bool {
+        let (wm, dir) = (st.wm, st.dir);
+        let Some((rect, ist, rel)) = o.owner().and_then(|id| self.inline_rect(asm, v0, id, wm, dir, cw, hdef)) else { return false };
+        let seen = || {
+            asm.v.iter().map(|(li, lb, f)| {
+                let (x, y) = Asm::phys(wm, dir, *li, *lb, f.is(wm), f.bs(wm), 0.0, 0.0);
+                (x, y, f.clone())
+            }).collect::<Vec<_>>()
+        };
+        let Some(r) = self.absolute(o, rect, &ist, &seen) else { return true };
+        let (x, y, k) = self.oof_brk(o, rect, wm, 0.0, frag, r);
+        let (x, y) = (x + rel.0, y + rel.1);
+        // Retour en coordonnées logiques (la conversion est son propre inverse)
+        let (wi, wb) = (k.is(wm), k.bs(wm));
+        let (pi, pb) = if wm.vertical() { (y, x) } else { (x, y) };
+        let li = if st.rtl() { -pi - wi } else { pi };
+        let lb = if wm.flipped() { -pb - wb } else { pb };
+        asm.v.push((li, lb, k));
+        true
     }
     /// Fond de ::first-line : une boîte en ligne autour du contenu de la ligne.
     fn first_line_bg(&self, f: &mut Frag, b: &Bx, fs: &Rc<Style>, asc: f32, wm: Wm) {
@@ -3039,7 +3057,7 @@ impl L<'_> {
         (fr.w, fr.h) = if wm.vertical() { (h, cw) } else { (cw, h) };
         // Positionnés trouvés dans les atomes : ils remontent avec la ligne
         for k in &kids {
-            collect(&k.f, k.x, k.y, &fr)
+            collect(&k.f, k.x, k.y, &fr, &mut vec![])
         }
         fr.kids = kids;
         let oof = oof.into_iter().map(|(x, below, blk, bx, inl)| (if blk { 0.0 } else { x }, blk && (below || true) && blk, bx, inl)).collect();
@@ -3335,13 +3353,25 @@ impl Line {
         s.round().max(0.0)
     }
 }
-fn collect(f: &Frag, x: f32, y: f32, to: &Frag) {
-    for o in f.oof.take().into_iter() {
+/// Fait remonter à la ligne les positionnés des atomes ; `up` : les boîtes en ligne traversées, du dehors au dedans,
+/// qui peuvent leur servir de bloc conteneur.
+fn collect(f: &Frag, x: f32, y: f32, to: &Frag, up: &mut Vec<(usize, bool)>) {
+    for mut o in f.oof.take().into_iter() {
+        if !up.is_empty() {
+            o.inl.splice(0..0, up.iter().copied());
+        }
         to.oof.borrow_mut().push(Oof { x: o.x + x, y: o.y + y, ..o })
     }
     if matches!(f.k, FK::Inline(..)) {
+        let own = f.bx.as_ref().filter(|_| L::abs_cb(&f.st, &f.k, false));
+        if let Some(b) = own {
+            up.push((b.shell.unwrap_or(b.id), !f.st.filter.is_empty()))
+        }
         for k in &f.kids {
-            collect(&k.f, x + k.x, y + k.y, to)
+            collect(&k.f, x + k.x, y + k.y, to, up)
+        }
+        if own.is_some() {
+            up.pop();
         }
     }
 }
