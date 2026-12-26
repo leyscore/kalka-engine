@@ -863,7 +863,7 @@ impl L<'_> {
                 }
                 let lay = |y: f32| -> Vec<(usize, Rc<Frag>)> { mine.iter().filter(|k| i.cells[**k].b.st.wm.vertical() == v).map(|k| (*k, cell(*k, None, Some((fr.0, fr.1 + y))))).collect() };
                 let mut l = lay(y);
-                if l.iter().any(|f| self.stuck(&f.1, wm, fr, y)) {
+                if l.iter().any(|f| self.stuck(&f.1, wm, fr, y, false)) {
                     y = Self::next_col(fr, y);
                     l = lay(y)
                 }

@@ -1091,7 +1091,7 @@ impl<'a> Painter<'a> {
             env.p3d = false
         }
         let item = !b.oof() && (p.st.display.is_flex() || p.st.display.is_grid()) && matches!(p.k, FK::Box);
-        let ctx = is_ctx(st, item, inline) || b.node.is_some_and(|n| self.masks.contains_key(&n));
+        let ctx = is_ctx(st, item, inline) || b.root && (st.border.iter().any(|b| b.width() > 0.0) || !st.bshadow.is_empty()) || b.node.is_some_and(|n| self.masks.contains_key(&n));
         // Un positionné peut appartenir à un contexte situé entre lui et son bloc conteneur
         if b.oof() {
             env.decos = Rc::default();
@@ -1290,6 +1290,16 @@ impl<'a> Painter<'a> {
                 let p = if st.wm.vertical() { Rect::new(p.x, r.y, p.w, r.h) } else { Rect::new(r.x, p.y, r.w, p.h) };
                 b.cuts.borrow_mut().insert((Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits()), p);
             }
+            // Le fond s'arrête avec le contenu quand le bord bas est passé seul dans la colonne suivante
+            let clip = match env.cols.last().filter(|_| f.cut > 0.0 && matches!(f.k, FK::Box)) {
+                Some((_, t)) => {
+                    let e = if !st.wm.vertical() { y + f.cut } else if st.wm.flipped() { x + f.w - f.cut } else { x + f.cut };
+                    let r = if !st.wm.vertical() { Rect::new(-1e6, -1e6, 2e6, e + 1e6) } else if st.wm.flipped() { Rect::new(e, -1e6, 1e6, 2e6) } else { Rect::new(-1e6, -1e6, e + 1e6, 2e6) };
+                    let inside = if st.wm.vertical() { e > t.x + 0.01 && e < t.r() - 0.01 } else { e > t.y + 0.01 && e < t.b() - 0.01 };
+                    if inside { self.clip_rect(&clip, &r) } else { clip }
+                }
+                None => clip,
+            };
             let op = Op::Deco(f.clone(), x, y, clip.clone());
             match f.k {
                 FK::Inline(..) if flow => sub.inl.push(op),
@@ -1500,7 +1510,13 @@ impl<'a> Painter<'a> {
             sub.bgs.push(Op::Rules(f.clone(), x, y, env.clip.clone(), own))
         }
         env.cur = id;
-        for k in &f.kids {
+        // Le décor d'un tableau passe sous son titre, même quand ils se chevauchent
+        let mut caps: Vec<&Kid> = vec![];
+        if matches!(f.k, FK::Bare) && f.kids.len() > 1 && matches!(st.display, Disp::Table | Disp::InlineTable) {
+            caps = f.kids.iter().filter(|k| k.f.st.display == Disp::Caption).collect()
+        }
+        let first = f.kids.iter().filter(|k| caps.is_empty() || k.f.st.display != Disp::Caption);
+        for k in first.chain(caps.iter().copied()) {
             // Le cadre d'un groupe de champs ne coupe pas sa légende
             if k.f.bx.as_ref().is_some_and(|b| b.legend) {
                 let e = Env { clip: open.0.clone(), base: open.1.clone(), ..env.clone() };
@@ -1786,7 +1802,7 @@ impl<'a> Painter<'a> {
                     let off = f.st.outline_off.max(-f.w.min(f.h) / 2.0);
                     let w = (off + if f.st.outline_auto { 3.0 } else { f.st.outline.width() }).max(0.0);
                     {
-                        let r = self.shaped(f, *x, *y).map_or(Rect::new(*x, *y, f.w, f.h), |s| s.extent(&f.st));
+                        let r = self.shaped(f, *x, *y).map_or_else(|| self.ringed(f, *x, *y).iter().fold(Rect::new(*x, *y, f.w, f.h), |a, r| a.union(r)), |s| s.extent(&f.st));
                         (f, *x, *y, c, r.grow(w), 2.0)
                     }
                 }
@@ -1902,7 +1918,36 @@ impl<'a> Painter<'a> {
                 Op::Text(f, x, y, c, d, lb, ln) => self.text(out, f, *x, *y, m, c, d, *lb, *ln),
                 Op::Repl(f, x, y, c) => self.repl(out, f, *x, *y, m, c),
                 Op::Ctl(f, x, y, c) => crate::controls::draw(self, out, f, *x, *y, m, c),
-                Op::Outline(f, x, y, c) => self.outline(out, f, *x, *y, m, c),
+                Op::Outline(f, x, y, c) => {
+                    let mut rs = self.ringed(f, *x, *y);
+                    let mut main = vec![rs[0]];
+                    if let (FK::Inline(..), Some(b)) = (&f.k, &f.bx) {
+                        // Les lignes d'une même boîte partagent un contour, tracé avec la première
+                        let mates = v.iter().filter_map(|o| if let Op::Outline(g, x, y, k) = o { Some((g, x, y, k)) } else { None }).filter(|o| matches!(o.0.k, FK::Inline(..)) && o.0.bx.as_ref().is_some_and(|g| g.id == b.id) && o.3.r == c.r);
+                        let mut first = true;
+                        for (n, g) in mates.enumerate() {
+                            if Rc::ptr_eq(g.0, f) {
+                                first = n == 0;
+                                continue;
+                            }
+                            main.push(Rect::new(*g.1, *g.2, g.0.w, g.0.h));
+                            rs.extend(self.ringed(g.0, *g.1, *g.2))
+                        }
+                        if rs.len() > 1 && self.shaped(f, *x, *y).is_none() {
+                            let edge = f.bor.iter().all(|b| *b > 0.0);
+                            if first {
+                                if self.ring_all(out, &f.st, &rs, &main, edge, m, c) {
+                                    continue;
+                                }
+                            } else if self.ring_all(&mut Layer::new([0; 4]), &f.st, &rs, &main, edge, m, &Clip { r: [0; 4], m: None }) {
+                                continue;
+                            }
+                        }
+                    } else if rs.len() > 1 && self.shaped(f, *x, *y).is_none() && self.ring_all(out, &f.st, &rs, &main, f.bor.iter().all(|b| *b > 0.0), m, c) {
+                        continue;
+                    }
+                    self.outline(out, f, *x, *y, m, c)
+                }
                 Op::Sub(s) => self.sub(out, s, m),
             }
         }
@@ -2088,6 +2133,10 @@ impl<'a> Painter<'a> {
             self.depth.set(self.depth.get() - 1);
             return;
         }
+        // Un positionné parti hors de la découpe de l'élément garde ses effets : chacun se découpe avant le calque
+        let own = (whole.clone(), clip.clone());
+        let fled = *st.clip_path == ClipPath::None && st.clip.is_none() && st.filter.is_empty() && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id));
+        let whole = if fled { Clip { r: out.bounds(), m: None } } else { whole };
         let mut b = whole.cut(out.bounds()).r;
         if b[0] < b[2] && b[1] < b[3] {
             if blur > 0.0 {
@@ -2129,7 +2178,10 @@ impl<'a> Painter<'a> {
                 return;
             }
             let mut l = Layer::new(b);
-            let put = |l: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env| self.inside(l, f, x, y, env, &m, env.cols.iter().fold(Clip { r: b, m: None }, |k, c| k.rect(&h, &c.0)), Clip { r: b, m: None });
+            let put = |l: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env| {
+                let c = if fled { (own.1.cut(b), own.0.cut(b)) } else { (env.cols.iter().fold(Clip { r: b, m: None }, |k, c| k.rect(&h, &c.0)), Clip { r: b, m: None }) };
+                self.inside(l, f, x, y, env, &m, c.0, c.1)
+            };
             // La boîte d'un filtre SVG couvre aussi les calques posés dans l'élément
             let size = st.filter.iter().any(|z| matches!(z, Filter::Url(_))).then(|| more.iter().fold(self.sized(&f, x, y, &env), |r, c| r.union(&self.sized(&c.f, c.x, c.y, &c.env)))).unwrap_or(r);
             if let Some((k, c)) = under {
@@ -2637,6 +2689,25 @@ impl<'a> Painter<'a> {
         }
         // Ombres portées
         if !st.bshadow.is_empty() {
+            let cut;
+            let mut rr = rr;
+            let clip = match f.k {
+                // Rien ne dépasse du côté où la boîte continue sur une autre ligne
+                FK::Inline(a, z) if !((a || f.cut as u8 & 1 != 0) && (z || f.cut as u8 & 2 != 0)) => {
+                    let (a, z) = (a || f.cut as u8 & 1 != 0, z || f.cut as u8 & 2 != 0);
+                    let (a, z) = if st.rtl() { (z, a) } else { (a, z) };
+                    let (lo, hi) = (if a { 1e4 } else { 0.0 }, if z { 1e4 } else { 0.0 });
+                    let q = if st.wm.vertical() { Rect::new(s.x - 1e4, s.y - lo, s.w + 2e4, s.h + lo + hi) } else { Rect::new(s.x - lo, s.y - 1e4, s.w + lo + hi, s.h + 2e4) };
+                    cut = clip.rect(m, &q);
+                    // L'ombre, elle, continue jusqu'à la coupure
+                    let far = st.bshadow.iter().map(|h| h.x.abs().max(h.y.abs()) + 2.0 * h.blur + h.spread.abs()).fold(0.0, f32::max).ceil();
+                    let (lo, hi) = (if a { 0.0 } else { far }, if z { 0.0 } else { far });
+                    let q = &mut rr.r;
+                    if st.wm.vertical() { (q.y, q.h) = (q.y - lo, q.h + lo + hi) } else { (q.x, q.w) = (q.x - lo, q.w + lo + hi) }
+                    &cut
+                }
+                _ => clip,
+            };
             for h in st.bshadow.iter().rev().filter(|h| !h.inset) {
                 self.shadow(out, m, clip, &rr, h, !is_canvas && st.bgc.srgb()[3] >= 1.0)
             }
@@ -2651,7 +2722,7 @@ impl<'a> Painter<'a> {
             // Sur son propre calque, le fond d'une cellule s'arrête aux bordures fusionnées
             let inner;
             let clip = if collapsed && st.display == Disp::Cell && self.lifted(b) {
-                inner = clip.rect(m, &rr.inset(bor).r);
+                inner = clip.rect(m, &snap(&Rect::new(r.x + bor[3], r.y + bor[0], (r.w - bor[1] - bor[3]).max(0.0), (r.h - bor[0] - bor[2]).max(0.0))));
                 &inner
             } else {
                 clip
@@ -2666,7 +2737,7 @@ impl<'a> Painter<'a> {
                 let p = snap(&r).inset(bor);
                 self.inside.set(Some(Rect::new(p.x, p.y, p.w.max(w - bor[3]), p.h.max(h - bor[0]))))
             }
-            let bleed = if !round || !any_b || st.bimage.src != Img::None || collapsed { 0 } else if all_op { 1 } else { 2 };
+            let bleed = if !round || !any_b || st.bimage.src != Img::None || collapsed { 0 } else if all_op && f.cut == 0.0 { 1 } else { 2 };
             if bleed == 2 && st.bg.iter().all(|l| l.clip == BoxRef::Border) {
                 // Fond et bordure découpés ensemble
                 let c = clip.path(m, &rr.path(), false).cut(out.bounds());
@@ -2922,7 +2993,8 @@ impl<'a> Painter<'a> {
         if self.shaped_outline(out, f, x, y, m, clip) {
             return;
         }
-        let r = snap(&Rect::new(x, y, f.w, f.h));
+        let r = Rect::new(x, y, f.w, f.h);
+        let r = snap(&r);
         let w = st.outline.width();
         let c = st.outline.c.unwrap_or(st.color);
         if st.outline_auto {
@@ -2957,6 +3029,9 @@ impl<'a> Painter<'a> {
         if !st.bgc.is_clear() {
             out.rect(c.r, &c, &solid(&st.bgc), Blend::Normal)
         }
+        // Une image ne va pas sous la place réservée à la barre de défilement
+        let g = crate::layout::gutter(&f.st);
+        let c = if g == [0.0; 4] { c } else { c.rect(m, &Rect::new(0.0, 0.0, self.vw, 1e6).inset([0.0, g[1], 0.0, g[3]])) };
         for l in st.bg.iter().rev() {
             let big = Rect::new(-1e5, -1e5, 2e5, 2e5);
             self.layer(out, m, &c, st, l, r, f.bor, f.pad, None, &big, l.blend)
@@ -3007,7 +3082,8 @@ impl<'a> Painter<'a> {
                 BoxRef::Border if self.inside.get().is_some() => full_rr.inset(bor),
                 BoxRef::Padding => full_rr.inset(bor),
                 BoxRef::Content => full_rr.inset(std::array::from_fn(|i| bor[i] + pad[i])),
-                BoxRef::BorderArea | BoxRef::BorderText => RRect::rect(s),
+                // Un contour dessiné par border-shape peut sortir de la boîte ; la découpe s'arrête à lui
+                BoxRef::BorderArea | BoxRef::BorderText => RRect::rect(Rect::new(s.x - s.w, s.y - s.h, 3.0 * s.w, 3.0 * s.h)),
                 _ => rr,
             }
         };

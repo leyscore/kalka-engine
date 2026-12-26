@@ -333,7 +333,7 @@ impl<'a> Builder<'a> {
                 l.push(Inst { lvl, owner, val: 0, rev: false })
             }
             let i = l.last_mut().unwrap();
-            i.val = i.val.saturating_add(if implicit.is_some() && n == li && i.rev && !st.c_inc.iter().any(|x| x.0 == li) { -v } else { v })
+            i.val = i.val.checked_add(if implicit.is_some() && n == li && i.rev && !st.c_inc.iter().any(|x| x.0 == li) { -v } else { v }).unwrap_or(i.val)
         }
         if let Some((v, true)) = implicit {
             let l = c.entry(li.clone()).or_default();
@@ -765,7 +765,13 @@ impl<'a> Builder<'a> {
         let st = match html && nm == "fieldset" {
             true if st.display.table_part() => {
                 let mut s = (*st).clone();
-                s.display = Disp::Block;
+                s.display = Disp::FlowRoot;
+                Rc::new(s)
+            }
+            // Il garde en lui marges et flottants
+            true if st.display == Disp::Block => {
+                let mut s = (*st).clone();
+                s.display = Disp::FlowRoot;
                 Rc::new(s)
             }
             true => self.control_style(&st),
@@ -1472,7 +1478,8 @@ impl<'a> Builder<'a> {
             return nothing();
         }
         // Sinon un simple bout de texte précédé de la vignette
-        let mut s = (*self.control_style(st)).clone();
+        let input = self.c.dom.elem(n).is_some_and(|e| e.name == "input");
+        let mut s = if input { (**st).clone() } else { (*self.control_style(st)).clone() };
         if st.display == Disp::Inline {
             (s.width, s.height, s.aspect) = (Size::Auto, Size::Auto, None)
         }
@@ -1510,43 +1517,11 @@ impl<'a> Builder<'a> {
                 }
                 // Image absente : texte de remplacement
                 let alt = e.attr("alt").unwrap_or("");
-                let sized = !st.width.is_auto() || !st.height.is_auto();
                 if nm == "img" {
                     return self.missing(n, st, alt, src.is_some(), dom.quirks);
                 }
-                if (src.is_none() && e.attr("alt").is_none()) || (alt.is_empty() && e.attr("alt").is_some()) || !sized {
-                    if alt.is_empty() && !sized && src.is_some() && e.attr("alt").is_none() {
-                        return rep(empty(Some(16.0), Some(16.0), None));
-                    }
-                    if alt.is_empty() {
-                        return if sized && (e.attr("alt").is_none() || dom.quirks) { rep(empty(Some(0.0), Some(0.0), None)) } else { rep(empty(Some(0.0), Some(0.0), None)) };
-                    }
-                    let ist = self.anon_style(st, Disp::Inline);
-                    return Some(self.wrap(Some(n), n, st.clone(), vec![self.text(&ist, alt)], None));
-                }
-                let mut s = (**st).clone();
-                if s.display == Disp::Inline {
-                    s.display = Disp::InlineBlock
-                }
-                s.ovx = Overflow::Hidden;
-                s.ovy = Overflow::Hidden;
-                let s = Rc::new(s);
-                let mut bs = Style::child_of(&s, &self.c.init);
-                bs.display = Disp::Block;
-                for b in bs.border.iter_mut() {
-                    *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
-                }
-                bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
-                bs.border_box = true;
-                bs.height = Size::Len(LP::Pct(100.0));
-                bs.width = Size::Len(LP::Pct(100.0));
-                let bs = Rc::new(bs);
-                let ist = self.anon_style(&bs, Disp::Inline);
-                let mut icon = Style::child_of(&bs, &self.c.init);
-                icon.display = Disp::Inline;
-                let ic = Rc::new(self.bx(None, Rc::new(icon), K::Repl(Rc::new(empty(Some(16.0), Some(16.0), None))), vec![]));
-                let inner = Rc::new(self.bx(None, bs, K::Box, vec![ic, self.text(&ist, alt)]));
-                Some(vec![Rc::new(self.bx(Some(n), s, K::Box, vec![inner]))])
+                let alt = e.attr("alt").unwrap_or("Submit");
+                self.missing(n, st, alt, !alt.is_empty(), dom.quirks || e.attr("alt").is_none())
             }
             "canvas" => {
                 let (w, h) = (e.attr("width").and_then(crate::hints::int).filter(|v| *v >= 0).unwrap_or(300) as f32, e.attr("height").and_then(crate::hints::int).filter(|v| *v >= 0).unwrap_or(150) as f32);
@@ -1984,6 +1959,14 @@ impl<'a> Builder<'a> {
                         let mut k = vec![];
                         if !v.is_empty() {
                             k.push(self.text(&ist, v))
+                        }
+                        if st.display.is_flex() || st.display.is_grid() {
+                            // Le texte d'un bouton input ne devient pas un enfant de grille
+                            let mut s = (**st).clone();
+                            s.display = if st.inline_block() { Disp::InlineBlock } else { Disp::Block };
+                            let mut b = self.bx(Some(n), Rc::new(s), K::Box, k);
+                            b.ctl = Some((Ctl::Button, 0.0, v.is_empty().then_some(lh)));
+                            return Some(vec![Rc::new(b)]);
                         }
                         make(Ctl::Button, 0.0, if v.is_empty() { Some(lh) } else { None }, k)
                     }

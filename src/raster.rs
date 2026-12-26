@@ -104,6 +104,17 @@ impl Clip {
                 return self.cut(v.map(|x| x.round().clamp(-1e9, 1e9) as i32));
             }
         }
+        // Une bande sans fin perd ses décimales une fois tournée : elle se borne à ce qui se voit
+        let mut r = *r;
+        if (r.w > 1e5 || r.h > 1e5) && m.affine() && !self.empty() {
+            if let Some(i) = m.inv() {
+                let v = Rect::new(self.r[0] as f32, self.r[1] as f32, (self.r[2] - self.r[0]) as f32, (self.r[3] - self.r[1]) as f32);
+                if v.w < 1e5 && v.h < 1e5 {
+                    r = r.inter(&v.map(&i).grow(4.0))
+                }
+            }
+        }
+        let r = &r;
         self.path(m, &rect_path(r), false)
     }
 }

@@ -2792,7 +2792,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
             }
         }
     }
-    if st.gutter > 0 && (is_root || sc(st.ovx)) {
+    if st.gutter > 0 && (is_root && !st.is_abs() || !is_root && sc(st.ovx)) {
         let g = crate::layout::gutter(st);
         for (i, g) in g.into_iter().enumerate().filter(|g| g.1 > 0.0) {
             if is_root {

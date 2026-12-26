@@ -1124,6 +1124,7 @@ impl L<'_> {
                     None => {
                         rows = tracks(t, &c, Mode::Rows, &gr, false, hmin, &fit);
                         let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
+                        let tot = if tot == 0.0 && self.typed(b) { self.lh(st) } else { tot };
                         let h = (self.bsize(b, cs, w, tot + top + bot) - top - bot).max(0.0);
                         ih = h;
                         let pct = t.iter().any(|t| [&t.min, &t.max].iter().any(|x| matches!(x, Ts::Len(l) if l.has_pct())));

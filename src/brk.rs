@@ -292,7 +292,8 @@ impl L<'_> {
     }
     /// Le tout premier contenu est-il parti seul dans la colonne suivante ?
     /// Une boîte ne se coupe pas avant son premier enfant : elle part avec lui.
-    pub fn stuck(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32) -> bool {
+    /// `prev` : un frère la précède, une coupure est donc permise ici.
+    pub fn stuck(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32, prev: bool) -> bool {
         let r = within(fr, y);
         if r == 0.0 || f.st.is_abs() {
             return false;
@@ -308,6 +309,13 @@ impl L<'_> {
         // Marges du haut qui ne sortent pas de leur parent
         let mut gap = 0f32;
         for _ in 0..60 {
+            // Son bord bas ne tient pas sous un contenu qui, lui, tenait
+            let foot = f.bor[a.be] + f.pad[a.be];
+            let low = o + f.bs(wm) - foot;
+            let hollow = f.bs(wm) - foot - f.bor[a.bs] - f.pad[a.bs] < 0.02 && low < room && low + foot > room + 0.02;
+            if prev && matches!(f.k, FK::Box) && foot > 0.0 && !f.st.box_deco_clone && f.st.wm.vertical() == wm.vertical() && ((low - room).abs() < 0.03 || hollow) && o < room - 0.03 {
+                return true;
+            }
             if matches!(f.k, FK::Line | FK::Repl | FK::Col(..)) || f.kids.is_empty() {
                 let gone = (o - room).abs() < 0.03 && edge < room - 0.03;
                 if gone && matches!(f.k, FK::Line | FK::Repl) {
@@ -361,7 +369,7 @@ impl L<'_> {
         }
         let at = |y: f32| Some((fr.0, fr.1 + y));
         let mut nat = lay(if auto { None } else { Some(h) }, at(y));
-        if self.stuck(&nat, wm, fr, y) {
+        if self.stuck(&nat, wm, fr, y, false) {
             y = Self::next_col(fr, y);
             nat = lay(if auto { None } else { Some(h) }, at(y))
         }

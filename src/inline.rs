@@ -39,6 +39,8 @@ pub struct Ifc {
     /// Coupure possible avant le caractère : 1 oui, 2 avec un trait d'union
     /// Coupes permises avant chaque caractère : 1 oui, 2 avec un trait d'union, 3 et 4 : pareil, seulement si le groupe de mots ne tient pas (`loose`)
     pub brk: Vec<u8>,
+    /// Places où une espace avalée laisse passer à la ligne
+    opens: Vec<usize>,
     pub loose: std::cell::Cell<bool>,
     pub phrase: bool,
     /// Limites de graphèmes
@@ -504,6 +506,8 @@ impl Bld<'_, '_> {
                         self.f.tx.push(if st.ttransform.1 { '\u{3000}' } else { ' ' });
                         self.sp = true;
                         self.word = false
+                    } else if !st.nowrap && self.f.tx.last() == Some(&' ') {
+                        self.f.opens.push(self.f.tx.len())
                     }
                     continue;
                 }
@@ -746,7 +750,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, fl, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], opens: vec![], loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, fl, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -1143,6 +1147,11 @@ impl L<'_> {
                 }
             }
             i = z
+        }
+        for i in std::mem::take(&mut f.opens) {
+            if i < n && f.brk[i] == 0 {
+                f.brk[i] = 1
+            }
         }
         // Une coupe devant les marques d'isolement d'une boîte se fait devant le caractère qui suit
         for i in 1..n {
@@ -1857,7 +1866,7 @@ impl L<'_> {
             if lh > 0.0 || br.content {
                 let bl = top + y - shift + line.asc;
                 base = Some((base.map(|b| b.0).unwrap_or(bl), bl));
-                if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible || b.anon) {
+                if let (Some(t), true) = (&st.text_overflow, st.ovx != Overflow::Visible || b.anon && b.of.is_none()) {
                     self.ellipsis(b, &mut line_f, room(&br), t, false)
                 }
                 asm.v.push((start, top + y - shift, Rc::new(line_f)));
@@ -3349,8 +3358,10 @@ impl L<'_> {
             let bx = n.bx.clone();
             // Une boîte coupée par un bloc n'a pas de bord à la coupure
             let e = bx.as_ref().map(|b| b.edges).unwrap_or((true, true));
+            let apart = (open && !e.0) as u8 + 2 * (close && !e.1) as u8;
             let (open, close) = (open && e.0, close && e.1);
             let mut f = Frag::new(bx, st.clone(), FK::Inline(open, close));
+            f.cut = apart as f32;
             (f.w, f.h) = if wm.vertical() { (h, w) } else { (w, h) };
             let ax = Ax::of(st);
             f.bor = bor;
@@ -3430,7 +3441,7 @@ impl L<'_> {
         }
         let lev: Vec<u8> = parts.iter().map(|p| p.2).collect();
         let runs: Vec<(usize, usize, bool)> = reorder(&lev).into_iter().map(|i| (parts[i].0, parts[i].1, parts[i].2 % 2 == 1)).collect();
-        let ew: f32 = runs.iter().map(|r| self.glyphs(&tx, r.0, r.1, &st, r.2).iter().map(|g| g.adv).sum::<f32>()).sum();
+        let ew: f32 = runs.iter().map(|r| self.glyphs(&tx, r.0, r.1, &st, r.2).iter().map(|g| g.adv).sum::<f32>()).map(cq).sum();
         let mut end = 0f32;
         let mut started = false;
         // Garde ce qui tient dans [0, cw - ew] (ou l'inverse de droite à gauche)
@@ -3531,7 +3542,7 @@ impl L<'_> {
             for x in &g {
                 pos.push(pos.last().unwrap() + x.adv)
             }
-            let w = *pos.last().unwrap();
+            let w = cq(*pos.last().unwrap());
             let tb = Txt { gl: Rc::new(g), pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: Rc::new(Words { tx: tx.clone(), map: vec![] }), at: (0, 0), rtl: rl, sym: None };
             let mut f = Frag::new(None, st.clone(), FK::Text(tb));
             f.w = w;

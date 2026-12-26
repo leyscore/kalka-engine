@@ -160,7 +160,7 @@ pub enum FK {
 }
 impl Frag {
     pub fn new(bx: Option<B>, st: Rc<Style>, k: FK) -> Frag {
-        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX), void: None }
+        Frag { bx, st, k, w: 0.0, h: 0.0, kids: vec![], bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX), void: None, cut: 0.0 }
     }
 }
 pub struct Kid {
@@ -201,6 +201,9 @@ pub struct Frag {
     /// Sa place dans les souvenirs du dernier parcours
     pub memo: Cell<u32>,
     pub void: Option<Box<Void>>,
+    /// Fin du contenu quand le bord bas est passé seul dans la colonne suivante ; négatif : coupée ailleurs.
+    /// Boîte en ligne séparée par un bloc : 1 à son début, 2 à sa fin, 3 aux deux.
+    pub cut: f32,
 }
 impl Frag {
     pub fn is(&self, wm: Wm) -> f32 {
@@ -1034,7 +1037,8 @@ impl<'a> L<'a> {
     }
     pub fn clamp_bs(&self, b: &Bx, mut h: f32, cs: &Cs, content: Option<f32>) -> f32 {
         let v = b.st.wm.vertical();
-        if let Some(x) = self.bs_of(b, sz_max(&b.st, !v), cs, content) {
+        // La hauteur maximale d'une cellule ne la réduit pas
+        if let Some(x) = self.bs_of(b, sz_max(&b.st, !v), cs, content).filter(|_| b.st.display != Disp::Cell) {
             h = h.min(x)
         }
         // Sans hauteur de référence, les pourcentages d'un calcul valent zéro ; ses longueurs restent
@@ -1863,7 +1867,7 @@ impl<'a> L<'a> {
             base_syn: false,
             hide: false,
             ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX),
-        void: None,
+        void: None, cut: 0.0,
         };
         self.place_oof(&mut f, cs.frag);
         f
@@ -1932,7 +1936,9 @@ impl<'a> L<'a> {
                         if ok {
                             self.short.set(self.short.get().min(r.0 + bot - e))
                         }
-                        (up || ok).then_some(n - k)
+                        // Tout en haut d'une colonne, la dernière ligne part même seule plutôt que le bord sans elle
+                        let any = !ok && bot > 0.0 && cs.fh.is_none() && hdef.is_none() && early.is_empty() && n > 1 && !log[n - 1] && !st.box_deco_clone && r.0 <= e + 0.02 && r.0 + bot > e + 0.02 && frag.is_some_and(|f| crate::brk::within(f, 0.0) == 0.0);
+                        (up || ok).then_some(n - k).or(any.then_some(n - 1))
                     };
                     match crate::brk::lonely(&log, orphans, widows, crate::brk::within(fr, 0.0) == 0.0).or_else(tail) {
                         Some(i) if !early.contains(&i) && early.len() < 6 => {
@@ -2058,6 +2064,18 @@ impl<'a> L<'a> {
         }
         // Alignement du contenu dans un bloc plus haut que lui
         let free = h - top - bot - content;
+        let mut foot = 0.0;
+        if let Some(f) = frag.filter(|_| bot > 0.0 && !st.box_deco_clone && cs.fh.is_none() && !b.is_repl() && b.ctl.is_none()) {
+            // Le bord bas ne se coupe pas : il passe entier dans la colonne suivante
+            let c = h - bot;
+            let e = Self::next_col(f, (c - 0.03).max(0.0));
+            if h > e + 0.02 && c > 0.02 {
+                self.short.set(self.short.get().min(h - e));
+                self.tied.set(true);
+                h = e + crate::brk::taken(f, e, bot);
+                foot = c
+            }
+        }
         if st.display == Disp::Cell && cs.fh.is_some() {
             let d = match (self.cell_asc.get(), &st.valign) {
                 (Some(x), _) => (x - base.filter(|_| st.contain & 2 == 0).map(|b| b.0).unwrap_or(top + content)).max(0.0),
@@ -2119,6 +2137,8 @@ impl<'a> L<'a> {
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
         f.end = end;
+        // Coupée, elle n'a pas ses quatre bords dans la même colonne
+        f.cut = if foot == 0.0 && frag.is_some_and(|f| h > Self::next_col(f, 0.0) + 0.02) { -1.0 } else { foot };
         f
     }
     /// Puce extérieure, posée sur la première ligne de base.
@@ -2206,7 +2226,7 @@ impl<'a> L<'a> {
             base_syn: false,
             hide: false,
             ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX),
-        void: None,
+        void: None, cut: 0.0,
         })
     }
     /// Pousse une position au début de la colonne suivante.
@@ -2477,7 +2497,11 @@ impl<'a> L<'a> {
                     if let Some(fr) = fr {
                         c.frag = Some((fr.0, fr.1 + py - y0))
                     }
+                    let tied = self.tied.get();
                     f = self.layout_new(k, &c);
+                    if fr.is_some_and(|fr| self.stuck(&f, wm, fr, py - y0, seen)) {
+                        self.tied.set(tied)
+                    }
                     let w = kis(&f);
                     let (l2, r2) = bfc.room(py, f.bs(wm), x0, x0 + cw);
                     if blocked || l2 > x0 || r2 < x0 + cw {
@@ -2512,7 +2536,7 @@ impl<'a> L<'a> {
                 if let Some(fr) = fr {
                     if Self::crosses(fr, pos, f.bs(wm)) && self.solid2(k, wm) {
                         pos = Self::push(fr, pos, f.bs(wm))
-                    } else if self.stuck(&f, wm, fr, pos) {
+                    } else if self.stuck(&f, wm, fr, pos, seen) {
                         pos = Self::next_col(fr, pos);
                         let (fw, fh) = (kis(&f), kcs.fh);
                         f = self.layout_new(k, &Cs { fw: Some(fw), fh, frag: Some((fr.0, fr.1 + pos)), ..kcs })
@@ -2526,10 +2550,12 @@ impl<'a> L<'a> {
                 let save = bfc.clone();
                 let mut c = kcs;
                 c.frag = fr.map(|f| (f.0, f.1 + pos));
+                let tied = self.tied.get();
                 let mut g = self.layout(k, &c, bfc, x0 + left, y0 + pos);
                 if let Some(fr) = fr {
                     let push = self.solid2(k, wm) && Self::crosses(fr, pos, g.bs(wm));
-                    if push || self.stuck(&g, wm, fr, pos) {
+                    if push || self.stuck(&g, wm, fr, pos, seen) {
+                        self.tied.set(tied);
                         *bfc = save;
                         pos = if push { Self::push(fr, pos, g.bs(wm)) } else { Self::next_col(fr, pos) };
                         c.frag = Some((fr.0, fr.1 + pos));
@@ -2621,7 +2647,7 @@ impl<'a> L<'a> {
         self.solid(k) || k.st.wm.vertical() != wm.vertical()
     }
     pub fn solid(&self, k: &Bx) -> bool {
-        k.is_repl() || k.st.br_inside != BreakK::Auto || k.st.scrolls() || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.inline_block()
+        k.is_repl() || k.st.br_inside != BreakK::Auto && !k.oof() || k.st.scrolls() || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.inline_block()
     }
     /// Décale un bloc sorti d'une boîte en ligne positionnée.
     fn shift_wrap(&self, _k: &B, f: Rc<Frag>) -> Rc<Frag> {
@@ -2660,7 +2686,7 @@ impl<'a> L<'a> {
                 // Sa première ligne ne tient pas : le flottant entier passe à la colonne suivante
                 let p = y + ma[ax.bs];
                 let g = self.layout_new(k, &Cs { fw: Some(w), frag: Some((fr.0, fr.1 + p)), ..c });
-                if self.stuck(&g, wm, fr, p) {
+                if self.stuck(&g, wm, fr, p, false) {
                     y = Self::next_col(fr, y)
                 }
             }
@@ -2746,7 +2772,8 @@ impl<'a> L<'a> {
         let iw = w - sum(&bo, a.is, a.ie);
         let top = bo[a.bs] + shift;
         let hd = self.bsize_def(b, cs).map(|h| (h - top - bo[a.be]).max(0.0));
-        let inf = self.layout_new(&inner, &Cs { fw: Some(iw), fh: hd, mp: cs.mp, ..Cs::new(iw, hd) });
+        let frag = cs.frag.filter(|_| !st.scrolls() && st.contain & 1 == 0);
+        let inf = self.layout_new(&inner, &Cs { fw: Some(iw), fh: hd, mp: cs.mp, frag: frag.map(|f| (f.0, f.1 + top)), ..Cs::new(iw, hd) });
         let h = self.bsize(b, cs, w, top + inf.bs(wm) + bo[a.be]);
         let mut asm = Asm::new(st);
         let base = inf.base.map(|x| (x.0 + top, x.1 + top));
@@ -2894,7 +2921,7 @@ impl<'a> L<'a> {
             ka.v.push((0.0, -c0, bare(dup(&f))));
             let (kk, _) = ka.finish(cw, ch);
             let (pw, ph) = if wm.vertical() { (ch, cw) } else { (cw, ch) };
-            let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX) };
+            let cf = Frag { void: None, cut: 0.0, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX) };
             let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
             for o in &oofs {
                 let p = if !wm.vertical() { o.y } else if wm.flipped() { f.w - o.x } else { o.x };
@@ -3373,7 +3400,7 @@ impl<'a> L<'a> {
                     ka.v.push((0.0, -c0, bare(dup(&f))));
                     let (kk, _) = ka.finish(colw, ch);
                     let (pw, ph) = if wm.vertical() { (ch, colw) } else { (colw, ch) };
-                    let cf = Frag { void: None, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX) };
+                    let cf = Frag { void: None, cut: 0.0, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX) };
                     // Chaque positionné part de la colonne où tombe sa place
                     let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
                     for o in &oofs {
@@ -4105,6 +4132,7 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
         hide: f.hide,
         ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX),
         void: f.void.clone(),
+        cut: f.cut,
     })
 }
 /// Le même fragment s'il ne porte plus rien à placer, sinon une copie : ses positionnés vont à qui le reçoit.
@@ -4149,6 +4177,7 @@ fn twin(a: &mut Rc<Frag>, b: &Rc<Frag>) -> bool {
         && a.end == b.end
         && a.base_syn == b.base_syn
         && a.hide == b.hide
+        && a.cut == b.cut
         && a.void.is_none()
         && b.void.is_none()
         && [a, &**b].iter().all(|f| f.oof.borrow().is_empty() && f.rules.is_empty() && f.bars.is_empty() && f.cborders.is_empty() && f.cellbg.is_empty())

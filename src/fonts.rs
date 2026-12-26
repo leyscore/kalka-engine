@@ -517,7 +517,7 @@ pub fn upright(c: u32) -> bool {
         | 0xE000..=0xFAFF | 0xFE10..=0xFE1F | 0xFE30..=0xFE48 | 0xFE50..=0xFE57 | 0xFE5F..=0xFE62 | 0xFE67..=0xFE6F | 0xFF01..=0xFF07 | 0xFF0A..=0xFF0C
         | 0xFF0E..=0xFF19 | 0xFF1F..=0xFF3A | 0xFF3C | 0xFF3E | 0xFF40..=0xFF5A | 0xFFE0..=0xFFE2 | 0xFFE4..=0xFFE7 | 0xFFF0..=0xFFFD | 0x13000..=0x1345F
         | 0x16FE0..=0x18D8F | 0x1B000..=0x1B2FF | 0x1D000..=0x1D24F | 0x1D2E0..=0x1D37F | 0x1F000..=0x1F7FF | 0x1F900..=0x1FAFF | 0x20000..=0x3FFFD)
-        || matches!(c, 0x3001..=0x3002 | 0x3008..=0x3011 | 0x3014..=0x301F | 0x3030 | 0x30A0 | 0x30FC | 0xFF08..=0xFF09 | 0xFF0D | 0xFF1A..=0xFF1E | 0xFF3B | 0xFF3D | 0xFF3F | 0xFF5B..=0xFF60 | 0xFFE3)
+        || matches!(c, 0x3001..=0x3002 | 0x3008..=0x3011 | 0x3014..=0x301F | 0x3030 | 0x30A0 | 0x30FC | 0xFF08..=0xFF09 | 0xFF1A..=0xFF1B | 0xFF3B | 0xFF3D | 0xFF3F | 0xFF5B..=0xFF60 | 0xFFE3)
 }
 
 /// Police prête à lire ; la même police reçue deux fois n'est décodée qu'une fois.
@@ -1204,7 +1204,8 @@ impl Fonts {
                 }
                 let r = runs.last_mut().unwrap();
                 // La police a peut-être la lettre déjà accentuée
-                let whole = !r.low && unicode_normalization::char::compose(tx[i - 1], tx[i]).is_some_and(|p| r.f.face.gid(p as u32).is_some());
+                let before = if r.low { tx[i - 1].to_uppercase().next().unwrap() } else { tx[i - 1] };
+                let whole = unicode_normalization::char::compose(before, tx[i]).is_some_and(|p| r.f.face.gid(p as u32).is_some());
                 if (0x300..0x370).contains(&c) && c != 0x34f && r.f.face.gid(c).is_none() && !whole {
                     // La marque manque : une autre police peut avoir le couple entier
                     let base = tx[i - 1] as u32;
@@ -1259,6 +1260,11 @@ impl Fonts {
                     2 | 4 => tx[i].is_alphabetic(),
                     _ => tx[i].is_uppercase(),
                 }
+            };
+            // Une majuscule en plusieurs caractères (ǰ : J et son accent) se cherche entière
+            let (f, fe) = match tx[i].to_uppercase() {
+                up if low && up.len() > 1 && up.clone().any(|c| f.face.gid(c as u32).is_none()) => l.iter().find(|p| up.clone().all(|c| p.covers(c as u32))).map_or((f, fe), |p| (p.f.clone(), p.feats.clone())),
+                _ => (f, fe),
             };
             let com = matches!(sc, Us::Common | Us::Inherited | Us::Unknown);
             if let Some(r) = runs.last_mut() {
