@@ -301,7 +301,7 @@ kw!(WordBreak { Normal="normal", BreakAll="break-all", KeepAll="keep-all", Break
 kw!(OvWrap { Normal="normal", BreakWord="break-word", Anywhere="anywhere" });
 kw!(LineBreak { Auto="auto", Loose="loose", Normal="normal", Strict="strict", Anywhere="anywhere" });
 kw!(Hyphens { None="none", Manual="manual", Auto="auto" });
-kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="center", Justify="justify", MatchParent="match-parent"|"-webkit-match-parent", WLeft="-webkit-left", WRight="-webkit-right", WCenter="-webkit-center", ICenter="-internal-center", Auto="auto", JustifyAll="justify-all" });
+kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="center", Justify="justify", MatchParent="match-parent"|"-webkit-match-parent", WLeft="-webkit-left", WRight="-webkit-right", WCenter="-webkit-center", ICenter="-internal-center", Auto="auto" });
 kw!(TJustify { Auto="auto", None="none", InterWord="inter-word", InterChar="inter-character"|"distribute" });
 kw!(BorderCollapse { Separate="separate", Collapse="collapse" });
 kw!(FlexDir { Row="row", RowRev="row-reverse", Col="column", ColRev="column-reverse" });
@@ -327,7 +327,7 @@ impl FlexWrap {
 kw!(Blend { Normal="normal", Multiply="multiply", Screen="screen", Overlay="overlay", Darken="darken", Lighten="lighten", ColorDodge="color-dodge", ColorBurn="color-burn", HardLight="hard-light", SoftLight="soft-light", Difference="difference", Exclusion="exclusion", Hue="hue", Saturation="saturation", Color="color", Luminosity="luminosity", PlusLighter="plus-lighter", PlusDarker="plus-darker" });
 kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", BorderText="border-area text", NoClip="no-clip", HalfBorder="half-border-box" });
 kw!(Fit { Fill="fill", Contain="contain", Cover="cover", None="none", ScaleDown="scale-down" });
-/// Layer mask: what the element lets through of its following siblings
+// Layer mask: what the element lets through of its following siblings
 kw!(KMask { None="none", Alpha="alpha", Luminance="luminance", Outline="outline" });
 kw!(Isolation { Auto="auto", Isolate="isolate" });
 kw!(UBidi { Normal="normal", Embed="embed", Isolate="isolate"|"-webkit-isolate", Override="bidi-override", IsolateOverride="isolate-override"|"-webkit-isolate-override", Plaintext="plaintext"|"-webkit-plaintext" });

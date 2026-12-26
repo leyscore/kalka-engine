@@ -158,6 +158,8 @@ impl L<'_> {
         for (i, k) in v.iter().enumerate() {
             let ks = &k.st;
             let pv = st.wm.vertical();
+            // A drawing with proportions only fills the room, still unknown here: a keyword sets it no bound
+            let free = |s: &Size| k.only_ratio() && matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content);
             let mut c = self.mm_signed(k, st);
             let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
             let pb = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie);
@@ -169,7 +171,7 @@ impl L<'_> {
                 if matches!(al, Al::Stretch | Al::Normal) && !ks.margin[ax.bs].is_auto() && !ks.margin[ax.be].is_auto() {
                     let h = self.clamp_bs(k, (h - sum(&ma, ax.bs, ax.be)).max(0.0), &Cs { ph: None, ..Cs::new(0.0, None) }, None);
                     let w = if ks.wm.vertical() == pv { self.ratio_is(k, h, r, bb, &bo, &pa) } else { self.ratio_bs(k, h, r, bb, &bo, &pa) };
-                    let lim = |s: &Size| self.item_size(st, k, s, true, None, 0.0, None);
+                    let lim = |s: &Size| if free(s) { None } else { self.item_size(st, k, s, true, None, 0.0, None) };
                     let w = lim(mx).map_or(w, |x| w.min(x));
                     let w = lim(mn).map_or(w, |x| w.max(x));
                     c = if k.is_repl() { (w + m, w + m) } else { ((c.0).max(w + m), (c.1).max(w + m)) };
@@ -193,7 +195,7 @@ impl L<'_> {
                         let lo = if mn.is_auto() && !ks.scrolls() && ks.wm.vertical() == pv { (self.mm(k).0 + pb).min(self.item_size(st, k, s, true, None, 0.0, None).unwrap_or(f32::MAX)) + m } else { 0.0 };
                         c = (c.0.min(x).max(lo), c.1.min(x).max(lo))
                     }
-                    let lim = |s: &Size| if matches!(s, Size::Len(l) if l.has_pct()) { None } else { self.item_size(st, k, s, true, None, 0.0, None) };
+                    let lim = |s: &Size| if free(s) || matches!(s, Size::Len(l) if l.has_pct()) { None } else { self.item_size(st, k, s, true, None, 0.0, None) };
                     if let Some(x) = lim(mx) {
                         c = (c.0.min(x + m), c.1.min(x + m))
                     }
@@ -242,7 +244,7 @@ impl L<'_> {
         let bx = |v: f32| if k.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
         let same = p.wm.vertical() == k.st.wm.vertical();
         // A drawing without a size, only proportions: its natural width is the available room
-        let bare = || matches!(&k.k, crate::boxes::K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
+        let bare = || k.only_ratio();
         match s {
             Size::Len(l) => l.opt(base).map(bx),
             Size::Min | Size::Max | Size::Fit | Size::Content if same && inline && bare() => {

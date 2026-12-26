@@ -64,6 +64,8 @@ pub struct Ifc {
     fl: bool,
     /// White space added before these characters, lost if the line breaks there
     asp: Vec<(usize, f32)>,
+    /// The end of each line must be exact: `text-align` places it, or stretches up to it
+    exact: bool,
 }
 /// Glyphs of the characters `a..b`, in writing direction.
 fn slice(g: &[Glyph], rtl: bool, a: usize, b: usize) -> &[Glyph] {
@@ -79,6 +81,11 @@ impl Ifc {
             v @ (3 | 4) => if self.loose.get() { v - 2 } else { 0 },
             v => v,
         }
+    }
+    /// Can a piece of `it` stop before `b` without being shaped again? The space that a line loses at its
+    /// end was there when the text was shaped: as in Chromium, the kerning with it stays, unless `exact`.
+    fn ends(&self, it: &It, b: usize) -> bool {
+        b == it.b || !self.uns[b] || !self.exact && self.tx[b] == ' '
     }
     pub fn empty(&self) -> bool {
         self.empty
@@ -789,6 +796,14 @@ struct Broken {
     /// Columns without an opening or a closing on this line: first and last pieces
     rcol: Vec<(usize, usize, usize)>,
 }
+/// Does the alignment of the lines depend on the exact place where their text ends?
+fn exact(st: &Style) -> bool {
+    let far = |a: TAlign| match a {
+        TAlign::Start | TAlign::Auto | TAlign::MatchParent | TAlign::Left | TAlign::WLeft => false,
+        _ => true,
+    };
+    far(st.talign) || far(st.talign_last)
+}
 impl Ifc {
     /// Width of the text between two characters.
     fn wd(&self, a: usize, b: usize) -> f32 {
@@ -861,7 +876,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], opens: vec![], last: usize::MAX, loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, rcut: vec![], fl, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], opens: vec![], last: usize::MAX, loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, rcut: vec![], fl, asp: vec![], exact: exact(&b.st) };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -1325,7 +1340,7 @@ impl L<'_> {
 
     /// Width of a piece of text cut at a and b, like `piece`.
     fn piece_w(&self, f: &Ifc, it: &It, a: usize, b: usize) -> f32 {
-        if a >= b || a == it.a && b == it.b || !((a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b])) || !f.asp.is_empty() {
+        if a >= b || a == it.a && b == it.b || !((a == it.a || !f.uns[a]) && f.ends(it, b)) || !f.asp.is_empty() {
             return self.piece(f, it, a, b).1;
         }
         within(it, a, b).iter().map(|x| x.adv).sum()
@@ -1338,7 +1353,7 @@ impl L<'_> {
         if a == it.a && b == it.b {
             return (it.gl.clone(), f.wd(a, b));
         }
-        let safe = (a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b]);
+        let safe = (a == it.a || !f.uns[a]) && f.ends(it, b);
         let mut g: Vec<Glyph> = if safe {
             within(it, a, b).to_vec()
         } else {
@@ -2601,7 +2616,10 @@ impl L<'_> {
                     let (s, e) = if clones { around(i, po != 0.0) } else { (0.0, 0.0) };
                     min = min.max(cur - po - tc + e);
                     cur = po + s;
-                    tc = 0.0
+                    #[allow(unused_assignments)]
+                    {
+                        tc = 0.0
+                    }
                 }};
             }
             match it.k {
@@ -3229,11 +3247,9 @@ impl L<'_> {
                 (TAlign::Auto, a) => a,
                 (l, _) => l,
             }
-        } else if al == TAlign::Justify && b.st.talign_last == TAlign::Auto {
-            al = TAlign::Justify
         }
         let mut free = avail - ind - (total - hang);
-        if matches!(al, TAlign::Justify | TAlign::JustifyAll) && free > 0.0 && root.tjustify != TJustify::None {
+        if al == TAlign::Justify && free > 0.0 && root.tjustify != TJustify::None {
             // At the edge of a justified line, a spread base touches the edge
             let seen = |x: &Li| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..));
             for c in &cols {
@@ -3262,7 +3278,7 @@ impl L<'_> {
         let mut extra: Vec<(char, f32)> = vec![];
         let mut each = 0f32;
         let mut widths_extra = vec![0f32; li.len()];
-        if matches!(al, TAlign::Justify | TAlign::JustifyAll) && free > 0.0 && root.tjustify != TJustify::None {
+        if al == TAlign::Justify && free > 0.0 && root.tjustify != TJustify::None {
             let inter = root.tjustify == TJustify::InterChar;
             let mut ops: Vec<(usize, usize)> = vec![];
             let mut end = li.iter().rposition(|x| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..))).map(|p| p + 1).unwrap_or(0);

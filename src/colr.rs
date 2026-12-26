@@ -7,7 +7,6 @@ use crate::raster::*;
 use crate::style::Blend;
 use crate::tile::{GK, GradF, to8};
 use skrifa::color::*;
-use skrifa::raw::TableProvider;
 use skrifa::{GlyphId, MetadataProvider};
 use std::rc::Rc;
 

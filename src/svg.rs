@@ -574,7 +574,7 @@ impl Doc {
                     l = match f {
                         Filter::Url(u) => {
                             let mut o = Some(l);
-                            let z = s.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), false, false, &m, &Some(Rect::new(0.0, 0.0, r.w, r.h)), &st, &e)) } else { None });
+                            let z = s.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), false, false, &m, &Some(Rect::new(0.0, 0.0, r.w, r.h)), &e)) } else { None });
                             z.flatten().or(o).unwrap()
                         }
                         f => crate::fx::simple(l, f, &m),
@@ -656,12 +656,12 @@ pub fn mask(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Option<(
     let e = Env::new(p.vw, p.vh);
     s.at(u, |s, n| s.mask(n, &Some(Rect::new(0.0, 0.0, r.w / z, r.h / z)), &m.mul(&H::new(z, 0.0, 0.0, z, r.x, r.y)), c, &e)).flatten()
 }
-pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, st: &Style, raw: bool, taint: bool) -> Layer {
+pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, raw: bool, taint: bool) -> Layer {
     let s = of(p);
     // Percentages are counted on the filtered box
     let e = Env::new(r.w, r.h);
     let mut l = Some(l);
-    let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), taint, raw, &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), st, &e)) } else { None });
+    let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), taint, raw, &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), &e)) } else { None });
     o.flatten().or(l).unwrap()
 }
 
@@ -938,7 +938,7 @@ impl S<'_> {
         if let Some(s) = st.scale {
             m = m.mul(&M4::scale(s.0, s.1, s.2))
         }
-        if let Some(p) = &st.offset_path {
+        if st.offset_path.is_some() {
             use crate::motion::*;
             let room = page(e.vp.0, e.vp.1, (r.x, r.y));
             let url = |u: &str| self.at(u, |k, z| k.line(z)).flatten();
@@ -1207,7 +1207,7 @@ impl S<'_> {
             l = match f {
                 Filter::Url(u) => {
                     let mut o = Some(l);
-                    let r = self.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), taint, false, &m, &bb, st, e)) } else { None });
+                    let r = self.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), taint, false, &m, &bb, e)) } else { None });
                     r.flatten().or(o).unwrap()
                 }
                 f => crate::fx::simple(l, f, &m),

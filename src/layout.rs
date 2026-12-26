@@ -1550,6 +1550,7 @@ impl<'a> L<'a> {
                 };
                 Some(self.resized(k, e, x, pb, None))
             }
+            Size::Min | Size::Max | Size::Content if k.only_ratio() => None,
             Size::Min | Size::Max | Size::Content if !ortho => {
                 if let Some((r, bb)) = self.ratio(k).filter(|_| !k.is_repl()) {
                     if let Some(h) = self.bsize_def(k, &up) {

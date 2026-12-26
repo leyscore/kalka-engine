@@ -181,7 +181,7 @@ impl Style {
                     }
                     Tf::Matrix(m) => {
                         m[12..15].iter_mut().for_each(|v| *v *= k);
-                        [3, 7, 11].map(|i| m[i] /= k);
+                        [3, 7, 11].iter().for_each(|i| m[*i] /= k);
                     }
                     Tf::Perspective(Some(v)) => *v *= k,
                     _ => {}

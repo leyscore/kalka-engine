@@ -203,7 +203,7 @@ impl Face {
     }
     /// Advance of an image letter, at the scale of the requested size
     fn picture_adv(&self, id: u32, size: f32) -> Option<f32> {
-        use skrifa::bitmap::*;
+        
         let g = self.fref.bitmap_strikes().glyph_for_size(skrifa::instance::Size::new(size), GlyphId::new(id))?;
         Some(g.advance? * size / g.ppem_x)
     }
@@ -524,7 +524,7 @@ fn aliases(n: &str) -> &'static [&'static str] {
     }
 }
 const FALLBACK: &[&str] = &[
-    "inter", "dejavu sans", "loma", "wenquanyi zen hei", "freesans", "freemono", "freeserif", "apple symbols", "pingfang sc", "hiragino sans", "geeza pro",
+    "inter", "dejavu sans", "loma", "wenquanyi zen hei", "freesans", "freeserif", "freemono", "apple symbols", "pingfang sc", "hiragino sans", "geeza pro",
     "arial hebrew", "thonburi", "kohinoor devanagari", "apple sd gothic neo", "segoe ui symbol", "microsoft yahei", "yu gothic", "malgun gothic", "nirmala ui",
     "leelawadee ui", "noto sans", "noto sans cjk sc", "unifont", "unifont upper",
 ];
@@ -1176,11 +1176,12 @@ impl Fonts {
         self.store.fall.borrow_mut().insert(k, r.clone());
         r
     }
-    pub fn pick(&self, l: &[Pick], c: u32, st: &Style, emoji: bool) -> (Rc<SFont>, Arc<Vec<([u8; 4], u32)>>) {
+    /// `asked`: the text itself asks for the colour drawing (U+FE0F).
+    pub fn pick(&self, l: &[Pick], c: u32, st: &Style, emoji: bool, asked: bool) -> (Rc<SFont>, Arc<Vec<([u8; 4], u32)>>) {
         if emoji {
-            // The page can give its own drawing, even without colour
-            let web = |p: &&Pick| p.web && st.emoji_variant == 0;
-            if let Some(p) = l.iter().find(|p| p.covers(c) && (p.f.face.color || p.f.face.bitmap)).or_else(|| l.iter().find(|p| p.covers(c)).filter(web)) {
+            // Without a selector, the first font of the list that has the drawing gives it, even without colour
+            let plain = !asked && st.emoji_variant == 0;
+            if let Some(p) = l.iter().find(|p| p.covers(c) && (plain || p.f.face.color || p.f.face.bitmap)).or_else(|| l.iter().find(|p| p.covers(c) && p.web && st.emoji_variant == 0)) {
                 return (p.f.clone(), p.feats.clone());
             }
             if let Some(f) = self.fallback(c, st, true) {
@@ -1208,6 +1209,7 @@ impl Fonts {
         let plain = |c: &char| matches!(*c, ' '..='~' | '\u{a1}'..='\u{24f}') && !matches!(*c, '\u{ad}' | '\u{a9}' | '\u{ae}');
         let first = l.first().filter(|p| {
             b - a <= 200
+                && before(tx, a).is_none_or(|s| s == unicode_script::Script::Latin)
                 && p.ranges.is_empty()
                 && p.feats.is_empty()
                 && st.kerning
@@ -1304,15 +1306,12 @@ impl Fonts {
             let sc = if tx[a..b].iter().any(|c| matches!(*c, 'a'..='z' | 'A'..='Z' | 'ª' | 'º' | 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='\u{24f}')) { Us::Latin } else { Us::Common };
             runs.push(Run { a, b, f: p.f.clone(), fe: p.feats.clone(), sc, up: false, low: false })
         }
-        use unicode_script::{Script as Us, UnicodeScript};
+        use unicode_script::Script as Us;
         let other = if whole.is_some() { vec![] } else { self.elsewhere(tx, a, b, st, l) };
+        let scripts = if whole.is_some() { vec![] } else { scripts(tx, a, b) };
         for i in if whole.is_some() { b..b } else { a..b } {
             let c = tx[i] as u32;
-            // Hiragana and katakana: a single script for fonts
-            let sc = match tx[i].script() {
-                Us::Katakana => Us::Hiragana,
-                s => s,
-            };
+            let sc = scripts[i - a];
             if sticky(c) && i > a {
                 let r = runs.last_mut().unwrap();
                 // An emoji wanted in colour, or the opposite
@@ -1320,7 +1319,7 @@ impl Fonts {
                 if (c == 0xFE0F || keycap) && !r.f.face.bitmap && r.b == i {
                     let prev = tx[i - 1] as u32;
                     if prev > 0x7f || tx[i..b].contains(&'\u{20e3}') {
-                        let (f, fe) = self.pick(l, prev, st, true);
+                        let (f, fe) = self.pick(l, prev, st, true, true);
                         if r.a == i - 1 {
                             r.f = f;
                             r.fe = fe
@@ -1369,7 +1368,7 @@ impl Fonts {
                 Some(p) => (p.f.clone(), p.feats.clone()),
                 None => match other.iter().find(|x| x.0 == i && !em) {
                     Some(x) => (x.1.clone(), Arc::default()),
-                    None => self.pick(l, c, st, em),
+                    None => self.pick(l, c, st, em, next == 0xFE0F),
                 },
             };
             let up = vert && match st.orient {
@@ -1398,17 +1397,13 @@ impl Fonts {
                 up if low && up.len() > 1 && up.clone().any(|c| f.face.gid(c as u32).is_none()) => l.iter().find(|p| up.clone().all(|c| p.covers(c as u32))).map_or((f, fe), |p| (p.f.clone(), p.feats.clone())),
                 _ => (f, fe),
             };
-            let com = matches!(sc, Us::Common | Us::Inherited | Us::Unknown);
             if let Some(r) = runs.last_mut() {
-                if r.f.key == f.key && r.up == up && r.low == low && (com || r.sc == sc || r.sc == Us::Common) {
+                if r.f.key == f.key && r.up == up && r.low == low && (r.sc == sc || r.sc == Us::Common) {
                     r.b = i + 1;
-                    if !com {
-                        r.sc = sc
-                    }
+                    r.sc = sc;
                     continue;
                 }
             }
-            let sc = if com { runs.last().map(|r| r.sc).unwrap_or(Us::Common) } else { sc };
             runs.push(Run { a: i, b: i + 1, f, fe, sc, up, low })
         }
         // Common script at the start: takes the one that follows
@@ -1514,7 +1509,7 @@ impl Fonts {
             let mut sf = ShaperFont::new(&f.face.font).with_scale((f.fine * one).round() as i32);
             let k = f.size / f.face.upem;
             // Advances go through a fixed point scale (16.16, in 64ths of a pixel): at 16 px, a font of 1,000 units advances by a hair more
-            let ka = (((k as f64 * 64.0 * 65536.0).round() / 65536.0 / 64.0) as f32);
+            let ka = ((k as f64 * 64.0 * 65536.0).round() / 65536.0 / 64.0) as f32;
             // The width of a letter follows the size truncated to a 64th and first falls on a whole unit of the font, unlike its kerning
             let whole = Whole { font: ShaperFont::new(&f.face.font), k: ka * one };
             if !f.face.bitmap {
@@ -1591,4 +1586,53 @@ fn heft(w: f32) -> f32 {
     let i = v.iter().position(|x| w <= x.0).unwrap_or(v.len() - 1).max(1);
     let (p, q) = (v[i - 1], v[i]);
     p.1 + (q.1 - p.1) * ((w - p.0) / (q.0 - p.0)).clamp(0.0, 1.0)
+}
+
+/// Script of a letter, None for the characters common to several. Hiragana and katakana: a single one for fonts.
+fn own_script(c: char) -> Option<unicode_script::Script> {
+    use unicode_script::{Script as Us, UnicodeScript};
+    match c.script() {
+        Us::Common | Us::Inherited | Us::Unknown => None,
+        Us::Katakana => Some(Us::Hiragana),
+        s => Some(s),
+    }
+}
+/// Script that the common characters found at `a` take from the text before them, in the same paragraph.
+fn before(tx: &[char], a: usize) -> Option<unicode_script::Script> {
+    if own_script(tx[a]).is_some() {
+        return None;
+    }
+    tx[a.saturating_sub(200)..a].iter().rev().find_map(|c| own_script(*c))
+}
+/// Script of each character from a to b: a common one takes the script of the text before it, or after it at
+/// the start; a closing bracket takes the script of its opening bracket.
+fn scripts(tx: &[char], a: usize, b: usize) -> Vec<unicode_script::Script> {
+    use unicode_script::Script as Us;
+    const PAIRS: &str = "()[]{}\u{2329}\u{232a}〈〉《》「」『』【】〔〕〖〗〘〙〚〛（）［］｛｝｟｠｢｣";
+    let mut now = before(tx, a);
+    let mut out: Vec<Option<Us>> = Vec::with_capacity(b - a);
+    let mut open: Vec<(char, usize)> = vec![];
+    let mut done = 0;
+    for (i, c) in tx[a..b].iter().enumerate() {
+        let mut own = own_script(*c);
+        if own.is_none() && !c.is_alphanumeric() && *c != ' ' {
+            if let Some(k) = PAIRS.chars().position(|p| p == *c) {
+                if k % 2 == 0 {
+                    open.push((PAIRS.chars().nth(k + 1).unwrap(), i))
+                } else if let Some(j) = open.iter().rposition(|o| o.0 == *c) {
+                    own = out[open[j].1];
+                    open.truncate(j)
+                }
+            }
+        }
+        if own.is_some() {
+            if now.is_none() {
+                out[done..].fill(own)
+            }
+            now = own;
+            done = i
+        }
+        out.push(now)
+    }
+    out.into_iter().map(|s| s.unwrap_or(Us::Common)).collect()
 }
