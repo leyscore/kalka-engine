@@ -20,6 +20,10 @@ fn light(c: &Color) -> Color {
     if s[0] == 0.0 && s[1] == 0.0 && s[2] == 0.0 {
         return Color::rgb8(84, 84, 84).with_alpha(s[3]);
     }
+    // Une couleur déjà très claire reste telle quelle
+    if lum(c) > 0.833 {
+        return *c;
+    }
     let v = s[0].max(s[1]).max(s[2]);
     let k = (v + 0.33).min(1.0) / v;
     rgb(s[0] * k, s[1] * k, s[2] * k, s[3])
@@ -28,13 +32,13 @@ fn rgb(r: f32, g: f32, b: f32, a: f32) -> Color {
     let f = |v: f32| (v.clamp(0.0, 1.0) * 256.0 + 0.001).min(255.0) as u8;
     Color::rgb8(f(r), f(g), f(b)).with_alpha(a)
 }
+fn lum(c: &Color) -> f32 {
+    let s = c.srgb();
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * f(s[0]) + 0.7152 * f(s[1]) + 0.0722 * f(s[2])
+}
 fn contrast(a: &Color, b: &Color) -> f32 {
-    let l = |c: &Color| {
-        let s = c.srgb();
-        let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * f(s[0]) + 0.7152 * f(s[1]) + 0.0722 * f(s[2]) + 0.05
-    };
-    let (x, y) = (l(a), l(b));
+    let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
     if x > y { x / y } else { y / x }
 }
 /// Couleur d'un côté en relief.

@@ -17,7 +17,8 @@ pub struct TCell {
     pub cs: usize,
     pub bor: [f32; 4],
 }
-type Edge = (f32, BStyle, crate::color::Color, u8);
+/// Épaisseur, style, couleur, priorité (rang de l'élément, puis ordre dans la page)
+type Edge = (f32, BStyle, crate::color::Color, u32);
 pub struct Info {
     pub secs: Vec<B>,
     pub rows: Vec<Row>,
@@ -33,6 +34,9 @@ pub struct Info {
 }
 const NONE: Edge = (0.0, BStyle::None, crate::color::Color::CLEAR, 0);
 
+fn rank(level: u32, k: usize) -> u32 {
+    level << 24 | (0xff_ffff - k.min(0xff_ffff) as u32)
+}
 fn better(a: &Edge, b: &Edge) -> bool {
     // b l'emporte-t-il sur a ?
     if a.1 == BStyle::Hidden {
@@ -179,7 +183,7 @@ impl L<'_> {
         let (nr, n) = (i.rows.len(), i.n);
         let mut vb = vec![vec![NONE; n + 1]; nr];
         let mut hb = vec![vec![NONE; n]; nr + 1];
-        let e = |s: &Style, side: usize, p: u8| -> Edge {
+        let e = |s: &Style, side: usize, p: u32| -> Edge {
             let b = &s.border[side];
             (b.width(), b.s, b.c.unwrap_or(s.color), p)
         };
@@ -199,15 +203,16 @@ impl L<'_> {
             }
             g
         };
-        for c in &i.cells {
+        for (k, c) in i.cells.iter().enumerate() {
             let s = &c.b.st;
+            let p = rank(6, k);
             for r in c.r..c.r + c.rs {
-                put(&mut vb[r][c.c], e(s, a.is, 60));
-                put(&mut vb[r][(c.c + c.cs).min(n)], e(s, a.ie, 61))
+                put(&mut vb[r][c.c], e(s, a.is, p));
+                put(&mut vb[r][(c.c + c.cs).min(n)], e(s, a.ie, p))
             }
             for x in c.c..(c.c + c.cs).min(n) {
-                put(&mut hb[c.r][x], e(s, a.bs, 60));
-                put(&mut hb[c.r + c.rs][x], e(s, a.be, 61))
+                put(&mut hb[c.r][x], e(s, a.bs, p));
+                put(&mut hb[c.r + c.rs][x], e(s, a.be, p))
             }
         }
         // Une rangée ou une colonne ne trace pas à l'intérieur d'une cellule étendue
@@ -215,16 +220,17 @@ impl L<'_> {
         let cut_v = |r: usize, x: usize| x > 0 && x < n && taken[r][x - 1] != usize::MAX && taken[r][x - 1] == taken[r][x];
         for (r, w) in i.rows.iter().enumerate() {
             let s = &w.b.st;
+            let p = rank(5, r);
             if n > 0 {
-                put(&mut vb[r][0], e(s, a.is, 50));
-                put(&mut vb[r][n], e(s, a.ie, 50))
+                put(&mut vb[r][0], e(s, a.is, p));
+                put(&mut vb[r][n], e(s, a.ie, p))
             }
             for x in 0..n {
                 if !cut_h(r, x) {
-                    put(&mut hb[r][x], e(s, a.bs, 50))
+                    put(&mut hb[r][x], e(s, a.bs, p))
                 }
                 if !cut_h(r + 1, x) {
-                    put(&mut hb[r + 1][x], e(s, a.be, 51))
+                    put(&mut hb[r + 1][x], e(s, a.be, p))
                 }
             }
         }
@@ -232,17 +238,18 @@ impl L<'_> {
             let rs: Vec<usize> = (0..nr).filter(|r| i.rows[*r].sec == k).collect();
             let (Some(&r0), Some(&r1)) = (rs.first(), rs.last()) else { continue };
             let s = &sc.st;
+            let p = rank(4, k);
             for r in rs {
-                put(&mut vb[r][0], e(s, a.is, 40));
-                put(&mut vb[r][n], e(s, a.ie, 40))
+                put(&mut vb[r][0], e(s, a.is, p));
+                put(&mut vb[r][n], e(s, a.ie, p))
             }
             for x in 0..n {
-                put(&mut hb[r0][x], e(s, a.bs, 40));
-                put(&mut hb[r1 + 1][x], e(s, a.be, 41))
+                put(&mut hb[r0][x], e(s, a.bs, p));
+                put(&mut hb[r1 + 1][x], e(s, a.be, p))
             }
         }
         for x in 0..n {
-            for (which, p) in [(0, 30u8), (1, 20)] {
+            for (which, p) in [(0, rank(3, x)), (1, rank(2, x))] {
                 let b = if which == 0 { &i.cols[x].0 } else { &i.cols[x].1 };
                 let Some(b) = b else { continue };
                 let same = |y: usize| -> bool {
@@ -255,7 +262,7 @@ impl L<'_> {
                         put(&mut vb[r][x], e(s, a.is, p))
                     }
                     if !(x + 1 < n && same(x + 1)) && !cut_v(r, x + 1) {
-                        put(&mut vb[r][x + 1], e(s, a.ie, p + 1))
+                        put(&mut vb[r][x + 1], e(s, a.ie, p))
                     }
                 }
                 if nr > 0 {
@@ -265,13 +272,13 @@ impl L<'_> {
             }
         }
         for r in 0..nr {
-            put(&mut vb[r][0], e(&t.st, a.is, 10));
-            put(&mut vb[r][n], e(&t.st, a.ie, 10))
+            put(&mut vb[r][0], e(&t.st, a.is, rank(1, 0)));
+            put(&mut vb[r][n], e(&t.st, a.ie, rank(1, 0)))
         }
         if nr > 0 {
             for x in 0..n {
-                put(&mut hb[0][x], e(&t.st, a.bs, 10));
-                put(&mut hb[nr][x], e(&t.st, a.be, 10))
+                put(&mut hb[0][x], e(&t.st, a.bs, rank(1, 0)));
+                put(&mut hb[nr][x], e(&t.st, a.be, rank(1, 0)))
             }
         }
         let mut ed = [0f32; 4];
@@ -979,9 +986,21 @@ impl L<'_> {
         let (nr, n) = (i.rows.len(), i.n);
         let mut out: Vec<(u8, f32, (f32, f32, f32, f32), Edge, bool)> = vec![];
         let ok = |e: &Edge| e.0 > 0.0 && !matches!(e.1, BStyle::None | BStyle::Hidden);
-        // Aux croisements, la bordure la plus forte passe
+        // À un croisement, une seule bordure passe : la plus large, puis la plus marquée, puis celle du premier élément
         let vert = |r: isize, x: usize| if r < 0 || r as usize >= nr { NONE } else { i.vb[r as usize][x] };
         let hori = |r: usize, x: isize| if x < 0 || x as usize >= n { NONE } else { i.hb[r][x as usize] };
+        // Gagnante : 0 à droite, 1 en dessous, 2 à gauche, 3 au-dessus
+        let win = |r: usize, x: usize| -> usize {
+            let v = [hori(r, x as isize), vert(r as isize, x), hori(r, x as isize - 1), vert(r as isize - 1, x)];
+            let mut w = 0;
+            for k in 1..4 {
+                if ok(&v[k]) && (!ok(&v[w]) || better(&v[w], &v[k])) {
+                    w = k
+                }
+            }
+            w
+        };
+        let same = |a: &Edge, b: &Edge| a.0 == b.0 && a.1 == b.1 && a.2 == b.2;
         for r in 0..=nr {
             let mut x = 0;
             while x < n {
@@ -991,21 +1010,12 @@ impl L<'_> {
                     continue;
                 }
                 let s = x;
-                while x < n && i.hb[r][x].0 == e.0 && i.hb[r][x].1 == e.1 && i.hb[r][x].2 == e.2 {
-                    // Une verticale plus forte coupe le trait
-                    if x > s && (better(&e, &Edge2(vert(r as isize - 1, x))) || better(&e, &Edge2(vert(r as isize, x)))) {
-                        break;
-                    }
+                while x < n && same(&i.hb[r][x], &e) && (x == s || win(r, x) % 2 == 0) {
                     x += 1
                 }
-                let end = |c: usize, out_: bool| -> f32 {
-                    let (a, b) = (vert(r as isize - 1, c), vert(r as isize, c));
-                    let m = a.0.max(b.0) / 2.0;
-                    let o = if out_ { hori(r, c as isize) } else { hori(r, c as isize - 1) };
-                    let strong = better(&e, &Edge2(a)) || better(&e, &Edge2(b));
-                    if strong { -m } else if ok(&o) && o.0 >= e.0 { 0.0 } else { m }
-                };
-                let (a, b) = (end(s, false), end(x, true));
+                let half = |c: usize| vert(r as isize - 1, c).0.max(vert(r as isize, c).0) / 2.0;
+                let a = if win(r, s) == 0 { half(s) } else { -half(s) };
+                let b = if win(r, x) == 2 { half(x) } else { -half(x) };
                 out.push((0, e.0, (cx[s] - a, ry[r] - e.0 / 2.0, cx[x] - cx[s] + a + b, e.0), e, true))
             }
         }
@@ -1018,20 +1028,12 @@ impl L<'_> {
                     continue;
                 }
                 let s = r;
-                while r < nr && i.vb[r][x].0 == e.0 && i.vb[r][x].1 == e.1 && i.vb[r][x].2 == e.2 {
-                    if r > s && (!better(&hori(r, x as isize - 1), &e) && ok(&hori(r, x as isize - 1)) || !better(&hori(r, x as isize), &e) && ok(&hori(r, x as isize))) {
-                        break;
-                    }
+                while r < nr && same(&i.vb[r][x], &e) && (r == s || win(r, x) % 2 == 1) {
                     r += 1
                 }
-                let end = |c: usize| -> f32 {
-                    let (a, b) = (hori(c, x as isize - 1), hori(c, x as isize));
-                    let m = a.0.max(b.0) / 2.0;
-                    // La verticale gagne seulement si elle est plus forte
-                    let win = (!ok(&a) || better(&a, &Edge2(e))) && (!ok(&b) || better(&b, &Edge2(e)));
-                    if win { m } else { -m }
-                };
-                let (a, b) = (end(s), end(r));
+                let half = |c: usize| hori(c, x as isize - 1).0.max(hori(c, x as isize).0) / 2.0;
+                let a = if win(s, x) == 1 { half(s) } else { -half(s) };
+                let b = if win(r, x) == 3 { half(r) } else { -half(r) };
                 out.push((1, e.0, (cx[x] - e.0 / 2.0, ry[s] - a, e.0, ry[r] - ry[s] + a + b), e, false))
             }
         }
@@ -1042,9 +1044,4 @@ impl L<'_> {
             g.cborders.push((rc, Border { w: e.0, s: e.1, c: None }, e.2, hz != wm.vertical()))
         }
     }
-}
-/// Pour comparer sans la priorité de l'élément.
-#[allow(non_snake_case)]
-fn Edge2(e: Edge) -> Edge {
-    (e.0, e.1, e.2, 0)
 }

@@ -1537,21 +1537,40 @@ impl<'a> Builder<'a> {
                     }
                     kids.push(Rc::new(self.bx(None, s, K::Box, k)))
                 }
-                if open {
-                    let cst = self.c.pseudo.get(&(n, "details-content".into())).cloned().unwrap_or(self.anon_style(st, Disp::Block));
+                let own = self.c.pseudo.get(&(n, "details-content".into())).cloned();
+                // Fermé, le contenu ne se voit que si la page le demande
+                if open || own.as_ref().is_some_and(|s| s.content_vis != 2) {
+                    let cst = own.unwrap_or(self.anon_style(st, Disp::Block));
                     let ist = self.anon_style(&cst, Disp::Inline);
-                    let mut k = vec![];
+                    let line = Some("details-content::first-line").filter(|k| self.c.pseudo.contains_key(&(n, (*k).into())));
+                    let line = line.map(|k| self.c.with_parent(n, Some(k), &cst));
+                    let mut k = self.pseudo(n, "details-content::before", &None);
                     for c in ch {
                         if Some(c) == sum {
                             continue;
                         }
                         match &dom.nodes[c].kind {
-                            Kind::Text(t) => k.push(self.text(&ist, t)),
-                            Kind::Element(_) => k.extend(self.elem(c, &None)),
+                            Kind::Text(t) => {
+                                let t = self.text(&ist, t);
+                                k.push(match &line {
+                                    Some(f) => self.with_fl(t, f),
+                                    None => t,
+                                })
+                            }
+                            Kind::Element(_) => k.extend(self.elem(c, &line)),
                             _ => {}
                         }
                     }
-                    kids.extend(self.wrap(None, n, cst, k, None).into_iter().map(|b| b))
+                    k.extend(self.pseudo(n, "details-content::after", &None));
+                    if let Some(f) = self.c.pseudo.get(&(n, "details-content::first-letter".into())) {
+                        let f = line.as_ref().map_or(f.clone(), |l| self.c.with_parent(n, Some("details-content::first-letter"), l));
+                        self.first_letter(&mut k, &f, n, None);
+                    }
+                    if cst.display == Disp::Contents {
+                        kids.extend(k)
+                    } else if cst.display != Disp::None {
+                        kids.extend(self.wrap(None, n, cst, k, line))
+                    }
                 }
                 kids.extend(self.pseudo(n, "after", &None));
                 Some(self.wrap(Some(n), n, st.clone(), kids, None))
@@ -1703,7 +1722,15 @@ impl<'a> Builder<'a> {
                 } else {
                     (block(st, st.ws != WsCollapse::Collapse, !st.nowrap), t)
                 };
-                make(Ctl::Area, (cols * avg).ceil() + 15.0 * z, Some(rows * lh), vec![line(&s, &t)])
+                let mut v = make(Ctl::Area, (cols * avg).ceil() + 15.0 * z, Some(rows * lh), vec![line(&s, &t)])?;
+                // Un champ ne se met pas en colonnes
+                if crate::layout::multicol(&v[0].st) {
+                    let mut b = clone(&v[0]);
+                    let s = Rc::make_mut(&mut b.st);
+                    (s.col_count, s.col_width, s.col_height) = (None, None, None);
+                    v[0] = Rc::new(b)
+                }
+                Some(v)
             }
             "select" => {
                 let mut opts = vec![];
@@ -1850,7 +1877,10 @@ impl<'a> Builder<'a> {
         }
     }
     pub fn width(&self, st: &Style, t: &str) -> f32 {
-        let c: Vec<char> = t.chars().collect();
+        let mut c: Vec<char> = t.chars().collect();
+        if st.ttransform != (0, false, false) {
+            c = crate::inline::transform(st, &c, &mut false)
+        }
         self.c.fonts.shape(&c, 0, c.len(), st, false).iter().map(|g| g.adv).sum()
     }
 }

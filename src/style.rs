@@ -1318,6 +1318,18 @@ impl Default for Style {
     }
 }
 
+/// Retire tout ce qui ferait d'une boîte un repère ou un calque.
+pub fn plain(s: &mut Style) {
+    let d = Style::default();
+    s.transform = d.transform.clone();
+    s.filter = d.filter.clone();
+    s.backdrop = d.backdrop.clone();
+    s.clip_path = d.clip_path.clone();
+    (s.translate, s.rotate, s.scale, s.perspective, s.opacity) = (None, None, None, None, 1.0);
+    if s.offset_path.is_some() {
+        s.own.offset_path = None
+    }
+}
 impl Style {
     /// Style de départ d'un enfant : propriétés héritées du parent, les autres à leur valeur initiale.
     pub fn child_of(p: &Style, init: &Style) -> Style {

@@ -2181,6 +2181,15 @@ impl<'a> Cascade<'a> {
                 self.pseudo.insert((n, k.clone()), s);
             }
         }
+        if let Some(p) = self.pseudo.get(&(n, "details-content".into())).cloned() {
+            for k in ["before", "after", "first-line", "first-letter"] {
+                let k: Rc<str> = format!("details-content::{k}").into();
+                if let Some(m) = ms.get(&Some(k.clone())) {
+                    let s = self.styled(m, &p, n, true, false);
+                    self.pseudo.insert((n, k), s);
+                }
+            }
+        }
         // La puce d'un ::before ou d'un ::after hérite de lui
         for k in ["before", "after"] {
             let (Some(m), Some(p)) = (ms.get(&Some(format!("{k}::marker").into())), self.pseudo.get(&(n, k.into())).cloned()) else { continue };

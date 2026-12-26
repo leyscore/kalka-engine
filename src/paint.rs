@@ -840,6 +840,17 @@ impl<'a> Painter<'a> {
     fn up(&self, id: usize) -> Option<&(usize, Rc<Style>, bool)> {
         self.tree.up(id)
     }
+    /// Une cellule, ou sa rangée, est-elle peinte après les bordures de son tableau ?
+    fn lifted(&self, b: &Bx) -> bool {
+        let mut u = self.up(b.id);
+        while let Some((over, s, _)) = u.filter(|u| matches!(u.1.display, Disp::Cell | Disp::Row | Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup)) {
+            if s.pos != Pos::Static || is_ctx(s, false, false) {
+                return true;
+            }
+            u = self.up(*over)
+        }
+        false
+    }
     fn rank(&self, f: &Frag) -> (u32, u32) {
         f.bx.as_ref().map_or((0, 0), |b| self.tree.rank(b.id))
     }
@@ -1304,6 +1315,11 @@ impl<'a> Painter<'a> {
             }
         }
         let mut open = (env.clip.clone(), env.base.clone());
+        if matches!(f.k, FK::Bare) && st.contain & 4 != 0 && matches!(st.display, Disp::Table | Disp::InlineTable) {
+            // Un tableau confiné coupe aussi son titre
+            env.clip = self.clip_rect(&env.clip, &Rect::new(x, y, f.w, f.h));
+            env.base = env.clip.clone()
+        }
         if matches!(f.k, FK::Box) {
             let r = Rect::new(x, y, f.w, f.h);
             env.cb = Rect::new(x + f.bor[3] + f.pad[3], y + f.bor[0] + f.pad[0], (f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3]).max(0.0), (f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]).max(0.0));
@@ -2428,10 +2444,16 @@ impl<'a> Painter<'a> {
         if let Some((k, on)) = f.rules.first().filter(|_| is_fieldset(b)) {
             // Fieldset : la bordure passe au milieu de la légende
             if *on {
-                let d = (k.h - f.bor[0]) / 2.0;
-                if d > 0.0 && !st.wm.vertical() {
+                let v = st.wm.vertical();
+                let d = if v { k.w - f.bor[if st.wm.flipped() { 1 } else { 3 }] } else { k.h - f.bor[0] } / 2.0;
+                if d > 0.0 && !v {
                     r.y += d;
                     r.h -= d
+                } else if d > 0.0 {
+                    r.w -= d;
+                    if !st.wm.flipped() {
+                        r.x += d
+                    }
                 }
             }
             hole = Some(k.off(x, y))
@@ -2487,6 +2509,14 @@ impl<'a> Painter<'a> {
         if open {
             out.erase(&if rr.square() { clip.rect(m, &rr.r) } else { clip.path(m, &rr.path(), false) })
         } else if !is_canvas && has_bg(st) {
+            // Sur son propre calque, le fond d'une cellule s'arrête aux bordures fusionnées
+            let inner;
+            let clip = if collapsed && st.display == Disp::Cell && self.lifted(b) {
+                inner = clip.rect(m, &rr.inset(bor).r);
+                &inner
+            } else {
+                clip
+            };
             self.masks_of(f, x, y, m, clip.cut(out.bounds()).r, st, |l, k| border::border(l, m, &rr, bor, std::array::from_fn(|i| if bor[i] > 0.0 { st.border[i].s } else { BStyle::None }), [Color::BLACK; 4], k, Blend::Normal));
             let round = !rr.square();
             let all_op = (0..4).all(|i| vis_b(i) && matches!(st.border[i].s, BStyle::Solid | BStyle::Double | BStyle::Groove | BStyle::Ridge | BStyle::Inset | BStyle::Outset) && self.bc(st, i).srgb()[3] == 1.0);
@@ -2517,7 +2547,15 @@ impl<'a> Painter<'a> {
         }
         if let Some(h) = hole {
             let mut p = rect_path(&Rect::new(-1e6, -1e6, 2e6, 2e6));
-            RRect::rect(Rect { y: h.y.min(r.y), h: h.h.max(f.bor[0]) + 0.0, ..h }).add(&mut p);
+            let h = match (st.wm.vertical(), st.wm.flipped()) {
+                (false, _) => Rect { y: h.y.min(r.y), h: h.h.max(f.bor[0]), ..h },
+                (_, false) => Rect { x: h.x.min(r.x), w: h.w.max(f.bor[3]), ..h },
+                _ => {
+                    let w = h.w.max(f.bor[1]);
+                    Rect { x: h.r().max(r.r()) - w, w, ..h }
+                }
+            };
+            RRect::rect(h).add(&mut p);
             let c = clip.path(m, &p, true);
             return self.borders(out, m, &c, st, &rr, bor, false);
         }
@@ -2632,7 +2670,8 @@ impl<'a> Painter<'a> {
         out.mask(&k, &c, &solid(&h.color), Blend::Normal)
     }
     pub fn bc(&self, st: &Style, i: usize) -> Color {
-        st.border[i].c.unwrap_or(st.color)
+        // Une bordure en relief sans couleur à elle est grise, quelle que soit la couleur du texte
+        st.border[i].c.unwrap_or(if matches!(st.border[i].s, BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge) && !st.display.table_part() && !matches!(st.display, Disp::Table | Disp::InlineTable) { Color::rgb8(238, 238, 238) } else { st.color })
     }
     #[allow(clippy::too_many_arguments)]
     fn borders(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Style, rr: &RRect, bor: [f32; 4], none: bool) {

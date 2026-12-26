@@ -84,7 +84,6 @@ fn number(s: &str) -> usize {
 /// Longueur à l'ancienne : « 50 », « 50% ».
 pub fn dim(v: &str) -> Option<String> {
     let v = v.trim_start();
-    let v = v.strip_prefix('+').unwrap_or(v);
     let mut e = 0;
     let mut dot = false;
     for c in v.chars() {
@@ -234,7 +233,10 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
                 }
             }
             if low("rules").is_some_and(|r| matches!(&*r, "none" | "groups" | "rows" | "cols" | "all")) {
-                d(&mut o, "border-collapse", "collapse")
+                d(&mut o, "border-collapse", "collapse");
+                if a("border").is_none() {
+                    d(&mut o, "border-style", "hidden")
+                }
             }
             if let Some(f) = low("frame") {
                 let s = match &*f {

@@ -103,3 +103,4 @@ marquee{display:inline-block;width:-webkit-fill-available;overflow:hidden;text-a
 ::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0!important;text-align:start!important}
 ::backdrop{position:fixed;inset:0;background-color:rgba(0,0,0,.1)}
 ::details-content{display:block}
+details:not([open])::details-content{content-visibility:hidden}

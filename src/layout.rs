@@ -1899,6 +1899,10 @@ impl<'a> L<'a> {
             content = 0.0
         }
         let mut h = self.bsize(b, cs, w, content + top + bot);
+        // Agrandi par sa hauteur minimale, le bloc garde en lui la marge de son dernier enfant
+        if h > content + top + bot + 0.02 {
+            end = Strut::default()
+        }
         if let Some(x) = self.quirk_fill(b, cs) {
             h = h.max(x)
         }
@@ -1906,7 +1910,7 @@ impl<'a> L<'a> {
         let free = h - top - bot - content;
         if st.display == Disp::Cell && cs.fh.is_some() {
             let d = match (self.cell_asc.get(), &st.valign) {
-                (Some(x), _) => (x - base.map(|b| b.0).unwrap_or(top + content)).max(0.0),
+                (Some(x), _) => (x - base.filter(|_| st.contain & 2 == 0).map(|b| b.0).unwrap_or(top + content)).max(0.0),
                 (_, VAlign::Middle) => q(free / 2.0).max(0.0),
                 (_, VAlign::Bottom) => free.max(0.0),
                 _ => 0.0,
@@ -2522,6 +2526,7 @@ impl<'a> L<'a> {
             ((true, false), _) => free,
             (_, TAlign::WCenter | TAlign::Center) if self.legend_align(lg) => q(free / 2.0),
             (_, TAlign::WRight) if self.legend_align(lg) && !st.rtl() => free,
+            (_, TAlign::WLeft) if self.legend_align(lg) && st.rtl() => free,
             _ => 0.0,
         };
         let li = bo[a.is] + pa[a.is] + lm[a.is] + al.max(0.0);
@@ -2535,6 +2540,11 @@ impl<'a> L<'a> {
             is.margin[i] = Size::Len(LP::ZERO)
         }
         is.contain &= !1;
+        // Les positionnés se placent par rapport au groupe lui-même
+        is.contain &= !6;
+        is.will_cb = false;
+        is.preserve3d = false;
+        crate::style::plain(&mut is);
         is.pos = Pos::Static;
         is.width = Size::Auto;
         is.min_w = Size::Auto;
