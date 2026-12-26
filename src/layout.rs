@@ -1295,7 +1295,9 @@ impl<'a> L<'a> {
             let (bo, pa) = (self.border(b), self.padding(b, 0.0));
             let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
             let w = self.repl_size(&c, &cs).0 - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
-            if ratio_only && w == 0.0 {
+            // Des marges négatives ne lui donnent pas de largeur
+            let ma = self.margin(st, 0.0);
+            if ratio_only && (w == 0.0 || (w + sum(&ma, a.is, a.ie)).abs() < 0.02 && sz(st, v).is_auto()) {
                 // Sans largeur propre, il n'apporte rien ; une part du parent vaut 300 px
                 return (0.0, if matches!(sz(st, v), Size::Len(l) if l.has_pct()) { 300.0 } else { 0.0 });
             }

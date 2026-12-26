@@ -409,6 +409,8 @@ impl L<'_> {
             let base = match &basis {
                 Size::Len(l) if l.has_pct() && main_avail.is_none() => None,
                 Size::Auto | Size::Content => None,
+                // Un dessin qui n'a que des proportions suit la hauteur de sa ligne
+                Size::Min | Size::Max | Size::Fit if cdef.is_some() && matches!(&k.k, crate::boxes::K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some()) => None,
                 s => msize(s),
             };
             // Un tableau compte sa légende en plus de sa hauteur écrite
@@ -1110,19 +1112,21 @@ fn resolve(v: &mut [It], inner: f32, gap: f32) {
         let sc: f32 = v.iter().filter(|t| !t.frozen).map(|t| t.shrink * (t.base - t.pb)).sum();
         let mut viol = 0f32;
         let mut set = vec![];
-        for (i, t) in v.iter_mut().enumerate() {
+        // Du dernier au premier, chacun prend sa part de ce qui reste : le total tombe toujours juste
+        let (mut left, mut parts) = (f as f64 * 64.0, if growing { ks as f64 } else { sc as f64 });
+        for (i, t) in v.iter_mut().enumerate().rev() {
             if t.frozen {
                 continue;
             }
-            let x = if f == 0.0 {
-                t.base
-            } else if growing {
-                t.base + if ks > 0.0 { near64(f as f64 * t.grow as f64 / ks as f64) } else { 0.0 }
-            } else if sc > 0.0 {
-                t.base + near64(f as f64 * (t.shrink * (t.base - t.pb)) as f64 / sc as f64)
-            } else {
-                t.base
-            };
+            let k = if growing { t.grow as f64 } else { (t.shrink * (t.base - t.pb)) as f64 };
+            let mut x = t.base;
+            if f != 0.0 && parts > 0.0 && k > 0.0 {
+                let y = left * k / parts;
+                let y = (y + 1e-6 * y.signum()).round();
+                left -= y;
+                parts -= k;
+                x += (y / 64.0) as f32
+            }
             let c = x.min(t.max).max(t.min);
             viol += c - x;
             set.push((i, (c - x).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)));

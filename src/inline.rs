@@ -2451,11 +2451,12 @@ impl L<'_> {
                         } else {
                             f.px[e] - f.px[t]
                         };
-                        cur += cq(full);
+                        // Un mot va d'une place arrondie à l'autre dans son texte
+                        cur += cq(f.px[e] - f.px[a]) - cq(f.px[c] - f.px[a]);
                         // Ce qui pend s'ôte d'une largeur déjà arrondie : le reste s'arrondit donc à part
                         let hang = |w: f32| cq(w) - cq(w - sp);
-                        if t > c { tc = hang(full) } else { tc += hang(full) }
                         let sp = hang(f.px[e] - f.px[a]);
+                        if t > c { tc = sp } else { tc += sp }
                         line = l0 + cq(f.px[e] - f.px[a]);
                         if t > c { tl = 0.0 }
                         if soft(st, ' ') { tl += sp } else { tl = 0.0 }

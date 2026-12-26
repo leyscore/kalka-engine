@@ -592,7 +592,7 @@ impl L<'_> {
             let c = self.by_height(k, p, w, fixed_area(pl, g, rg)).unwrap_or(c);
             let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
             let mbp = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie) + sum(&ma, ax.is, ax.ie);
-            let c0_auto = sz(ks, v).is_auto() || matches!(sz(ks, v), Size::Len(l) if l.has_pct());
+            let c0_auto = sz(ks, v).is_auto() || *sz(ks, v) == Size::Fit || matches!(sz(ks, v), Size::Len(l) if l.has_pct());
             let min = if c0_auto {
                 match sz_min(ks, v) {
                     Size::Auto if ks.scrolls() || loose(pl, 1, s, n) => mbp,
@@ -1139,7 +1139,7 @@ impl L<'_> {
                     let (h, hmax) = across.unwrap_or((h, h));
                     let (bo, pa) = (self.border(k), self.padding(k, aw));
                     let mbp = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) + m;
-                    let h0_auto = sz(ks, !v).is_auto() || ahd.is_none() && matches!(sz(ks, !v), Size::Len(l) if l.has_pct());
+                    let h0_auto = sz(ks, !v).is_auto() || *sz(ks, !v) == Size::Fit || ahd.is_none() && matches!(sz(ks, !v), Size::Len(l) if l.has_pct());
                     let min = if h0_auto {
                         match sz_min(ks, !v) {
                             Size::Auto if ks.scrolls() || loose(&pl, 0, s, n) => mbp,
