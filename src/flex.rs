@@ -142,7 +142,8 @@ impl L<'_> {
                 // Équilibré : la place de chaque colonne est une part de la largeur
                 let n = d.lines.unwrap_or(1).min(v.len()) as f32;
                 let w = r.1 * n + gap * (n - 1.0) + sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie);
-                self.flex(b, &Cs { fw: Some(w), ph: None, ..Cs::new(w, None) });
+                let fh = self.mm_ph.get().map(|h| h + sum(&bo, ax.bs, ax.be) + sum(&pa, ax.bs, ax.be));
+                self.flex(b, &Cs { fw: Some(w), fh, ph: None, ..Cs::new(w, None) });
                 r.1 = r.1.max(self.lines_w.get())
             }
             return (r.0.max(0.0), r.1.max(0.0));

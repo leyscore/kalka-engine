@@ -1129,6 +1129,10 @@ impl<'a> L<'a> {
         if b.is_repl() || b.st.aspect.is_some() && !top {
             return pct(sz(&b.st, !v)) || pct(sz_max(&b.st, !v)) || pct(sz_min(&b.st, !v));
         }
+        // Colonnes flexibles repliées : leur nombre dépend de la hauteur
+        if b.st.display.is_flex() && b.st.fwrap != FlexWrap::No && pct(sz(&b.st, !v)) && matches!(b.st.fdir, FlexDir::Col | FlexDir::ColRev) {
+            return true;
+        }
         (top || pct(sz(&b.st, !v)) || b.anon || matches!(b.k, K::Inline)) && b.kids.iter().any(|k| !k.oof() && self.tall(k, false))
     }
     fn mm_calc(&self, b: &Bx) -> (f32, f32) {
@@ -1464,7 +1468,14 @@ impl<'a> L<'a> {
                     through = false;
                     break;
                 }
-                let (mut t, th) = self.top_strut(k, w, wm);
+                let (mut t, mut th) = self.top_strut(k, w, wm);
+                // `stretch` dans une hauteur écrite : la boîte n'est pas vide
+                let v = !wm.vertical();
+                if th && [sz(&k.st, v), sz_min(&k.st, v)].iter().any(|s| matches!(s, Size::Stretch)) && matches!(sz(&b.st, v), Size::Len(l) if !l.has_pct() && l.get(0.0) > 0.0) {
+                    th = false;
+                    t = Strut::default();
+                    t.put(if let Size::Len(l) = &k.st.margin[a.bs] { l.get(w) } else { 0.0 }, k.st.quirky[a.bs])
+                }
                 if self.quirky(b) {
                     t.q = 0.0
                 }
