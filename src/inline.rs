@@ -2684,7 +2684,7 @@ impl L<'_> {
                     let rt = annot(&f.it[it].bx).unwrap();
                     let bw: f32 = li[o..n].iter().map(|x| x.w).sum();
                     let d = self.part_w(rt, part) - bw;
-                    let mut c = Col { o, c: n, ov: (0.0, 0.0), it, part };
+                    let mut c = Col { o, c: n, ov: (0.0, 0.0), it, part, fill: None, out: 0.0 };
                     if d > 0.0 {
                         let mut ops = vec![];
                         self.stretch(f, li, o, n, false, true, &mut ops);
@@ -2695,7 +2695,8 @@ impl L<'_> {
                         }
                         c.ov = (self.overhang(rt, a, self.near(f, li[..o].iter().rev(), true)), self.overhang(rt, z, self.near(f, li[n + 1..].iter(), false)));
                         li[o].w += a - c.ov.0;
-                        li[n].w += z - c.ov.1
+                        li[n].w += z - c.ov.1;
+                        c.fill = Some((d, ops))
                     }
                     cols.push(c)
                 }
@@ -2892,13 +2893,27 @@ impl L<'_> {
         }
         e
     }
-    /// Hauteurs d'un texte pour poser une annotation : le cadratin dessus, la descendante de la police dessous.
+    /// Hauteurs d'un texte pour poser une annotation : le cadratin de chaque police utilisée, sans dépasser la première police.
     fn em_ruby(&self, st: &Style, gl: &[Glyph]) -> (f32, f32) {
         if central(st) {
             let h = (st.font_size / 2.0).ceil();
             return (h, h);
         }
-        (self.em_of(st, gl).0, self.fmet(st).1)
+        let m = self.fmet(st);
+        let of = |f: &crate::fonts::SFont| {
+            let e = f.face.em_unit(f.size);
+            (m.0 - (m.0 - e.0).floor().max(0.0), m.1 - (m.1 - e.1).floor().max(0.0))
+        };
+        let mut o: Option<(f32, f32)> = None;
+        let mut k = usize::MAX;
+        for g in gl {
+            if g.font.key as usize != k {
+                k = g.font.key as usize;
+                let e = of(&g.font);
+                o = Some(o.map_or(e, |o| (o.0.max(e.0), o.1.max(e.1))))
+            }
+        }
+        o.unwrap_or_else(|| of(&self.f.primary(st)))
     }
     /// Hauteurs des signes de text-emphasis, de part et d'autre de leur ligne : dessous, celle de la police qui les dessine.
     pub fn mark_em(&self, s: &Style, g: &Glyph) -> (f32, f32) {
@@ -3018,7 +3033,7 @@ impl L<'_> {
                 hyph = Some((n, h))
             }
         }
-        let (cols, exp) = if f.ruby { self.rubies(f, br, &mut li) } else { (vec![], Default::default()) };
+        let (mut cols, mut exp) = if f.ruby { self.rubies(f, br, &mut li) } else { (vec![], Default::default()) };
         let total: f32 = li.iter().map(|x| x.w).sum();
         let avail = br.r - br.l;
         let last = br.next.is_none() || br.forced;
@@ -3039,7 +3054,32 @@ impl L<'_> {
         } else if al == TAlign::Justify && b.st.talign_last == TAlign::Auto {
             al = TAlign::Justify
         }
-        let free = avail - ind - (total - hang);
+        let mut free = avail - ind - (total - hang);
+        if matches!(al, TAlign::Justify | TAlign::JustifyAll) && free > 0.0 && root.tjustify != TJustify::None {
+            // Au bord d'une ligne justifiée, une base écartée touche le bord
+            let seen = |x: &Li| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..));
+            for c in &cols {
+                let Some((d, ops)) = &c.fill else { continue };
+                let (first, end) = (!li[..c.o].iter().any(seen), !li[c.c + 1..].iter().any(seen));
+                if end {
+                    // Chromium ne compte pas ici ce que l'annotation a pris sur la lettre d'avant
+                    free = (free - c.ov.0).max(0.0)
+                }
+                let k = ops.len() as f32;
+                if annot(&f.it[c.it].bx).unwrap().st.ruby_align != 0 || first == end {
+                    continue;
+                }
+                let (a, z, e) = spread(0, *d, ops.len());
+                let g = d / (k + 1.0);
+                let (a2, z2) = if first { (0.0, g) } else { (g, 0.0) };
+                li[c.o].w += a2 - a;
+                li[c.c].w += z2 - z;
+                for o in ops {
+                    li[o.0].w += g - e;
+                    *exp.entry(o.1).or_insert(0.0) += g - e
+                }
+            }
+        }
         // Justification
         let mut extra: Vec<(char, f32)> = vec![];
         let mut each = 0f32;
@@ -3060,10 +3100,32 @@ impl L<'_> {
                     if f.tx[o.1] == ' ' && (o.1 + 1..li[o.0].b).all(|c| f.tx[c] == ' ') && li.iter().skip(o.0 + 1).all(|x| x.b <= x.a || matches!(x.k, LK::Close | LK::Br)) { ops.pop(); } else { break }
                 }
             }
-            if !ops.is_empty() {
-                each = free / ops.len() as f32;
+            // Une base écartée par son annotation ne s'étire pas ; après elle, l'espace est hors de la colonne
+            let mut outs = vec![];
+            if cols.iter().any(|c| c.fill.is_some()) {
+                ops.retain(|o| {
+                    let Some(k) = cols.iter().rposition(|c| c.fill.is_some() && (c.o..=c.c).contains(&o.0)) else { return true };
+                    let c = &cols[k];
+                    if o.1 + 1 >= li[o.0].b && !li[o.0 + 1..=c.c].iter().any(|x| matches!(x.k, LK::Text(_)) && x.b > x.a) {
+                        outs.push(k)
+                    }
+                    false
+                })
+            }
+            if !outs.is_empty() || !ops.is_empty() {
+                each = free / (ops.len() + outs.len()) as f32;
+                for k in &outs {
+                    widths_extra[cols[*k].c] += each;
+                    cols[*k].out += each
+                }
                 for o in &ops {
-                    widths_extra[o.0] += each
+                    widths_extra[o.0] += each;
+                    // L'annotation ne s'étend pas sur l'espace qui suit sa base
+                    for c in cols.iter_mut().filter(|c| (c.o..=c.c).contains(&o.0) && o.1 + 1 >= li[o.0].b) {
+                        if !li[o.0 + 1..=c.c].iter().any(|x| matches!(x.k, LK::Text(_)) && x.b > x.a) {
+                            c.out += each
+                        }
+                    }
                 }
                 extra = ops.iter().map(|o| (f.tx[o.1], o.1 as f32)).collect()
             }
@@ -3091,7 +3153,7 @@ impl L<'_> {
         for (n, x) in li.iter_mut().enumerate() {
             x.w += widths_extra[n]
         }
-        let free = if ops.is_empty() { free } else { 0.0 };
+        let free = if extra.is_empty() && cols.iter().all(|c| c.out == 0.0) { free } else { 0.0 };
         let shift = match al {
             TAlign::Left | TAlign::WLeft => if ltr || free >= 0.0 { 0.0 } else { free },
             TAlign::Right | TAlign::WRight => if ltr { free.max(0.0) } else { free },
@@ -3588,7 +3650,7 @@ impl L<'_> {
                 let (l, r) = if lev[c.o] % 2 == 1 { (c.ov.1, c.ov.0) } else { c.ov };
                 let ma = self.margin(&rt.st, 0.0);
                 let x = x0 - l + ma[sd[3]];
-                let w = (x1 + r - ma[sd[1]] - x).max(0.0);
+                let w = (x1 - c.out + r - ma[sd[1]] - x).max(0.0);
                 let old = self.rt_part.replace(c.part.map(|p| (rt.id, p.1, p.2)));
                 let fr = self.layout_new(rt, &Cs { fw: Some(w), ..Cs::new(w, None) });
                 self.rt_part.set(old);
@@ -3906,6 +3968,10 @@ struct Col {
     o: usize,
     c: usize,
     ov: (f32, f32),
+    /// Base plus étroite que l'annotation : place répartie, et endroits qui la prennent
+    fill: Option<(f32, Vec<(usize, usize)>)>,
+    /// Espace de la ligne justifiée, posé après la colonne
+    out: f32,
 }
 /// L'annotation d'une colonne de ruby.
 pub fn annot(b: &Bx) -> Option<&B> {

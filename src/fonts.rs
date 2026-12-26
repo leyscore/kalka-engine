@@ -209,10 +209,14 @@ impl Face {
         let k = size / self.upem;
         self.fref.glyph_metrics(FSize::unscaled(), LocationRef::new(&self.coords)).bounds(GlyphId::new(g)).map_or((0.0, 0.0), |b| (((b.x_min * k).floor() + (b.x_max * k).ceil()) / 2.0, -((b.y_min * k).floor() + (b.y_max * k).ceil()) / 2.0))
     }
-    /// Ascendante et descendante du dessin ramenées au cadratin.
+    /// Ascendante et descendante du dessin ramenées au cadratin, au 64e de pixel.
+    pub fn em_unit(&self, size: f32) -> (f32, f32) {
+        let a = (self.em.0 / (self.em.0 + self.em.1) * size * 64.0).round() / 64.0;
+        (a, size - a)
+    }
+    /// La même, au pixel au-dessus.
     pub fn em_box(&self, size: f32) -> (f32, f32) {
-        // Au 64e le plus proche, puis au pixel au-dessus
-        let a = ((self.em.0 / (self.em.0 + self.em.1) * size * 64.0).round() / 64.0).ceil();
+        let a = self.em_unit(size).0.ceil();
         (a, size - a)
     }
     /// Hauteur de l'origine verticale d'un glyphe debout, en pixels, à la taille donnée.
