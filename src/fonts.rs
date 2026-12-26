@@ -115,8 +115,7 @@ impl Face {
             m: [a / upem, d / upem, g / upem, 0.0, 0.0],
             em: {
                 let t = os2.as_ref().map(|o| (o.s_typo_ascender() as f32, -o.s_typo_descender() as f32)).filter(|t| t.0 > 0.0 && t.0 + t.1 > 0.0).unwrap_or((a, d));
-                let h = (t.0 + t.1).max(1.0);
-                (t.0 / h, t.1 / h)
+                (t.0 / upem, t.1 / upem)
             },
             ul: sm.underline.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((0.1, 0.05)),
             st: sm.strikeout.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((-0.3, 0.05)),
@@ -205,12 +204,24 @@ impl Face {
         let g = self.fref.bitmap_strikes().glyph_for_size(skrifa::instance::Size::new(size), GlyphId::new(id))?;
         Some(g.advance? * size / g.ppem_x)
     }
+    /// Milieu du dessin d'un glyphe, en pixels depuis son origine, y vers le bas.
+    pub fn center(&self, g: u32, size: f32) -> (f32, f32) {
+        let k = size / self.upem;
+        self.fref.glyph_metrics(FSize::unscaled(), LocationRef::new(&self.coords)).bounds(GlyphId::new(g)).map_or((0.0, 0.0), |b| (((b.x_min * k).floor() + (b.x_max * k).ceil()) / 2.0, -((b.y_min * k).floor() + (b.y_max * k).ceil()) / 2.0))
+    }
+    /// Ascendante et descendante du dessin ramenées au cadratin.
+    pub fn em_box(&self, size: f32) -> (f32, f32) {
+        // Au 64e le plus proche, puis au pixel au-dessus
+        let a = ((self.em.0 / (self.em.0 + self.em.1) * size * 64.0).round() / 64.0).ceil();
+        (a, size - a)
+    }
     /// Hauteur de l'origine verticale d'un glyphe debout, en pixels, à la taille donnée.
-    fn vtop(&self, g: u32, size: f32) -> Option<f32> {
+    fn vtop(&self, g: u32, size: f32, bold: bool) -> Option<f32> {
         let g = GlyphId::new(g);
         let tsb = self.fref.vmtx().ok()?.side_bearing(g)? as f32 / self.upem;
         let top = self.fref.glyph_metrics(FSize::unscaled(), LocationRef::new(&self.coords)).bounds(g).map_or(0.0, |b| b.y_max) / self.upem;
-        Some(tsb * size + (top * size).ceil())
+        // Le faux gras grossit le dessin de chaque côté
+        Some(tsb * size + (top * size + if bold { crate::text::embolden(size) / 2.0 } else { 0.0 }).ceil())
     }
     pub fn has_feature(&self, t: &[u8; 4]) -> bool {
         self.smcp
@@ -321,7 +332,7 @@ type Own = Option<Arc<Vec<u8>>>;
 pub struct Store {
     faces: RefCell<HashMap<FaceKey, Rc<Face>>>,
     sized: RefCell<HashMap<(usize, u32, bool, u32), Rc<SFont>>>,
-    fall: RefCell<HashMap<(u32, u32, bool, u32), Option<Rc<SFont>>>>,
+    fall: RefCell<HashMap<(u32, u32, bool, u32, &'static str), Option<Rc<SFont>>>>,
     count: Cell<usize>,
     words: RefCell<HashMap<u64, Rc<Said>>>,
 }
@@ -353,6 +364,8 @@ pub struct Fonts {
     /// @font-feature-values : (police, genre, nom)
     pub named: RefCell<HashMap<(String, String, String), Vec<u32>>>,
     palettes: RefCell<HashMap<(String, String), (u16, Vec<(u16, [f32; 4])>)>>,
+    /// Langue de la page : elle choisit la police de secours des signes communs à toutes les écritures
+    pub lang: RefCell<Rc<str>>,
     lists: RefCell<HashMap<String, Rc<Vec<Pick>>>>,
     /// Même table, par adresse des listes du style, gardées en vie avec la réponse
     quick: RefCell<HashMap<Quick, (Held, Rc<Vec<Pick>>)>>,
@@ -620,6 +633,7 @@ impl Fonts {
             web: RefCell::default(),
             named: RefCell::default(),
             palettes: RefCell::default(),
+            lang: RefCell::new("".into()),
             lists: RefCell::default(),
             quick: RefCell::default(),
             recent: Default::default(),
@@ -1084,7 +1098,19 @@ impl Fonts {
         [f.xh(), zero, f.face.m[4] * f.size, ic.unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
     }
     fn fallback(&self, c: u32, st: &Style, emoji: bool) -> Option<Rc<SFont>> {
-        let k = (c, st.font_size.to_bits(), emoji, st.weight as u32 * 2 + (st.fstyle != FontStyle::Normal) as u32);
+        // Les polices qui savent écrire la langue du texte passent d'abord
+        use unicode_script::{Script as Us, UnicodeScript};
+        let page = self.lang.borrow().clone();
+        let tongue = if char::from_u32(c).is_some_and(|c| c.script() == Us::Common) { &page } else { &st.lang };
+        let own: &[&str] = match tongue.get(..2).filter(|_| !tongue.as_bytes().get(2).is_some_and(|c| *c != b'-')).unwrap_or("").to_ascii_lowercase().as_str() {
+            "ja" => &["wenquanyi zen hei", "ipapgothic", "hiragino sans", "yu gothic", "noto sans cjk jp"],
+            "ko" => &["wenquanyi zen hei", "apple sd gothic neo", "malgun gothic", "noto sans cjk kr"],
+            "zh" if ["tw", "hk", "mo", "hant"].iter().any(|r| tongue.to_ascii_lowercase().split('-').any(|p| p == *r)) => &["wenquanyi zen hei", "pingfang tc", "microsoft jhenghei", "noto sans cjk tc"],
+            "zh" => &["wenquanyi zen hei", "pingfang sc", "microsoft yahei", "noto sans cjk sc"],
+            "ar" | "fa" | "he" => &["dejavu sans"],
+            _ => &[],
+        };
+        let k = (c, st.font_size.to_bits(), emoji, st.weight as u32 * 2 + (st.fstyle != FontStyle::Normal) as u32, own.get(1).copied().unwrap_or(own.first().copied().unwrap_or("")));
         if let Some(f) = self.store.fall.borrow().get(&k) {
             return f.clone();
         }
@@ -1107,6 +1133,7 @@ impl Fonts {
         if cfg!(all(windows, not(feature = "linux-fonts"))) && (0xe00..0xe80).contains(&c) {
             names.extend(["tahoma", "leelawadee ui"])
         }
+        names.extend(own);
         names.extend(FALLBACK);
         names.extend(["noto color emoji", "apple color emoji", "segoe ui emoji"]);
         // Comme Chromium : le dessin ordinaire, épaissi ou penché au besoin
@@ -1198,6 +1225,44 @@ impl Fonts {
         words.insert(key, Rc::new(Said { font: p.f.key, flags, lang: st.lang.clone(), text: tx[a..b].into(), glyphs: out.iter().map(|g| Glyph { cl: g.cl - a as u32, ..g.clone() }).collect() }));
         out
     }
+    /// Polices de secours d'un texte. Dans une même écriture, celle trouvée pour une lettre sert à tout ce qu'elle couvre ;
+    /// on commence par les lettres propres à l'écriture, puis les signes communs.
+    fn elsewhere(&self, tx: &[char], a: usize, b: usize, st: &Style, l: &[Pick]) -> Vec<(usize, Rc<SFont>)> {
+        use unicode_script::{Script as Us, UnicodeScript};
+        let mut o = vec![];
+        let miss = |i: &usize| {
+            let c = tx[*i] as u32;
+            c > 0x7f && !sticky(c) && !l.iter().any(|p| p.covers(c))
+        };
+        if !(a..b).any(|i| miss(&i)) {
+            return o;
+        }
+        let com = |i: usize| matches!(tx[i].script(), Us::Common | Us::Inherited | Us::Unknown);
+        let mut i = a;
+        while i < b {
+            let mut sc = None;
+            let mut e = i;
+            while e < b && (com(e) || *sc.get_or_insert(tx[e].script()) == tx[e].script()) {
+                e += 1
+            }
+            let mut m: Vec<usize> = (i..e).filter(miss).collect();
+            while m.len() > 1 {
+                let h = m.iter().position(|j| !com(*j)).unwrap_or(0);
+                let j = m.remove(h);
+                let Some(f) = self.fallback(tx[j] as u32, st, false) else { continue };
+                m.retain(|k| {
+                    let c = f.face.gid(tx[*k] as u32).is_some();
+                    if c {
+                        o.push((*k, f.clone()))
+                    }
+                    !c
+                });
+                o.push((j, f))
+            }
+            i = e
+        }
+        o
+    }
     fn shape_new(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool, l: &[Pick], plain: bool) -> Vec<Glyph> {
         let mut out: Vec<Glyph> = Vec::with_capacity(b - a);
         let vert = st.wm.vertical() && !matches!(st.wm, Wm::Srl | Wm::Slr);
@@ -1219,6 +1284,7 @@ impl Fonts {
             runs.push(Run { a, b, f: p.f.clone(), fe: p.feats.clone(), sc, up: false, low: false })
         }
         use unicode_script::{Script as Us, UnicodeScript};
+        let other = if whole.is_some() { vec![] } else { self.elsewhere(tx, a, b, st, l) };
         for i in if whole.is_some() { b..b } else { a..b } {
             let c = tx[i] as u32;
             // Hiragana et katakana : une seule écriture pour les polices
@@ -1280,7 +1346,10 @@ impl Fonts {
             let line = !em && (next == 0xFE0E || st.emoji_variant & 1 != 0 && c > 0x7f) && (is_emoji(c) || matches!(c, 0xa9 | 0xae | 0x203C..=0x3299));
             let (f, fe) = match l.iter().find(|p| line && p.covers(c) && !p.f.face.color && !p.f.face.bitmap) {
                 Some(p) => (p.f.clone(), p.feats.clone()),
-                None => self.pick(l, c, st, em),
+                None => match other.iter().find(|x| x.0 == i && !em) {
+                    Some(x) => (x.1.clone(), Arc::default()),
+                    None => self.pick(l, c, st, em),
+                },
             };
             let up = vert && match st.orient {
                 TextOrient::Upright => true,
@@ -1449,7 +1518,7 @@ impl Fonts {
             for (g, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
                 // Debout, Chromium place le haut du dessin sur un pixel entier et suit la table des hauteurs ;
                 // sans cette table, toutes les lettres partagent la même ligne de base
-                let top = if plain.is_some() { Some(f.asc) } else if r.up { f.face.vtop(g.glyph_id, f.size) } else { None };
+                let top = if plain.is_some() { Some(f.asc) } else if r.up { f.face.vtop(g.glyph_id, f.size, f.bold) } else { None };
                 let lift = if r.up { top.map_or(0.0, |t| t - sf.glyph_v_origin(GlyphId::new(g.glyph_id)).1 as f32 * k) } else { 0.0 };
                 out.push(Glyph {
                     id: g.glyph_id,

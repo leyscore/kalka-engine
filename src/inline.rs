@@ -1267,7 +1267,9 @@ impl L<'_> {
             Some(s) => s.chars().collect(),
             None => vec![if self.f.primary(st).face.gid(0x2010).is_some() { '\u{2010}' } else { '-' }],
         };
-        let g = self.glyphs(&t, 0, t.len(), st, t.iter().any(|c| rtl_char(*c)));
+        // Sans l'espacement des lettres
+        let mut g = self.f.shape(&t, 0, t.len(), st, t.iter().any(|c| rtl_char(*c)));
+        g.shrink_to_fit();
         let w = g.iter().map(|x| x.adv).sum();
         (t, g, w)
     }
@@ -2878,15 +2880,40 @@ impl L<'_> {
             return (st.font_size / 2.0, st.font_size / 2.0);
         }
         let p = self.f.primary(st);
-        let a = (p.face.em.0 * p.size - 0.001).ceil();
-        (a, p.size - a)
+        p.face.em_box(p.size)
+    }
+    /// Cadratin d'un texte, polices de secours comprises.
+    pub fn em_of(&self, st: &Style, gl: &[Glyph]) -> (f32, f32) {
+        let mut e = self.em(st);
+        if !central(st) {
+            for g in gl {
+                e.0 = e.0.max(g.font.face.em_box(g.font.size).0)
+            }
+        }
+        e
+    }
+    /// Hauteurs d'un texte pour poser une annotation : le cadratin dessus, la descendante de la police dessous.
+    fn em_ruby(&self, st: &Style, gl: &[Glyph]) -> (f32, f32) {
+        if central(st) {
+            let h = (st.font_size / 2.0).ceil();
+            return (h, h);
+        }
+        (self.em_of(st, gl).0, self.fmet(st).1)
+    }
+    /// Hauteurs des signes de text-emphasis, de part et d'autre de leur ligne : dessous, celle de la police qui les dessine.
+    pub fn mark_em(&self, s: &Style, g: &Glyph) -> (f32, f32) {
+        let e = self.em(s);
+        if central(s) { e } else { {
+            let m = g.font.face.em;
+            (e.0, (m.1 / (m.0 + m.1) * g.font.size - 0.001).ceil())
+        } }
     }
     /// Distance de la ligne de base au bord extérieur des signes de text-emphasis : contre le cadratin du texte.
-    fn mark_ext(&self, st: &Style) -> Option<f32> {
+    fn mark_ext(&self, st: &Style, gl: &[Glyph]) -> Option<f32> {
         st.emphasis.as_ref()?.mark.as_ref()?;
         let mut s = st.clone();
         s.font_size = (s.font_size * 0.5).round();
-        let t = if st.wm.vertical() && central(st) { self.fmet(st) } else { self.em(st) };
+        let t = if st.wm.vertical() && central(st) { self.fmet(st) } else { self.em_of(st, gl) };
         let e = self.em(&s);
         Some(if st.emph_under { t.1 } else { t.0 } + e.0 + e.1)
     }
@@ -2904,7 +2931,7 @@ impl L<'_> {
                     continue;
                 }
                 FK::Text(t) => {
-                    let e = self.em(&k.f.st);
+                    let e = self.em_ruby(&k.f.st, &t.gl);
                     (y + t.asc - e.0, y + t.asc + e.1)
                 }
                 _ => (y, y + k.f.bs(wm)),
@@ -3300,7 +3327,7 @@ impl L<'_> {
                         }
                     }
                 }
-                if let Some(e) = self.mark_ext(&it.st).filter(|_| it.st.emph_under) {
+                if let Some(e) = self.mark_ext(&it.st, &[]).filter(|_| it.st.emph_under) {
                     join(&mut ext[nd], 0.0, e)
                 }
             }
@@ -3458,15 +3485,15 @@ impl L<'_> {
                         p += g.adv
                     }
                     pos.push(p);
-                    if let Some(e) = self.mark_ext(&it.st).filter(|_| !it.st.emph_under) {
+                    if let Some(e) = self.mark_ext(&it.st, &gl).filter(|_| !it.st.emph_under) {
                         let t = a + nodes[nd].by - e;
                         dots = Some(dots.map_or(t, |d: f32| d.min(t)))
                     }
                     let tm = self.fmet(&it.st);
+                    let emr = f.ruby.then(|| self.em_ruby(&it.st, &gl));
                     let t = Txt { gl, pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: tx.map(|t| Rc::new(Words { tx: t, map: f.rtx.map.clone() })).unwrap_or_else(|| f.rtx.clone()), at: (x.a as u32, x.b as u32), rtl: it.lev % 2 == 1, sym: None };
                     let fr = Frag::new(Some(it.bx.clone()), it.st.clone(), FK::Text(t));
-                    if f.ruby {
-                        let e = self.em(&it.st);
+                    if let Some(e) = emr {
                         em = Some((a + nodes[nd].by - e.0, a + nodes[nd].by + e.1))
                     }
                     (nodes[nd].by - tm.0, tm.0 + tm.1, Some(Rc::new(fr)), 0.0, x.w)
@@ -3542,7 +3569,7 @@ impl L<'_> {
                     Rc::new(r)
                 });
                 let rt = bare.as_ref().unwrap_or(rt);
-                let under = rt.fl.as_ref().unwrap_or(&rt.st).ruby_under;
+                let under = nodes[par[c.c]].st.ruby_under;
                 let mut nd = par[c.c];
                 while nd != 0 && !nodes[nd].bx.as_ref().is_some_and(|x| Rc::ptr_eq(x, &f.it[c.it].bx)) {
                     nd = nodes[nd].up

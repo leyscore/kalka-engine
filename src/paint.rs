@@ -3849,14 +3849,15 @@ impl<'a> Painter<'a> {
         let Some(mk) = &e.mark else { return };
         let mut s = (**st).clone();
         s.font_size = (s.font_size * 0.5).round();
+        s.letter = LP::ZERO;
         let tx: Vec<char> = mk.chars().collect();
         let g = self.l.glyphs(&tx, 0, tx.len(), &s, false);
         if g.is_empty() {
             return;
         }
-        let w: f32 = g.iter().map(|g| g.adv).sum();
         let mf = &g[0].font;
-        let (eb, em) = (self.l.em(st), self.l.em(&s));
+        let (eb, em) = (self.l.em_of(st, &t.gl), self.l.mark_em(&s, &g[0]));
+        let mid = mf.face.center(g[0].id, mf.size);
         let c = e.color.unwrap_or(st.fill_color.unwrap_or(st.color));
         let under = st.emph_under;
         let vc = st.wm.vertical() && central(st);
@@ -3871,15 +3872,21 @@ impl<'a> Painter<'a> {
                 continue;
             }
             let adv: f32 = t.gl[i..].iter().take_while(|g| g.cl == x.cl).map(|g| g.adv).sum();
-            let u = t.pos[i] + (adv - w) / 2.0;
+            if adv <= 0.0 {
+                continue;
+            }
+            // Au milieu de la lettre, sans son espacement
+            let half = (adv - st.letter.raw(st.font_size)) / 2.0;
+            let u = t.pos[i] + half - mid.0;
             let y = if under { t.asc + eb.1 + em.0 } else { (t.asc - eb.0 - em.1).floor() };
             let mut p = u;
             for z in &g {
-                if z.up || vc {
-                    let v = if under { t.asc + t.desc + mf.size / 2.0 } else { -mf.size / 2.0 };
-                    let gm = H::new(0.0, -1.0, 1.0, 0.0, t.pos[i] + adv / 2.0, v);
+                if z.up {
+                    // Debout dans une colonne : le milieu du dessin sur l'axe des signes
+                    let v = if under { t.asc + t.desc + em.0 } else { -em.1 };
+                    let gm = H::new(0.0, -1.0, 1.0, 0.0, t.pos[i] + half, v);
                     let q = lh.mul(&gm);
-                    self.g.glyph(out, &q, &z.font, z.id, -z.adv / 2.0, z.font.asc - (z.font.asc + z.font.desc) / 2.0, clip, &solid(&c), &c, Blend::Normal)
+                    self.g.glyph(out, &q, &z.font, z.id, -mid.0, -mid.1, clip, &solid(&c), &c, Blend::Normal)
                 } else {
                     self.g.glyph(out, lh, &z.font, z.id, p + z.xo, y + z.yo, clip, &solid(&c), &c, Blend::Normal)
                 }

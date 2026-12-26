@@ -604,6 +604,10 @@ pub fn sum(a: &[f32; 4], i: usize, j: usize) -> f32 {
 
 impl<'a> L<'a> {
     pub fn new(c: &'a Cascade<'a>, vw: f32, vh: f32) -> L<'a> {
+        let lang = c.dom.root().and_then(|r| c.dom.attr(r, "lang")).unwrap_or("");
+        if &**c.fonts.lang.borrow() != lang {
+            *c.fonts.lang.borrow_mut() = lang.into()
+        }
         L {
             c,
             f: c.fonts,
