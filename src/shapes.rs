@@ -150,7 +150,7 @@ pub fn outside(l: &L, k: &Bx, f: &Frag, ma: &[f32; 4], wm: Wm, cbw: f32) -> Opti
                         let g = crate::text::Glyphs::default();
                         let mut o = crate::raster::Layer::new([0, 0, w, h]);
                         let c = crate::raster::Clip { r: o.bounds(), m: None };
-                        d.paint(l.f, l.res?, &g, 0, &mut o, &H::ID, &c, &Rect::new(0.0, 0.0, r.w, r.h));
+                        d.paint(l.f, l.res?, &g, 0, &mut o, &H::ID, &c, &Rect::new(0.0, 0.0, r.w, r.h), &H::ID);
                         for (v, p) in a.iter_mut().zip(o.px.chunks_exact(4)) {
                             *v = p[3] as f32 / 255.0
                         }

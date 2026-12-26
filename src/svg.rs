@@ -122,6 +122,10 @@ pub fn path_mix(a: &str, b: &str, t: f32) -> Option<String> {
     Some(o)
 }
 pub fn path(d: &str) -> Vec<Seg> {
+    path_with(d, &mut None)
+}
+/// `inner` : reçoit les morceaux d'arc qui ne finissent pas sur un sommet ; les fermetures répétées sont alors gardées.
+fn path_with(d: &str, inner: &mut Option<Vec<usize>>) -> Vec<Seg> {
     let mut l = Lex { b: d.as_bytes(), i: 0 };
     let mut o: Vec<Seg> = vec![];
     let (mut x, mut y, mut sx, mut sy) = (0f32, 0f32, 0f32, 0f32);
@@ -218,12 +222,16 @@ pub fn path(d: &str) -> Vec<Seg> {
                 let (Some(la), Some(sw)) = (l.flag(), l.flag()) else { break };
                 let e = [n!(), n!()];
                 let (ex, ey) = (bx + e[0], by + e[1]);
+                let k = o.len();
                 arc(&mut o, x, y, v[0], v[1], v[2], la, sw, ex, ey);
+                if let Some(i) = inner {
+                    i.extend(k..o.len().saturating_sub(1).max(k))
+                }
                 x = ex;
                 y = ey
             }
             _ => {
-                if !closed {
+                if !closed || inner.is_some() {
                     o.push(Seg::Z)
                 }
                 x = sx;
@@ -381,11 +389,85 @@ fn abs_len(v: &str) -> Option<f32> {
 fn style_prop<'a>(s: Option<&'a str>, n: &str) -> Option<&'a str> {
     s?.split(';').filter_map(|d| d.split_once(':')).filter(|d| d.0.trim().eq_ignore_ascii_case(n)).last().map(|d| d.1.trim())
 }
-fn dims(dom: &Dom, n: NodeId) -> Size3 {
+/// Vue choisie par le fragment de l'adresse : « #id » d'un <view>, ou « #svgView(…) ».
+#[derive(Default)]
+struct View {
+    vb: Option<[f32; 4]>,
+    par: Option<String>,
+    tf: Option<H>,
+}
+fn view_of(dom: &Dom, url: &str) -> View {
+    let mut v = View::default();
+    let Some((_, f)) = url.trim_end_matches('\0').split_once('#') else { return v };
+    let f = String::from_utf8_lossy(&crate::res::pct_decode(f)).into_owned();
+    if let Some(q) = f.strip_prefix("svgView(") {
+        // Parenthèse qui ferme la vue
+        let mut d = 1;
+        let Some(end) = q.char_indices().find(|(_, c)| {
+            d += (*c == '(') as i32 - (*c == ')') as i32;
+            d == 0
+        }) else {
+            return v;
+        };
+        if !matches!(q[end.0 + 1..].chars().next(), None | Some('&')) {
+            return v;
+        }
+        for p in q[..end.0].split(';') {
+            let Some((k, a)) = p.trim().split_once('(') else { return View::default() };
+            let Some(a) = a.trim_end().strip_suffix(')') else { return View::default() };
+            match k.trim() {
+                "viewBox" => match vbox(Some(a)) {
+                    Some(b) => v.vb = Some(b),
+                    None => return View::default(),
+                },
+                "preserveAspectRatio" => v.par = Some(a.trim().to_string()),
+                "transform" => match tf_attr(a) {
+                    Some(t) => v.tf = Some(t),
+                    None => return View::default(),
+                },
+                "zoomAndPan" | "viewTarget" => {}
+                _ => return View::default(),
+            }
+        }
+        return v;
+    }
+    let id = f.split('&').next().unwrap_or("");
+    if let Some(n) = dom.by_id(id).filter(|n| dom.name(*n) == "view") {
+        v.vb = vbox(dom.attr(n, "viewBox"));
+        v.par = dom.attr(n, "preserveAspectRatio").map(|s| s.to_string())
+    }
+    v
+}
+/// Liste de transformations écrite comme dans un attribut.
+fn tf_attr(s: &str) -> Option<H> {
+    let mut m = H::ID;
+    let mut s = s.trim();
+    while !s.is_empty() {
+        let (k, r) = s.split_once('(')?;
+        let (a, r) = r.split_once(')')?;
+        let v = nums(a);
+        let rot = |a: f32| M4::rotate(0.0, 0.0, 1.0, a).h();
+        m = m.mul(&match (k.trim(), v.as_slice()) {
+            ("matrix", [a, b, c, d, e, f]) => H::new(*a, *b, *c, *d, *e, *f),
+            ("translate", [x]) => H::tr(*x, 0.0),
+            ("translate", [x, y]) => H::tr(*x, *y),
+            ("scale", [x]) => H::sc(*x, *x),
+            ("scale", [x, y]) => H::sc(*x, *y),
+            ("rotate", [a]) => rot(*a),
+            ("rotate", [a, x, y]) => H::tr(*x, *y).mul(&rot(*a)).mul(&H::tr(-x, -y)),
+            ("skewX", [a]) => H::new(1.0, 0.0, a.to_radians().tan(), 1.0, 0.0, 0.0),
+            ("skewY", [a]) => H::new(1.0, a.to_radians().tan(), 0.0, 1.0, 0.0, 0.0),
+            _ => return None,
+        });
+        s = r.trim_start_matches([' ', ',', '\n', '\t', '\r'])
+    }
+    Some(m)
+}
+fn dims(dom: &Dom, n: NodeId, v: &View) -> Size3 {
     let sty = dom.attr(n, "style");
     let g = |k: &str| style_prop(sty, k).or(dom.attr(n, k)).and_then(abs_len).filter(|v| *v >= 0.0);
     let (w, h) = (g("width"), g("height"));
-    let vb = vbox(dom.attr(n, "viewBox")).filter(|b| b[2] > 0.0 && b[3] > 0.0);
+    let vb = v.vb.or(vbox(dom.attr(n, "viewBox"))).filter(|b| b[2] > 0.0 && b[3] > 0.0);
     let ratio = match (vb, w, h) {
         (_, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
         (Some(b), _, _) => Some(b[2] / b[3]),
@@ -401,7 +483,7 @@ impl Doc {
         if e.name != "svg" || e.ns != Ns::Svg {
             return None;
         }
-        let size = dims(&dom, r);
+        let size = dims(&dom, r, &view_of(&dom, url));
         Some(Doc { size, dom, url: url.into() })
     }
     /// La même image vue en thème sombre, si elle en tient compte.
@@ -413,10 +495,10 @@ impl Doc {
     pub fn size(&self) -> Size3 {
         self.size
     }
-    pub fn render(&self, p: &Painter, pw: u32, ph: u32, w: f32, h: f32) -> Bitmap {
+    pub fn render(&self, p: &Painter, pw: u32, ph: u32, w: f32, h: f32, z: f32) -> Bitmap {
         let mut l = Layer::new([0, 0, pw as i32, ph as i32]);
         let c = Clip { r: l.bounds(), m: None };
-        self.draw(p, &mut l, &H::sc(pw as f32 / w, ph as f32 / h), &c, &Rect::new(0.0, 0.0, w, h));
+        self.draw(p, &mut l, &H::sc(pw as f32 / w, ph as f32 / h), &c, &Rect::new(0.0, 0.0, w, h), z);
         l.bitmap()
     }
     fn with<R>(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, w: f32, h: f32, go: impl FnOnce(&S) -> R) -> R {
@@ -429,17 +511,18 @@ impl Doc {
         res.shut.set(was);
         r
     }
-    pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
-        self.paint(p.l.f, p.res, p.g, p.depth.get(), out, m, clip, r)
+    pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect, z: f32) {
+        self.paint(p.l.f, p.res, p.g, p.depth.get(), out, m, clip, r, &m.mul(&H::sc(z, z)))
     }
+    /// `host` : repère où l'image est posée, pour les traits qui ne suivent pas l'échelle.
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
+    pub fn paint(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, out: &mut Layer, m: &H, clip: &Clip, r: &Rect, host: &H) {
         if depth > 12 || r.empty() {
             return;
         }
         // Le fragment de l'adresse peut choisir une vue
-        let frag = self.url.split_once('#').map(|x| x.1.to_string());
-        let m0 = *m;
+        let view = view_of(&self.dom, &self.url);
+        let host = Some(*host);
         self.with(f, res, g, depth, r.w, r.h, |s| {
             let mut own = None;
             let dst = out;
@@ -448,7 +531,6 @@ impl Doc {
                 own = Some(Layer::new(clip.cut(out.bounds()).r));
                 out = own.as_mut().unwrap()
             }
-            let _ = m0;
             let n = self.dom.root().unwrap();
             let Some(st) = s.c.styles[n].clone() else { return };
             let m = m.mul(&H::tr(r.x, r.y));
@@ -456,17 +538,16 @@ impl Doc {
             if !st.bgc.is_clear() {
                 out.frect(&m, &Rect::new(0.0, 0.0, r.w, r.h), &k, &crate::raster::solid(&st.bgc), Blend::Normal)
             }
-            let view = frag.and_then(|f| self.dom.by_id(&f)).filter(|v| self.dom.name(*v) == "view");
             let syn = match (self.size.0, self.size.1) {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some([0.0, 0.0, w, h]),
                 _ => None,
             };
             if st.filter.is_empty() && st.opacity >= 1.0 {
-                s.root(out, n, &st, r.w, r.h, &m, &k, view, syn)
+                s.root(out, n, &st, r.w, r.h, &m, &k, &view, syn, host)
             } else {
                 // Effets de la racine : l'image entière, bornée à son cadre
                 let mut l = Layer::new(k.cut(out.bounds()).r);
-                s.root(&mut l, n, &st, r.w, r.h, &m, &k, view, syn);
+                s.root(&mut l, n, &st, r.w, r.h, &m, &k, &view, syn, host);
                 let e = Env::new(r.w, r.h);
                 for f in st.filter.iter() {
                     l = match f {
@@ -504,7 +585,7 @@ pub fn inline(p: &Painter, out: &mut Layer, n: NodeId, st: &Rc<Style>, r: &Rect,
     if r.empty() {
         return;
     }
-    of(p).root(out, n, st, r.w, r.h, &m.mul(&H::tr(r.x, r.y)), clip, None, None)
+    of(p).root(out, n, st, r.w, r.h, &m.mul(&H::tr(r.x, r.y)), clip, &View::default(), None, None)
 }
 /// Un élément text posé : ses lettres, ou la place de la première quand il est vide.
 pub struct Laid {
@@ -582,6 +663,13 @@ impl Env {
     }
     pub fn diag(&self) -> f32 {
         ((self.vp.0 * self.vp.0 + self.vp.1 * self.vp.1) / 2.0).sqrt()
+    }
+}
+/// Rend la coupe précédente en sortant.
+struct Back<'a>(&'a Cell<Option<NodeId>>, Option<NodeId>);
+impl Drop for Back<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.1)
     }
 }
 pub struct S<'a> {
@@ -679,6 +767,15 @@ impl S<'_> {
     pub fn kids(&self, n: NodeId) -> Vec<NodeId> {
         self.c.dom.nodes[n].children.iter().copied().filter(|c| self.c.dom.elem(*c).is_some_and(|e| e.ns == Ns::Svg)).collect()
     }
+    fn copied<R>(&self, k: NodeId, go: impl FnOnce() -> R) -> R {
+        let _back = Back(&self.c.cut, self.c.cut.replace(Some(k)));
+        go()
+    }
+    /// Attributs qui réservent un élément à certaines langues ou à des extensions.
+    fn fits(&self, n: NodeId) -> bool {
+        let d = &self.c.dom;
+        d.attr(n, "systemLanguage").is_none_or(|l| l.split(',').any(|x| x.trim().to_ascii_lowercase().starts_with("en"))) && d.attr(n, "requiredExtensions").is_none()
+    }
     pub fn style(&self, n: NodeId, p: &Rc<Style>, e: &Env) -> Option<Rc<Style>> {
         if e.inst { Some(self.c.with_parent(n, None, p)) } else { self.c.styles[n].clone() }
     }
@@ -751,27 +848,26 @@ impl S<'_> {
 
     // ------------------------------------------------------------ racine
     #[allow(clippy::too_many_arguments)]
-    fn root(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, w: f32, h: f32, m: &H, clip: &Clip, view: Option<NodeId>, syn: Option<[f32; 4]>) {
-        let a = |k: &str| view.and_then(|v| self.c.dom.attr(v, k)).or(self.c.dom.attr(n, k));
+    fn root(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, w: f32, h: f32, m: &H, clip: &Clip, view: &View, syn: Option<[f32; 4]>, host: Option<H>) {
+        let pa = view.par.as_deref().or(self.c.dom.attr(n, "preserveAspectRatio"));
         // Agrandi en bloc
         let z = st.zoom;
         let (w, h, m) = (w / z, h / z, &m.mul(&H::new(z, 0.0, 0.0, z, 0.0, 0.0)));
-        let vb = vbox(a("viewBox"));
+        let vb = view.vb.or(vbox(self.c.dom.attr(n, "viewBox")));
         if vb.is_some_and(|b| b[2] == 0.0 || b[3] == 0.0) {
             return;
         }
         let t = match (vb, syn) {
-            (Some(b), _) => par(a("preserveAspectRatio"), b, w, h),
-            (None, Some(b)) => par(a("preserveAspectRatio"), b, w, h),
+            (Some(b), _) | (None, Some(b)) => par(pa, b, w, h),
             _ => H::ID,
         };
         let mut e = Env::new(w, h);
-        e.host = *m;
+        e.host = host.unwrap_or(*m);
         if let Some(b) = vb.or(syn) {
             e.vp = (b[2], b[3]);
             e.vo = (b[0], b[1])
         }
-        let m = m.mul(&t);
+        let m = m.mul(&t).mul(&view.tf.unwrap_or(H::ID));
         self.children(out, n, st, &m, clip, &e)
     }
     fn children(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
@@ -889,8 +985,9 @@ impl S<'_> {
         if let Some(v) = self.c.dom.attr(n, "pathLength").and_then(|v| nums(v).first().copied()).filter(|v| *v > 0.0) {
             k = path_len(p) / v
         }
+        let flat = self.c.dom.attr(n, "pathLength").and_then(|v| nums(v).first().copied()) == Some(0.0);
         let mut d: Vec<f32> = st.dash.iter().map(|l| l.raw(e.diag()) * k).collect();
-        if d.iter().any(|v| *v < 0.0) || d.iter().sum::<f32>() <= 0.0 {
+        if flat || d.iter().any(|v| *v < 0.0) || d.iter().sum::<f32>() <= 0.0 {
             d.clear()
         }
         if d.len() % 2 == 1 {
@@ -901,7 +998,7 @@ impl S<'_> {
     }
     /// Boîte englobante dans le repère de l'élément (avant sa transformation).
     pub fn bbox(&self, n: NodeId, st: &Rc<Style>, e: &Env, strk: bool) -> Option<Rect> {
-        if st.display == Disp::None || self.depth.get() > 40 {
+        if st.display == Disp::None || self.depth.get() > 40 || !self.fits(n) && self.el(n).name != "clipPath" {
             return None;
         }
         self.depth.set(self.depth.get() + 1);
@@ -945,9 +1042,11 @@ impl S<'_> {
                 let u = self.href(n)?.to_string();
                 let b = self.at(&u, |s, k| {
                     let e2 = Env { inst: true, ..e.clone() };
-                    let s2 = s.c.with_parent(k, None, st);
-                    let b = s.bbox(k, &s2, &e2, strk)?;
-                    Some(map_rect(&b, &s.tf(k, &s2, &e2)))
+                    s.copied(k, || {
+                        let s2 = s.c.with_parent(k, None, st);
+                        let b = s.bbox(k, &s2, &e2, strk)?;
+                        Some(map_rect(&b, &s.tf(k, &s2, &e2)))
+                    })
                 })??;
                 Some(b.off(x, y))
             }
@@ -962,13 +1061,12 @@ impl S<'_> {
     /// Zone de vue d'un svg imbriqué ou d'un symbole.
     fn viewport(&self, n: NodeId, st: &Style, e: &Env, over: Option<(Option<f32>, Option<f32>)>) -> Option<(Rect, H, Env)> {
         let sym = self.el(n).name == "symbol";
-        let (mut w, mut h) = (Self::sz(&st.width, e.vp.0).unwrap_or(e.vp.0), Self::sz(&st.height, e.vp.1).unwrap_or(e.vp.1));
+        // Seuls les attributs donnent la taille, pas les propriétés CSS
+        let (mut w, mut h) = (self.alen(n, "width", st, e.vp.0).unwrap_or(e.vp.0), self.alen(n, "height", st, e.vp.1).unwrap_or(e.vp.1));
         let (mut x, mut y) = (st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0));
         if sym {
             x = self.alen(n, "x", st, e.vp.0).unwrap_or(x);
-            y = self.alen(n, "y", st, e.vp.1).unwrap_or(y);
-            w = self.alen(n, "width", st, e.vp.0).unwrap_or(w);
-            h = self.alen(n, "height", st, e.vp.1).unwrap_or(h)
+            y = self.alen(n, "y", st, e.vp.1).unwrap_or(y)
         }
         if let Some(o) = over {
             w = o.0.unwrap_or(w);
@@ -1009,7 +1107,7 @@ impl S<'_> {
 
     // ------------------------------------------------------------ un élément
     pub fn node(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
-        if st.display == Disp::None || self.depth.get() > 60 || clip.empty() {
+        if st.display == Disp::None || self.depth.get() > 60 || clip.empty() || !self.fits(n) {
             return;
         }
         let nm = self.el(n).name.as_str();
@@ -1110,11 +1208,7 @@ impl S<'_> {
         match self.el(n).name.as_str() {
             "g" | "a" => self.children(out, n, st, m, clip, e),
             "switch" => {
-                let lang = |c: &NodeId| {
-                    let l = self.c.dom.attr(*c, "systemLanguage");
-                    l.is_none_or(|l| l.split(',').any(|x| x.trim().to_ascii_lowercase().starts_with("en"))) && self.c.dom.attr(*c, "requiredExtensions").is_none()
-                };
-                if let Some(c) = self.kids(n).into_iter().find(lang) {
+                if let Some(c) = self.kids(n).into_iter().find(|c| self.fits(*c)) {
                     if let Some(s) = self.style(c, st, e) {
                         self.node(out, c, &s, m, clip, e)
                     }
@@ -1153,7 +1247,7 @@ impl S<'_> {
                         }
                         _ => {
                             if matches!(self.el(n).name.as_str(), "path" | "line" | "polyline" | "polygon") {
-                                self.markers(out, &p, st, &bb, m, clip, e)
+                                self.markers(out, n, &p, st, &bb, m, clip, e)
                             }
                         }
                     }
@@ -1214,6 +1308,8 @@ impl S<'_> {
             }
             let e2 = Env { inst: true, ctx: Some(ctx), ..e.clone() };
             let Some(el) = s.c.dom.elem(k).filter(|e| e.ns == Ns::Svg) else { return };
+            let old = s.c.cut.replace(Some(k));
+            let _back = Back(&s.c.cut, old);
             let st2 = s.c.with_parent(k, None, st);
             if matches!(el.name.as_str(), "svg" | "symbol") {
                 if st2.display == Disp::None {
@@ -1303,6 +1399,8 @@ impl S<'_> {
             SvgPaint::None => Pt::None,
             SvgPaint::Color(c) => solid(if tile::is_cur(c) { &st.color } else { c }),
             SvgPaint::Current => solid(&st.color),
+            // currentcolor se lit sur l'élément peint
+            SvgPaint::Context(f) if e.ctx.as_ref().is_some_and(|c| matches!(if *f { &c.st.fill } else { &c.st.stroke }, SvgPaint::Current)) => solid(&st.color),
             SvgPaint::Context(f) => match &e.ctx {
                 None => Pt::None,
                 Some(c) => {
@@ -1396,10 +1494,10 @@ impl S<'_> {
             mk(GK::Lin(dx / l, dy / l, -(x1 * dx + y1 * dy) / l), None)
         } else {
             let d = if user { e.diag() } else { 1.0 };
-            let (cx, cy, r, fr) = (num("cx", 0.5, bw), num("cy", 0.5, bh), num("r", 0.5, d), num("fr", 0.0, d));
+            let (cx, cy, r, fr) = (num("cx", 0.5, bw), num("cy", 0.5, bh), num("r", 0.5, d), num("fr", 0.0, d).max(0.0));
             let fx = if a("fx").is_some() { num("fx", 0.5, bw) } else { cx };
             let fy = if a("fy").is_some() { num("fy", 0.5, bh) } else { cy };
-            if r <= 0.0 {
+            if r <= 0.0 || r == fr && fx == cx && fy == cy {
                 return Pt::Solid(alpha(&last, op));
             }
             mk(GK::Lin(0.0, 0.0, 0.0), Some([cx, cy, r, fx, fy, fr]))
@@ -1432,7 +1530,7 @@ impl S<'_> {
         }
         let v = &t.0;
         let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
-        let Some(inv) = t.inv() else { return Pt::None };
+        let Some(inv) = t.inv() else { return Pt::Bad };
         let px = |l: f32, s: f32| ((l * s - 0.001).ceil().clamp(1.0, 3000.0)) as i32;
         let (pw, ph) = (px(r.w, sx), px(r.h, sy));
         let k = H::sc(pw as f32 / r.w, ph as f32 / r.h);
@@ -1461,7 +1559,7 @@ impl S<'_> {
 
     // ------------------------------------------------------------ marqueurs
     #[allow(clippy::too_many_arguments)]
-    fn markers(&self, out: &mut Layer, p: &Path, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
+    fn markers(&self, out: &mut Layer, n: NodeId, p: &Path, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         if st.marker.iter().all(|x| x.is_none()) {
             return;
         }
@@ -1470,8 +1568,13 @@ impl S<'_> {
         let mut v: Vec<(f32, f32, D, D)> = vec![];
         let (mut cur, mut s) = ((0f32, 0f32), 0usize);
         let dir = |a: (f32, f32), b: (f32, f32)| -> D { if a == b { None } else { Some((b.0 - a.0, b.1 - a.1)) } };
-        for g in p {
-            let pts: Vec<(f32, f32)> = match *g {
+        let mut inner = Some(vec![]);
+        let full = if self.el(n).name == "path" { path_with(st.d.as_deref().unwrap_or(""), &mut inner) } else { p.clone() };
+        let inner = inner.unwrap_or_default();
+        // Un arc fait de plusieurs courbes ne compte que pour un segment
+        let mut held: Vec<(f32, f32)> = vec![];
+        for (i, g) in full.iter().enumerate() {
+            let mut pts: Vec<(f32, f32)> = match *g {
                 Seg::M(x, y) => {
                     s = v.len();
                     v.push((x, y, None, None));
@@ -1483,6 +1586,13 @@ impl S<'_> {
                 Seg::C(a, b, c, d, x, y) => vec![(a, b), (c, d), (x, y)],
                 Seg::Z => vec![(v[s].0, v[s].1)],
             };
+            if !held.is_empty() {
+                pts.splice(0..0, held.drain(..));
+            }
+            if inner.contains(&i) {
+                held = pts;
+                continue;
+            }
             let end = *pts.last().unwrap();
             let od = pts.iter().find_map(|q| dir(cur, *q));
             let mut all = vec![cur];
@@ -1513,8 +1623,10 @@ impl S<'_> {
                 (Some(a), Some(b)) => {
                     use std::f32::consts::PI;
                     let mut d = b - a;
-                    if d.abs() > PI {
-                        d -= 2.0 * PI * d.signum()
+                    if d > PI - 1e-4 {
+                        d -= 2.0 * PI
+                    } else if d < -PI - 1e-4 {
+                        d += 2.0 * PI
                     }
                     a + d / 2.0
                 }
@@ -1648,7 +1760,7 @@ impl S<'_> {
     }
     #[allow(clippy::too_many_arguments)]
     fn clip_kid(&self, n: NodeId, st: &Rc<Style>, t: &H, c: &Clip, e: &Env, one: &mut Vec<(Path, H, bool, Clip)>, txt: &mut Vec<(Vec<Run>, H, Clip)>) {
-        if st.display == Disp::None {
+        if st.display == Disp::None || !self.fits(n) {
             return;
         }
         let nm = self.el(n).name.as_str();
@@ -1679,8 +1791,10 @@ impl S<'_> {
             self.at(u, |s, k| {
                 let nm = s.c.dom.name(k);
                 if nm != "use" && !matches!(nm, "g" | "svg" | "symbol") && s.c.dom.elem(k).is_some_and(|e| e.ns == Ns::Svg) {
-                    let st2 = s.c.with_parent(k, None, st);
-                    s.clip_kid(k, &st2, &t, &c, &Env { inst: true, ..e.clone() }, one, txt)
+                    s.copied(k, || {
+                        let st2 = s.c.with_parent(k, None, st);
+                        s.clip_kid(k, &st2, &t, &c, &Env { inst: true, ..e.clone() }, one, txt)
+                    })
                 }
             });
         } else if let Some(p) = self.shape(n, st, e) {
@@ -1791,7 +1905,7 @@ impl S<'_> {
         deco(out, 2)
     }
     fn gather(&self, n: NodeId, st: &Rc<Style>, e: &Env, tp: Option<usize>, decos: &Rc<Vec<Rc<Style>>>, t: &mut Txt) {
-        if st.display == Disp::None {
+        if st.display == Disp::None || !self.fits(n) {
             return;
         }
         let mut decos = decos.clone();
@@ -1808,7 +1922,22 @@ impl S<'_> {
             match &self.c.dom.nodes[c].kind {
                 Kind::Text(s) => {
                     let pre = st.ws != WsCollapse::Collapse || self.pre(n);
-                    for (at, ch) in s.chars().enumerate() {
+                    let raw: Vec<char> = s.chars().collect();
+                    // (rang dans le document, lettre)
+                    let list: Vec<(usize, char)> = if st.ttransform == (0, false, false) {
+                        raw.iter().copied().enumerate().collect()
+                    } else {
+                        let mut w = t.ch.last().is_some_and(|c| c.c.is_alphanumeric());
+                        let was = w;
+                        let all = crate::inline::transform(st, &raw, &mut w);
+                        if all.len() == raw.len() {
+                            all.into_iter().enumerate().collect()
+                        } else {
+                            let mut w = was;
+                            raw.iter().enumerate().flat_map(|(i, c)| crate::inline::transform(st, &[*c], &mut w).into_iter().map(move |x| (i, x))).collect()
+                        }
+                    };
+                    for (at, ch) in list {
                         let sp = matches!(ch, ' ' | '\n' | '\t' | '\r');
                         if sp && !pre {
                             if t.ch.last().is_none_or(|l| l.c == ' ' && !l.pre) {
@@ -1826,11 +1955,12 @@ impl S<'_> {
                     match el.name.as_str() {
                         "tspan" | "a" => self.gather(c, &s, e, tp, &decos, t),
                         "textPath" if tp.is_none() => {
+                            let back = self.c.dom.attr(c, "side") == Some("right");
                             let p = match self.c.dom.attr(c, "path") {
                                 Some(p) if !path(p).is_empty() => Some((path(p), None)),
                                 _ => self.href(c).and_then(|u| self.at(u, |k, z| k.c.styles[z].clone().and_then(|zs| Some((map(&k.shape(z, &zs, e)?, &k.tf(z, &zs, e)), k.c.dom.attr(z, "pathLength").and_then(|v| nums(v).first().copied())))))).flatten(),
                             };
-                            let (p, pl) = p.map(|p| (Some(p.0), p.1)).unwrap_or((None, None));
+                            let (p, pl) = p.map(|p| (Some(if back { backwards(&p.0) } else { p.0 }), p.1)).unwrap_or((None, None));
                             t.paths.push((p, c, s.clone(), pl));
                             let i = t.paths.len() - 1;
                             self.gather(c, &s, e, Some(i), &decos, t)
@@ -1932,19 +2062,21 @@ impl S<'_> {
             let l = |nm: &str, base: f32| -> Vec<f32> {
                 self.c.dom.attr(*k, nm).map(|v| v.split([' ', ',', '\n', '\t', '\r']).filter(|x| !x.is_empty()).map_while(|x| self.len(x, s, base)).collect()).unwrap_or_default()
             };
-            for (i, v) in l("x", e.vp.0).into_iter().enumerate().take_while(|x| a + x.0 < b) {
-                t.ch[a + i].x = Some(v)
+            // Un accent combiné suit sa lettre : il n'a pas de place à lui
+            let at: Vec<usize> = (*a..b).filter(|i| *i == *a || !unicode_normalization::char::is_combining_mark(t.ch[*i].c)).collect();
+            for (i, v) in l("x", e.vp.0).into_iter().enumerate().take(at.len()) {
+                t.ch[at[i]].x = Some(v)
             }
-            for (i, v) in l("y", e.vp.1).into_iter().enumerate().take_while(|x| a + x.0 < b) {
-                t.ch[a + i].y = Some(v)
+            for (i, v) in l("y", e.vp.1).into_iter().enumerate().take(at.len()) {
+                t.ch[at[i]].y = Some(v)
             }
-            for (i, v) in l("dx", e.vp.0).into_iter().enumerate().take_while(|x| a + x.0 < b) {
-                t.ch[a + i].dx = v;
-                t.ch[a + i].pos = true
+            for (i, v) in l("dx", e.vp.0).into_iter().enumerate().take(at.len()) {
+                t.ch[at[i]].dx = v;
+                t.ch[at[i]].pos = true
             }
-            for (i, v) in l("dy", e.vp.1).into_iter().enumerate().take_while(|x| a + x.0 < b) {
-                t.ch[a + i].dy = v;
-                t.ch[a + i].pos = true
+            for (i, v) in l("dy", e.vp.1).into_iter().enumerate().take(at.len()) {
+                t.ch[at[i]].dy = v;
+                t.ch[at[i]].pos = true
             }
             let r = nums(self.c.dom.attr(*k, "rotate").unwrap_or(""));
             if let Some(z) = r.last() {
@@ -2134,6 +2266,39 @@ impl S<'_> {
         out.retain(|r| !r.hide);
         out
     }
+}
+/// Le même tracé parcouru depuis sa fin : dernier sous-tracé d'abord.
+fn backwards(p: &Path) -> Path {
+    let mut subs: Vec<((f32, f32), Vec<Seg>)> = vec![];
+    for g in p {
+        match (*g, subs.last_mut()) {
+            (Seg::M(x, y), _) => subs.push(((x, y), vec![])),
+            (Seg::Z, Some(l)) => {
+                let s = l.0;
+                l.1.push(Seg::L(s.0, s.1))
+            }
+            (g, Some(l)) => l.1.push(g),
+            _ => {}
+        }
+    }
+    let mut o = vec![];
+    for (s, v) in subs.into_iter().rev() {
+        let end = |g: &Seg| match *g {
+            Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) => (x, y),
+            _ => s,
+        };
+        let last = v.last().map(end).unwrap_or(s);
+        o.push(Seg::M(last.0, last.1));
+        for i in (0..v.len()).rev() {
+            let (x, y) = if i > 0 { end(&v[i - 1]) } else { s };
+            o.push(match v[i] {
+                Seg::Q(a, b, ..) => Seg::Q(a, b, x, y),
+                Seg::C(a, b, c, d, ..) => Seg::C(c, d, a, b, x, y),
+                _ => Seg::L(x, y),
+            })
+        }
+    }
+    o
 }
 struct Ch {
     c: char,

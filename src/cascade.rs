@@ -196,6 +196,9 @@ pub struct Cascade<'a> {
     shared: RefCell<Shared>,
     /// Variables déjà passées d'un parent à ses enfants
     handed: RefCell<HashMap<(usize, usize), (Vars, Vars)>>,
+    /// Élément copié par un « use » : ses règles se cherchent comme dans un arbre à part
+    pub cut: Cell<Option<NodeId>>,
+    copies: RefCell<HashMap<(NodeId, NodeId), Rc<MatchMap>>>,
     /// Marques des ancêtres du dernier élément vu, un étage par ancêtre
     above: RefCell<Vec<(NodeId, Box<Bloom>)>>,
 }
@@ -457,6 +460,8 @@ impl<'a> Cascade<'a> {
             inline: RefCell::default(),
             shared: RefCell::default(),
             handed: RefCell::default(),
+            cut: Cell::new(None),
+            copies: RefCell::default(),
             above: RefCell::default(),
         };
         c.slots();
@@ -771,7 +776,8 @@ impl<'a> Cascade<'a> {
     }
     fn siblings(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let p = self.dom.parent(n);
-        p.into_iter().flat_map(|p| self.dom.nodes[p].children.iter().copied()).filter(|&c| self.dom.elem(c).is_some())
+        let cut = self.cut.get() == Some(n);
+        p.into_iter().flat_map(|p| self.dom.nodes[p].children.iter().copied()).filter(move |&c| if cut { c == n } else { self.dom.elem(c).is_some() })
     }
     fn prev(&self, n: NodeId) -> Option<NodeId> {
         let mut r = None;
@@ -808,6 +814,9 @@ impl<'a> Cascade<'a> {
         }
         // Un arbre d'ombre remonte jusqu'à son hôte pour « :host x »
         let up = |n: NodeId| -> Option<NodeId> {
+            if self.cut.get() == Some(n) {
+                return None;
+            }
             let p = self.dom.parent(n)?;
             match self.dom.nodes[p].kind {
                 Kind::Element(_) => Some(p),
@@ -1086,7 +1095,7 @@ impl<'a> Cascade<'a> {
         let form = html && matches!(nm, "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset");
         let ty = || input_type(e);
         match p {
-            "root" => self.dom.root() == Some(n),
+            "root" => self.dom.root() == Some(n) && self.cut.get() != Some(n),
             // Au repos, le premier lien d'un groupe de cibles est l'actuel
             "target-current" => {
                 let to = |x: NodeId| self.dom.is_html(x, "a") && self.dom.attr(x, "href").and_then(|h| h.strip_prefix('#')).is_some_and(|h| self.dom.by_id(h).is_some());
@@ -2195,6 +2204,7 @@ impl<'a> Cascade<'a> {
         self.styles.resize(n, None);
         self.matched.resize(n, None);
         self.classes.resize(n, vec![]);
+        self.copies = RefCell::default();
         self.has_cache = RefCell::default();
         self.nth_cache = RefCell::default();
         self.above = RefCell::default();
@@ -2339,6 +2349,17 @@ impl<'a> Cascade<'a> {
     /// Style d'un nœud (ou de son pseudo-élément) recalculé avec un autre parent, par exemple ::first-line.
     pub fn with_parent(&self, n: NodeId, pseudo: Option<&str>, parent: &Rc<Style>) -> Rc<Style> {
         let k = pseudo.map(|p| p.into());
+        if let Some(c) = self.cut.get() {
+            let had = self.copies.borrow().get(&(c, n)).cloned();
+            let m = had.unwrap_or_else(|| {
+                let m = Rc::new(self.collect(n));
+                self.copies.borrow_mut().insert((c, n), m.clone());
+                m
+            });
+            if let Some(m) = m.get(&k) {
+                return Rc::new(self.finish(m, parent, n, pseudo.is_some(), false));
+            }
+        }
         match self.matched[n].as_ref().and_then(|m| m.get(&k)) {
             Some(m) => Rc::new(self.finish(m, parent, n, pseudo.is_some(), false)),
             None => Rc::new(Style::child_of(parent, &self.init)),

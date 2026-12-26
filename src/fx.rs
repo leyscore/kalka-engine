@@ -881,7 +881,7 @@ impl S<'_> {
                 }
                 let t = par(a, [0.0, 0.0, w, h], r.w, r.h);
                 let c = clip.rect(m, r);
-                d.paint(self.f, self.res, self.g, self.depth.get(), out, &m.mul(&H::tr(r.x, r.y)).mul(&t), &c, &Rect::new(0.0, 0.0, w, h))
+                d.paint(self.f, self.res, self.g, self.depth.get(), out, &m.mul(&H::tr(r.x, r.y)).mul(&t), &c, &Rect::new(0.0, 0.0, w, h), &m.mul(&H::tr(r.x, r.y)))
             }
         }
     }

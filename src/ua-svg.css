@@ -9,3 +9,4 @@ symbol,marker{display:block}
 :is(text,foreignObject){text-indent:0}
 *{transform-origin:0 0}
 svg{transform-origin:50% 50%}
+svg>svg,g>svg,a>svg,switch>svg,defs>svg,symbol>svg,marker>svg,pattern>svg,mask>svg,clipPath>svg{transform-origin:0 0}

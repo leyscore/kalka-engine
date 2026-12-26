@@ -1489,7 +1489,7 @@ impl<'a> Cx<'a> {
             [x] if x.is("context-fill") => Some(SvgPaint::Context(true)),
             [x] if x.is("context-stroke") => Some(SvgPaint::Context(false)),
             [T::Url(u)] => Some(SvgPaint::Url(u.clone(), None)),
-            [T::Url(u), x] => Some(SvgPaint::Url(u.clone(), if x.is("none") { None } else { Some(self.color(st, x)?) })),
+            [T::Url(u), x] => Some(SvgPaint::Url(u.clone(), if x.is("none") { None } else if x.is("currentcolor") { Some(Color { c: [f32::NAN; 3], a: f32::NAN, ..Color::BLACK }) } else { Some(self.color(st, x)?) })),
             [x] => Some(SvgPaint::Color(self.color(st, x)?)),
             _ => None,
         }

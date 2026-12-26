@@ -2853,7 +2853,7 @@ impl<'a> Painter<'a> {
                     if let Some(s) = shape {
                         c = c.path(&m, &s.path(), false)
                     }
-                    return s.draw(self, out, &m, &c, &Rect::new(x, y, tw, th));
+                    return s.draw(self, out, &m, &c, &Rect::new(x, y, tw, th), st.zoom);
                 }
             }
         }
@@ -2911,7 +2911,7 @@ impl<'a> Painter<'a> {
                     let key = (Rc::as_ptr(s) as usize, pw, ph);
                     let b = self.svgs.borrow().get(&key).cloned();
                     let b = b.unwrap_or_else(|| {
-                        let b = Rc::new(s.render(self, pw, ph, w, h));
+                        let b = Rc::new(s.render(self, pw, ph, w, h, st.zoom));
                         self.svgs.borrow_mut().insert(key, b.clone());
                         b
                     });
@@ -3061,7 +3061,8 @@ impl<'a> Painter<'a> {
         // Un cadre et une image peinte par le moteur restent dans leur boîte ; une image ou un dessin suivent « overflow »
         let paint_c = st.contain & 4 != 0;
         let (cx, cy) = (st.ovx != Overflow::Visible, st.ovy != Overflow::Visible);
-        let free = matches!(rp.k, RK::Svg(_) | RK::Img(_)) && !(cx && cy) && !paint_c;
+        let top = matches!(rp.k, RK::Svg(n) if self.l.c.dom.root() == Some(n));
+        let free = matches!(rp.k, RK::Svg(_) | RK::Img(_)) && !(cx && cy) && !paint_c && !top;
         let mut clip = clip.clone();
         if let Some(s) = self.shaped(f, x, y).filter(|_| st.ovx != Overflow::Visible) {
             clip = self.shaped_clip(&s, m, &clip)
@@ -3143,7 +3144,7 @@ impl<'a> Painter<'a> {
                             let (d, r) = (whole(&d), whole(&r));
                             // Dessinée à sa taille exacte, puis posée sur les pixels entiers
                             let m = m.mul(&H::tr(d.x, d.y)).mul(&H::sc(d.w / r.w, d.h / r.h));
-                            s.draw(self, out, &m, &clip, &Rect::new(0.0, 0.0, r.w, r.h))
+                            s.draw(self, out, &m, &clip, &Rect::new(0.0, 0.0, r.w, r.h), st.zoom)
                         }
                     }
                 }

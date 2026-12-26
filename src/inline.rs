@@ -215,7 +215,7 @@ fn greek_upper(t: &[char]) -> Vec<char> {
     }
     o
 }
-fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
+pub fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
     let (k, fw, kana) = st.ttransform;
     let mut o: Vec<char> = Vec::with_capacity(t.len());
     let tr = st.lang.starts_with("tr") || st.lang.starts_with("az");
