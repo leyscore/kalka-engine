@@ -2042,7 +2042,7 @@ impl<'a> Painter<'a> {
         }) * h.scale_of().max(1.0);
         let mask = has_mask(&st);
         let op = if solid_on() { 1.0 } else { st.opacity };
-        let group = op < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1)) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
+        let group = op < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1) && (!self.backs || mixes(&f) || more.iter().any(|c| mixes(&c.f)))) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
         self.depth.set(self.depth.get() + 1);
         if !group {
             self.inside(out, &f, x, y, &env, &m, clip, whole);
@@ -3891,6 +3891,13 @@ fn covered(f: &Frag, r: &Rect, deep: u8) -> bool {
         let here = Rect::new(r.x - k.x, r.y - k.y, r.w, r.h);
         here.x >= 0.0 && here.y >= 0.0 && here.r() <= k.f.w && here.b() <= k.f.h
             && (st.bgc.a >= 1.0 && st.bg.iter().all(|l| l.clip == BoxRef::Border) && st.radius.iter().all(|c| c.0.is_zero() && c.1.is_zero()) || covered(&k.f, &here, deep - 1))
+    })
+}
+/// Un descendant de ce contexte d'empilement s'y mélange-t-il ? Sinon, le contexte laisse voir le fond à travers lui.
+fn mixes(f: &Frag) -> bool {
+    f.kids.iter().any(|k| {
+        let own = k.f.bx.as_ref().filter(|_| matches!(k.f.k, FK::Box)).map(|b| &b.st);
+        own.is_some_and(|s| s.blend != Blend::Normal) || !own.is_some_and(|s| is_ctx(s, false, false)) && mixes(&k.f)
     })
 }
 fn flattens(st: &Style) -> bool {

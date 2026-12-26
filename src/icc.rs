@@ -84,6 +84,58 @@ fn convert(p: &[u8], px: &mut [u8]) -> Option<()> {
         let m: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| OUT[i][k] * v[j][k]).sum()));
         ([curve(tag(p, b"rTRC")?)?, curve(tag(p, b"gTRC")?)?, curve(tag(p, b"bTRC")?)?], m)
     };
+    turn(&c, &m, px)
+}
+/// Couleurs d'un PNG sans profil qui donne sa courbe (gAMA) et ses primaires (cHRM). Comme Chromium, il faut les deux,
+/// et rien qui les contredise (iCCP, sRGB).
+pub fn png(d: &[u8], px: &mut [u8]) -> Option<()> {
+    let (mut gama, mut chrm, mut i) = (None, None, 8);
+    loop {
+        let (l, c) = (u32_at(d, i)? as usize, d.get(i + 4..i + 8)?);
+        let v = d.get(i + 8..(i + 8).checked_add(l)?)?;
+        match c {
+            b"iCCP" | b"sRGB" | b"cICP" => return None,
+            b"gAMA" => gama = Some(u32_at(v, 0)?),
+            b"cHRM" => chrm = Some(v),
+            b"IDAT" => break,
+            _ => {}
+        }
+        i += 12 + l
+    }
+    let (g, c) = (gama.filter(|g| *g > 0)?, chrm?);
+    let at = |i: usize| Some(u32_at(c, i * 4)? as f32 / 1e5);
+    let xyz = |i: usize| {
+        let (x, y) = (at(i * 2)?, at(i * 2 + 1)?);
+        (y > 0.0).then_some([x / y, 1.0, (1.0 - x - y) / y])
+    };
+    let (w, p) = (xyz(0)?, [xyz(1)?, xyz(2)?, xyz(3)?]);
+    // Dose de chaque primaire pour retrouver le blanc, puis passage du blanc à D50 (Bradford)
+    let p: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| p[j][i]));
+    let s = apply3(&inverse(&p)?, w);
+    const B: [[f32; 3]; 3] = [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]];
+    let (from, to) = (apply3(&B, w), apply3(&B, [0.964_22, 1.0, 0.825_21]));
+    let back = inverse(&B)?;
+    let v: [[f32; 3]; 3] = std::array::from_fn(|j| {
+        let c = apply3(&B, std::array::from_fn(|i| p[i][j] * s[j]));
+        apply3(&back, std::array::from_fn(|i| c[i] * to[i] / from[i]))
+    });
+    let m = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| OUT[i][k] * v[j][k]).sum()));
+    let g = 1e5 / g as f32;
+    turn(&[std::array::from_fn(|i| (i as f32 / 255.0).powf(g)); 3], &m, px)
+}
+fn apply3(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
+}
+fn inverse(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
+    let k = |i: usize, j: usize| {
+        let (a, b, c, d) = ((i + 1) % 3, (i + 2) % 3, (j + 1) % 3, (j + 2) % 3);
+        m[a][c] * m[b][d] - m[a][d] * m[b][c]
+    };
+    let d = (0..3).map(|j| m[0][j] * k(0, j)).sum::<f32>();
+    (d.abs() > 1e-9).then(|| std::array::from_fn(|i| std::array::from_fn(|j| k(j, i) / d)))
+}
+/// Applique trois courbes puis une matrice vers sRGB linéaire.
+fn turn(c: &[[f32; 256]; 3], m: &[[f32; 3]; 3], px: &mut [u8]) -> Option<()> {
     let table: Vec<u8> = (0..=4096).map(|i| (encode(i as f32 / 4096.0) * 255.0 + 0.5) as u8).collect();
     let out = |r: u8, g: u8, b: u8| -> [u8; 3] {
         let v = [c[0][r as usize], c[1][g as usize], c[2][b as usize]];

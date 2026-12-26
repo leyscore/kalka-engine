@@ -280,6 +280,8 @@ pub fn decode(d: &[u8]) -> Option<Pixels> {
     let mut px = i.into_raw();
     if let Some(p) = icc {
         crate::icc::apply(&p, &mut px)
+    } else if d.starts_with(b"\x89PNG") {
+        crate::icc::png(d, &mut px);
     }
     premul(&mut px);
     Some(Pixels::new(w, h, px))
