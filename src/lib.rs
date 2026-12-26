@@ -48,6 +48,7 @@ mod quotes;
 mod read;
 mod res;
 mod shapes;
+mod snap;
 mod stroke;
 mod style;
 mod smil;

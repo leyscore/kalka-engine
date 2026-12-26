@@ -7,6 +7,7 @@ It aims for the same pixels as Chromium: same line breaks, same text edges, same
 ## What it does
 
 - HTML, XHTML and SVG, with CSS layout: blocks, inline text, flexbox, grid, tables, columns, floats, positioning and anchors, vertical and right-to-left writing.
+- MathML formulas, form controls (`appearance: base-select` included), initial scroll-snap positions.
 - Text shaping, web fonts, colour fonts, hyphenation, ruby.
 - Transforms (3D included), filters, masks, blend modes, clip paths, colour spaces.
 - PNG, JPEG, GIF, WebP, AVIF, BMP and ICO images, decoded at the size they are seen.
@@ -34,6 +35,8 @@ These tests are not in the total:
 | Frames, video, canvas or printing | 431 |
 | Several possible reference images | 261 |
 | Reference missing or special | 49 |
+
+A second list of 944 newer or harder tests (MathML, form controls, scroll snap) is measured with the same rules: 931 pass (98.6 %). The other 13 are Chrome's own permission buttons (`<geolocation>`, `<usermedia>`), which the engine does not draw.
 
 Most of the remaining failures are about content split between columns.
 

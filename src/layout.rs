@@ -1899,6 +1899,9 @@ impl<'a> L<'a> {
         void: None, cut: 0.0,
         };
         self.place_oof(&mut f, cs.frag);
+        if st.snap.kind != 0 && st.scrolls() {
+            crate::snap::start(&mut f)
+        }
         f
     }
 

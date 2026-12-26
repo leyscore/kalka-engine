@@ -114,6 +114,16 @@ pub fn q(x: f32) -> f32 {
     let y = x as f64 * 64.0;
     ((if y.abs() < 1e15 { y as i64 as f64 } else { y.trunc() }) / 64.0) as f32
 }
+/// Défilement aimanté : place de départ des zones qui défilent.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Snap {
+    /// 1 horizontal, 2 vertical, 4 axe des blocs, 8 axe des lignes, 16 obligatoire
+    pub kind: u8,
+    /// Alignement dans l'axe des blocs puis des lignes : 0 aucun, 1 début, 2 fin, 3 milieu
+    pub align: [u8; 2],
+    pub margin: [f32; 4],
+    pub pad: [Option<LP>; 4],
+}
 impl LP {
     pub const ZERO: LP = LP::Px(0.0);
     pub fn raw(&self, base: f32) -> f32 {
@@ -868,6 +878,7 @@ pub struct Own {
     pub inh: Cold<Inh>,
     /// Boîte de référence de « overflow: clip » et marge autour d'elle
     pub ov_clip_margin: (BoxRef, f32),
+    pub snap: Snap,
     pub corner: [f32; 4],
     pub bimage: Rc<BorderImage>,
     /// (auto ?, rapport)
@@ -1234,6 +1245,7 @@ impl Default for Style {
             ci_linear: false,
             })),
             ov_clip_margin: (BoxRef::Padding, 0.0),
+            snap: Snap::default(),
             corner: [2.0; 4],
             bimage: Rc::default(),
             aspect: None,

@@ -199,6 +199,8 @@ impl Style {
         }
         let o: &mut Own = &mut s.own;
         o.ov_clip_margin.1 *= k;
+        o.snap.margin.iter_mut().for_each(|m| *m *= k);
+        o.snap.pad.iter_mut().flatten().for_each(|p| l(p));
         bimage(&mut o.bimage, k);
         bimage(&mut o.mask_border, k);
         for t in [&mut o.tcols, &mut o.trows] {

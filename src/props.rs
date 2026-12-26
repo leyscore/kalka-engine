@@ -1978,7 +1978,7 @@ pub fn physical(n: &str, st: &Style) -> Option<String> {
         "overflow-block" => return Some(if v { "overflow-x" } else { "overflow-y" }.into()),
         _ => {}
     }
-    for p in ["margin-", "padding-", "inset-"] {
+    for p in ["margin-", "padding-", "inset-", "scroll-margin-", "scroll-padding-"] {
         if let Some(r) = n.strip_prefix(p) {
             if let Some(s) = lg(r) {
                 return Some(if p == "inset-" { side(s).into() } else { format!("{p}{}", side(s)) });
@@ -2194,7 +2194,7 @@ fn sound(st: &Style, name: &str, v: &[T], cx: &Cx) -> bool {
 }
 /// Reconnue, mais sans effet sur une image fixe : rien à copier pour « inherit » et les autres.
 pub fn inert(name: &str) -> bool {
-    matches!(name.strip_prefix("-webkit-").unwrap_or(name), "cursor" | "caret-color" | "interpolate-size" | "scrollbar-color" | "transition" | "user-select" | "pointer-events" | "scroll-snap-type" | "scroll-behavior" | "touch-action" | "position-try-fallbacks" | "animation-duration" | "animation-timing-function" | "image-orientation" | "text-size-adjust" | "offset")
+    matches!(name.strip_prefix("-webkit-").unwrap_or(name), "cursor" | "caret-color" | "interpolate-size" | "scrollbar-color" | "transition" | "user-select" | "pointer-events" | "scroll-behavior" | "touch-action" | "position-try-fallbacks" | "animation-duration" | "animation-timing-function" | "image-orientation" | "text-size-adjust" | "offset")
 }
 fn essais() -> bool {
     static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -3084,6 +3084,60 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             st.ovy = b;
             Some(())
         }
+        "scroll-snap-type" => {
+            let axis = match nw.first()?.ident()?.to_ascii_lowercase().as_str() {
+                "none" => 0,
+                "x" => 1,
+                "y" => 2,
+                "both" => 3,
+                "block" => 4,
+                "inline" => 8,
+                _ => return None,
+            };
+            let must = match nw.get(1) {
+                None => 0,
+                Some(t) if axis != 0 && t.is("mandatory") => 16,
+                Some(t) if axis != 0 && t.is("proximity") => 0,
+                _ => return None,
+            };
+            if nw.len() > 2 {
+                return None;
+            }
+            set!(snap.kind = axis | must)
+        }
+        "scroll-snap-align" => {
+            let k = |t: &T| ["none", "start", "end", "center"].iter().position(|k| t.is(k)).map(|i| i as u8);
+            if nw.len() > 2 {
+                return None;
+            }
+            let a = k(nw.first()?)?;
+            let b = nw.get(1).map_or(Some(a), |t| k(t))?;
+            set!(snap.align = [a, b])
+        }
+        "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" => {
+            let x = cx.px(s, one?)?;
+            set!(snap.margin[side(&name[14..])] = x)
+        }
+        "scroll-margin" => {
+            let r = Cx::vals4(v, |t| cx.px(s, t))?;
+            set!(snap.margin = r)
+        }
+        "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" => {
+            let x = match cx.size(s, one?, false)? {
+                Size::Auto => None,
+                Size::Len(l) => Some(l),
+                _ => return None,
+            };
+            set!(snap.pad[side(&name[15..])] = x)
+        }
+        "scroll-padding" => {
+            let r = Cx::vals4(v, |t| match cx.size(s, t, false) {
+                Some(Size::Auto) => Some(None),
+                Some(Size::Len(l)) => Some(Some(l)),
+                _ => None,
+            })?;
+            set!(snap.pad = r)
+        }
         "overflow-clip-margin" => {
             let (mut b, mut m) = (None, None);
             for t in nw.iter() {
@@ -3137,7 +3191,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             })?;
             set!(padding = r)
         }
-        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" | "border-inline-width" | "border-block-width"
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "inset-inline" | "inset-block" | "border-inline-width" | "border-block-width"
         | "border-inline-style" | "border-block-style" | "border-inline-color" | "border-block-color" => {
             if nw.len() > 2 {
                 return None;
@@ -4724,7 +4778,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         }
         // Reconnues mais sans effet sur une image fixe
         "cursor" | "user-select" | "-webkit-user-select" | "scroll-behavior" | "touch-action" | "-webkit-font-smoothing" | "text-rendering" | "caret-color"
-        | "scroll-snap-type" | "scroll-snap-align" | "scroll-margin" | "scroll-padding" | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
+        | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "timeline-scope"
         | "interpolate-size" | "animation-timeline" | "color-adjust" | "speak" | "size" | "page"
         | "overlay" => Some(()),

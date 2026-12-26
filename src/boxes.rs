@@ -837,6 +837,10 @@ impl<'a> Builder<'a> {
             self.early.borrow_mut().insert(n, m);
         }
         let mut kids = self.pseudo(n, "before", &fls);
+        if html && nm == "option" {
+            let k = self.pseudo(n, "checkmark", &None);
+            kids.splice(0..0, k);
+        }
         match e.attr("label").filter(|l| html && nm == "option" && !l.is_empty()) {
             Some(l) => kids.push(self.text(&self.anon_style(&st, Disp::Inline), l)),
             None => kids.extend(self.children(n, &st, &fls)),
@@ -1788,10 +1792,12 @@ impl<'a> Builder<'a> {
     fn bare_select(&self, n: NodeId, st: &Rc<Style>, sel: Option<NodeId>, label: &dyn Fn(NodeId) -> String) -> Vec<B> {
         let dom = self.c.dom;
         let ist = self.anon_style(st, Disp::Inline);
-        let part = |o: &mut Vec<B>| {
+        let part = |o: &mut Vec<B>, c: Option<NodeId>| {
             let t = sel.map(label).unwrap_or_default();
             if !t.is_empty() {
-                o.push(Rc::new(self.bx(None, self.anon_style(st, Disp::Block), K::Box, vec![self.text(&ist, &t)])))
+                let s = c.and_then(|c| self.c.styles[c].clone());
+                let ist = s.as_ref().map_or(ist.clone(), |s| self.anon_style(s, Disp::Inline));
+                o.push(Rc::new(self.bx(c, s.unwrap_or_else(|| self.anon_style(st, Disp::Block)), K::Box, vec![self.text(&ist, &t)])))
             }
         };
         let mut kids = self.pseudo(n, "before", &None);
@@ -1806,7 +1812,7 @@ impl<'a> Builder<'a> {
                                 let k = self.children(s, st, &None);
                                 kids.push(Rc::new(self.bx(Some(c), self.c.styles[c].clone().unwrap_or(self.anon_style(st, Disp::Block)), K::Box, self.block_kids(st, k))))
                             }
-                            None => part(&mut kids),
+                            None => part(&mut kids, Some(c)),
                         },
                         Kind::Element(_) => kids.extend(self.elem(c, &None)),
                         Kind::Text(t) if !t.trim().is_empty() => kids.push(self.text(&ist, t)),
@@ -1814,7 +1820,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            None => part(&mut kids),
+            None => part(&mut kids, None),
         }
         kids.extend(self.pseudo(n, "picker-icon", &None));
         kids.extend(self.pseudo(n, "after", &None));
@@ -1947,6 +1953,9 @@ impl<'a> Builder<'a> {
                 if e.attr("multiple").is_some() || size > 1 {
                     let rows = if size > 0 { size } else { 4 } as f32;
                     let kids = if st.contain & 1 == 0 { self.block_kids(st, self.children(n, st, &None).into_iter().filter(|k| !blank(k) && !(matches!(k.k, K::Text(_)) && dom.parent(k.src.0 as usize) == Some(n))).collect()) } else { vec![] };
+                    if st.bare_sel {
+                        return Some(self.wrap(Some(n), n, st.clone(), kids, None));
+                    }
                     let rh = lh.max(st.font_size * 1.2) + 1.0;
                     return make(Ctl::List, 0.0, Some((rows * rh).round()), kids);
                 }
@@ -2043,7 +2052,9 @@ impl<'a> Builder<'a> {
                     "range" => {
                         let get = |k: &str| self.c.pseudo.get(&(n, k.into())).cloned();
                         let (Some(rail), Some(knob)) = (get("-webkit-slider-runnable-track"), get("-webkit-slider-thumb")) else {
-                            return make(Ctl::Range, 129.0 * z, Some(16.0 * z), vec![]);
+                            // Des graduations demandent plus de hauteur
+                            let tall = if crate::controls::marks(dom, n).is_some() { 22.0 } else { 16.0 };
+                            return make(Ctl::Range, 129.0 * z, Some(tall * z), vec![]);
                         };
                         let t = crate::controls::slide(e);
                         let room = |g: f32| {

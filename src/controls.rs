@@ -1,6 +1,7 @@
 //! Champs de formulaire dessinés par le navigateur.
 use crate::boxes::Ctl;
 use crate::color::Color;
+use crate::dom::{Dom, NodeId};
 use crate::fonts::Seg;
 use crate::geom::*;
 use crate::layout::*;
@@ -41,6 +42,28 @@ fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
         .collect()
 }
 /// Part d'une réglette parcourue par son curseur.
+/// Graduations d'une réglette, de 0 à 1 : les valeurs permises de sa liste. None sans liste.
+pub fn marks(dom: &Dom, n: NodeId) -> Option<Vec<f32>> {
+    let e = dom.elem(n)?;
+    let id = e.attr("list").filter(|i| !i.is_empty())?;
+    let list = dom.by_id(id).filter(|&x| dom.is_html(x, "datalist"))?;
+    let num = |v: Option<&str>| v.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let lo = num(e.attr("min")).unwrap_or(0.0);
+    let hi = num(e.attr("max")).unwrap_or(100.0);
+    let step = if e.attr("step").is_some_and(|s| s.eq_ignore_ascii_case("any")) { 0.0 } else { num(e.attr("step")).filter(|s| *s > 0.0).unwrap_or(1.0) };
+    let mut r = vec![];
+    dom.walk_tree(list, &mut |x| {
+        if !dom.is_html(x, "option") || dom.attr(x, "disabled").is_some() {
+            return;
+        }
+        let Some(v) = num(dom.attr(x, "value")).filter(|v| *v >= lo && *v <= hi && hi > lo) else { return };
+        let k = (v - lo) / if step > 0.0 { step } else { 1.0 };
+        if step == 0.0 || (k - k.round()).abs() < 1e-6 {
+            r.push(((v - lo) / (hi - lo)) as f32)
+        }
+    });
+    Some(r)
+}
 pub fn slide(e: &crate::dom::Elem) -> f32 {
     let num = |k: &str| e.attr(k).and_then(|v| v.trim().parse::<f32>().ok());
     let lo = num("min").unwrap_or(0.0);
@@ -106,7 +129,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
     let rgb = Color::rgb8;
     let accent = if off { rgb(203, 203, 203) } else { st.accent.unwrap_or(rgb(0, 117, 255)) };
     let line = if off { rgb(118, 118, 118).with_alpha(0.3) } else { rgb(118, 118, 118) };
-    let half = rgb(118, 118, 118).with_alpha(0.5);
+    let half = rgb(118, 118, 118).with_alpha(if off && k == Ctl::Range { 0.3 } else { 0.5 });
     let paper = if off { rgb(248, 248, 248) } else { rgb(255, 255, 255) };
     let n = Blend::Normal;
     let z = st.zoom;
@@ -146,18 +169,34 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
         }
         Ctl::Range => {
             let t = b.node.and_then(|n| dom.elem(n)).map_or(0.5, slide);
+            if let Some(l) = b.node.filter(|_| !bare).and_then(|n| marks(dom, n)) {
+                let c = solid(&if off { rgb(197, 197, 197) } else { rgb(157, 150, 142) });
+                let v = st.wm.vertical();
+                let (at, len, mid) = if v { (r.y, r.h, r.x + r.w / 2.0) } else { (r.x, r.w, r.y + r.h / 2.0) };
+                for t in l {
+                    let t = if st.rtl() { 1.0 - t } else { t };
+                    let p = at + ((16.0 * z - z) / 2.0).trunc() + ((len - 16.0 * z) * t).round();
+                    let q = (mid + 7.0 * z).floor();
+                    let q = if v { Rect::new(q, p, 4.0 * z, z) } else { Rect::new(p, q, z, 4.0 * z) };
+                    sink.borrow_mut().frect(m, &q, clip, &c, n)
+                }
+            }
             // Le curseur est alors une boîte à part
             let knob = b.kids.is_empty();
             let v = st.wm.vertical();
             let d = 16.0 * z;
+            let rail = if off { rgb(239, 239, 239).with_alpha(0.3) } else { rgb(239, 239, 239) };
+            let rim = |q: &Rect, rad: f32| sink.borrow_mut().fill(m, &ring(q, rad, z.floor().max(1.0)), true, clip, &solid(&half), n);
             if v {
                 let c = r.x + r.w / 2.0;
-                let y = r.y + (r.h - d) * t;
-                let q = Rect::new(c - 4.0 * z, r.y, 8.0 * z, r.h);
+                let (l, h) = (y + f.bor[0] + f.pad[0], f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]);
+                let t = if st.rtl() { 1.0 - t } else { t };
+                let y = (l + (h - d) * t + 0.5).floor();
+                let q = Rect::new(c - 4.0 * z, r.y + 1.0, 8.0 * z, r.h - 2.0);
                 if !bare {
-                    rr(&q, 4.0 * z, &rgb(239, 239, 239));
-                    rr(&Rect { h: y + d / 2.0 - r.y, ..q }, 4.0 * z, &accent);
-                    edge(&q, 4.0 * z, &half);
+                    rr(&q, 4.0 * z, &rail);
+                    rr(&if st.rtl() { Rect { y: y + d / 2.0, h: q.b() - y - d / 2.0, ..q } } else { Rect { h: y + d / 2.0 - q.y, ..q } }, 4.0 * z, &accent);
+                    rim(&q, 4.0 * z);
                 }
                 if knob {
                     rr(&Rect::new(c - d / 2.0, y, d, d).inset([0.5; 4]), d, &accent)
@@ -172,10 +211,10 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let x = (l + (h - d) * t + 0.5).floor();
             let q = Rect::new(r.x + 1.0, c - 4.0 * z, r.w - 2.0, 8.0 * z);
             if !bare {
-            rr(&q, 4.0 * z, &rgb(239, 239, 239));
+            rr(&q, 4.0 * z, &rail);
             let e = if st.rtl() { Rect { x: x + d / 2.0, w: q.r() - x - d / 2.0, ..q } } else { Rect { w: x + d / 2.0 - q.x, ..q } };
             rr(&e, 4.0 * z, &accent);
-            edge(&q, 4.0 * z, &half);
+            rim(&q, 4.0 * z);
             }
             if knob {
                 rr(&Rect::new(x, ty, d, d).inset([0.5; 4]), d, &accent)

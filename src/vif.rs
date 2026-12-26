@@ -928,6 +928,17 @@ impl Page {
         }
         self.edits.boxes.push(n);
         self.edits.boxes.extend(parent);
+        // Dans une formule, un signe s'étire selon ses voisins, et leur rang fixe la taille du texte : elle se refait en entier
+        if let Some(f) = self.dom.ups(n).filter(|&x| self.dom.elem(x).is_some_and(|e| e.ns == Ns::MathMl)).last() {
+            self.dom.walk_tree(f, &mut |x| self.edits.boxes.push(x));
+            self.edits.deep.push(f)
+        }
+        // Les graduations d'une réglette viennent d'une liste placée ailleurs
+        if self.dom.ups(n).any(|x| self.tag(x) == "datalist") || attr.is_some_and(|a| a == "id" || a == "list") {
+            let l: Vec<Node> = (0..self.dom.nodes.len()).filter(|&x| self.tag(x) == "input" && self.dom.attr(x, "list").is_some()).collect();
+            self.edits.boxes.extend(&l);
+            self.edits.seen.extend(l)
+        }
         if text {
             // Un texte se reconnaît à ses lettres ; dans un champ, c'est le champ qui le dessine
             let f = self.dom.ups(n).skip(1).find(|&x| matches!(self.tag(x), "textarea" | "select" | "button" | "object" | "iframe" | "video"));

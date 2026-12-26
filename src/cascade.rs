@@ -120,7 +120,13 @@ pub struct Reach {
     pub attrs: Vec<Rc<str>>,
 }
 /// Style de départ d'une liste déroulante en `appearance: base-select`.
-const BARE: &str = "display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal";
+const BARE: &str = "display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal;white-space:normal";
+/// Le même pour une liste ouverte (`size`, `multiple`), puis pour ce qu'elle contient.
+const LIST: &str = "font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:0;overflow-inline:auto;overflow-block:auto;box-sizing:content-box;align-items:normal;vertical-align:baseline;white-space:normal;block-size:calc(max(24px,1lh)*";
+const ITEM: &str = "min-inline-size:24px;min-block-size:max(24px,1lh);padding:0 .5em;display:flex;align-items:center;gap:.5em;white-space:nowrap;font-weight:inherit";
+const TITLE: &str = "font-weight:bolder;padding:0 .5em;min-block-size:1lh";
+const DIM: &str = "color:color-mix(in lab,currentColor 50%,transparent)";
+
 
 impl Reach {
     fn selector(&mut self, s: &Selector) {
@@ -141,6 +147,10 @@ impl Reach {
             }
         }
     }
+}
+/// La dernière règle, dans l'ordre, demande `appearance: base-select`.
+fn bare(l: &[M]) -> bool {
+    l.iter().rev().find_map(|m| m.decls.iter().rev().find(|d| d.important == m.important && matches!(&*d.name, "appearance" | "-webkit-appearance")).map(|d| d.value.iter().any(|t| t.is("base-select")))) == Some(true)
 }
 type MatchMap = HashMap<Option<Rc<str>>, Matched>;
 
@@ -1289,6 +1299,10 @@ impl<'a> Cascade<'a> {
             }
         }
     }
+    /// Liste toujours ouverte : plusieurs choix, ou plusieurs lignes.
+    fn open_list(&self, n: NodeId) -> bool {
+        self.dom.attr(n, "multiple").is_some() || self.dom.attr(n, "size").and_then(crate::hints::int).unwrap_or(0) > 1
+    }
     fn mark(&self, x: NodeId, v: &mut Vec<(NodeId, Box<Bloom>)>) {
         let mut b = v.last().map_or_else(|| Box::new([0; 64]), |l| l.1.clone());
         let e = self.dom.elem(x).unwrap();
@@ -1363,13 +1377,50 @@ impl<'a> Cascade<'a> {
         if e.name == "select" && e.ns == Ns::Html && e.attr("multiple").is_none() && e.attr("size").and_then(crate::hints::int).unwrap_or(0) <= 1 {
             // `appearance: base-select` change le style de départ du navigateur
             own.sort_by(|a, b| a.key.cmp(&b.key));
-            let last = own.iter().rev().find_map(|m| m.decls.iter().rev().find(|d| d.important == m.important && matches!(&*d.name, "appearance" | "-webkit-appearance")).map(|d| d.value.iter().any(|t| t.is("base-select"))));
-            if last == Some(true) {
+            if bare(own) {
+                own.retain(|m| m.origin != 0 || !m.important);
                 own.push(ua(BARE));
                 if self.disabled(n) {
-                    own.push(ua("color:color-mix(in lab,currentColor 50%,transparent)"))
+                    own.push(ua(DIM))
                 }
                 out.entry(Some("picker-icon".into())).or_default().push(ua("content:counter(-kalka-none,disclosure-open);display:block;margin-inline-start:auto"))
+            }
+        }
+        let own = out.entry(None).or_default();
+        if e.name == "select" && e.ns == Ns::Html && self.open_list(n) {
+            own.sort_by(|a, b| a.key.cmp(&b.key));
+            if bare(own) {
+                own.retain(|m| m.origin != 0 || !m.important);
+                own.push(ua(&format!("{LIST}{})", e.attr("size").and_then(crate::hints::int).filter(|v| *v > 0).unwrap_or(4))));
+                own.push(ua(if self.disabled(n) { DIM } else { "" }))
+            }
+        } else if e.ns == Ns::Html && matches!(e.name.as_str(), "option" | "optgroup" | "legend") {
+            let up = |x: NodeId, t: &str| self.dom.ups(x).find(|&p| self.dom.is_html(p, t));
+            // La liste qui le contient a déjà ses règles
+            let list = up(n, "select").filter(|&s| self.open_list(s) && self.matched[s].as_ref().and_then(|m| m.get(&None)).is_some_and(|m| bare(m)));
+            if let Some(s) = list {
+                let dim = |x: NodeId| self.disabled(x) && !self.disabled(s);
+                match e.name.as_str() {
+                    "option" => {
+                        own.push(ua(ITEM));
+                        own.push(ua(if dim(n) { DIM } else { "color:inherit" }));
+                        out.entry(Some("checkmark".into())).or_default().push(ua(if e.attr("selected").is_some() { "content:'\\2713'" } else { "content:'\\2713';visibility:hidden" }))
+                    }
+                    "optgroup" => {
+                        own.push(ua("font-weight:inherit;color:inherit"));
+                        let t = out.entry(Some("before".into())).or_default();
+                        t.push(ua(TITLE));
+                        // Un titre écrit remplace celui de l'attribut
+                        if e.attr("label").is_none_or(|l| l.is_empty()) || self.dom.nodes[n].children.iter().any(|&c| self.dom.is_html(c, "legend")) {
+                            t.push(ua("display:none"))
+                        }
+                        t.push(ua(if dim(n) { DIM } else { "" }))
+                    }
+                    _ => {
+                        own.push(ua(TITLE));
+                        own.push(ua(if up(n, "optgroup").is_some_and(dim) { DIM } else { "" }))
+                    }
+                }
             }
         }
         out.into_iter()
@@ -2315,6 +2366,7 @@ impl<'a> Cascade<'a> {
                         "placeholder" => !matches!(tag, "input" | "textarea"),
                         "file-selector-button" => tag != "input",
                         "details-content" => tag != "details",
+                        "checkmark" => tag != "option" || m.iter().all(|m| m.origin != 0),
                         "picker-icon" => tag != "select" || !st.bare_sel,
                         "first-line" | "first-letter" => false,
                         "before" | "after" => !m.iter().any(|m| m.decls.iter().any(|d| matches!(&*d.name, "content" | "all"))),
@@ -2558,7 +2610,7 @@ impl<'a> Cascade<'a> {
         }
         if !pseudo {
             let e = self.dom.elem(n).unwrap();
-            if e.ns == Ns::Html && (e.attr("dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")) || (e.name == "bdi" && e.attr("dir").is_none())) {
+            if e.ns == Ns::Html && (e.attr("dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")) || (e.name == "bdi" && !e.attr("dir").is_some_and(|d| d.eq_ignore_ascii_case("ltr") || d.eq_ignore_ascii_case("rtl")))) {
                 st.dir = if self.auto_dir(n).unwrap_or(false) { Dir::Rtl } else { Dir::Ltr }
             }
         }
