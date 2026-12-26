@@ -1,4 +1,4 @@
-//! Boîtes flexibles.
+//! Flexible boxes.
 use crate::boxes::*;
 use crate::brk::*;
 use crate::layout::*;
@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 struct It {
     b: B,
-    /// Marges : début et fin de l'axe principal, puis de l'autre
+    /// Margins: start and end of the main axis, then of the other
     m: [f32; 4],
     auto: [bool; 4],
     base: f32,
@@ -17,7 +17,7 @@ struct It {
     main: f32,
     cross: f32,
     pb: f32,
-    /// Base connue sans mesurer le contenu : la taille finale compte comme définie
+    /// Base known without measuring the content: the final size counts as definite
     known: bool,
     grow: f32,
     shrink: f32,
@@ -25,7 +25,7 @@ struct It {
     f: Option<Rc<Frag>>,
     frozen: bool,
     asc: f32,
-    /// Le groupe de lignes de base se cale sur le bord de fin
+    /// The baseline group is aligned on the end edge
     far: bool,
 }
 struct Dirs {
@@ -34,10 +34,10 @@ struct Dirs {
     wrap: FlexWrap,
     jc: Align,
     ai: Align,
-    /// Lignes demandées, dans un flex équilibré
+    /// Requested lines, in a balanced flex container
     lines: Option<usize>,
 }
-/// Nombre de lignes sans équilibrage : on remplit chacune.
+/// Number of lines without balancing: each one is filled.
 fn filled(v: &[f32], gap: f32, limit: f32) -> usize {
     let (mut n, mut x) = (0, f32::INFINITY);
     for o in v {
@@ -49,7 +49,7 @@ fn filled(v: &[f32], gap: f32, limit: f32) -> usize {
     }
     n
 }
-/// Plus petite longueur de ligne qui tient en `n` lignes.
+/// Smallest line length that fits in `n` lines.
 fn tightest(v: &[f32], gap: f32, n: usize) -> f32 {
     let mut lo = v.iter().copied().fold(0.0, f32::max);
     let mut hi = v.iter().sum::<f32>() + gap * v.len().saturating_sub(1) as f32;
@@ -60,7 +60,7 @@ fn tightest(v: &[f32], gap: f32, n: usize) -> f32 {
         let m = (lo + hi) / 2.0;
         if filled(v, gap, m) <= n { hi = m } else { lo = m }
     }
-    // La plus longue ligne ainsi formée, sans l'erreur de la recherche
+    // The longest line formed this way, without the error of the search
     let (mut x, mut max) = (f32::INFINITY, 0f32);
     for o in v {
         x += gap + o;
@@ -71,11 +71,11 @@ fn tightest(v: &[f32], gap: f32, n: usize) -> f32 {
     }
     max
 }
-/// Lignes équilibrées : la plus petite somme des carrés des places libres ; à égalité, les premières lignes les plus pleines.
+/// Balanced lines: the smallest sum of squared free spaces; on a tie, the fullest first lines.
 fn balanced(v: &[f32], gap: f32, limit: f32, n: usize) -> Vec<std::ops::Range<usize>> {
     let k = v.len();
     let n = n.min(k);
-    // best[l][i] : coût des éléments à partir de i en l lignes, et fin de la première
+    // best[l][i]: cost of the items from i on in l lines, and end of the first
     let mut best = vec![vec![(f64::INFINITY, k); k + 1]; n + 1];
     best[0][k].0 = 0.0;
     for l in 1..=n {
@@ -117,7 +117,7 @@ impl L<'_> {
         }
         Dirs { row: matches!(st.fdir, FlexDir::Row | FlexDir::RowRev), rev: matches!(st.fdir, FlexDir::RowRev | FlexDir::ColRev), wrap: st.fwrap, jc: st.jc, ai: st.ai, lines: st.fwrap.balanced().then_some(st.flines as usize) }
     }
-    /// Enfants dans l'ordre d'affichage.
+    /// Children in display order.
     pub fn ordered(&self, b: &Bx) -> Vec<B> {
         let mut v: Vec<B> = b.kids.iter().filter(|k| !k.oof()).cloned().collect();
         v.sort_by_key(|k| k.st.order);
@@ -137,9 +137,9 @@ impl L<'_> {
                 r = (r.0.max(c.0), r.1.max(c.1))
             }
             if d.wrap != FlexWrap::No && v.len() > 1 {
-                // Plusieurs colonnes : on les forme à la largeur du plus grand enfant
+                // Several columns: they are formed at the width of the largest child
                 let (bo, pa) = (self.border(b), self.padding(b, 0.0));
-                // Équilibré : la place de chaque colonne est une part de la largeur
+                // Balanced: the room of each column is a share of the width
                 let n = d.lines.unwrap_or(1).min(v.len()) as f32;
                 let w = r.1 * n + gap * (n - 1.0) + sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie);
                 let fh = self.mm_ph.get().map(|h| h + sum(&bo, ax.bs, ax.be) + sum(&pa, ax.bs, ax.be));
@@ -148,7 +148,7 @@ impl L<'_> {
             }
             return (r.0.max(0.0), r.1.max(0.0));
         }
-        // Hauteur connue du conteneur : un enfant étiré en tire sa largeur par son rapport de forme
+        // Known height of the container: a stretched child gets its width from it through its aspect ratio
         let hint = self.given_h.get().filter(|g| g.0 == b.id).map(|g| g.1);
         let cross = hint.or_else(|| self.bsize_def(b, &Cs { ph: None, ..Cs::new(0.0, None) })).filter(|_| d.wrap == FlexWrap::No).map(|h| {
             let (bo, pa) = (self.border(b), self.padding(b, 0.0));
@@ -177,9 +177,9 @@ impl L<'_> {
                 }
             }
             if !old && !tied {
-                // Rangée repliée : la base ne change pas l'apport minimal
+                // Wrapped row: the base does not change the minimum contribution
                 let least = (d.wrap != FlexWrap::No).then_some(c.0);
-                // La base flexible borne l'apport d'un enfant qui ne grandit pas, ou qui ne rétrécit pas
+                // The flex base limits the contribution of a child that does not grow, or does not shrink
                 let basis = if ks.basis.is_auto() { s } else { &ks.basis };
                 let base = match basis {
                     Size::Len(l) if !l.has_pct() => Some(self.item_size(st, k, basis, true, None, 0.0, None).unwrap_or(pb)),
@@ -213,7 +213,7 @@ impl L<'_> {
         }
         (r.0.max(0.0), r.1.max(0.0))
     }
-    /// Met en page un enfant avec des tailles données sur les axes du conteneur.
+    /// Lays out a child with sizes given on the container's axes.
     #[allow(clippy::too_many_arguments)]
     pub fn lay_item(&self, p: &Style, k: &B, w: f32, h: Option<f32>, fi: Option<f32>, fb: Option<f32>, fdef: bool, stretch: bool) -> Rc<Frag> {
         let mut c = self.child_cs(p, &k.st, w, h, None);
@@ -234,14 +234,14 @@ impl L<'_> {
         }
         self.layout_new(k, &c)
     }
-    /// Taille écrite d'un enfant sur l'axe en ligne (true) ou de bloc du conteneur, en boîte de bordure.
+    /// Written size of a child on the inline (true) or block axis of the container, as a border box.
     pub fn item_size(&self, p: &Style, k: &Bx, s: &Size, inline: bool, base: Option<f32>, w: f32, avail: Option<f32>) -> Option<f32> {
         let a = Ax::of(p);
         let (bo, pa) = (self.border(k), self.padding(k, w));
         let pb = if inline { sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie) } else { sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) };
         let bx = |v: f32| if k.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
         let same = p.wm.vertical() == k.st.wm.vertical();
-        // Un dessin sans taille, seulement des proportions : sa largeur naturelle est la place offerte
+        // A drawing without a size, only proportions: its natural width is the available room
         let bare = || matches!(&k.k, crate::boxes::K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
         match s {
             Size::Len(l) => l.opt(base).map(bx),
@@ -288,7 +288,7 @@ impl L<'_> {
         let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0));
         let ratio_h = if hdef.is_none() { self.ratio(b).map(|(r, bb)| (self.ratio_bs(b, w, r, bb, &bo, &pa) - top - bot).max(0.0)) } else { None };
         let hd = hdef.or(ratio_h);
-        // Bornes de hauteur du conteneur
+        // Height bounds of the container
         let hmax = {
             let m = self.clamp_bs(b, 1e7, cs, None);
             if m < 1e6 { Some((m - top - bot).max(0.0)) } else { None }
@@ -299,13 +299,13 @@ impl L<'_> {
             let (r, c) = (g(&st.gap.0, hd.unwrap_or(0.0)), g(&st.gap.1, cw));
             if d.row { (c, r) } else { (r, c) }
         };
-        // Bords : début et fin de l'axe principal, puis de l'autre, avant inversion
+        // Edges: start and end of the main axis, then of the other, before reversal
         let e = if d.row { [a.is, a.ie, a.bs, a.be] } else { [a.bs, a.be, a.is, a.ie] };
         let main_avail = if d.row { Some(cw) } else { hd };
         let cross_def = if d.row { hd } else { Some(cw) };
         let mut items: Vec<It> = vec![];
         let kids = self.ordered(b);
-        // Équilibré : chaque enfant se mesure dans la part d'une ligne
+        // Balanced: each child is measured in the share of a line
         let share = |v: f32| match d.lines.map(|n| n.min(kids.len()).max(1) as f32) {
             Some(n) if n > 1.0 => ((v - gc * (n - 1.0)) / n).max(0.0),
             _ => v,
@@ -324,8 +324,8 @@ impl L<'_> {
             if alg.k == Al::Normal {
                 alg.k = Al::Stretch
             }
-            // Propriétés de taille sur chaque axe du conteneur
-            let mv = d.row == v; // axe principal vertical ?
+            // Size properties on each axis of the container
+            let mv = d.row == v; // vertical main axis?
             let (ms, mn, mx) = (sz(ks, mv), sz_min(ks, mv), sz_max(ks, mv));
             let (cz, cn, cx) = (sz(ks, !mv), sz_min(ks, !mv), sz_max(ks, !mv));
             let msize = |s: &Size| self.item_size(st, &k, s, d.row, main_avail, cw, main_avail);
@@ -335,7 +335,7 @@ impl L<'_> {
                 let c = csize(cx).map(|x| c.min(x)).unwrap_or(c);
                 csize(cn).map(|x| c.max(x)).unwrap_or(c).max(cpb)
             };
-            // Taille transversale définie : écrite, ou étirée dans un conteneur à une ligne
+            // Definite cross size: written, or stretched in a single-line container
             let cdef = csize(cz).map(cclamp).or_else(|| {
                 if alg.k == Al::Stretch && single && cz.is_auto() && !auto[2] && !auto[3] {
                     cross_def.map(|c| cclamp(c - m[2] - m[3]))
@@ -345,14 +345,14 @@ impl L<'_> {
             });
             let basis = if matches!(ks.basis, Size::Auto) || old { ms.clone() } else { ks.basis.clone() };
             let ratio = self.ratio(&k);
-            // Longueur principale tirée du rapport de forme
+            // Main length obtained from the aspect ratio
             let via = |c: f32| -> Option<f32> {
                 let (r, bb) = ratio?;
-                // r = largeur/hauteur physiques
+                // r = physical width/height
                 let r = if mv { 1.0 / r } else { r };
                 Some(if bb { (c * r).max(pb) } else { (c - cpb).max(0.0) * r + pb })
             };
-            // L'enfant sans ses tailles écrites sur l'axe principal
+            // The child without its written sizes on the main axis
             let bare = || -> B {
                 if matches!(ms, Size::Auto) && matches!(mn, Size::Auto) && matches!(mx, Size::None) {
                     return k.clone();
@@ -373,7 +373,7 @@ impl L<'_> {
                 Rc::new(x)
             };
             let content = |min: bool| -> f32 {
-                // Taille du contenu sur l'axe principal
+                // Content size on the main axis
                 if let Some(x) = cdef.filter(|_| k.is_repl() && !d.row && same).and_then(via) {
                     return x;
                 }
@@ -391,7 +391,7 @@ impl L<'_> {
                 if d.row {
                     if same {
                         let r = self.mm_in(&k, cdef.map(|c| (c - cpb).max(0.0)));
-                        // Répétitions automatiques : leur nombre suit les bornes en pourcentage
+                        // Automatic repetitions: their number follows the percentage bounds
                         let far = |s: &Size| matches!(s, Size::Len(l) if l.has_pct());
                         let r = if ks.display.is_grid() && main_avail.is_some() && (far(mn) || far(mx)) {
                             let lim = |s: &Size| far(s).then(|| msize(s)).flatten().map(|x| (x - pb).max(0.0));
@@ -409,7 +409,7 @@ impl L<'_> {
                     let f = self.lay_item(st, &bare(), cw, hd1, None, cdef, true, false);
                     return f.is(wm);
                 }
-                // Colonne : hauteur du contenu à la largeur transversale
+                // Column: height of the content at the cross width
                 let kk = bare();
                 if !same {
                     let r = self.mm(&kk);
@@ -420,11 +420,11 @@ impl L<'_> {
             let base = match &basis {
                 Size::Len(l) if l.has_pct() && main_avail.is_none() => None,
                 Size::Auto | Size::Content => None,
-                // Un dessin qui n'a que des proportions suit la hauteur de sa ligne
+                // A drawing that only has proportions follows the height of its line
                 Size::Min | Size::Max | Size::Fit if cdef.is_some() && matches!(&k.k, crate::boxes::K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some()) => None,
                 s => msize(s),
             };
-            // Un tableau compte sa légende en plus de sa hauteur écrite
+            // A table counts its caption on top of its written height
             let base = if !d.row && same && matches!(ks.display, Disp::Table) && base.is_some() && k.kids.iter().any(|x| x.st.display == Disp::Caption) {
                 let f = self.lay_item(st, &k, cw, hd, cdef, None, false, false);
                 let caption: f32 = f.kids.iter().filter(|x| x.f.st.display == Disp::Caption).map(|x| x.f.bs(wm)).sum();
@@ -443,15 +443,15 @@ impl L<'_> {
                 if d.row || !same || k.is_repl() || ratio.is_none() {
                     return x;
                 }
-                // Bornes de largeur reportées sur la hauteur
+                // Width bounds carried over to the height
                 let x = csize(cx).and_then(via).map_or(x, |y| x.min(y));
                 csize(cn).and_then(via).map_or(x, |y| x.max(y))
             });
-            // Un mot-clé sur l'axe de bloc de l'enfant : la hauteur de son contenu
+            // A keyword on the child's block axis: the height of its content
             let block = d.row != same;
             let msize = |s: &Size| msize(s).or_else(|| (block && matches!(s, Size::Min | Size::Max | Size::Fit | Size::FitLen(_) | Size::Content)).then(|| content(false)));
             let mut max = msize(mx).unwrap_or(f32::MAX);
-            // calc-size(auto, …) part du minimum automatique
+            // calc-size(auto, …) starts from the automatic minimum
             let (mn, post) = match mn {
                 Size::CalcSize(z, e) if z.is_auto() => (&**z, Some(e)),
                 s => (s, None),
@@ -470,7 +470,7 @@ impl L<'_> {
                             _ => content(true),
                         };
                         if ratio.is_some() {
-                            // Bornes transversales reportées
+                            // Transferred cross bounds
                             if let Some(x) = csize(cx).and_then(via) {
                                 c = c.min(x)
                             }
@@ -499,7 +499,7 @@ impl L<'_> {
             let (grow, shrink) = if old { (ks.box_flex, if ks.box_flex > 0.0 { 1.0 } else { 0.0 }) } else { (ks.grow, ks.shrink) };
             items.push(It { b: k.clone(), m, auto, base: base.max(pb), hypo: base.max(min).min(max).max(min), min, max, main: 0.0, cross: 0.0, pb, known, grow, shrink, al: alg, f: None, frozen: false, asc: 0.0, far: false })
         }
-        // Lignes
+        // Lines
         let limit = if d.row { cw } else { hd.or(hmax).unwrap_or(f32::MAX) };
         let mut lines: Vec<std::ops::Range<usize>> = vec![];
         if d.wrap == FlexWrap::No {
@@ -526,7 +526,7 @@ impl L<'_> {
                 lines.push(s..items.len())
             }
         }
-        // Taille principale du conteneur
+        // Main size of the container
         let mut inner = match main_avail.or(cs.fh.map(|h| (h - top - bot).max(0.0))) {
             Some(m) => m,
             None => {
@@ -540,7 +540,7 @@ impl L<'_> {
                 hmax.map(|x| m.min(x)).unwrap_or(m).max(hmin)
             }
         };
-        // Hauteur tirée du rapport de forme : le contenu en reste le minimum automatique
+        // Height obtained from the aspect ratio: the content remains its automatic minimum
         let roomy = ratio_h.is_some() && !matches!(sz(st, !v), Size::Len(l) if l.has_pct()) && cs.fh.is_none() && sz_min(st, !v).is_auto() && !st.scrolls();
         if !d.row && roomy {
             for l in &lines {
@@ -551,7 +551,7 @@ impl L<'_> {
         for l in &lines {
             resolve(&mut items[l.clone()], inner, gm)
         }
-        // Tailles transversales
+        // Cross sizes
         let col_def = !d.row && hd.is_some();
         for t in items.iter_mut() {
             let k = &t.b;
@@ -560,7 +560,7 @@ impl L<'_> {
             let f = if d.row {
                 self.lay_item(st, k, cw, if v == k.st.wm.vertical() { hd } else { hd1 }, Some(t.main), None, true, false)
             } else {
-                // Largeur : ajustée au contenu (l'étirement vient ensuite)
+                // Width: fitted to the content (stretching comes later)
                 let str_ = t.al.k == Al::Stretch && cz.is_auto() && !t.auto[2] && !t.auto[3] && d.wrap == FlexWrap::No;
                 self.lay_item(st, k, if cz.is_auto() { cw1 } else { cw }, hd, None, Some(t.main), col_def || t.known, str_)
             };
@@ -568,7 +568,7 @@ impl L<'_> {
             (t.asc, t.far) = self.joint(&f, k, st, !d.row, t.al.k == Al::LastBaseline);
             t.f = Some(f)
         }
-        // Hauteur de chaque ligne
+        // Height of each line
         let mut lc: Vec<f32> = vec![];
         for l in &lines {
             let (mut c, mut up, mut dn) = (0f32, [f32::MIN; 2], [f32::MIN; 2]);
@@ -587,7 +587,7 @@ impl L<'_> {
         let single = d.wrap == FlexWrap::No;
         if single && lines.len() == 1 {
             if let Some(c) = cross_def.or(cs.fh.filter(|_| d.row).map(|h| (h - top - bot).max(0.0))) {
-                // Un enfant étiré prend cette hauteur, il ne l'agrandit pas
+                // A stretched child takes this height, it does not enlarge it
                     let t = items.iter().filter(|t| t.al.k != Al::Stretch || t.auto[2] || t.auto[3] || !sz(&t.b.st, !v).is_auto()).map(|t| t.cross + t.m[2] + t.m[3]).fold(0.0, f32::max);
                     lc[0] = if roomy && d.row { c.max(hmax.map_or(t, |x| t.min(x))) } else { c }
             } else if d.row {
@@ -602,12 +602,12 @@ impl L<'_> {
         let ih = (h - top - bot).max(0.0);
         let total_c = if d.row { ih } else { cw };
         if !d.row {
-            // La hauteur finale peut dépasser le contenu
+            // The final height can exceed the content
             if hd.is_none() && (ih - inner).abs() > 0.01 {
                 inner = ih
             }
         }
-        // Lignes entre elles
+        // Lines between themselves
         let mut ac = st.ac;
         if ac.k == Al::Normal {
             ac.k = Al::Stretch
@@ -633,7 +633,7 @@ impl L<'_> {
             let c = lc[li];
             let lpos = if rev_c { total_c - y - c } else { y };
             marks.push((lpos, lpos + c, vec![]));
-            // Étirement
+            // Stretching
             for t in items[l.clone()].iter_mut() {
                 let k = &t.b;
                 let mv = d.row == v;
@@ -646,21 +646,21 @@ impl L<'_> {
                     x = cz(sz_min(&k.st, !mv)).map(|m| x.max(m)).unwrap_or(x).max(cpb);
                     let same_h = (x - t.cross).abs() < 0.005;
                     if !same_h || d.row {
-                        // Même à taille égale, la hauteur devient définie pour les pourcentages
+                        // Even at the same size, the height becomes definite for percentages
                         let f = if d.row { self.lay_item(st, k, cw, hd, Some(t.main), Some(x), true, false) } else { self.lay_item(st, k, cw, hd, Some(x), Some(t.main), true, false) };
                         t.f = Some(f);
                         t.cross = x
                     }
                 }
             }
-            // Colonnes repliées : un enfant ajusté à son contenu se remesure dans la largeur de sa ligne
+            // Wrapped columns: a child fitted to its content is measured again in the width of its line
             if !d.row && !single && (c - cw).abs() > 0.005 {
                 for t in items[l.clone()].iter_mut() {
                     let k = &t.b;
                     let stretched = t.al.k == Al::Stretch && !t.auto[2] && !t.auto[3];
                     if !stretched && sz(&k.st, !(d.row == v)).is_auto() && k.st.wm.vertical() == v && !k.is_repl() {
                         let mut f = self.lay_item(st, k, c, hd, None, Some(t.main), true, false);
-                        // Ses bornes en pourcentage restent des parts du conteneur
+                        // Its percentage bounds remain shares of the container
                         let lim = |s: &Size| matches!(s, Size::Len(l) if l.has_pct()).then(|| self.item_size(st, k, s, true, Some(cw), cw, None)).flatten();
                         let x = lim(sz_max(&k.st, v)).map_or(f.is(wm), |x| x.min(f.is(wm)));
                         let x = lim(sz_min(&k.st, v)).map_or(x, |y| x.max(y));
@@ -672,13 +672,13 @@ impl L<'_> {
                     }
                 }
             }
-            // Marges automatiques et répartition
+            // Automatic margins and distribution
             let its = &mut items[l.clone()];
             let used: f32 = its.iter().map(|t| t.main + t.m[0] + t.m[1]).sum::<f32>() + gm * (its.len() as f32 - 1.0);
             let mut free = inner - used;
             let autos = its.iter().map(|t| t.auto[0] as u32 + t.auto[1] as u32).sum::<u32>();
             if autos > 0 && free > 0.0 {
-                // Chacune prend au 64e de pixel sa part de ce qui reste
+                // Each one takes its share of what remains, to a 64th of a pixel
                 let (mut left, mut n) = ((free * 64.0).round(), autos as f32);
                 let mut take = || {
                     let e = (left / n + 0.5).floor();
@@ -699,7 +699,7 @@ impl L<'_> {
             let mut jc = d.jc;
             jc.k = side(st, d.row, jc.k);
             let (mut x, gx) = spread(jc, free, its.len(), d.rev, true);
-            // Les enfants dont les lignes avancent à contresens forment un second groupe, calé sur l'autre bord
+            // Children whose lines progress the opposite way form a second group, aligned on the other edge
             let group = |o: bool| {
                 let g = || its.iter().filter(|t| matches!(t.al.k, Al::Baseline | Al::LastBaseline) && !t.auto[2] && !t.auto[3] && t.far == o);
                 (g().map(|t| t.asc + t.m[2]).fold(f32::MIN, f32::max), g().map(|t| t.cross + t.m[3] - t.asc).fold(f32::MIN, f32::max))
@@ -730,13 +730,13 @@ impl L<'_> {
                         Al::End => room,
                         Al::FlexStart | Al::Stretch => if rev_c { room } else { 0.0 },
                         Al::SelfStart | Al::SelfEnd => {
-                            // Bord de début propre à l'enfant
+                            // Start edge of the child itself
                             let ka = Ax::of(ks);
                             let s0 = if ka.is == e[2] || ka.bs == e[2] { 0.0 } else { room };
                             if k == Al::SelfStart { s0 } else { room - s0 }
                         }
                         Al::Baseline | Al::LastBaseline => {
-                            // Début et fin échangés : le groupe se cale sur l'autre bord
+                            // Start and end swapped: the group is aligned on the other edge
                             let (up, dn) = groups[t.far as usize];
                             up - t.asc - t.m[2] + if rev_c != t.far { c - up - dn } else { 0.0 }
                         }
@@ -756,7 +756,7 @@ impl L<'_> {
                 if t.al.k == Al::Baseline && first_b.is_none() && d.row {
                     first_b = Some(abl)
                 }
-                // Sens inversé : le premier enfant à l'écran est le dernier posé
+                // Reversed direction: the first child on screen is the last one placed
                 if any_b.is_none() || d.rev {
                     any_b = Some(abl)
                 }
@@ -766,7 +766,7 @@ impl L<'_> {
                 put.push((li, l.start + ti, bb));
                 asm.v.push((start + i, top + bb, crate::layout::reuse(&f)))
             }
-            // Lignes empilées à l'envers : la dernière donne la première ligne de base
+            // Lines stacked in reverse: the last one gives the first baseline
             let one = first_b.or(any_b);
             let end = if d.row { one } else { last_b };
             if rev_c {
@@ -778,7 +778,7 @@ impl L<'_> {
             }
             y += c + gc + gapx
         }
-        // Dans des colonnes : lignes et enfants coupés ou poussés
+        // In columns: lines and children broken or pushed
         let mut h = h;
         if let Some(fr) = cs.frag.filter(|_| !st.scrolls() && st.contain & 1 == 0) {
             let fr = (fr.0, fr.1 + top);
@@ -787,7 +787,7 @@ impl L<'_> {
                 self.item_frag.set(at);
                 let mut own = None;
                 if !d.row && fb.is_none() && !t.b.st.basis.is_auto() && !sz(&t.b.st, !v).is_auto() {
-                    // Taille de départ prise au contenu : la hauteur écrite ne compte plus
+                    // Starting size taken from the content: the written height no longer counts
                     let mut k = crate::boxes::clone(&t.b);
                     let mut s = (*k.st).clone();
                     if v { s.width = Size::Auto } else { s.height = Size::Auto }
@@ -828,7 +828,7 @@ impl L<'_> {
                     skip_gap(fr, s0, g0, must, false, &mut dl);
                     after = items[l.clone()].iter().any(|t| edge(&t.b, false).0);
                     let mut ex;
-                    // Fin de la ligne quand la marge du bas s'arrête à la colonne
+                    // End of the line when the bottom margin stops at the column
                     let mut cut;
                     let mut first;
                     loop {
@@ -842,7 +842,7 @@ impl L<'_> {
                         let old = orig[z].clone();
                         let str_ = t.al.k == Al::Stretch && sz(&t.b.st, !v).is_auto() && !t.auto[2] && !t.auto[3];
                         let (y, f) = self.lay_brk(&t.b, wm, fr, y0, t.cross, auto(t) && !(str_ && lines.len() == 1 && hdef.is_some()), str_, &old, &|b, at| relay(t, b, at));
-                        // La marge du bas ne passe pas la fin de la colonne ; ce qui débordait déjà de la ligne ne l'agrandit pas
+                        // The bottom margin does not pass the end of the column; what already overflowed the line does not enlarge it
                         let b = y + f.bs(wm);
                         let m = if t.m[3] > 0.0 && b > 0.03 { t.m[3].min((Self::next_col(fr, b - 0.03) - b).max(0.0)) } else { t.m[3] };
                         if t.m[3] > m && lines.len() == 1 && hdef.is_none() && cs.fh.is_none() {
@@ -850,7 +850,7 @@ impl L<'_> {
                         }
                         ex = ex.max(b + m - (p.2 + t.cross + t.m[3] - e0).max(0.0));
                         first = first.min(y);
-                        // Une marge du haut se perd dans la coupure : l'enfant part seul
+                        // A top margin is lost in the break: the child leaves alone
                         pushed |= y > y0 + 0.01 && y0 < s0 + dl + t.m[2] + 0.01 && t.m[2] <= 0.0;
                         asm.v[z].1 = top + y;
                         asm.v[z].2 = f
@@ -858,13 +858,13 @@ impl L<'_> {
                     if !pushed || within(fr, s0 + dl) == 0.0 {
                         break;
                     }
-                    // Un enfant ne tient pas : toute la ligne passe à la colonne suivante
+                    // A child does not fit: the whole line goes to the next column
                     dl = Self::next_col(fr, s0 + dl) - s0
                     }
                     if cut < ex {
                         ex = cut.max((0..put.len()).filter(|z| put[*z].0 == li).map(|z| asm.v[z].1 - top + asm.v[z].2.bs(wm)).fold(0.0, f32::max))
                     }
-                    // Les enfants étirés suivent la ligne agrandie
+                    // Stretched children follow the enlarged line
                     if ex > e0 + dl + 0.01 {
                         for (z, p) in put.iter().enumerate().filter(|p| p.1.0 == li) {
                             let t = &items[p.1];
@@ -916,9 +916,9 @@ impl L<'_> {
                         let must = after || eb.0 && (n > 0 || li > 0) || early.contains(&(n, false));
                         let stay = nob || eb.1;
                         nob = ea.1;
-                        // La marge du début vient après la coupure, l'espace entre deux enfants s'y perd
+                        // The start margin comes after the break, the gap between two children is lost there
                         let mut dl2 = dl;
-                        // L'espace réparti entre deux enfants compte aussi
+                        // The space distributed between two children counts too
                         let g0 = if n > 0 {
                             let p = zs[n - 1];
                             let u = &items[put[p].1];
@@ -953,7 +953,7 @@ impl L<'_> {
                             self.tied.set(true)
                         }
                         n += 1;
-                        // Un bord bas qui ne tient pas sous le dernier enfant l'emmène avec lui
+                        // A bottom edge that does not fit under the last child takes it along
                         if n == zs.len() && n > 1 && bot > 0.0 && lines.len() == 1 && hdef.is_none() && cs.fh.is_none() {
                             let b = content_h + dl;
                             let e = Self::next_col(fr, (b - 0.03).max(0.0));
@@ -974,7 +974,7 @@ impl L<'_> {
         }
         let ih = if cs.frag.is_some() && hdef.is_none() && cs.fh.is_none() { (h - top - bot).max(0.0) } else { ih };
         let place: Vec<(f32, f32)> = if cs.frag.is_some() && crate::gaps::any(st) { asm.v.iter().take(put.len()).map(|k| (k.1 - top, k.2.bs(wm))).collect() } else { vec![] };
-        // Rangées et lignes inversées se peignent dans l'ordre de l'écran
+        // Reversed rows and lines are painted in screen order
         if cs.frag.is_none() && (d.rev || rev_c) && put.len() > 1 {
             let mut o: Vec<usize> = (0..put.len()).collect();
             o.sort_by_key(|i| {
@@ -984,7 +984,7 @@ impl L<'_> {
             let v: Vec<_> = o.iter().map(|i| asm.v[*i].clone()).collect();
             asm.v.splice(..put.len(), v);
         }
-        // Positionnés : place statique selon les alignements
+        // Positioned boxes: static place from the alignments
         for k in b.kids.iter().filter(|k| k.oof()) {
             let ks = &k.st;
             let jc = side(st, d.row, d.jc.k);
@@ -1035,10 +1035,10 @@ impl L<'_> {
         }
         f
     }
-    /// Ligne de base d'un enfant sur l'axe des blocs du conteneur, depuis son bord de bordure.
+    /// Baseline of a child on the block axis of the container, from its border edge.
     pub fn item_base(&self, f: &Frag, k: &Bx, p: &Style, _row: bool, last: bool) -> f32 {
         let h = f.bs(p.wm);
-        // Sans ligne de base, le bord d'en dessous, ou le milieu quand les lettres sont centrées
+        // Without a baseline, the edge below, or the middle when the letters are centred
         let none = if crate::inline::central(p) { q(h / 2.0) } else if p.wm == Wm::Vlr { 0.0 } else { h };
         if k.st.wm.vertical() != p.wm.vertical() || k.is_repl() {
             return none;
@@ -1046,14 +1046,14 @@ impl L<'_> {
         match f.base {
             Some(b) => {
                 let b = if last { b.1 } else { b.0 };
-                // Une boîte qui défile garde la sienne dans ses bords
+                // A scrolling box keeps its own within its edges
                 let b = if k.st.scrolls() { b.clamp(0.0, h) } else { b };
                 if k.st.wm.flipped() != p.wm.flipped() { h - b } else { b }
             }
             None => none,
         }
     }
-    /// Place de la ligne de base partagée d'un enfant sur un axe du conteneur, depuis son bord de début, et le côté où son groupe se cale (vrai : la fin).
+    /// Place of a child's shared baseline on an axis of the container, from its start edge, and the side its group is aligned on (true: the end).
     pub fn joint(&self, f: &Frag, k: &Bx, p: &Style, inline: bool, last: bool) -> (f32, bool) {
         let ks = &k.st;
         let cross = ks.wm.vertical() != p.wm.vertical();
@@ -1075,7 +1075,7 @@ impl L<'_> {
                 };
                 if same { b } else { w - b }
             }
-            // Bord gauche, milieu ou bord du dessus des lettres
+            // Left edge, middle or top edge of the letters
             None => match p.wm {
                 _ if crate::inline::central(p) => q(w / 2.0),
                 Wm::Htb => if p.rtl() != (ks.wm == Wm::Slr) { w } else { 0.0 },
@@ -1085,12 +1085,12 @@ impl L<'_> {
         (d, last != far)
     }
 }
-/// Décalages qui alignent les lignes de base d'un même groupe : (piste, côté, distance au bord du côté).
+/// Offsets that align the baselines of a same group: (track, side, distance to the edge of that side).
 pub fn shims(v: &[Option<(i32, bool, f32)>]) -> Vec<f32> {
     let top = |a: &(i32, bool, f32)| v.iter().flatten().filter(|b| (b.0, b.1) == (a.0, a.1)).map(|b| b.2).fold(f32::MIN, f32::max);
     v.iter().map(|x| x.as_ref().map_or(0.0, |a| top(a) - a.2)).collect()
 }
-/// « left » et « right » valent un bord physique, ou le début quand l'axe est vertical.
+/// "left" and "right" mean a physical edge, or the start when the axis is vertical.
 fn side(st: &Style, row: bool, k: Al) -> Al {
     if !matches!(k, Al::Left | Al::Right) {
         return k;
@@ -1101,7 +1101,7 @@ fn side(st: &Style, row: bool, k: Al) -> Al {
 fn its_h(up: f32, t: &It) -> f32 {
     up + t.cross - t.asc
 }
-/// Répartit la place libre : (décalage de départ, écart ajouté).
+/// Distributes the free space: (starting offset, added gap).
 pub fn spread(a: Align, free: f32, n: usize, rev: bool, _main: bool) -> (f32, f32) {
     let n = n as f32;
     let k = if a.safe && free < 0.0 { Al::Start } else { a.k };
@@ -1117,11 +1117,11 @@ pub fn spread(a: Align, free: f32, n: usize, rev: bool, _main: bool) -> (f32, f3
         _ => (0.0, 0.0),
     }
 }
-/// La part de place d'un élément s'arrondit au 64e le plus proche.
+/// An item's share of space is rounded to the nearest 64th.
 fn near64(v: f64) -> f32 {
     if v.is_finite() { ((v * 64.0).round() / 64.0) as f32 } else { 0.0 }
 }
-/// Longueurs flexibles (§ 9.7).
+/// Flexible lengths (§ 9.7).
 fn resolve(v: &mut [It], inner: f32, gap: f32) {
     let gaps = gap * (v.len() as f32 - 1.0).max(0.0);
     let sum: f32 = v.iter().map(|t| t.hypo + t.m[0] + t.m[1]).sum::<f32>() + gaps;
@@ -1147,7 +1147,7 @@ fn resolve(v: &mut [It], inner: f32, gap: f32) {
         let sc: f32 = v.iter().filter(|t| !t.frozen).map(|t| t.shrink * (t.base - t.pb)).sum();
         let mut viol = 0f32;
         let mut set = vec![];
-        // Du dernier au premier, chacun prend sa part de ce qui reste : le total tombe toujours juste
+        // From last to first, each one takes its share of what remains: the total always comes out right
         let (mut left, mut parts) = (f as f64 * 64.0, if growing { ks as f64 } else { sc as f64 });
         for (i, t) in v.iter_mut().enumerate().rev() {
             if t.frozen {

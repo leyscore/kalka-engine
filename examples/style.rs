@@ -1,4 +1,4 @@
-//! `style page.html "sélecteur" "propriétés" [largeur hauteur]` : styles calculés, comme getComputedStyle.
+//! `style page.html "selector" "properties" [width height]`: computed styles, like getComputedStyle.
 fn main() {
     let go = || {
         let a: Vec<String> = std::env::args().skip(1).collect();

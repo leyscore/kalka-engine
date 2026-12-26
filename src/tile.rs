@@ -1,4 +1,4 @@
-//! Dégradés et images répétées des fonds.
+//! Gradients and repeated images of backgrounds.
 use crate::maths::Maths;
 use crate::color::{Color, Hue, Sp, mix};
 use crate::geom::*;
@@ -11,14 +11,14 @@ use crate::style::*;
 pub enum GK {
     /// t = (u·a + v·b + c)
     Lin(f32, f32, f32),
-    /// centre et rayons
+    /// centre and radii
     Rad(f32, f32, f32, f32),
-    /// centre, angle de départ (degrés)
+    /// centre, starting angle (degrees)
     Con(f32, f32, f32),
 }
 pub struct GradF {
     pub k: GK,
-    /// Positions et couleurs prémultipliées
+    /// Premultiplied positions and colours
     pub s: Vec<(f32, [f32; 4])>,
     pub rep: bool,
 }
@@ -56,7 +56,7 @@ fn extent(e: (&Extent, &Extent), circle: bool, cx: f32, cy: f32, w: f32, h: f32)
 pub fn radius(e: (&Extent, &Extent), circle: bool, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
     extent(e, circle, cx, cy, w, h)
 }
-/// Suite de couleurs prête à lire : interpolation dans l'espace demandé.
+/// Sequence of colours ready to read: interpolation in the requested space.
 pub fn ramp(st: &[(f32, Color)], sp: Sp, hue: Hue) -> Vec<(f32, [f32; 4])> {
     let mut o: Vec<(f32, [f32; 4])> = vec![];
     for (i, s) in st.iter().enumerate() {
@@ -65,7 +65,7 @@ pub fn ramp(st: &[(f32, Color)], sp: Sp, hue: Hue) -> Vec<(f32, [f32; 4])> {
             let direct = matches!(sp, Sp::Srgb | Sp::Legacy) && [p.1, s.1].iter().all(|c| c.is_legacy() || (c.s == Sp::Srgb && c.c.iter().all(|x| !x.is_nan()))) && !p.1.a.is_nan() && !s.1.a.is_nan();
             if !direct {
                 let n = if matches!(sp, Sp::Hsl | Sp::Hwb | Sp::Lch | Sp::Oklch) { 240 } else { 48 };
-                // Les couleurs aux bornes suivent aussi l'espace (composantes « none »)
+                // The colours at the ends also follow the space ("none" components)
                 o.push((p.0, pmf(&mix(&p.1, &s.1, 0.0, sp, hue))));
                 for k in 1..n {
                     let t = k as f32 / n as f32;
@@ -137,7 +137,7 @@ impl GradF {
             match v[i].1 {
                 Some(c) => st.push((p, c)),
                 None => {
-                    // Indication de milieu
+                    // Midpoint hint
                     let (Some(a), Some(b)) = (st.last().copied(), v.get(i + 1).and_then(|x| Some((x.0?, x.1?)))) else { continue };
                     let d = b.0 - a.0;
                     if d <= 0.0 {
@@ -149,7 +149,7 @@ impl GradF {
                     } else if h >= 1.0 {
                         st.push((b.0, a.1))
                     } else if (h - 0.5).abs() > 1e-6 {
-                        // Neuf arrêts de plus, serrés du côté le plus long
+                        // Nine more stops, packed on the longest side
                         let e = 0.5f32.ln_() / h.ln_();
                         let (l, r) = (p - a.0, b.0 - p);
                         let at = |i: usize| match i {
@@ -166,14 +166,14 @@ impl GradF {
             }
         }
         let (first, last) = (st.first().map_or(0.0, |s| s.0), st.last().map_or(1.0, |s| s.0));
-        // Répété autour d'un rayon nul : la couleur moyenne
+        // Repeated around a zero radius: the average colour
         if g.repeating && matches!(k, GK::Rad(_, _, rx, ry) if rx <= 0.0 && ry <= 0.0) && last > first {
             let v: Vec<[f32; 4]> = st.iter().map(|s| s.1.srgb()).collect();
             let c: [f32; 4] = std::array::from_fn(|j| (1..st.len()).map(|i| (st[i].0 - st[i - 1].0) / (last - first) * (v[i][j] + v[i - 1][j]) * 0.5).sum());
             return GradF { k, s: vec![(0.0, [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]])], rep: false };
         }
         let (mut k, mut s) = (k, ramp(&st, g.space, g.hue));
-        // Les arrêts qui débordent, ou qui se répètent, sont ramenés entre 0 et 1 en déplaçant les bouts
+        // The stops that stick out, or that repeat, are brought between 0 and 1 by moving the ends
         if let GK::Lin(..) = k && (g.repeating || first < 0.0 || last > 1.0) && last - first > 1e-6 {
             let [a, b] = pts;
             let d = (b.0 - a.0, b.1 - a.1);
@@ -185,7 +185,7 @@ impl GradF {
     pub fn color(&self, t: f32) -> [f32; 4] {
         self.color_near(t, &mut 0)
     }
-    /// `at` : la tranche du dernier appel, où la suivante tombe presque toujours.
+    /// `at`: the slice of the last call, where the next one falls almost always.
     fn color_near(&self, t: f32, at: &mut usize) -> [f32; 4] {
         let s = &self.s;
         let n = s.len();
@@ -239,7 +239,7 @@ impl GradF {
         self.color_near(t, near)
     }
 }
-/// Bouts d'un dégradé droit dans une boîte, dans l'ordre et avec les arrondis de Chromium.
+/// Ends of a linear gradient in a box, in the order and with the roundings of Chromium.
 fn ends(a: f32, w: f32, h: f32) -> [(f32, f32); 2] {
     let a = a.rem_euclid(360.0);
     if a == 0.0 {
@@ -263,7 +263,7 @@ fn ends(a: f32, w: f32, h: f32) -> [(f32, f32); 2] {
     let y = across * x + c;
     [(hw - x, hh + y), (hw + x, hh - y)]
 }
-/// Du point de départ (0) au point d'arrivée (1) : la première ligne de la matrice que Chromium applique aux pixels.
+/// From the starting point (0) to the ending point (1): the first row of the matrix that Chromium applies to the pixels.
 fn between([a, b]: [(f32, f32); 2]) -> (GK, f32) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l = (dx * dx + dy * dy).sqrt();
@@ -274,7 +274,7 @@ fn between([a, b]: [(f32, f32); 2]) -> (GK, f32) {
     let (x, y) = (dx * i, dy * i);
     (GK::Lin(x * i, y * i, ((1.0 - x) * a.0 - y * a.1 - a.0) * i), l)
 }
-/// `a·b + c·d` arrondi une seule fois.
+/// `a·b + c·d` rounded only once.
 fn sums(a: f32, b: f32, c: f32, d: f32) -> f32 {
     (a as f64 * b as f64 + c as f64 * d as f64) as f32
 }
@@ -282,10 +282,10 @@ pub fn is_cur(c: &Color) -> bool {
     c.a.is_nan() && c.c.iter().all(|x| x.is_nan())
 }
 pub fn to8(c: [f32; 4]) -> [u8; 4] {
-    // La conversion borne déjà entre 0 et 255
+    // The conversion already clamps between 0 and 255
     c.map(|x| (x * 255.0 + 0.5) as u8)
 }
-/// `to8` pour toute une ligne : les couleurs par paquets, pour que le processeur en convertisse plusieurs à la fois.
+/// `to8` for a whole line: colours in packets, so that the processor converts several at once.
 fn row8(o: &mut [[u8; 4]], mut f: impl FnMut(usize) -> [f32; 4]) {
     let mut buf = [[0f32; 4]; 64];
     for (n, o) in o.chunks_mut(64).enumerate() {
@@ -296,25 +296,25 @@ fn row8(o: &mut [[u8; 4]], mut f: impl FnMut(usize) -> [f32; 4]) {
             let v = x * 255.0 + 0.5;
             let v = if v > 0.0 { v } else { 0.0 };
             let v = if v < 255.0 { v } else { 255.0 };
-            // Entre 0 et 255 : la conversion directe est sûre
+            // Between 0 and 255: the direct conversion is safe
             *o = unsafe { v.to_int_unchecked::<i32>() } as u8
         }
     }
 }
 
-/// Position entre deux texels : le premier, puis l'avance vers le second en seizièmes, comme les images de Chromium.
+/// Position between two texels: the first one, then the advance towards the second in sixteenths, like Chromium's images.
 #[inline]
 pub fn step(t: f32) -> (i64, u32) {
     let k = ((t + 1e-4) * 16.0).floor() as i64;
     (k >> 4, (k & 15) as u32)
 }
-/// Mélange de quatre texels voisins, `a` et `c` en seizièmes. Le résultat est arrondi en dessous.
+/// Mix of four neighbouring texels, `a` and `c` in sixteenths. The result is rounded down.
 #[inline]
 pub fn blend(p: [u8; 4], q: [u8; 4], r: [u8; 4], z: [u8; 4], a: u32, c: u32) -> [u8; 4] {
     let (kp, kq, kr, kz) = ((16 - a) * (16 - c), a * (16 - c), (16 - a) * c, a * c);
     std::array::from_fn(|k| ((p[k] as u32 * kp + q[k] as u32 * kq + r[k] as u32 * kr + z[k] as u32 * kz) >> 8) as u8)
 }
-/// Le même mélange sans pas ni perte, pour une image tournée ou préparée à l'avance.
+/// The same mix without steps or loss, for a rotated image or one prepared in advance.
 #[inline]
 pub fn smooth(p: [u8; 4], q: [u8; 4], r: [u8; 4], z: [u8; 4], a: f32, c: f32) -> [u8; 4] {
     let (kp, kq, kr, kz) = ((1.0 - a) * (1.0 - c), a * (1.0 - c), (1.0 - a) * c, a * c);
@@ -324,14 +324,14 @@ pub fn smooth(p: [u8; 4], q: [u8; 4], r: [u8; 4], z: [u8; 4], a: f32, c: f32) ->
 pub enum Src {
     Grad(GradF),
     Color([u8; 4]),
-    /// image, texels par unité
+    /// image, texels per unit
     Bmp(Arc<Pixels>, f32, f32, bool),
-    /// Dégradé répété : d'abord peint sur un carreau de `w` × `h` pixels, que l'on lit ensuite comme une image
+    /// Repeated gradient: first painted on a tile of `w` × `h` pixels, which is then read like an image
     Cell { g: GradF, w: u32, h: u32, px: Option<Vec<[u8; 4]>>, of: Part },
 }
-/// Morceau du dégradé montré par un carreau : son début, et ses unités par unité de carreau.
+/// Piece of the gradient shown by a tile: its start, and its units per unit of tile.
 pub type Part = ((f32, f32), (f32, f32));
-/// Texel d'un dégradé peint sur un carreau ; `k` : unités par texel, `hole` : taille peinte, le reste est vide.
+/// Texel of a gradient painted on a tile; `k`: units per texel, `hole`: painted size, the rest is empty.
 fn texel(g: &GradF, i: i64, j: i64, k: (f32, f32), hole: (f32, f32), (o, f): Part) -> [u8; 4] {
     let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
     let full = (hole.0 / k.0 - i as f32).clamp(0.0, 1.0) * (hole.1 / k.1 - j as f32).clamp(0.0, 1.0);
@@ -346,7 +346,7 @@ fn texel(g: &GradF, i: i64, j: i64, k: (f32, f32), hole: (f32, f32), (o, f): Par
     };
     if full >= 0.999 { c } else { c.map(|c| (c as f32 * full + 0.5) as u8) }
 }
-/// Carreau répété.
+/// Repeated tile.
 pub struct Tile {
     pub src: Src,
     pub inv: H,
@@ -354,12 +354,12 @@ pub struct Tile {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// Pas de répétition ; None = une seule fois
+    /// Repetition step; None = only once
     pub sx: Option<f32>,
     pub sy: Option<f32>,
 }
 impl Tile {
-    /// Image étirée sur un rectangle : choisit le niveau réduit qui convient.
+    /// Image stretched over a rectangle: chooses the reduced level that suits.
     pub fn bmp(b: &Bitmap, w: f32, h: f32, m: &H, near: bool) -> Src {
         let n = if near {
             b.full()
@@ -373,7 +373,7 @@ impl Tile {
     }
 }
 impl Tile {
-    /// Un dégradé qui se répète est peint une fois à sa taille à l'écran, arrondie au-dessus, puis étalé.
+    /// A gradient that repeats is painted once at its size on screen, rounded up, then spread.
     pub fn cells(mut self, m: &H, of: Part) -> Tile {
         if !matches!(self.src, Src::Grad(_)) || self.sx.is_none() && self.sy.is_none() {
             return self;
@@ -385,18 +385,18 @@ impl Tile {
         let (w, h) = ((w * k).ceil().max(1.0) as u32, (h * k).ceil().max(1.0) as u32);
         let Src::Grad(g) = std::mem::replace(&mut self.src, Src::Color([0; 4])) else { unreachable!() };
         let (u, hole) = ((sx / w as f32, sy / h as f32), (self.w, self.h));
-        // Un grand carreau se calcule au fil de la lecture
+        // A large tile is computed as it is read
         let px = (w * h <= 1 << 15).then(|| (0..h as i64).flat_map(|j| (0..w as i64).map(move |i| (i, j))).map(|(i, j)| texel(&g, i, j, u, hole, of)).collect());
         self.src = Src::Cell { g, w, h, px, of };
         self
     }
-    /// Une ligne d'un carreau dont la couleur ne change que de haut en bas. Faux : à lire pixel par pixel.
+    /// A line of a tile whose colour only changes from top to bottom. False: to be read pixel by pixel.
     fn bands(&self, x: f32, y: f32, o: &mut [[u8; 4]]) -> bool {
         let Src::Cell { g: GradF { k: GK::Lin(0.0, ..), .. }, w, .. } = &self.src else { return false };
         let m = &self.inv.0;
         let sx = self.sx.unwrap_or(self.w);
         let k = *w as f32 / sx;
-        // Un texel par pixel, sans décalage entre eux : seul le rang du texel change
+        // One texel per pixel, without an offset between them: only the rank of the texel changes
         if !(self.inv.affine() && m[1] == 0.0 && m[3] == 0.0 && m[0] == 1.0 && k == 1.0 && self.w == sx) || o.is_empty() {
             return false;
         }
@@ -426,7 +426,7 @@ impl Tile {
         let (i, j) = (s.floor(), t.floor());
         let (a, c) = (s - i, t - j);
         let (i, j) = (i as i64, j as i64);
-        // Calé sur les pixels, ou à un rien
+        // Snapped to the pixels, or within a trifle
         let near = |a: f32| a < 1e-3 || a > 0.999;
         if near(a) && near(c) {
             return get(i + (a > 0.5) as i64, j + (c > 0.5) as i64);
@@ -441,7 +441,7 @@ impl Shader for Tile {
     fn row(&self, x: f32, y: f32, o: &mut [[u8; 4]]) {
         let m = &self.inv.0;
         if let (Src::Grad(GradF { k: GK::Lin(a, b, c), .. }), None, None, true) = (&self.src, self.sx, self.sy, self.inv.affine()) {
-            // Du pixel à la couleur en une seule matrice : les bords francs tombent alors comme dans Chromium
+            // From the pixel to the colour in a single matrix: sharp edges then fall as in Chromium
             let Src::Grad(g) = &self.src else { unreachable!() };
             let c = sums(*a, -self.x, *b, -self.y) + c;
             let (kx, ky, kz) = (sums(*a, m[0], *b, m[3]), sums(*a, m[1], *b, m[4]), sums(*a, m[2], *b, m[5]) + c);
@@ -453,7 +453,7 @@ impl Shader for Tile {
             return row8(o, |k| g.color_near(sums(kx, x + k as f32, base, 1.0), &mut near));
         }
         if self.inv.affine() && m[3] == 0.0 {
-            // Droit : toute la ligne lit la même hauteur
+            // Upright: the whole line reads the same height
             let mut v = m[4] * y + m[5] - self.y;
             if let Some(s) = self.sy {
                 v = v.rem_euclid(s);
@@ -515,7 +515,7 @@ impl Shader for Tile {
             Src::Cell { .. } => [0; 4],
             Src::Bmp(b, kx, ky, near) => {
                 let (w, h, d) = (b.w as i64, b.h as i64, b.px());
-                // Dès qu'un espace sépare les carreaux, aucun bord ne se mélange à celui d'en face
+                // As soon as a space separates the tiles, no edge mixes with the opposite one
                 let gap = self.sx.is_some_and(|s| s != self.w) || self.sy.is_some_and(|s| s != self.h);
                 let (wx, wy) = (!gap && self.sx == Some(self.w), !gap && self.sy == Some(self.h));
                 let px = |i: i64, j: i64| -> [u8; 4] {

@@ -1,4 +1,4 @@
-//! `site page.html largeur hauteur sortie.png sortie.txt` : page entière sur blanc, et place de chaque élément marqué `data-k`.
+//! `site page.html width height output.png output.txt`: whole page on white, and the place of each element marked `data-k`.
 fn main() {
     let go = || {
         let a: Vec<String> = std::env::args().skip(1).collect();
@@ -21,7 +21,7 @@ fn main() {
         let t = std::time::Instant::now();
         let mut px = vec![0; (w * tall * 4) as usize];
         p.paint(0, 0, w, tall, 1.0, &mut px);
-        println!("{w}×{tall}, ouvrir {open:?}, peindre {:?}", t.elapsed());
+        println!("{w}×{tall}, open {open:?}, paint {:?}", t.elapsed());
         let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|i| (p[i] as u32 + 255 - p[3] as u32).min(255) as u8)).collect();
         image::save_buffer(&a[3], &rgb, w, tall, image::ColorType::Rgb8).unwrap();
     };

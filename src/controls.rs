@@ -1,4 +1,4 @@
-//! Champs de formulaire dessinés par le navigateur.
+//! Form fields drawn by the browser.
 use crate::boxes::Ctl;
 use crate::color::Color;
 use crate::dom::{Dom, NodeId};
@@ -11,7 +11,7 @@ use crate::stroke::*;
 use crate::style::*;
 use std::rc::Rc;
 
-/// Trait d'épaisseur `w` posé juste à l'intérieur d'une boîte aux coins de rayon `rad`.
+/// Stroke of width `w` placed just inside a box with corners of radius `rad`.
 fn rim(out: &mut Layer, m: &H, r: &Rect, rad: f32, w: f32, clip: &Clip, c: &Color) {
     let rad = (rad - w / 2.0).max(0.0);
     let q = RRect { r: r.inset([w / 2.0; 4]), rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit();
@@ -46,8 +46,8 @@ fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
         })
         .collect()
 }
-/// Part d'une réglette parcourue par son curseur.
-/// Graduations d'une réglette, de 0 à 1 : les valeurs permises de sa liste. None sans liste.
+/// Part of a slider covered by its thumb.
+/// Tick marks of a slider, from 0 to 1: the allowed values of its list. None without a list.
 pub fn marks(dom: &Dom, n: NodeId) -> Option<Vec<f32>> {
     let e = dom.elem(n)?;
     let id = e.attr("list").filter(|i| !i.is_empty())?;
@@ -76,7 +76,7 @@ pub fn slide(e: &crate::dom::Elem) -> f32 {
     let v = num("value").unwrap_or((lo + hi) / 2.0).clamp(lo, hi);
     if hi > lo { (v - lo) / (hi - lo) } else { 0.0 }
 }
-/// Part remplie d'une barre ou d'une jauge (aucune : durée inconnue), et sa zone : bonne, moyenne, mauvaise.
+/// Filled part of a bar or gauge (none: unknown duration), and its zone: good, medium, bad.
 pub fn gauge(e: &crate::dom::Elem, bar: bool) -> (Option<f32>, usize) {
     let num = |k: &str| e.attr(k).and_then(|v| v.trim().parse::<f32>().ok());
     let (lo, hi) = (if bar { 0.0 } else { num("min").unwrap_or(0.0) }, num("max").filter(|v| !bar || *v > 0.0).unwrap_or(1.0));
@@ -90,10 +90,10 @@ pub fn gauge(e: &crate::dom::Elem, bar: bool) -> (Option<f32>, usize) {
     let zone = |x: f32| if x < l { 0i32 } else if x > g { 2 } else { 1 };
     (Some(t), (zone(v) - zone(o)).unsigned_abs() as usize)
 }
-/// Cadre d'origine d'un champ dont la page n'a changé ni le fond ni la bordure. Faux : dessin CSS ordinaire.
+/// Original frame of a field whose background and border the page has not changed. False: ordinary CSS drawing.
 pub fn frame(p: &Painter, out: &mut Layer, f: &Rc<Frag>, r: &Rect, m: &H, clip: &Clip) -> bool {
     let st = &f.st;
-    // Ces champs gardent l'aspect du système quels que soient leur fond et leur bordure
+    // These fields keep the system look whatever their background and border
     if st.appearance && matches!(f.k, FK::Box) && matches!(f.bx.as_ref().and_then(|b| b.ctl), Some((Ctl::Check | Ctl::Radio | Ctl::Range | Ctl::Thumb, ..))) {
         return true;
     }
@@ -131,14 +131,14 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
     let b = f.bx.as_ref().unwrap();
     let Some((k, ..)) = b.ctl else { return };
     let r = snap(&Rect::new(x, y, f.w, f.h));
-    // Une case garde sa taille où qu'elle tombe entre deux pixels
+    // A checkbox keeps its size wherever it falls between two pixels
     let r = if matches!(k, Ctl::Check | Ctl::Radio) { Rect::new((x + 0.5).floor(), (y + 0.5).floor(), (f.w + 0.5).floor(), (f.h + 0.5).floor()) } else { r };
     let dom = p.l.c.dom;
     let at = |n: &str| b.node.and_then(|e| dom.attr(e, n));
     let off = b.node.is_some_and(|n| p.l.c.disabled(n));
     let rgb = Color::rgb8;
     let (white, ash) = (rgb(255, 255, 255), rgb(59, 59, 59));
-    // Une couleur d'accent trop proche du fond fait passer ce qui l'entoure de clair à sombre, ou l'inverse
+    // An accent colour too close to the background switches what surrounds it from light to dark, or the reverse
     let lit = !off && match k {
         Ctl::Check | Ctl::Radio => at("checked").is_some(),
         _ => true,
@@ -223,7 +223,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                     sink.borrow_mut().frect(m, &q, clip, &c, n)
                 }
             }
-            // Le curseur est alors une boîte à part
+            // The thumb is then a separate box
             let knob = b.kids.is_empty();
             let v = st.wm.vertical();
             let d = 16.0 * z;
@@ -246,7 +246,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             }
             let c = r.y + r.h / 2.0;
             let t = if st.rtl() { 1.0 - t } else { t };
-            // Le curseur se place dans l'intérieur exact, puis tombe sur un pixel entier
+            // The thumb is placed in the exact interior, then falls on a whole pixel
             let (l, h) = (x + f.bor[3] + f.pad[3], f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3]);
             let ty = (y + f.bor[0] + f.pad[0] + (f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2] - d) / 2.0 + 0.5).floor();
             let x = (l + (h - d) * t + 0.5).floor();
@@ -264,7 +264,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
         Ctl::Thumb => rr(&r.inset([0.5; 4]), r.w, &accent),
         Ctl::Progress | Ctl::Meter | Ctl::Color if !b.kids.is_empty() => {}
         Ctl::Progress | Ctl::Meter => {
-            // La barre de progression garde ses demi-pixels, la jauge tombe sur des pixels entiers
+            // The progress bar keeps its half pixels, the gauge falls on whole pixels
             let q = if k == Ctl::Progress {
                 Rect::new(r.x, r.y + r.h * 0.25, r.w, r.h * 0.5)
             } else {
@@ -274,7 +274,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let h = q.h;
             let (t, zone) = b.node.and_then(|n| dom.elem(n)).map_or((None, 0), |e| gauge(e, k == Ctl::Progress));
             rr(&q, 40.0, &if k == Ctl::Progress { rail } else if st.dark { ash } else { grey(239) });
-            // Le bord de la jauge passe sous sa valeur
+            // The edge of the gauge goes under its value
             let ring = if k == Ctl::Progress { half } else if st.dark { grey(133) } else { grey(203) };
             if k == Ctl::Meter {
                 let round = |q: Rect, rad: f32| RRect { r: q, rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path();
@@ -291,19 +291,19 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                 let cl = clip.path(m, &RRect { r: q, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);
                 sink.borrow_mut().frect(m, &e, &cl, &solid(&c), n)
             }
-            // Sans valeur : une pastille d'un cinquième de la largeur, au départ de la barre
+            // Without a value: a pill a fifth of the width, at the start of the bar
             if k == Ctl::Progress && t.is_none() {
                 let w = (r.w * 0.2).floor();
                 rr(&Rect { x: if st.rtl() { r.r() - w } else { r.x }, w, ..q }, 40.0, &accent)
             }
             if k == Ctl::Progress {
-                // Le bord ne sort pas de la barre : ses pixels partagés pâlissent deux fois
+                // The edge does not leave the bar: its shared pixels fade twice
                 let cl = clip.path(m, &RRect { r: q0, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);
                 self::rim(&mut sink.borrow_mut(), m, &q0, h / 2.0, 1.0, &cl, &ring)
             }
         }
         Ctl::Select => {
-            // Flèche
+            // Arrow
             let cx = if st.rtl() { r.x + 9.0 * z } else { r.r() - 9.0 * z };
             let cy = (r.y + r.h / 2.0).floor();
             let v = vec![Seg::M(cx - 4.0 * z, cy - 2.0 * z), Seg::L(cx, cy + 2.0 * z), Seg::L(cx + 4.0 * z, cy - 2.0 * z)];
@@ -322,9 +322,9 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             } else {
                 ("M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zM12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z", 3.0)
             };
-            // Une image de fond « contain » dans le contenu, calé sur les pixels
+            // A "contain" background image in the content, snapped to pixels
             let q = Rect::new(x, y, f.w, f.h).inset([pad * z; 4]);
-            // Celle du calendrier fait 16 sur 15
+            // The calendar one is 16 by 15
             let near = |v: f32| (v + 0.5).floor();
             let w = near(q.r()) - near(q.x);
             let q = Rect::new(near(q.x), near(q.y), w, if k == Ctl::Cal { (w * 0.9375 - 0.01).round() } else { q.h.round() });
@@ -333,9 +333,9 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             sink.borrow_mut().fill(m, &icon(d, q.x + (q.w - s) / 2.0, q.y + (q.h - s) / 2.0, s / 24.0), true, clip, &solid(&c), n)
         }
         Ctl::Area if st.resize && st.ovy != Overflow::Clip => {
-            // Poignée de redimensionnement
+            // Resize handle
             let (a, b) = (r.r() - f.bor[1], r.b() - f.bor[2]);
-            // Un trait sombre, puis un clair un pixel plus bas
+            // A dark line, then a light one a pixel lower
             let mut out = sink.borrow_mut();
             for (v, d) in [(0, 0.0), (255, 1.0)] {
                 let c = Color { a: 0.6, ..rgb(v, v, v) };

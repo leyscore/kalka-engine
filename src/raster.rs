@@ -1,4 +1,4 @@
-//! Dessin des pixels : couverture exacte des tracés, découpes, calques, mélanges, flous.
+//! Drawing pixels: exact coverage of paths, clips, layers, blends, blurs.
 use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::Seg;
@@ -15,7 +15,7 @@ pub fn rect_path(r: &Rect) -> Path {
     vec![Seg::M(r.x, r.y), Seg::L(r.r(), r.y), Seg::L(r.r(), r.b()), Seg::L(r.x, r.b()), Seg::Z]
 }
 
-/// Masque de couverture placé dans l'image.
+/// Coverage mask placed in the image.
 #[derive(Clone, Default)]
 pub struct Mask {
     pub x: i32,
@@ -71,7 +71,7 @@ impl Clip {
         }
         c
     }
-    /// Réduit une ligne de couverture qui commence au bord gauche de la découpe.
+    /// Reduces a coverage line that starts at the left edge of the clip.
     fn thin(&self, y: i32, row: &mut [u8]) {
         let mut n = self.m.as_ref();
         while let Some(k) = n {
@@ -90,7 +90,7 @@ impl Clip {
             }
         }
     }
-    /// Découpe par un tracé.
+    /// Clip by a path.
     pub fn path(&self, m: &H, p: &Path, eo: bool) -> Clip {
         if self.empty() {
             return self.clone();
@@ -105,7 +105,7 @@ impl Clip {
                 return self.cut(v.map(|x| x.round().clamp(-1e9, 1e9) as i32));
             }
         }
-        // Une bande sans fin perd ses décimales une fois tournée : elle se borne à ce qui se voit
+        // An endless strip loses its decimals once rotated: it is limited to what is seen
         let mut r = *r;
         if (r.w > 1e5 || r.h > 1e5) && m.affine() && !self.empty() {
             if let Some(i) = m.inv() {
@@ -120,14 +120,14 @@ impl Clip {
     }
 }
 
-/// Rectangle droit et fermé.
+/// Upright closed rectangle.
 fn straight(p: &Path) -> Option<Rect> {
     let [Seg::M(a, b), Seg::L(c, d), Seg::L(e, f), Seg::L(g, h), rest @ ..] = &p[..] else { return None };
     let shut = matches!(rest, [Seg::Z]) || matches!(rest, [Seg::L(x, y), Seg::Z] if x == a && y == b);
     let ok = (b == d && c == e && f == h && g == a) || (a == c && d == f && e == g && h == b);
     (shut && ok).then(|| Rect::new(a.min(*e), b.min(*f), (a - e).abs(), (b - f).abs()))
 }
-/// Transforme et aplatit un tracé en lignes dans l'image.
+/// Transforms a path and flattens it into lines in the image.
 fn flatten(m: &H, p: &Path, out: &mut Vec<[f32; 4]>) {
     if !m.affine() {
         return flatten_persp(m, p, out);
@@ -199,7 +199,7 @@ fn flatten(m: &H, p: &Path, out: &mut Vec<[f32; 4]>) {
         line(c, s, out)
     }
 }
-/// Contours aplatis dans leur propre repère.
+/// Outlines flattened in their own space.
 pub fn polys(p: &Path, tol: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
     let mut out: Vec<(Vec<(f32, f32)>, bool)> = vec![];
     let mut cur: Vec<(f32, f32)> = vec![];
@@ -251,7 +251,7 @@ pub fn polys(p: &Path, tol: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
 fn flatten_persp(m: &H, p: &Path, out: &mut Vec<[f32; 4]>) {
     for (c, _) in polys(p, 0.05) {
         let v: Vec<(f32, f32, f32)> = c.iter().map(|q| m.at3(q.0, q.1)).collect();
-        // Coupe ce qui passe derrière l'œil
+        // Cuts what goes behind the eye
         const E: f32 = 1e-3;
         let mut o: Vec<(f32, f32)> = vec![];
         for i in 0..v.len() {
@@ -273,7 +273,7 @@ fn flatten_persp(m: &H, p: &Path, out: &mut Vec<[f32; 4]>) {
     }
 }
 
-/// Couverture d'un tracé dans un rectangle de l'image.
+/// Coverage of a path in a rectangle of the image.
 pub fn cover(m: &H, p: &Path, eo: bool, r: [i32; 4]) -> Mask {
     if let Some(k) = crate::fill::cover(m, p, eo, r) {
         return k;
@@ -297,7 +297,7 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
     }
     let (w, h) = ((bx[2] - bx[0]) as usize, (bx[3] - bx[1]) as usize);
     let st = w + 2;
-    // Mémoire de travail gardée d'un tracé à l'autre, toujours rendue à zéro
+    // Working memory kept from one path to the next, always given back zeroed
     thread_local! {
         static ACC: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(vec![]) };
     }
@@ -326,7 +326,7 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
             zx -= dx * (zy - fh);
             zy = fh
         }
-        // Morceaux à gauche (bord 0), au milieu, à droite (rien)
+        // Pieces on the left (edge 0), in the middle, on the right (nothing)
         let mut cuts = [ay, zy, zy, zy];
         let mut n = 1;
         if dx != 0.0 {
@@ -408,7 +408,7 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
         while x < w {
             let d = line[x];
             if d == 0.0 {
-                // Rien ne change jusqu'au prochain bord
+                // Nothing changes until the next edge
                 let e = x + zeros(&line[x..w]);
                 if last != 0 {
                     row[x..e].fill(last)
@@ -437,13 +437,13 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
 }
 
 pub trait Shader {
-    /// Lui-même, s'il peut être lu depuis plusieurs cœurs.
+    /// Itself, if it can be read from several cores.
     fn shared(&self) -> Option<&(dyn Shader + Sync)> {
         None
     }
-    /// Couleur prémultipliée au centre du pixel (x, y) de l'image.
+    /// Premultiplied colour at the centre of pixel (x, y) of the image.
     fn at(&self, x: f32, y: f32) -> [u8; 4];
-    /// Les couleurs de pixels voisins sur une ligne, à partir de (x, y).
+    /// The colours of neighbouring pixels on a line, from (x, y).
     fn row(&self, x: f32, y: f32, o: &mut [[u8; 4]]) {
         for (k, o) in o.iter_mut().enumerate() {
             *o = self.at(x + k as f32, y)
@@ -496,7 +496,7 @@ fn over(d: &mut [u8], s: [u8; 4], c: u32) {
         }
     }
 }
-/// Combien de valeurs nulles au début, comptées par paquets.
+/// How many zero values at the start, counted in packets.
 pub fn zeros<T: Copy + Default + PartialEq>(l: &[T]) -> usize {
     let z = T::default();
     let mut n = 0;
@@ -508,7 +508,7 @@ pub fn zeros<T: Copy + Default + PartialEq>(l: &[T]) -> usize {
     }
     n + l[n..].iter().position(|v| *v != z).unwrap_or(l.len() - n)
 }
-/// `over` d'une seule couleur à travers une ligne de couverture, plusieurs pixels à la fois.
+/// `over` of a single colour through a coverage line, several pixels at a time.
 fn ink(d: &mut [u8], s: [u8; 4], row: &[u8]) {
     let mut cs = [[0u8; 4]; 32];
     let mut ks = [[0u8; 4]; 32];
@@ -545,7 +545,7 @@ fn ink(d: &mut [u8], s: [u8; 4], row: &[u8]) {
             *k4 = [255 - ((v + 1 + (v >> 8)) >> 8) as u8; 4]
         }
         for (((d, s), c), k) in d.iter_mut().zip(&ss).zip(cs.as_flattened()).zip(ks.as_flattened()) {
-            // La division par 255 est exacte dans ces bornes ; à pleine couverture, l'arrondi de `over`
+            // The division by 255 is exact within these bounds; at full coverage, the rounding of `over`
             let v = *s as u16 * *c as u16 + *d as u16 * *k as u16 + 127;
             let part = (v + 1 + (v >> 8)) >> 8;
             let full = *s as u16 + ((*d as u16 * *k as u16 + 255) >> 8);
@@ -553,8 +553,8 @@ fn ink(d: &mut [u8], s: [u8; 4], row: &[u8]) {
         }
     }
 }
-/// `over` à pleine couverture pour toute une suite de pixels, écrit pour que le processeur en fasse plusieurs à la fois.
-/// `FINE` : l'arrondi au plus proche des calques, au lieu de celui des couleurs posées une à une.
+/// `over` at full coverage for a whole run of pixels, written so that the processor does several at once.
+/// `FINE`: the round to nearest of layers, instead of that of colours placed one by one.
 fn lay<const FINE: bool>(d: &mut [u8], s: &[[u8; 4]]) {
     let (mut ks, mut cs) = ([[0u8; 4]; 64], [[0u8; 4]; 64]);
     for (d, s) in d.chunks_mut(256).zip(s.chunks(64)) {
@@ -565,7 +565,7 @@ fn lay<const FINE: bool>(d: &mut [u8], s: &[[u8; 4]]) {
         for ((d, s), k) in d.iter_mut().zip(cs.as_flattened()).zip(ks.as_flattened()) {
             let v = *d as u16 * *k as u16;
             let v = if FINE {
-                // Division exacte par 255, arrondie au plus proche
+                // Exact division by 255, rounded to nearest
                 let v = v as u32 + 128;
                 (v + (v >> 8)) >> 8
             } else {
@@ -583,7 +583,7 @@ impl Layer {
     pub fn bounds(&self) -> [i32; 4] {
         [self.x, self.y, self.x + self.w, self.y + self.h]
     }
-    /// Peint à travers un masque.
+    /// Paints through a mask.
     pub fn mask(&mut self, m: &Mask, clip: &Clip, p: &Paint, blend: Blend) {
         let c = clip.cut(self.bounds()).cut([m.x, m.y, m.x + m.w, m.y + m.h]);
         self.spans::<false>(&c, p, blend, |y, row| {
@@ -591,7 +591,7 @@ impl Layer {
             row.copy_from_slice(&m.a[i..i + row.len()])
         })
     }
-    /// Même chose pour un masque décalé dont chaque valeur passe par une table.
+    /// The same for a shifted mask whose values each go through a table.
     #[allow(clippy::too_many_arguments)]
     pub fn mask_lut(&mut self, m: &Mask, at: (i32, i32), t: &[u8; 256], clip: &Clip, p: &Paint, blend: Blend) {
         let (mx, my) = (m.x + at.0, m.y + at.1);
@@ -603,7 +603,7 @@ impl Layer {
             }
         })
     }
-    /// Peint ligne par ligne ; `cov` remplit la couverture d'une ligne de la découpe.
+    /// Paints line by line; `cov` fills the coverage of a line of the clip.
     #[inline]
     fn spans<const WHOLE: bool>(&mut self, c: &Clip, p: &Paint, blend: Blend, cov: impl Fn(i32, &mut [u8])) {
         if c.empty() {
@@ -611,7 +611,7 @@ impl Layer {
         }
         let n = (c.r[2] - c.r[0]) as usize;
         let mut row = vec![0u8; n];
-        // Une grande surface : ses couleurs se calculent sur plusieurs cœurs, par bandes
+        // A large surface: its colours are computed on several cores, in strips
         const BAND: usize = 256;
         let wide = match p {
             Paint::Sh(f) if WHOLE && n * (c.r[3] - c.r[1]) as usize >= 400_000 && cores() > 1 => f.shared(),
@@ -619,7 +619,7 @@ impl Layer {
         };
         let mut tints = vec![[0u8; 4]; if !matches!(p, Paint::Sh(_)) { 0 } else if wide.is_some() { n * BAND } else { n }];
         for y in c.r[1]..c.r[3] {
-            // Jusqu'où les couleurs de la ligne sont connues
+            // How far the colours of the line are known
             let mut known = 0;
             let mut tint = &mut tints[..];
             if let Some(f) = wide {
@@ -647,7 +647,7 @@ impl Layer {
             }
             let mut i = 0;
             while i < n {
-                // Saute vite ce qui est vide
+                // Quickly skips what is empty
                 if row[i] == 0 {
                     i += 1;
                     while i + 16 <= n && row[i..i + 16] == [0; 16] {
@@ -661,7 +661,7 @@ impl Layer {
                 match p {
                     _ => {
                         if let (Paint::Sh(f), true) = (p, known < j) {
-                            // Tout ce qui se touche se calcule d'un coup
+                            // Everything that touches is computed at once
                             let e = j + row[j..].iter().position(|x| *x == 0).unwrap_or(n - j);
                             f.row(c.r[0] as f32 + i as f32 + 0.5, y as f32 + 0.5, &mut tint[i..e]);
                             known = e
@@ -712,7 +712,7 @@ impl Layer {
         let k = cover(m, path, eo, c.r);
         self.mask(&k, &c, p, blend)
     }
-    /// Trait le long d'un tracé.
+    /// Stroke along a path.
     pub fn stroke(&mut self, m: &H, path: &Path, s: &crate::stroke::Stroke, clip: &Clip, p: &Paint, blend: Blend) {
         let c = clip.cut(self.bounds());
         if c.empty() || s.w <= 0.0 {
@@ -720,7 +720,7 @@ impl Layer {
         }
         let z = [m.0[0].hypot_(m.0[3]), m.0[1].hypot_(m.0[4])];
         let z = z[0].max(z[1]);
-        // Un cadre droit garde ses bords exacts
+        // An upright frame keeps its exact edges
         if let (Some(r), true) = (straight(path), s.dash.is_empty() && s.join == 0 && s.miter >= 1.415 && m.axis()) {
             let mut q = rect_path(&r.grow(s.w / 2.0));
             if s.w < r.w.min(r.h) {
@@ -736,7 +736,7 @@ impl Layer {
         };
         self.mask(&k, &c, p, blend)
     }
-    /// Rectangle droit, bords partiels compris.
+    /// Upright rectangle, partial edges included.
     pub fn frect(&mut self, m: &H, r: &Rect, clip: &Clip, p: &Paint, blend: Blend) {
         if m.axis() {
             let (a, b) = (m.at(r.x, r.y), m.at(r.r(), r.b()));
@@ -747,7 +747,7 @@ impl Layer {
         }
         self.fill(m, &rect_path(r), false, clip, p, blend)
     }
-    /// Forme plus petite que deux pixels : un rectangle droit dont chaque pixel reçoit la part couverte, fois `k`.
+    /// Shape smaller than two pixels: an upright rectangle of which each pixel receives the covered share, times `k`.
     pub fn speck(&mut self, r: [f32; 4], k: f32, clip: &Clip, s: impl Fn(f32, f32) -> [u8; 4]) {
         let c = clip.cut(self.bounds()).cut([r[0].floor() as i32, r[1].floor() as i32, r[2].ceil() as i32, r[3].ceil() as i32]);
         for y in c.r[1]..c.r[3] {
@@ -759,7 +759,7 @@ impl Layer {
             }
         }
     }
-    /// Plus petit cadre qui contient tout ce qui est peint, en pixels du calque.
+    /// Smallest frame that contains everything painted, in pixels of the layer.
     pub fn painted(&self) -> Option<[i32; 4]> {
         if self.w == 0 || self.h == 0 {
             return None;
@@ -779,11 +779,11 @@ impl Layer {
         }
         Some([x0 as i32 / 4, y0 as i32, x1 as i32 / 4, y1 as i32])
     }
-    /// Pose un calque sur celui-ci.
+    /// Puts a layer on this one.
     pub fn compose(&mut self, l: &Layer, clip: &Clip, alpha: f32, blend: Blend) {
         self.compose_as(l, clip, alpha, blend, false)
     }
-    /// `fine` : arrondi au plus proche, comme les couches que Chromium assemble après la peinture.
+    /// `fine`: round to nearest, like the layers Chromium assembles after painting.
     pub fn compose_as(&mut self, l: &Layer, clip: &Clip, alpha: f32, blend: Blend, fine: bool) {
         let c = clip.cut(self.bounds()).cut(l.bounds());
         if c.empty() {
@@ -791,14 +791,14 @@ impl Layer {
         }
         let al = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
         if blend == Blend::Normal && c.m.is_none() && al == 255 {
-            // Sans masque ni transparence : ligne par ligne
+            // Without mask or transparency: line by line
             let n = (c.r[2] - c.r[0]) as usize * 4;
             for y in c.r[1]..c.r[3] {
                 let i = (((y - l.y) * l.w + c.r[0] - l.x) * 4) as usize;
                 let j = (((y - self.y) * self.w + c.r[0] - self.x) * 4) as usize;
                 let (d, s) = (&mut self.px[j..j + n], &l.px[i..i + n]);
                 for (d, s) in d.chunks_mut(64).zip(s.chunks(64)) {
-                    // Souvent vide ou plein sur plusieurs pixels de suite
+                    // Often empty or full over several pixels in a row
                     let (mut any, mut min) = (0u8, 255u8);
                     for s in s.as_chunks::<4>().0 {
                         any |= s[3];
@@ -815,7 +815,7 @@ impl Layer {
                         let k = 255 - s[3] as u32;
                         for z in 0..4 {
                             let v = d[z] as u32 * k;
-                            // v / 255 au plus proche, ou l'arrondi de `d255`
+                            // v / 255 to nearest, or the rounding of `d255`
                             let v = if fine { (v + 127) / 255 } else { d255(v) };
                             d[z] = (s[z] as u32 + v).min(255) as u8
                         }
@@ -829,7 +829,7 @@ impl Layer {
         for y in c.r[1]..c.r[3] {
             let i = (((y - l.y) * l.w + c.r[0] - l.x) * 4) as usize;
             let s = l.px[i..i + n * 4].as_chunks::<4>().0;
-            // Une ligne vide ne demande pas de lire la découpe
+            // An empty line does not require reading the clip
             let Some(a) = s.iter().position(|s| s[3] != 0) else { continue };
             row.fill(al as u8);
             c.thin(y, &mut row);
@@ -857,7 +857,7 @@ impl Layer {
             }
         }
     }
-    /// Efface ce qui est peint sous une découpe.
+    /// Erases what is painted under a clip.
     pub fn erase(&mut self, clip: &Clip) {
         let c = clip.cut(self.bounds());
         for y in c.r[1]..c.r[3] {
@@ -959,7 +959,7 @@ pub fn mixpx(d: &mut [u8], s: [u8; 4], cov: u32, b: Blend) {
     out(d, [0, 1, 2].map(|i| sp[i] * (1.0 - da) + dp[i] * (1.0 - sa) + sa * da * r[i]), sa + da - sa * da)
 }
 
-/// Noyau d'un flou gaussien.
+/// Kernel of a Gaussian blur.
 fn kernel(s: f32) -> Vec<f32> {
     let r = (s * 3.0).ceil() as i32;
     let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * s * s)).exp_()).collect();
@@ -967,13 +967,13 @@ fn kernel(s: f32) -> Vec<f32> {
     k.iter_mut().for_each(|x| *x /= t);
     k
 }
-/// Flou d'un tableau de N composantes, lignes puis colonnes.
+/// Blur of an array of N components, rows then columns.
 pub fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f32, sy: f32) {
     let run = |src: &[[f32; N]], dst: &mut [[f32; N]]| {
         if sx >= BIG {
             return cols(src, dst, w, sx.min(BLUR_MAX));
         }
-        // Une ligne entière à la fois : le processeur calcule plusieurs pixels d'un coup
+        // A whole line at a time: the processor computes several pixels at once
         let k = kernel(sx);
         let r = k.len() / 2;
         let add = |d: &mut [[f32; N]], s: &[[f32; N]], c: f32| {
@@ -1029,9 +1029,9 @@ pub fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f3
         })
     }
 }
-/// À partir de cet écart, trois moyennes glissantes remplacent le noyau.
+/// From this deviation on, three moving averages replace the kernel.
 const BIG: f32 = 12.0;
-/// Bandes de lignes calculées en même temps, quand il y en a assez pour que cela vaille la peine.
+/// Strips of lines computed at the same time, when there are enough of them to be worth it.
 fn par<T: Send>(px: &mut [T], w: usize, h: usize, f: &(dyn Fn(usize, &mut [T]) + Sync)) {
     let n = if w * h < 60_000 { 1 } else { cores().min(h) };
     if n < 2 {
@@ -1048,14 +1048,14 @@ fn cores() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(8))
 }
-/// Les trois moyennes d'un flou large : places prises avant et après.
+/// The three averages of a wide blur: places taken before and after.
 fn spans3(s: f32) -> [(usize, usize); 3] {
     let d = (s * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize;
     if d % 2 == 1 { [(d / 2, d / 2); 3] } else { [(d / 2, d / 2 - 1), (d / 2 - 1, d / 2), (d / 2, d / 2)] }
 }
-/// Valeurs entières : une somme glissante ne dépend alors pas de l'endroit où elle commence.
+/// Integer values: a moving sum then does not depend on where it starts.
 const FIX: f32 = 8192.0;
-/// Trois moyennes glissantes le long des lignes.
+/// Three moving averages along the rows.
 fn cols<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, s: f32) {
     let mut line = vec![[0i32; N]; w];
     let mut tmp = vec![[0i32; N]; w];
@@ -1104,7 +1104,7 @@ fn cols<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, s: f32
         }
     }
 }
-/// Trois moyennes glissantes le long des colonnes, par paquets de colonnes voisines.
+/// Three moving averages along the columns, in packets of neighbouring columns.
 fn rows<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, h: usize, s: f32) {
     const K: usize = 64;
     let strip = |x0: usize, out: &mut Vec<i32>| {
@@ -1168,8 +1168,8 @@ fn rows<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, h: usi
         }
     }
 }
-/// Raccourcit les suites de rangs identiques plus longues que la portée `r` du flou :
-/// les rangs gardés, puis pour chaque rang d'origine celui où lire le résultat.
+/// Shortens the runs of identical ranks longer than the reach `r` of the blur:
+/// the ranks kept, then for each original rank the one where to read the result.
 fn shorten(n: usize, r: usize, same: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<usize>) {
     let (mut keep, mut at) = (vec![], Vec::with_capacity(n));
     let mut i = 0;
@@ -1186,7 +1186,7 @@ fn shorten(n: usize, r: usize, same: impl Fn(usize) -> bool) -> (Vec<usize>, Vec
     }
     (keep, at)
 }
-/// Au-delà, un flou ne change plus rien de visible.
+/// Beyond this, a blur no longer changes anything visible.
 pub const BLUR_MAX: f32 = 500.0;
 pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
     if sx < 2.0 && sx == sy {
@@ -1194,7 +1194,7 @@ pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
     }
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32 + 1, (sy * 3.0).ceil() as i32 + 1);
-    // Des colonnes ou des lignes toutes pareilles, comme au milieu d'une ombre : une seule suffit
+    // Columns or rows all alike, as in the middle of a shadow: a single one is enough
     let (iw, ih) = (m.w.max(0) as usize, m.h.max(0) as usize);
     if iw > 2 * rx as usize + 32 || ih > 2 * ry as usize + 32 {
         let line = |y: usize| &m.a[y * iw..(y + 1) * iw];
@@ -1210,7 +1210,7 @@ pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
         if xs.0.len() * ys.0.len() * 4 < iw * ih * 3 {
             let small = Mask { x: 0, y: 0, w: xs.0.len() as i32, h: ys.0.len() as i32, a: ys.0.iter().flat_map(|&y| xs.0.iter().map(move |&x| m.a[y * iw + x])).collect() };
             let b = blur_mask(&small, sx, sy);
-            // Le bord ajouté par le flou reste entier
+            // The edge added by the blur stays whole
             let wide = |v: &[usize], n: usize, r: usize| -> Vec<usize> { (0..r).chain(v.iter().map(|x| x + r)).chain((0..r).map(|i| r + n + i)).collect() };
             let (cx, cy) = (wide(&xs.1, xs.0.len(), rx as usize), wide(&ys.1, ys.0.len(), ry as usize));
             let mut a: Vec<u8> = Vec::with_capacity(cx.len() * cy.len());
@@ -1236,10 +1236,10 @@ pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
     blur_f(&mut p, w, h, sx, sy);
     Mask { x: m.x - rx, y: m.y - ry, w: w as i32, h: h as i32, a: p.iter().map(|v| (v[0] + 0.5) as u8).collect() }
 }
-/// Poids d'un petit flou (moins de 2 pixels) : gaussienne discrète, du centre vers le bord, arrêtée sous 1 %.
+/// Weights of a small blur (less than 2 pixels): discrete Gaussian, from the centre to the edge, stopped below 1 %.
 pub fn bell_small(s: f32) -> Vec<f32> {
     let v = (s as f64).powi(2);
-    // Fonction de Bessel modifiée d'ordre n, par sa série
+    // Modified Bessel function of order n, through its series
     let term = |n: i32| {
         let mut t = (1..=n).fold(1.0, |t, i| t * v / 2.0 / i as f64);
         let mut sum = t;
@@ -1284,7 +1284,7 @@ fn blur_small(m: &Mask, g: &[f32]) -> Mask {
     for y in 0..h {
         sum.fill(0.5);
         for i in 0..=2 * r {
-            // La ligne source `y - 2r + i` pèse selon sa distance au centre
+            // The source line `y - 2r + i` weighs according to its distance to the centre
             let Some(z) = (y + i).checked_sub(2 * r).filter(|z| *z < ih) else { continue };
             let k = g[i.abs_diff(r)];
             sum.iter_mut().zip(&mid[z * w..]).for_each(|(d, s)| *d += *s as f32 * k)
@@ -1297,7 +1297,7 @@ pub fn blur_layer(l: &Layer, sx: f32, sy: f32) -> Layer {
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32, (sy * 3.0).ceil() as i32);
     let mut o = Layer::new([l.x - rx, l.y - ry, l.x + l.w + rx, l.y + l.h + ry]);
-    // Seule la partie peinte compte : le reste du calque est vide
+    // Only the painted part counts: the rest of the layer is empty
     let Some(b) = l.painted() else { return o };
     let (w, h) = ((b[2] - b[0] + 2 * rx) as usize, (b[3] - b[1] + 2 * ry) as usize);
     let mut p = vec![[0f32; 4]; w * h];
@@ -1318,8 +1318,8 @@ pub fn blur_layer(l: &Layer, sx: f32, sy: f32) -> Layer {
     }
     o
 }
-/// Masque dont le milieu ne change pas : on le garde réduit, puis on l'étire à la taille voulue.
-/// `cut` : colonne et ligne répétées ; `more` : combien de fois en plus.
+/// Mask whose middle does not change: it is kept reduced, then stretched to the wanted size.
+/// `cut`: repeated column and row; `more`: how many extra times.
 pub fn stretch(m: &Mask, cut: (i32, i32), more: (i32, i32), at: (i32, i32), b: [i32; 4]) -> Mask {
     let (x, y) = (m.x + at.0, m.y + at.1);
     let c = [x.max(b[0]), y.max(b[1]), (x + m.w + more.0).min(b[2]), (y + m.h + more.1).min(b[3])];
@@ -1332,7 +1332,7 @@ pub fn stretch(m: &Mask, cut: (i32, i32), more: (i32, i32), at: (i32, i32), b: [
     for (j, d) in a.chunks_exact_mut(w).enumerate() {
         let sy = small(c[1] + j as i32 - y, cut.1, more.1);
         let s = &m.a[(sy * m.w) as usize..((sy + 1) * m.w) as usize];
-        // Début, milieu répété, fin
+        // Start, repeated middle, end
         let (x0, x1) = (c[0] - x, c[2] - x);
         let p = (cut.0 - x0).clamp(0, x1 - x0) as usize;
         let q = (cut.0 + more.0 - x0).clamp(p as i32, x1 - x0) as usize;
@@ -1349,7 +1349,7 @@ pub fn stretch(m: &Mask, cut: (i32, i32), more: (i32, i32), at: (i32, i32), b: [
     }
     Mask { x: c[0], y: c[1], w: w as i32, h: h as i32, a }
 }
-/// Part d'une cloche lissée (trois moyennes égales de suite) située au-delà de `x`.
+/// Share of a smoothed bell (three equal averages in a row) located beyond `x`.
 fn bell(x: f32) -> f32 {
     let (x2, x3) = (x * x, x * x * x);
     match x {
@@ -1360,15 +1360,15 @@ fn bell(x: f32) -> f32 {
         _ => 0.4375 + (-x3 / 6.0 - 3.0 * x2 * 0.25 - 1.125 * x),
     }
 }
-/// Ombre floue d'un rectangle droit, posée sur la grille des pixels.
-/// `None` si le rectangle est trop petit pour son flou : il faut alors flouter sa forme.
+/// Blurred shadow of an upright rectangle, placed on the pixel grid.
+/// `None` if the rectangle is too small for its blur: its shape must then be blurred.
 pub fn rect_shadow(r: &Rect, sg: f32, b: [i32; 4]) -> Option<Mask> {
     let n = (6.0 * sg).ceil();
     let pad = (n / 2.0).floor();
     let near = |v: f32| (v + 0.5).floor() as i32;
     let d = [near(r.x - pad), near(r.y - pad), near(r.r() + pad), near(r.b() + pad)];
     let (sw, sh) = (r.r().ceil() as i32 - r.x.floor() as i32, r.b().ceil() as i32 - r.y.floor() as i32);
-    // Trois pixels de plus que le flou, de chaque côté
+    // Three more pixels than the blur, on each side
     let short = |all: i32, out: i32| out < all - out + 3;
     if short(d[2] - d[0], sw) || short(d[3] - d[1], sh) {
         return None;
@@ -1379,7 +1379,7 @@ pub fn rect_shadow(r: &Rect, sg: f32, b: [i32; 4]) -> Option<Mask> {
     }
     let (n, mid) = (n as i32, (n as i32 >> 1) as f32);
     let edge: Vec<u8> = (0..n).map(|i| if i == 0 { 255 } else { 255 - (255.0 * bell((mid - i as f32 - 0.5) / (2.0 * sg))) as u8 }).collect();
-    // Le bord se calcule sur un petit rectangle, dont la colonne du milieu est ensuite répétée ; `true` : au milieu
+    // The edge is computed on a small rectangle, whose middle column is then repeated; `true`: in the middle
     let line = |lo: i32, hi: i32, out: i32, from: i32, to: i32| -> Vec<(u32, bool)> {
         let (all, keep) = (hi - lo, hi - lo - out + 2);
         let w = all - (out - keep - 1);
@@ -1411,23 +1411,23 @@ pub fn rect_shadow(r: &Rect, sg: f32, b: [i32; 4]) -> Option<Mask> {
     Some(Mask { x: c[0], y: c[1], w: c[2] - c[0], h: c[3] - c[1], a })
 }
 
-/// Image posée dans un repère : de l'écran vers les pixels de l'image.
+/// Image placed in a space: from the screen to the pixels of the image.
 pub struct ImgSh {
     pub b: Arc<Pixels>,
-    /// Écran → texels du niveau choisi
+    /// Screen → texels of the chosen level
     pub inv: H,
     pub near: bool,
-    /// Répétition (période en texels), sinon les bords sont prolongés
+    /// Repetition (period in texels), otherwise the edges are extended
     pub tile: (bool, bool),
 }
 impl ImgSh {
-    /// `m` : repère de l'image (1 unité = 1 pixel de l'image) vers l'écran.
+    /// `m`: space of the image (1 unit = 1 pixel of the image) to the screen.
     pub fn new(b: &Bitmap, m: &H, near: bool, tile: (bool, bool)) -> Option<ImgSh> {
         let v = &m.0;
         let n = if near || !m.affine() { b.full() } else { b.fit((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt()) };
         ImgSh::of(b, n, m, near, tile)
     }
-    /// Lettre en image.
+    /// Image letter.
     pub fn glyph(b: &Bitmap, m: &H) -> Option<ImgSh> {
         ImgSh::of(b, if m.affine() { b.fit_glyph(m.scale_of()) } else { b.full() }, m, false, (false, false))
     }
@@ -1473,7 +1473,7 @@ impl Shader for ImgSh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Une bande étirée puis coupée n'importe où donne les mêmes pixels que la bande entière étirée.
+    /// A strip stretched then cut anywhere gives the same pixels as the whole stretched strip.
     #[test]
     fn stretched_mask_matches_the_whole_one() {
         let (w, h) = (9, 7);
@@ -1501,7 +1501,7 @@ mod tests {
 #[cfg(test)]
 mod fast {
     use super::*;
-    /// Les versions rapides rendent exactement les pixels de `over`.
+    /// The fast versions give exactly the pixels of `over`.
     #[test]
     fn same_pixels() {
         let mut z = 1u32;
@@ -1531,7 +1531,7 @@ mod fast {
             assert_eq!(a, b)
         }
     }
-    /// Un flou dont on a raccourci le milieu rend le même masque qu'un flou entier.
+    /// A blur whose middle was shortened gives the same mask as a whole blur.
     #[test]
     fn short_blur() {
         for (w, h, s) in [(300, 260, 7.0), (500, 90, 14.0), (90, 420, 13.3), (400, 400, 20.0)] {

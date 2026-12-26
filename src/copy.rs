@@ -1,8 +1,8 @@
-//! Copie propriété par propriété. Fichier généré une fois, puis tenu à la main.
+//! Property by property copy. File generated once, then maintained by hand.
 use crate::style::*;
 use std::rc::Rc;
 
-/// Copie une propriété d'un style vers un autre (inherit, initial, revert). Faux si le nom est inconnu.
+/// Copies a property from one style to another (inherit, initial, revert). False if the name is unknown.
 pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
     match n {
         "color" => {
@@ -987,7 +987,7 @@ fn layers(d: &mut Rc<Vec<BgLayer>>, s: &[BgLayer], f: impl Fn(&mut BgLayer, &BgL
         f(l, &s[i % s.len()])
     }
 }
-/// Une seule propriété d'animation, reprise en boucle quand les listes n'ont pas la même longueur.
+/// A single animation property, repeated in a loop when the lists do not have the same length.
 fn anims(d: &mut Style, s: &Style, f: impl Fn(&mut Anim, &Anim)) {
     let none = [Anim { name: "".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) }];
     let from: &[Anim] = if s.anims.is_empty() { &none } else { &s.anims };
@@ -1000,7 +1000,7 @@ fn anims(d: &mut Style, s: &Style, f: impl Fn(&mut Anim, &Anim)) {
     }
     d.anims = Rc::new(l)
 }
-/// Ancien nom d'une propriété vers le nom actuel.
+/// Former name of a property to its current name.
 pub fn modern(n: &str) -> &str {
     let known = |n: &&str| n.starts_with("animation-") || shorthand(n).is_some() || INHERITED.contains(n) || OWN.contains(n);
     match n {

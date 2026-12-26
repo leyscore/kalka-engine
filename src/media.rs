@@ -1,4 +1,4 @@
-//! Commandes d'un lecteur vidéo ou audio, écrites comme une petite page posée sur l'élément.
+//! Controls of a video or audio player, written as a small page placed on the element.
 use crate::page::Inner;
 use std::rc::Rc;
 
@@ -7,15 +7,15 @@ const SOUND: &str = "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05
 const FULL: &str = "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z";
 const MENU: &str = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
 
-/// Ombre du bas : son opacité tous les 6 px, depuis le bord
+/// Bottom shadow: its opacity every 6 px, from the edge
 const SHADE: [u8; 19] = [255, 253, 249, 243, 230, 212, 192, 171, 149, 125, 99, 77, 57, 40, 27, 16, 8, 3, 0];
 
 fn icon(class: &str, d: &str) -> String {
     format!("<svg class={class} viewBox='0 0 24 24'><path d='{d}'/></svg>")
 }
 
-/// Sans média chargé, comme Chromium quand la source manque : commandes grisées, durée nulle.
-/// `bare` : une vidéo sans image d'attente reçoit un fond gris.
+/// Without loaded media, like Chromium when the source is missing: greyed controls, zero duration.
+/// `bare`: a video without a poster gets a grey background.
 pub fn controls(video: bool, bare: bool, depth: u32) -> Rc<Inner> {
     let css = "body{margin:0;font:14px Roboto,sans-serif;overflow:hidden}div{display:flex;align-items:center;white-space:pre}svg{width:20px;height:20px;flex:none}i{flex:1 0 0;height:4px;border-radius:2px}";
     let doc = if video {

@@ -1,4 +1,4 @@
-//! Contours pour shape-outside.
+//! Outlines for shape-outside.
 use crate::boxes::*;
 use crate::geom::*;
 use crate::layout::*;
@@ -8,16 +8,16 @@ use crate::stroke::{RRect, Stroke, stroke};
 use crate::style::*;
 use crate::tile::GradF;
 
-/// Contour d'un flottant dans le repère de la ligne : u le long, v vers le bas,
-/// depuis le coin de la boîte de marge.
+/// Outline of a float in the line's space: u along it, v downwards,
+/// from the corner of the margin box.
 pub enum Contour {
-    /// Côtés du contour, avec sa marge
+    /// Sides of the outline, with its margin
     Poly(Vec<[f32; 4]>),
-    /// Image : bornes pixel par pixel
+    /// Image: bounds pixel by pixel
     Rows(i32, Vec<Option<(f32, f32)>>),
 }
 impl Contour {
-    /// Bornes occupées sur [a, b].
+    /// Bounds taken over [a, b].
     pub fn span(&self, a: f32, b: f32) -> Option<(f32, f32)> {
         let mut r: Option<(f32, f32)> = None;
         let mut add = |x: f32| r = Some(r.map(|r| (r.0.min(x), r.1.max(x))).unwrap_or((x, x)));
@@ -54,7 +54,7 @@ impl Contour {
     }
 }
 
-/// Rayon de la boîte de marge : réduit quand il est plus petit que la marge.
+/// Radius of the margin box: reduced when it is smaller than the margin.
 pub fn grow(r: (f32, f32), a: f32, b: f32) -> (f32, f32) {
     let one = |r: f32, m: f32| {
         if m <= 0.0 {
@@ -67,7 +67,7 @@ pub fn grow(r: (f32, f32), a: f32, b: f32) -> (f32, f32) {
 }
 pub fn outside(l: &L, k: &Bx, f: &Frag, ma: &[f32; 4], wm: Wm, cbw: f32) -> Option<Contour> {
     let st = &k.st;
-    // Repère physique, depuis le coin de la boîte de marge
+    // Physical space, from the corner of the margin box
     let bx = Rect::new(ma[3], ma[0], f.w, f.h);
     let (tw, th) = (f.w + ma[1] + ma[3], f.h + ma[0] + ma[2]);
     let refb = |b: BoxRef| -> RRect {
@@ -161,7 +161,7 @@ pub fn outside(l: &L, k: &Bx, f: &Frag, ma: &[f32; 4], wm: Wm, cbw: f32) -> Opti
                 _ => return None,
             }
             let th_ = (st.shape_thresh.clamp(0.0, 1.0) * 255.0).floor();
-            // Lignes de la direction de lecture
+            // Lines of the reading direction
             let v = wm.vertical();
             let (n, m) = if v { (w, h) } else { (h, w) };
             let o = pt(r.x, r.y);

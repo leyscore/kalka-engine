@@ -1,4 +1,4 @@
-//! Coupure des enfants de flex, de grille et de tableau entre deux colonnes.
+//! Splitting flex, grid and table children between two columns.
 use crate::boxes::*;
 use crate::layout::*;
 use crate::style::*;
@@ -7,21 +7,21 @@ use std::rc::Rc;
 pub fn forced(b: BreakK) -> bool {
     matches!(b, BreakK::Column | BreakK::Always)
 }
-/// Position dans sa colonne : 0 = tout en haut.
+/// Position in its column: 0 = at the very top.
 pub fn within(fr: (f32, f32), y: f32) -> f32 {
     let r = fr.1 + y - col_at(fr, y).1;
     if r < 0.02 { 0.0 } else { r }
 }
 thread_local! {
-    /// Bandes de colonnes de hauteurs différentes : débuts, puis hauteur de toutes les suivantes.
+    /// Column strips of different heights: starts, then the height of all the following ones.
     static BANDS: std::cell::RefCell<Vec<Rc<(Vec<f32>, f32, bool)>>> = const { std::cell::RefCell::new(vec![]) };
 }
-/// Bande faite de colonnes de ces hauteurs, la dernière se répétant sans fin.
-/// Rend la hauteur commune, ou un numéro négatif de bande.
+/// Strip made of columns of these heights, the last one repeating forever.
+/// Returns the common height, or a negative strip number.
 pub fn band(hs: &[f32]) -> f32 {
     band2(hs, true)
 }
-/// `wait` : un morceau trop haut peut attendre une colonne plus haute.
+/// `wait`: a piece that is too tall can wait for a taller column.
 pub fn band2(hs: &[f32], wait: bool) -> f32 {
     let l = *hs.last().unwrap();
     if hs.iter().all(|h| *h == l) {
@@ -43,7 +43,7 @@ pub fn band2(hs: &[f32], wait: bool) -> f32 {
         -(i as f32 + 1.0)
     })
 }
-/// Colonne où tombe la place y : (rang, début dans la bande, hauteur).
+/// Column where position y falls: (rank, start in the strip, height).
 pub fn col_at(fr: (f32, f32), y: f32) -> (usize, f32, f32) {
     let p = (fr.1 + y).max(0.0);
     if fr.0 > 0.0 {
@@ -62,7 +62,7 @@ pub fn col_at(fr: (f32, f32), y: f32) -> (usize, f32, f32) {
         (i, b.0[i], b.0[i + 1] - b.0[i])
     })
 }
-/// Une colonne plus haute que celle de y vient-elle après ?
+/// Does a taller column than y's come later?
 pub fn grows(fr: (f32, f32), y: f32) -> bool {
     fr.0 < 0.0 && {
         let c = col_at(fr, y);
@@ -72,14 +72,14 @@ pub fn grows(fr: (f32, f32), y: f32) -> bool {
         })
     }
 }
-/// Place prise dans le flux par un morceau insécable plus haut que sa colonne : il en déborde.
+/// Room taken in the flow by an unbreakable piece taller than its column: it overflows it.
 pub fn taken(fr: (f32, f32), y: f32, h: f32) -> f32 {
     let c = col_at(fr, y);
-    // Ce qui déborde au-dessus de la première colonne n'y prend pas de place
+    // What overflows above the first column takes no room there
     let up = (-fr.1 - y).max(0.0);
     if within(fr, y) == 0.0 && h > c.2 + up + 0.02 { c.2 + up } else { h }
 }
-/// Début et hauteur de la colonne de rang i.
+/// Start and height of the column of rank i.
 pub fn col_n(h: f32, i: usize) -> (f32, f32) {
     if h > 0.0 {
         return (i as f32 * h, h);
@@ -90,7 +90,7 @@ pub fn col_n(h: f32, i: usize) -> (f32, f32) {
         if i >= n { (b.0[n] + (i - n) as f32 * b.1, b.1) } else { (b.0[i], b.0[i + 1] - b.0[i]) }
     })
 }
-/// Lignes d'un flex, d'après les tailles écrites, dans l'ordre du document.
+/// Lines of a flex container, from the written sizes, in document order.
 fn rows(k: &Bx) -> Vec<Vec<B>> {
     let row = matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev);
     let mv = row == k.st.wm.vertical();
@@ -114,7 +114,7 @@ fn rows(k: &Bx) -> Vec<Vec<B>> {
     }
     lines
 }
-/// Enfants au bord d'un flex, tels qu'on les voit.
+/// Children at the edge of a flex container, as they are seen.
 fn rim(k: &Bx, before: bool) -> Vec<B> {
     let mut lines = rows(k);
     if matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev) {
@@ -124,7 +124,7 @@ fn rim(k: &Bx, before: bool) -> Vec<B> {
     let first = before != (k.st.fdir == FlexDir::ColRev);
     lines.iter().filter_map(|l| if first { l.first() } else { l.last() }).cloned().collect()
 }
-/// Enfants de la première ou de la dernière rangée d'une grille remplie dans l'ordre.
+/// Children of the first or last row of a grid filled in order.
 fn band_of(k: &Bx, before: bool) -> Vec<B> {
     let v: Vec<B> = k.kids.iter().filter(|k| !k.oof()).cloned().collect();
     let n = k.st.tcols.list.iter().filter(|t| matches!(t, Tl::Track(_))).count().max(1);
@@ -136,8 +136,8 @@ fn band_of(k: &Bx, before: bool) -> Vec<B> {
 pub fn avoid(b: BreakK) -> bool {
     matches!(b, BreakK::Avoid | BreakK::AvoidCol)
 }
-/// Coupure demandée au bord d'une boîte, la sienne ou celle de son premier (ou
-/// dernier) enfant : (imposée, à éviter).
+/// Break requested at the edge of a box, its own or that of its first (or
+/// last) child: (forced, to avoid).
 pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
     let mut k = k;
     let mut r = (false, false);
@@ -149,7 +149,7 @@ pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
         }
         let flow = |k: &&B| !k.oof() && !k.floating();
         if k.st.display == Disp::Row {
-            // Toutes les cellules touchent les deux bords de la rangée
+            // All the cells touch both edges of the row
             return k.kids.iter().filter(flow).map(|c| edge(c, before)).fold(r, |a, b| (a.0 || b.0, a.1 || b.1));
         }
         let multi = k.st.display.is_flex() || k.st.display.is_grid();
@@ -178,24 +178,24 @@ pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
     }
     r
 }
-/// Le dernier enfant commence-t-il avant la fin de sa boîte ? Sinon il en déborde, et couper
-/// avant lui ne déplacerait pas la suite.
+/// Does the last child start before the end of its box? If not, it overflows it, and breaking
+/// before it would not move what follows.
 pub fn ends_in(f: &Frag, wm: Wm) -> bool {
     let pos = |k: &Kid| if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
     let flow = |k: &&Kid| !k.f.st.is_abs() && !matches!(k.f.k, FK::Text(_)) && k.f.bx.as_ref().is_none_or(|b| !b.floating());
     let Some(k) = f.kids.iter().filter(flow).last() else { return true };
     k.f.bs(wm) < 0.02 || pos(k) < f.bs(wm) - 0.02
 }
-/// Enfant posé : place, coupure à éviter avant, imposée avant, peut se couper avant sa fin.
+/// Placed child: place, break to avoid before, forced before, can break before its end.
 pub type Seq = (f32, bool, bool, bool);
-/// Coupure tombée entre deux boîtes qui doivent rester ensemble : la boîte d'avant
-/// laquelle couper à la place, ou (true) dans laquelle couper avant sa fin.
+/// Break that fell between two boxes that must stay together: the previous box
+/// to break before instead, or (true) inside which to break before its end.
 pub fn back(l: &[Seq], fr: (f32, f32)) -> Option<(usize, bool)> {
     let n = l.len() - 1;
     if !l[n].1 || l[n].2 || n == 0 || within(fr, l[n].0) > 0.0 || fr.1 + l[n].0 < 0.02 {
         return None;
     }
-    // La place d'avant doit être dans la colonne d'avant
+    // The previous place must be in the previous column
     if (fr.1 + l[n - 1].0) >= fr.1 + l[n].0 - 0.02 {
         return None;
     }
@@ -206,7 +206,7 @@ pub fn back(l: &[Seq], fr: (f32, f32)) -> Option<(usize, bool)> {
         if j == 0 || within(fr, l[j].0) == 0.0 || l[j].2 {
             return None;
         }
-        // Commencée dans une colonne encore plus haut : la couper avant n'y changerait rien
+        // Started in a column even further up: breaking before it would change nothing
         if fr.1 + l[j].0 < col_at(fr, l[n].0 - 0.05).1 - 0.02 {
             return None;
         }
@@ -216,13 +216,13 @@ pub fn back(l: &[Seq], fr: (f32, f32)) -> Option<(usize, bool)> {
     }
     None
 }
-/// La coupure est tombée là où elle était à éviter, faute de mieux.
+/// The break fell where it was to be avoided, for lack of better.
 pub fn viol(l: &[Seq], fr: (f32, f32)) -> bool {
     let n = l.len() - 1;
     n > 0 && l[n].1 && !l[n].2 && within(fr, l[n].0) == 0.0 && l[n - 1].0 < l[n].0 - 0.02
 }
-/// Début d'un enfant en `s0 + dl`, précédé d'un espace `gap` : l'espace qui touche une
-/// coupure disparaît. `first` : une coupure imposée vaut même en haut de colonne.
+/// Start of a child at `s0 + dl`, preceded by a gap `gap`: the gap that touches a
+/// break disappears. `first`: a forced break counts even at the top of a column.
 pub fn skip_gap(fr: (f32, f32), s0: f32, gap: f32, must: bool, first: bool, dl: &mut f32) {
     let p = s0 + *dl - gap;
     let w = within(fr, p);
@@ -240,8 +240,8 @@ pub fn skip_gap(fr: (f32, f32), s0: f32, gap: f32, must: bool, first: bool, dl: 
         }
     }
 }
-/// Veuves et orphelines : ligne avant laquelle couper pour en laisser assez de
-/// chaque côté. `log` : la ligne commence-t-elle une colonne ? `head` : le bloc aussi.
+/// Widows and orphans: line before which to break to leave enough of them
+/// on each side. `log`: does the line start a column? `head`: the block too.
 pub fn lonely(log: &[bool], orphans: usize, widows: usize, head: bool) -> Option<usize> {
     let n = log.len();
     let b: Vec<usize> = (1..n).filter(|i| log[*i]).collect();
@@ -252,7 +252,7 @@ pub fn lonely(log: &[bool], orphans: usize, widows: usize, head: bool) -> Option
     }
     if n - last < widows {
         let prev = if b.len() > 1 { b[b.len() - 2] } else { 0 };
-        // Les orphelines passent avant les veuves
+        // Orphans come before widows
         let want = if prev > 0 { n.saturating_sub(widows).max(prev + orphans.max(1)) } else { n.saturating_sub(widows).max(orphans.max(1)) };
         if want > prev && want < last {
             return Some(want);
@@ -261,24 +261,24 @@ pub fn lonely(log: &[bool], orphans: usize, widows: usize, head: bool) -> Option
     None
 }
 impl L<'_> {
-    /// Cette boîte peut-elle se couper juste avant son dernier enfant ?
+    /// Can this box break just before its last child?
     pub fn can_tail(&self, k: &Bx) -> bool {
         let oof = k.oof();
         if self.solid(k) && (!oof || k.st.br_inside == BreakK::Auto) || k.has_lines() || matches!(k.st.display, Disp::Table | Disp::InlineTable) || k.st.wm.vertical() && !matches!(k.k, K::Box) {
             return false;
         }
         if k.st.display.is_flex() && matches!(k.st.fdir, FlexDir::Row | FlexDir::RowRev) {
-            // Des enfants côte à côte : seule la dernière ligne peut partir
+            // Children side by side: only the last line can leave
             let v = rows(k);
             let n = v.len();
-            // Largeur inconnue : chaque enfant compte pour une ligne
+            // Unknown width: each child counts as one line
             if n > 0 { return n > 1 && !v[n - 1].iter().any(|k| edge(k, true).1) && !v[n - 2].iter().any(|k| edge(k, false).1) }
         }
         let v: Vec<&B> = k.kids.iter().filter(|k| !k.oof() && !k.floating()).collect();
         let Some(l) = v.last() else { return false };
         self.can_tail(l) || v.len() > 1 && !edge(l, true).1 && !edge(v[v.len() - 2], false).1
     }
-    /// Le dernier texte de cette boîte a-t-il assez de lignes pour se couper avant les dernières ?
+    /// Does the last text of this box have enough lines to break before the last ones?
     pub fn lines_tail(&self, k: &Bx, f: &Frag) -> bool {
         if self.solid(k) || k.st.wm.vertical() != f.st.wm.vertical() {
             return false;
@@ -292,13 +292,13 @@ impl L<'_> {
         let Some(l) = k.kids.iter().rev().find(|k| !k.oof() && !k.floating()) else { return false };
         f.kids.iter().rev().find(|x| x.f.bx.as_ref().is_some_and(|b| b.id == l.id)).is_some_and(|x| self.lines_tail(l, &x.f))
     }
-    /// Le tout premier contenu est-il parti seul dans la colonne suivante ?
-    /// Une boîte ne se coupe pas avant son premier enfant : elle part avec lui.
-    /// `prev` : un frère la précède, une coupure est donc permise ici.
+    /// Did the very first content leave alone for the next column?
+    /// A box does not break before its first child: it leaves with it.
+    /// `prev`: a sibling precedes it, so a break is allowed here.
     pub fn stuck(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32, prev: bool) -> bool {
         !f.st.is_abs() && self.gone(f, wm, fr, y, prev)
     }
-    /// Son premier contenu est parti dans la colonne suivante.
+    /// Its first content left for the next column.
     fn gone(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32, prev: bool) -> bool {
         let r = within(fr, y);
         if r == 0.0 {
@@ -306,16 +306,16 @@ impl L<'_> {
         }
         let room = col_at(fr, y).2 - r;
         let a = Ax::new(wm, Dir::Ltr);
-        // Le bord haut d'une boîte ne se coupe pas
+        // The top edge of a box does not break
         let e = f.bor[a.bs] + f.pad[a.bs];
         if matches!(f.k, FK::Box) && !f.st.scrolls() && e > room + 0.02 {
             return true;
         }
         let (mut f, mut o, mut edge) = (f, 0f32, 0f32);
-        // Marges du haut qui ne sortent pas de leur parent
+        // Top margins that do not leave their parent
         let mut gap = 0f32;
         for _ in 0..60 {
-            // Son bord bas ne tient pas sous un contenu qui, lui, tenait
+            // Its bottom edge does not fit under a content that did fit
             let foot = f.bor[a.be] + f.pad[a.be];
             let low = o + f.bs(wm) - foot;
             let hollow = f.bs(wm) - foot - f.bor[a.bs] - f.pad[a.bs] < 0.02 && low < room && low + foot > room + 0.02;
@@ -325,7 +325,7 @@ impl L<'_> {
             if matches!(f.k, FK::Line | FK::Repl | FK::Col(..)) || f.kids.is_empty() {
                 let gone = (o - room).abs() < 0.03 && edge < room - 0.03;
                 if gone && matches!(f.k, FK::Line | FK::Repl) {
-                    // Ce qui manquait pour qu'il tienne sous le bord haut
+                    // What was missing for it to fit under the top edge
                     let need = f.bs(wm) + edge + gap - room;
                     if need > 0.0 {
                         self.short_top.set(self.short_top.get().min(need))
@@ -343,11 +343,11 @@ impl L<'_> {
             let real = f.kids.iter().filter(flow).any(|k| !blank(&k));
             let Some(k) = f.kids.iter().filter(flow).filter(|k| !real || !blank(k)).min_by(|a, b| pos(a).total_cmp(&pos(b))) else { return false };
             o += pos(k);
-            // Une légende ne se coupe pas
+            // A caption does not break
             if k.f.bx.as_ref().is_some_and(|b| b.legend) && o + k.f.bs(wm) > room + 0.02 {
                 return true;
             }
-            // Descendu sous un flottant : l'espace laissé au-dessus permet la coupure
+            // Moved below a float: the space left above allows the break
             if let Some(b) = k.f.bx.as_ref().filter(|b| b.st.clear != ClearK::None || bfc_root(b)) {
                 let side = |x: &Kid| if wm.vertical() { (x.y, x.y + x.f.h) } else { (x.x, x.x + x.f.w) };
                 let (s, top) = (side(k), o - pos(k));
@@ -361,17 +361,17 @@ impl L<'_> {
                 }
             }
             if matches!(k.f.k, FK::Line) {
-                // Une ligne descendue sous un flottant aussi large que son bloc
+                // A line moved below a float as wide as its block
                 let (wide, top) = (f.is(wm), o - pos(k));
                 if f.kids.iter().any(|x| x.f.bx.as_ref().is_some_and(|b| b.floating()) && x.f.is(wm) > wide - 0.5 && x.f.bs(wm) > 0.02 && top + pos(x) + x.f.bs(wm) <= room + 0.02) {
                     return false;
                 }
             }
-            // Posé après une rangée vide : la grille a déjà commencé
+            // Placed after an empty row: the grid has already started
             if f.st.display.is_grid() && !matches!(k.f.st.gline[0].n, 0 | 1) && !k.f.st.gline[0].span {
                 return false;
             }
-            // Dans un flex ou une grille, une grande marge l'amène là sans qu'il ait été poussé
+            // In a flex or grid container, a large margin brings it there without it having been pushed
             if f.st.display.is_flex() || f.st.display.is_grid() {
                 if let Size::Len(l) = &k.f.st.margin[a.bs] {
                     if l.get(0.0) > 0.02 && o - l.get(0.0) < room - 0.02 && (o - room).abs() < 0.03 && !matches!(k.f.k, FK::Line) {
@@ -388,15 +388,15 @@ impl L<'_> {
         }
         false
     }
-    /// Pose un enfant de hauteur h en y dans la bande de colonnes. `lay` le met en
-    /// page pour une hauteur et une place données ; `auto` : sa hauteur suit son contenu.
+    /// Places a child of height h at y in the column strip. `lay` lays it
+    /// out for a given height and place; `auto`: its height follows its content.
     #[allow(clippy::too_many_arguments)]
     pub fn lay_brk(&self, k: &B, wm: Wm, fr: (f32, f32), y: f32, h: f32, auto: bool, fix: bool, old: &Rc<Frag>, lay: &dyn Fn(Option<f32>, Option<(f32, f32)>) -> Rc<Frag>) -> (f32, Rc<Frag>) {
         let mut y = y;
         if self.solid(k) || k.st.wm.vertical() != wm.vertical() {
             if Self::crosses(fr, y, h) {
                 if k.oof() {
-                    // Un positionné insécable déborde de la colonne où il commence
+                    // An unbreakable positioned box overflows the column where it starts
                     self.lacks(fr, y, h);
                     self.tied.set(true);
                     return (y, dup(old));
@@ -411,7 +411,7 @@ impl L<'_> {
             y = Self::next_col(fr, y);
             nat = lay(if auto { None } else { Some(h) }, at(y))
         } else if k.oof() && !self.loose.get() && self.gone(&nat, wm, fr, y, false) {
-            // Un positionné ne change pas de colonne : ses premières lignes y restent, même trop seules
+            // A positioned box does not change column: its first lines stay there, even if too few
             self.loose.set(true);
             nat = lay(if auto { None } else { Some(h) }, at(y));
             self.loose.set(false)

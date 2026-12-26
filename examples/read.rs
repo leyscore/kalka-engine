@@ -1,10 +1,10 @@
-//! `lire largeur hauteur sortie page.html…` : écrit les valeurs calculées et la place de chaque lettre, à comparer à Chromium.
+//! `read width height output page.html…`: writes the computed values and the place of each letter, to compare with Chromium.
 use std::fmt::Write;
 fn main() {
     std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
         let a: Vec<String> = std::env::args().skip(1).collect();
         let (w, h): (f32, f32) = (a[0].parse().unwrap(), a[1].parse().unwrap());
-        let names: Vec<String> = std::fs::read_to_string(format!("{}/noms.txt", a[2])).unwrap().split_whitespace().map(String::from).collect();
+        let names: Vec<String> = std::fs::read_to_string(format!("{}/names.txt", a[2])).unwrap().split_whitespace().map(String::from).collect();
         let names: Vec<&str> = names.iter().map(|s| &**s).collect();
         for page in &a[3..] {
             let load = kalka_engine::disk();

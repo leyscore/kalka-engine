@@ -1,4 +1,4 @@
-//! Polices en couleur (tables COLR).
+//! Colour fonts (COLR tables).
 use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::{SFont, Seg};
@@ -23,7 +23,7 @@ struct Sh {
     g: GradF,
     inv: H,
     ext: u8,
-    /// deux cercles : c0, r0, c1, r1
+    /// two circles: c0, r0, c1, r1
     two: Option<((f32, f32), f32, (f32, f32), f32)>,
     span: (f32, f32),
 }
@@ -84,7 +84,7 @@ impl P<'_> {
         s.iter().map(|s| (s.offset, self.color(s.palette_index, s.alpha))).collect()
     }
     fn outline(&self, g: GlyphId) -> Path {
-        // Unités de la police, y vers le haut
+        // Font units, y pointing down
         let u = self.f.face.upem;
         self.f.face.outline(g.to_u32()).iter().map(|s| match *s {
             Seg::M(x, y) => Seg::M(x * u, -y * u),
@@ -170,7 +170,7 @@ pub fn draw(l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Cl
     let colors = crate::fonts::colors(&f.face.fref, &f.face.palette);
     let k = f.size / f.face.upem;
     let t = m.mul(&H::tr(x, y)).mul(&H::sc(k, -k));
-    // Zone touchée : large autour du cadratin
+    // Touched area: generous around the em box
     let s = f.size * 2.0;
     let q = [m.at(x - s, y - s), m.at(x + s, y - s), m.at(x + s, y + s), m.at(x - s, y + s)];
     let e = |g: &dyn Fn(f32, f32) -> f32, h: &dyn Fn(&(f32, f32)) -> f32, i: f32| q.iter().map(h).fold(i, g);

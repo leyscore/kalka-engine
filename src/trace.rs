@@ -1,5 +1,5 @@
-//! Traits : contour d'un trait épais, en courbes, et trait fin d'un pixel ou moins.
-//! Mêmes choix que Chromium : tolérance d'un quart de pixel, raccords et bouts identiques.
+//! Strokes: outline of a thick stroke, in curves, and hairline of one pixel or less.
+//! Same choices as Chromium: tolerance of a quarter pixel, identical joins and caps.
 use crate::maths::Maths;
 use crate::fonts::Seg;
 use crate::geom::*;
@@ -33,13 +33,13 @@ fn mix(a: P, b: P, t: f32) -> P {
 
 const K: f32 = 0.552_284_8;
 pub const W: f32 = std::f32::consts::FRAC_1_SQRT_2;
-/// Coin d'un quart d'ellipse écrit comme une cubique.
+/// Corner of a quarter ellipse written as a cubic.
 pub fn corner(c: P, q: P, r: P, e: P) -> Option<P> {
     let (u, v) = (add(c, sub(q, c), 1.0 / K), add(e, sub(r, e), 1.0 / K));
     let tol = 1e-4 * (1.0 + (e.0 - c.0).abs() + (e.1 - c.1).abs() + 0.01 * (c.0.abs() + c.1.abs()));
     ((u.0 - v.0).abs() + (u.1 - v.1).abs() < tol).then_some(u)
 }
-/// Arc d'ellipse en courbes simples, à un quart de pixel près.
+/// Arc of an ellipse in quadratic curves, within a quarter pixel.
 pub fn arc(a: P, p: P, w: f32, e: P, mut f: impl FnMut(P, P, P)) {
     let d = ((a.0 - 2.0 * p.0 + e.0).hypot_(a.1 - 2.0 * p.1 + e.1)) * if w == W { 0.042_893_22 } else { (w - 1.0).abs() / (4.0 * (w + 1.0)) };
     if w != W {
@@ -71,7 +71,7 @@ pub fn arc(a: P, p: P, w: f32, e: P, mut f: impl FnMut(P, P, P)) {
     }
 }
 
-/// Coupe un arc en deux autant de fois que demandé.
+/// Cuts an arc in two as many times as requested.
 fn halve(a: P, p: P, w: f32, e: P, n: u32, f: &mut impl FnMut(P, P, P)) {
     if n == 0 {
         return f(a, p, e);
@@ -82,7 +82,7 @@ fn halve(a: P, p: P, w: f32, e: P, n: u32, f: &mut impl FnMut(P, P, P)) {
     halve(a, u, w, m, n - 1, f);
     halve(m, v, w, e, n - 1, f)
 }
-/// Points le long d'un arc, à `tol` près.
+/// Points along an arc, within `tol`.
 pub fn bow(a: P, p: P, w: f32, e: P, tol: f32, mut f: impl FnMut(P)) {
     let d = (a.0 - 2.0 * p.0 + e.0).abs().max((a.1 - 2.0 * p.1 + e.1).abs());
     let n = ((d / tol.max(1e-6) * 0.25).sqrt().ceil() as i32).clamp(1, 200);
@@ -97,11 +97,11 @@ enum Cv {
     L(P, P),
     Q([P; 3]),
     C([P; 4]),
-    /// Arc d'ellipse : départ, coin, arrivée, et son poids
+    /// Arc of an ellipse: start, corner, end, and its weight
     A([P; 3], f32),
 }
 impl Cv {
-    /// Point et direction, non normée.
+    /// Point and direction, not normalised.
     fn at(&self, t: f32) -> (P, P) {
         let u = 1.0 - t;
         match self {
@@ -134,7 +134,7 @@ impl Cv {
             }
         }
     }
-    /// Courbe repliée sur une droite : ses points de retour.
+    /// Curve folded onto a straight line: its turning points.
     fn flat(&self) -> Option<Vec<P>> {
         let (v, slop): (&[P], f32) = match self {
             Cv::L(..) => return Some(vec![]),
@@ -162,7 +162,7 @@ impl Cv {
         if !(0..v.len()).all(|i| i == a || i == b || near(v[i])) {
             return None;
         }
-        // Le long de la droite, la courbe revient là où sa vitesse s'annule
+        // Along the line, the curve turns back where its speed vanishes
         let d = sub(v[b], v[a]);
         let mut out = vec![];
         let mut last = dot(self.at(0.0).1, d);
@@ -179,7 +179,7 @@ impl Cv {
         Some(out)
     }
 }
-/// Morceau d'une courbe, entre deux moments.
+/// Piece of a curve, between two times.
 #[derive(Clone, Copy)]
 struct Bit {
     c: Cv,
@@ -202,7 +202,7 @@ struct Run {
     v: Vec<Bit>,
     closed: bool,
 }
-/// Sépare un tracé en contours.
+/// Splits a path into outlines.
 fn runs(p: &Path) -> Vec<Run> {
     let mut o: Vec<Run> = vec![];
     let (mut s, mut c, mut open) = ((0.0, 0.0), (0.0, 0.0), false);
@@ -241,7 +241,7 @@ fn runs(p: &Path) -> Vec<Run> {
     o
 }
 
-/// Moments où couper une courbe pour que ses cordes la suivent.
+/// Times where to cut a curve so that its chords follow it.
 fn chords(c: &Cv, a: f32, b: f32, tol: f32, deep: u32, o: &mut Vec<f32>) {
     let (p, q) = (c.at(a).0, c.at(b).0);
     let off = |v: P, w: P| (v.0 - w.0).abs().max((v.1 - w.1).abs()) > tol;
@@ -261,7 +261,7 @@ fn chords(c: &Cv, a: f32, b: f32, tol: f32, deep: u32, o: &mut Vec<f32>) {
         o.push(b)
     }
 }
-/// Coupe les contours en tirets.
+/// Cuts the outlines into dashes.
 fn dashes(l: Vec<Run>, d: &[f32], off: f32, scale: f32) -> Vec<Run> {
     let sum: f32 = d.iter().sum();
     if sum <= 0.0 || !sum.is_finite() {
@@ -282,7 +282,7 @@ fn dashes(l: Vec<Run>, d: &[f32], off: f32, scale: f32) -> Vec<Run> {
         let start = |p: P| Run { from: p, v: vec![], closed: false };
         let mut cur = first_on.then(|| start(r.from));
         for b in &r.v {
-            // Longueurs cumulées le long de la courbe, mesurée par cordes à un demi-pixel près
+            // Cumulated lengths along the curve, measured by chords within half a pixel
             let mut ts = vec![0f32];
             chords(&b.c, 0.0, 1.0, 0.5 / scale, 0, &mut ts);
             let m = ts.len() - 1;
@@ -308,7 +308,7 @@ fn dashes(l: Vec<Run>, d: &[f32], off: f32, scale: f32) -> Vec<Run> {
                 let e = when(s);
                 match cur.take() {
                     Some(mut c) => {
-                        // Un point garde la direction du trait pour ses bouts
+                        // A point keeps the direction of the stroke for its caps
                         c.v.push(Bit { c: b.c, a: t, b: if e > t || !c.v.is_empty() { e } else { t + 1e-3 / l } });
                         out.push(c)
                     }
@@ -328,7 +328,7 @@ fn dashes(l: Vec<Run>, d: &[f32], off: f32, scale: f32) -> Vec<Run> {
         }
         if let Some(mut c) = cur.filter(|c| !c.v.is_empty()) {
             if r.closed && first_on && out.len() > from {
-                // Le dernier tiret rejoint le premier
+                // The last dash joins the first
                 c.v.extend(out.remove(from).v)
             }
             out.push(c)
@@ -337,11 +337,11 @@ fn dashes(l: Vec<Run>, d: &[f32], off: f32, scale: f32) -> Vec<Run> {
     out
 }
 
-/// Courbe parallèle en construction.
+/// Parallel curve under construction.
 #[derive(Clone, Copy)]
 struct Side {
     p: [P; 3],
-    /// Directions aux deux bouts
+    /// Directions at both ends
     s: P,
     e: P,
     a: f32,
@@ -354,11 +354,11 @@ enum Fit {
 }
 struct Pen {
     r: f32,
-    /// Écart permis
+    /// Allowed deviation
     tol: f32,
     join: u8,
     inv: f32,
-    /// Côtés extérieur et intérieur
+    /// Outer and inner sides
     o: Path,
     n: Path,
     last: Option<(P, bool)>,
@@ -379,7 +379,7 @@ fn set_end(p: &mut Path, v: P) {
         (*x, *y) = v
     }
 }
-/// Arc de cercle de centre `c` et de rayon `r`, de la direction `a` à la direction `b`.
+/// Arc of a circle of centre `c` and radius `r`, from direction `a` to direction `b`.
 fn round(o: &mut Path, c: P, r: f32, a: P, b: P, tol: f32) {
     let side = cross(a, b).signum();
     let turn = |v: P| (-v.1 * side, v.0 * side);
@@ -417,7 +417,7 @@ fn round(o: &mut Path, c: P, r: f32, a: P, b: P, tol: f32) {
 }
 
 impl Pen {
-    /// Perpendiculaire d'une direction normée, vers l'extérieur.
+    /// Perpendicular of a normalised direction, outwards.
     fn nor(u: P) -> P {
         (u.1, -u.0)
     }
@@ -458,7 +458,7 @@ impl Pen {
             }
             _ => l_to(o, out),
         }
-        // Le côté intérieur repasse par le sommet
+        // The inner side goes back through the vertex
         l_to(i, c);
         l_to(i, add(c, b, -r))
     }
@@ -488,7 +488,7 @@ impl Pen {
         self.joint(Self::nor(s), false, self.join);
         let mut ts = vec![b.a];
         if let Cv::C([p, q, r, z]) = b.c {
-            // Points d'inflexion
+            // Inflection points
             let (i, j, k) = (sub(q, p), (r.0 - 2.0 * q.0 + p.0, r.1 - 2.0 * q.1 + p.1), (z.0 + 3.0 * (q.0 - r.0) - p.0, z.1 + 3.0 * (q.1 - r.1) - p.1));
             let (x, y, w) = (cross(j, k), cross(i, k), cross(i, j));
             let mut v = if x.abs() < 1e-9 {
@@ -514,13 +514,13 @@ impl Pen {
         self.last = Some((Self::nor(e), false));
         self.at = b.to()
     }
-    /// Point décalé d'un côté de la courbe, et direction.
+    /// Point shifted to one side of the curve, and direction.
     fn ray(&self, c: &Cv, t: f32, f: f32) -> (P, P) {
         let (p, d) = c.at(t);
         let u = unit(d).unwrap_or((1.0, 0.0));
         (add(p, Self::nor(u), f * self.r), (u.0 * self.r, u.1 * self.r))
     }
-    /// Les tangentes des deux bouts donnent-elles une courbe simple ?
+    /// Do the tangents of both ends give a quadratic curve?
     fn meet(&self, q: &mut Side) -> Fit {
         let d = cross(q.s, q.e);
         let back = dot(q.s, q.e) < 0.0;
@@ -546,7 +546,7 @@ impl Pen {
         q.p[1] = add(q.p[0], q.s, k);
         Fit::Quad
     }
-    /// La courbe simple suit-elle d'assez près la vraie parallèle ?
+    /// Does the quadratic curve follow the true parallel closely enough?
     fn close(&self, c: &Cv, q: &Side, f: f32) -> bool {
         let v = &q.p;
         let t = (q.a + q.b) / 2.0;
@@ -554,7 +554,7 @@ impl Pen {
         let at = |t: f32| mix(mix(v[0], v[1], t), mix(v[1], v[2], t), t);
         let sharp = || {
             let (a, b) = (sub(v[1], v[0]), sub(v[1], v[2]));
-            // Un angle droit, au flou des calculs près, ne compte pas
+            // A right angle, up to the blur of computations, does not count
             dot(a, b) > 1e-5 * (dot(a, a) + dot(b, b))
         };
         let tol = self.tol;
@@ -566,7 +566,7 @@ impl Pen {
         if on.0 + tol < lx || on.0 - tol > hx || on.1 + tol < ly || on.1 - tol > hy {
             return false;
         }
-        // Rayon perpendiculaire au milieu : où coupe-t-il la courbe simple ?
+        // Perpendicular ray in the middle: where does it cut the quadratic curve?
         let d = sub(mid, on);
         let [i, j, k] = v.map(|p| cross(d, sub(p, on)));
         let (x, y) = (k - 2.0 * j + i, 2.0 * (j - i));
@@ -585,7 +585,7 @@ impl Pen {
     }
     fn side(&self, c: &Cv, mut q: Side, f: f32, deep: u32, met: &mut bool, o: &mut Path) {
         if !*met {
-            // Cubique : d'abord réduire jusqu'à ce que les tangentes se croisent
+            // Cubic: first reduce until the tangents cross
             let k = self.meet(&mut q);
             if let Fit::Quad = k {
                 *met = true
@@ -613,7 +613,7 @@ impl Pen {
         self.side(c, Side { p: [q.p[0], q.p[0], m.0], s: q.s, e: m.1, a: q.a, b: t }, f, deep + 1, met, o);
         self.side(c, Side { p: [m.0, m.0, q.p[2]], s: m.1, e: q.e, a: t, b: q.b }, f, deep + 1, met, o)
     }
-    /// Ajoute le côté intérieur à rebours.
+    /// Adds the inner side backwards.
     fn back(&mut self) {
         let n = std::mem::take(&mut self.n);
         for i in (1..n.len()).rev() {
@@ -625,7 +625,7 @@ impl Pen {
             })
         }
     }
-    /// Bout du trait, autour de `c`, en sortant par la perpendiculaire `n`.
+    /// Cap of the stroke, around `c`, leaving along the perpendicular `n`.
     fn cap(&mut self, how: u8, c: P, n: P, stop: P, line: bool) {
         let u = (-n.1, n.0);
         match how {
@@ -648,7 +648,7 @@ impl Pen {
     }
 }
 
-/// Tracé rempli qui couvre le trait (règle non nulle), pour un dessin à l'échelle `scale`.
+/// Filled path that covers the stroke (non-zero rule), for a drawing at scale `scale`.
 pub fn outline(p: &Path, s: &Stroke, scale: f32) -> Path {
     let mut out = vec![];
     if s.w <= 0.0 {
@@ -665,7 +665,7 @@ pub fn outline(p: &Path, s: &Stroke, scale: f32) -> Path {
             k.bit(b)
         }
         let Some(first) = k.first else {
-            // Longueur nulle : seuls les bouts ronds ou carrés se voient
+            // Zero length: only round or square caps are seen
             if s.cap > 0 {
                 let (c, h) = (r.from, k.r);
                 if s.cap == 1 {
@@ -697,7 +697,7 @@ pub fn outline(p: &Path, s: &Stroke, scale: f32) -> Path {
     out
 }
 
-/// Largeur visible d'un trait d'un pixel ou moins, à dessiner comme un trait fin.
+/// Visible width of a stroke of one pixel or less, to be drawn as a hairline.
 pub fn thin(m: &H, w: f32) -> Option<f32> {
     if !m.affine() {
         return None;
@@ -710,7 +710,7 @@ pub fn thin(m: &H, w: f32) -> Option<f32> {
     (a <= 1.0 && b <= 1.0).then_some((a + b) / 2.0)
 }
 
-/// Moments où une cubique tourne le plus : la dérivée de la vitesse y est d'aplomb sur la vitesse.
+/// Times where a cubic turns the most: the derivative of the speed is perpendicular to the speed there.
 fn bends(c: [P; 4]) -> Vec<f32> {
     let (d1, d2, d3) = (sub(c[1], c[0]), sub(c[2], c[1]), sub(c[3], c[2]));
     let (b, a) = (sub(d2, d1), (d3.0 - 2.0 * d2.0 + d1.0, d3.1 - 2.0 * d2.1 + d1.1));
@@ -736,13 +736,13 @@ fn bends(c: [P; 4]) -> Vec<f32> {
     }
     o
 }
-/// Couverture d'un trait fin.
+/// Coverage of a hairline.
 pub fn hair(m: &H, p: &Path, s: &Stroke, cov: f32, r: [i32; 4]) -> Mask {
     let mut l = runs(p);
     if !s.dash.is_empty() {
         l = dashes(l, &s.dash, s.off, m.0[0].hypot_(m.0[3]).max(m.0[1].hypot_(m.0[4])).max(1e-3))
     }
-    // Lignes brisées dans l'image
+    // Polylines in the image
     let mut lines: Vec<Vec<P>> = vec![];
     let to = |p: P| m.at(p.0, p.1);
     let out = [0.0, std::f32::consts::PI / 8.0, 0.5][s.cap as usize];
@@ -761,7 +761,7 @@ pub fn hair(m: &H, p: &Path, s: &Stroke, cov: f32, r: [i32; 4]) -> Mask {
                 }));
                 v.push(e)
             };
-            // Les bouts ronds ou carrés allongent la courbe elle-même
+            // Round or square caps lengthen the curve itself
             let long = |p: &mut [P]| {
                 if out == 0.0 || r.closed {
                     return;
@@ -854,7 +854,7 @@ pub fn hair(m: &H, p: &Path, s: &Stroke, cov: f32, r: [i32; 4]) -> Mask {
     }
     k
 }
-/// Segment d'un pixel de large, coordonnées au 64e : deux pixels voisins se partagent chaque pas.
+/// Segment one pixel wide, coordinates in 1/64: two neighbouring pixels share each step.
 fn hairline(k: &mut Mask, z: u32, [x0, y0, x1, y1]: [i32; 4]) {
     if (x1 - x0).abs() > 511 * 64 || (y1 - y0).abs() > 511 * 64 {
         let (x, y) = ((x0 >> 1) + (x1 >> 1), (y0 >> 1) + (y1 >> 1));
@@ -862,7 +862,7 @@ fn hairline(k: &mut Mask, z: u32, [x0, y0, x1, y1]: [i32; 4]) {
         return hairline(k, z, [x, y, x1, y1]);
     }
     let flat = (x1 - x0).abs() > (y1 - y0).abs();
-    // `a` : le long du trait, `b` : en travers
+    // `a`: along the stroke, `b`: across
     let (mut a0, mut b0, mut a1, mut b1) = if flat { (x0, y0, x1, y1) } else { (y0, x0, y1, x1) };
     if a0 > a1 {
         (a0, b0, a1, b1) = (a1, b1, a0, b0)

@@ -1,4 +1,4 @@
-// Table des entités nommées de HTML, triée par nom.
+// Table of the named entities of HTML, sorted by name.
 pub static ENTITIES: &[(&str, &str)] = &[
 ("AElig","\u{c6}"),
 ("AElig;","\u{c6}"),

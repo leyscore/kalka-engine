@@ -1,9 +1,9 @@
-//! Défilement aimanté : une zone s'ouvre sur la cible la plus proche de son début.
+//! Scroll snap: an area opens on the target nearest to its start.
 use crate::geom::Rect;
 use crate::layout::{Ax, Frag};
 use crate::style::{Style, LP};
 
-/// Cible : sa boîte avec scroll-margin, et le bord aligné sur chaque axe (0 aucun, 1 bas des coordonnées, 2 haut, 3 milieu).
+/// Target: its box with scroll-margin, and the edge aligned on each axis (0 none, 1 low coordinates, 2 high, 3 middle).
 struct Aim {
     lo: [f32; 2],
     hi: [f32; 2],
@@ -12,7 +12,7 @@ struct Aim {
 
 fn side(st: &Style, wm: &Style, axis: usize) -> u8 {
     let a = Ax::of(wm);
-    // L'axe des lignes est horizontal quand le texte l'est
+    // The line axis is horizontal when the text is
     let inline = (axis == 0) != wm.wm.vertical();
     let start = if inline { a.is } else { a.bs };
     let low = start == 0 || start == 3;
@@ -23,7 +23,7 @@ fn side(st: &Style, wm: &Style, axis: usize) -> u8 {
     }
 }
 
-/// Cibles et étendue du contenu, sans entrer dans les zones qui défilent elles-mêmes.
+/// Targets and extent of the content, without entering the areas that scroll themselves.
 fn walk(f: &Frag, x: f32, y: f32, port: [f32; 2], own: &Style, aims: &mut Vec<Aim>, ext: &mut [f32; 4]) {
     for k in &f.kids {
         let (x, y, f) = (x + k.x, y + k.y, &k.f);
@@ -32,7 +32,7 @@ fn walk(f: &Frag, x: f32, y: f32, port: [f32; 2], own: &Style, aims: &mut Vec<Ai
         if f.bx.is_some() && st.snap.align != [0; 2] {
             let m = &st.snap.margin;
             let (lo, hi) = ([x - m[3], y - m[0]], [x + f.w + m[1], y + f.h + m[2]]);
-            // Plus grande que la zone : son propre sens d'écriture compte
+            // Larger than the area: its own writing direction counts
             let s = |a: usize| side(st, if hi[a] - lo[a] > port[a] { st } else { own }, a);
             aims.push(Aim { lo, hi, side: [s(0), s(1)] })
         }
@@ -42,7 +42,7 @@ fn walk(f: &Frag, x: f32, y: f32, port: [f32; 2], own: &Style, aims: &mut Vec<Ai
     }
 }
 
-/// Place le contenu là où la zone s'ouvre.
+/// Places the content where the area opens.
 pub fn start(f: &mut Frag) {
     let st = f.st.clone();
     let kind = st.snap.kind;
@@ -66,7 +66,7 @@ pub fn start(f: &mut Frag) {
         if goes(if i == 0 { 1 } else { 2 }) { (0.0, e1 - v1) } else { (e0 - v0, 0.0) }
     };
     let seen = |t: &Aim, i: usize, at: f32| t.hi[i] - at > lo[i] && t.lo[i] - at < hi[i];
-    // Cible la plus proche sur un axe, visible sur l'autre à la place donnée
+    // Nearest target on an axis, visible on the other at the given place
     let find = |i: usize, other: f32| {
         let (r0, r1) = range(i);
         let mut best: [Option<(f32, usize)>; 2] = [None; 2];
@@ -77,7 +77,7 @@ pub fn start(f: &mut Frag) {
                 3 => (t.lo[i] + t.hi[i] - lo[i] - hi[i]) / 2.0,
                 _ => continue,
             };
-            // Plus grande que la zone : toute place où elle la couvre convient, la première rencontrée est prise
+            // Larger than the area: any place where it covers it suits, the first one met is taken
             let (c0, c1) = (t.lo[i] - lo[i], t.hi[i] - hi[i]);
             let at = if c1 > c0 { 0f32.clamp(c0, c1) } else { at }.clamp(r0, r1);
             let b = &mut best[!seen(t, 1 - i, other) as usize];
@@ -85,13 +85,13 @@ pub fn start(f: &mut Frag) {
                 *b = Some((at, n))
             }
         }
-        // Une zone obligatoire va aussi chercher une cible hors de vue
+        // A mandatory area also looks for a target out of sight
         if kind & 16 != 0 { best[0].or(best[1]) } else { best[0].filter(|b| b.0.abs() <= size[i] / 3.0) }
     };
     let mut to = [0, 1].map(|i| on[i].then(|| find(i, 0.0)).flatten());
     if let [Some(x), Some(y)] = to {
         if !seen(&aims[x.1], 1, y.0) || !seen(&aims[y.1], 0, x.0) {
-            // Les deux cibles ne se voient pas ensemble : la plus proche décide
+            // The two targets are not seen together: the nearest one decides
             if x.0.abs() <= y.0.abs() { to[1] = find(1, x.0) } else { to[0] = find(0, y.0) }
         }
     }

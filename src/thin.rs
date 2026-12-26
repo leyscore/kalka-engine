@@ -1,4 +1,4 @@
-//! Une liste presque toujours vide : huit octets tant qu'elle l'est.
+//! A list almost always empty: eight bytes as long as it is.
 use std::ops::{Deref, DerefMut};
 #[allow(clippy::box_collection)]
 #[derive(Clone, Debug)]
@@ -53,7 +53,7 @@ impl<'a, T> IntoIterator for &'a Thin<T> {
         self.iter()
     }
 }
-/// Un calcul gardé jusqu'à ce qu'on le rende.
+/// A computation kept until it is given back.
 pub struct Slot<T>(std::cell::RefCell<Option<std::rc::Rc<T>>>);
 impl<T> Default for Slot<T> {
     fn default() -> Self {

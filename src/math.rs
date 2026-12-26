@@ -1,5 +1,5 @@
-//! Formules MathML : rangées, fractions, racines, exposants, opérateurs qui s'étirent.
-//! Règles : MathML Core et table MATH d'OpenType, dans l'ordre de calcul de Chromium.
+//! MathML formulas: rows, fractions, roots, exponents, stretching operators.
+//! Rules: MathML Core and the OpenType MATH table, in Chromium's order of computation.
 use crate::boxes::*;
 use crate::css::{tokenize, trim, T};
 use crate::dom::Elem;
@@ -11,16 +11,16 @@ use skrifa::raw::types::Tag;
 use skrifa::raw::TableProvider;
 use std::rc::Rc;
 
-/// Éléments qui contiennent du texte.
+/// Elements that contain text.
 pub const TOKENS: [&str; 5] = ["mi", "mn", "mo", "ms", "mtext"];
-/// Éléments qui ne font que grouper leurs enfants.
+/// Elements that only group their children.
 const GROUPS: [&str; 9] = ["math", "mrow", "mstyle", "mphantom", "merror", "maction", "semantics", "mprescripts", "none"];
 const SCRIPTS: [&str; 7] = ["msub", "msup", "msubsup", "munder", "mover", "munderover", "mmultiscripts"];
 
-/// Table MATH d'une police.
+/// MATH table of a font.
 #[derive(Clone, Copy)]
 pub struct Tab(&'static [u8]);
-/// Morceau d'un signe assemblé : glyphe, recouvrements possibles au début et à la fin, longueur, répétable.
+/// Piece of an assembled sign: glyph, possible overlaps at the start and end, length, repeatable.
 struct Part {
     g: u32,
     start: f32,
@@ -31,7 +31,7 @@ struct Part {
 impl Tab {
     pub fn of(f: &Face) -> Option<Tab> {
         let d = f.fref.data_for_tag(Tag::new(b"MATH"))?.as_bytes();
-        // Les octets vivent aussi longtemps que la police, qui les garde
+        // The bytes live as long as the font, which keeps them
         (d.len() >= 10).then_some(Tab(d))
     }
     fn u(&self, at: usize) -> usize {
@@ -40,14 +40,14 @@ impl Tab {
     fn i(&self, at: usize) -> f32 {
         self.u(at) as u16 as i16 as f32
     }
-    /// Sous-table à l'adresse écrite en `at`, comptée depuis `from`.
+    /// Subtable at the address written at `at`, counted from `from`.
     fn sub(&self, from: usize, at: usize) -> Option<usize> {
         match self.u(at) {
             0 => None,
             o => Some(from + o),
         }
     }
-    /// Constante `k`, dans l'ordre de la table ; les hauteurs minimales sont lues par `head`.
+    /// Constant `k`, in the order of the table; the minimum heights are read by `head`.
     fn k(&self, k: usize) -> Option<f32> {
         let c = self.sub(0, 4)?;
         Some(self.i(c + 8 + 4 * k))
@@ -78,7 +78,7 @@ impl Tab {
         let n = self.u(v + 6);
         self.sub(v, v + 10 + 2 * if tall { k } else { n + k })
     }
-    /// Le glyphe, puis ses versions de plus en plus grandes.
+    /// The glyph, then its larger and larger versions.
     fn sizes(&self, g: u32, tall: bool) -> Vec<u32> {
         let mut o = vec![g];
         if let Some(c) = self.built(g, tall) {
@@ -86,7 +86,7 @@ impl Tab {
         }
         o
     }
-    /// Morceaux à assembler et correction d'italique.
+    /// Pieces to assemble and italic correction.
     fn parts(&self, g: u32, tall: bool, k: f32) -> (Vec<Part>, f32) {
         let Some(a) = self.built(g, tall).and_then(|c| self.sub(c, c)) else { return (vec![], 0.0) };
         let p = |i: usize| {
@@ -96,7 +96,7 @@ impl Tab {
         ((0..self.u(a + 4)).map(p).collect(), self.i(a) * k)
     }
 }
-/// Rapport de taille entre un niveau d'exposant et un autre, dans la police du parent.
+/// Size ratio between one script level and another, in the parent's font.
 pub fn script(f: &SFont, from: i32, to: i32) -> f32 {
     if from == to {
         return 1.0;
@@ -122,7 +122,7 @@ pub fn script(f: &SFont, from: i32, to: i32) -> f32 {
     if to < from { 1.0 / k } else { k }
 }
 
-/// Signe étiré : glyphes posés, avance, hauteurs au-dessus et sous la ligne de base, correction d'italique.
+/// Stretched sign: placed glyphs, advance, heights above and below the baseline, italic correction.
 #[derive(Default)]
 struct Sign {
     gl: Vec<Glyph>,
@@ -131,7 +131,7 @@ struct Sign {
     desc: f32,
     ital: f32,
 }
-/// Propriétés d'un opérateur, ou d'un élément construit autour d'un seul opérateur.
+/// Properties of an operator, or of an element built around a single operator.
 #[derive(Clone, Copy)]
 struct Mo {
     stretchy: bool,
@@ -144,11 +144,11 @@ struct Mo {
 }
 struct Put {
     f: Rc<Frag>,
-    /// Marges : début, fin de ligne, dessus, dessous
+    /// Margins: start, end of line, above, below
     m: [f32; 4],
     w: f32,
     h: f32,
-    /// Ligne de base dans sa boîte
+    /// Baseline in its box
     base: f32,
 }
 impl Put {
@@ -165,12 +165,12 @@ impl Put {
 fn half(x: f32) -> f32 {
     q(x / 2.0)
 }
-/// Cadre d'un glyphe à cette taille, au pixel entier : gauche, haut, droite, bas.
+/// Frame of a glyph at this size, to the whole pixel: left, top, right, bottom.
 fn frame(f: &SFont, g: u32) -> [f32; 4] {
     let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     let mut put = |x: f32, y: f32| r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
     let mut at = (0f32, 0f32);
-    // Une courbe ne dépasse pas toujours autant que ses points de contrôle : on prend ses vrais extrêmes
+    // A curve does not always go as far as its control points: we take its true extremes
     let bend = |p: [f32; 4]| -> Vec<f32> {
         let v = |t: f32| {
             let u = 1.0 - t;
@@ -183,7 +183,7 @@ fn frame(f: &SFont, g: u32) -> [f32; 4] {
         };
         ts.into_iter().filter(|t| *t > 0.0 && *t < 1.0).map(v).chain([p[3]]).collect()
     };
-    // Au-delà de 256 px, Skia mesure le glyphe à 64 px puis agrandit
+    // Beyond 256 px, Skia measures the glyph at 64 px then enlarges
     let k = if f.size > 256.0 { f.size / 64.0 } else { 1.0 };
     for s in f.face.drawn(g, f.size / k) {
         let c = match s {
@@ -202,7 +202,7 @@ fn frame(f: &SFont, g: u32) -> [f32; 4] {
     }
     if r[0] > r[2] { [0.0; 4] } else { [r[0].floor() * k, r[1].floor() * k, r[2].ceil() * k, r[3].ceil() * k] }
 }
-/// Le signe `g` agrandi jusqu'à `goal`, en hauteur ou en largeur.
+/// The sign `g` enlarged up to `goal`, in height or width.
 fn grow(f: &Rc<SFont>, g: u32, tall: bool, goal: f32) -> Sign {
     let put = |g: u32, xo: f32, yo: f32| Glyph { id: g, font: f.clone(), adv: 0.0, xo, yo, cl: 0, unsafe_: false, up: false };
     let t = Tab::of(&f.face);
@@ -222,7 +222,7 @@ fn grow(f: &Rc<SFont>, g: u32, tall: bool, goal: f32) -> Sign {
     }
     let lo = t.sub(0, 8).map_or(0.0, |v| t.u(v) as f32 * k);
     let mut hi = f32::MAX;
-    // Longueur et nombre des morceaux fixes, puis des morceaux répétables
+    // Length and number of the fixed pieces, then of the repeatable pieces
     let (mut fix, mut rep) = ((0f32, 0f32), (0f32, 0f32));
     for (i, p) in parts.iter().enumerate() {
         let c = if p.ext { &mut rep } else { &mut fix };
@@ -245,7 +245,7 @@ fn grow(f: &Rc<SFont>, g: u32, tall: bool, goal: f32) -> Sign {
     let len = fix.0 + r * rep.0 - over * (n - 1.0);
     let mut run: Vec<&Part> = parts.iter().flat_map(|p| std::iter::repeat_n(p, if p.ext { r as usize } else { 1 })).collect();
     if tall {
-        // Le premier morceau est en bas
+        // The first piece is at the bottom
         run.reverse()
     }
     let mut at = 0f32;
@@ -291,7 +291,7 @@ const DICT: [(u16, u16); 236] = [
     (0x6BEF, 0), (0x6D80, 0), (0x6D84, 0), (0x6D86, 0), (0x6D88, 0), (0x6D8A, 0), (0x6D8C, 0), (0x6D8E, 0), (0x6D90, 0), (0x6D92, 0),
     (0x6D94, 0), (0x6D96, 0), (0x6D98, 1), (0x6DD9, 0), (0x6DDB, 0), (0x6DFD, 0),
 ];
-/// Opérateurs qui s'étirent en largeur.
+/// Operators that stretch in width.
 #[rustfmt::skip]
 const WIDE: [u32; 108] = [
     0x003D, 0x005E, 0x005F, 0x007E, 0x00AF, 0x02C6, 0x02C7, 0x02C9, 0x02CD, 0x02DC, 0x02F7, 0x0302, 0x0332, 0x203E, 0x20D0, 0x20D1,
@@ -302,12 +302,12 @@ const WIDE: [u32; 108] = [
     0x27F9, 0x27FA, 0x27FB, 0x27FC, 0x27FD, 0x27FE, 0x27FF, 0x290C, 0x290D, 0x290E, 0x290F, 0x2910, 0x294E, 0x2950, 0x2952, 0x2953,
     0x2956, 0x2957, 0x295A, 0x295B, 0x295E, 0x295F, 0x2B45, 0x2B46, 0xFE35, 0xFE36, 0xFE37, 0xFE38,
 ];
-/// Opérateurs écrits avec deux caractères ordinaires.
+/// Operators written with two ordinary characters.
 const PAIRS: [&str; 18] = ["!!", "!=", "&&", "**", "*=", "++", "+=", "--", "-=", "->", "//", "/=", ":=", "<=", "<>", "==", ">=", "||"];
-/// Réglages par défaut d'un opérateur : espaces avant et après en 1/18 de cadratin, puis
-/// 1 étirable, 2 symétrique, 4 grand, 8 limites mobiles.
+/// Default settings of an operator: spaces before and after in 1/18 em, then
+/// 1 stretchy, 2 symmetric, 4 large, 8 movable limits.
 type Usual = (u8, u8, u8);
-/// `form` : 0 entre deux, 1 devant, 2 derrière.
+/// `form`: 0 infix, 1 prefix, 2 postfix.
 fn usual(tx: &str, form: u16) -> Option<Usual> {
     let c: Vec<u32> = tx.chars().map(|c| c as u32).collect();
     let key = match c[..] {
@@ -361,7 +361,7 @@ impl L<'_> {
     fn mathy(&self, b: &Bx) -> bool {
         matches!(b.st.display, Disp::Math | Disp::BlockMath)
     }
-    /// Constante de la table MATH, en pixels.
+    /// Constant of the MATH table, in pixels.
     fn mk(&self, f: &SFont, k: usize) -> Option<f32> {
         Tab::of(&f.face)?.k(k).map(|v| self.scaled(f, v))
     }
@@ -375,7 +375,7 @@ impl L<'_> {
         let f = self.f.primary(st);
         self.mk_or(&f, 1, f.xh() / 2.0)
     }
-    /// Longueur écrite dans un attribut. `pct` : base des pourcentages, s'ils sont permis.
+    /// Length written in an attribute. `pct`: base of percentages, if they are allowed.
     fn attr_len(&self, b: &Bx, k: &str, pct: Option<f32>, neg: bool) -> Option<f32> {
         let v = self.el(b)?.attr(k)?;
         let t = tokenize(v);
@@ -387,14 +387,14 @@ impl L<'_> {
         let cx = crate::props::Cx { parent: &b.st, init: &b.st, root_fs: self.c.root_fs, root_lh: self.c.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: false, metrics: &m, svg: false, night: false, script: 1.0 };
         cx.len_(&b.st, t, pct.is_some()).map(|l| q(l.get(pct.unwrap_or(0.0))))
     }
-    /// Texte d'un élément qui ne contient que du texte.
+    /// Text of an element that only contains text.
     fn token(&self, b: &Bx) -> Option<String> {
         if !TOKENS.contains(&self.tag(b)) || !self.mathy(b) || !b.has_lines() {
             return None;
         }
         self.written(b)
     }
-    /// Texte de l'élément, s'il n'a pas d'élément enfant.
+    /// Text of the element, if it has no child element.
     fn written(&self, b: &Bx) -> Option<String> {
         let (dom, n) = (self.c.dom, b.node?);
         dom.nodes[n].children.iter().all(|k| dom.elem(*k).is_none()).then(|| dom.text_of(n))
@@ -438,7 +438,7 @@ impl L<'_> {
             _ => false,
         }
     }
-    /// L'opérateur dont cet élément suit les règles.
+    /// The operator whose rules this element follows.
     fn core<'b>(&self, b: &'b Bx) -> Option<&'b Bx> {
         if !self.mathy(b) {
             return None;
@@ -463,7 +463,7 @@ impl L<'_> {
     fn stretches(&self, b: &Bx, tall: bool) -> bool {
         self.props(b).is_some_and(|m| m.stretchy && m.tall == tall)
     }
-    /// Opérateur dessiné à une autre taille que son texte : son caractère.
+    /// Operator drawn at another size than its text: its character.
     fn special(&self, b: &Bx) -> Option<(char, Mo)> {
         if self.tag(b) != "mo" {
             return None;
@@ -475,7 +475,7 @@ impl L<'_> {
         let m = self.mo(b)?;
         (m.stretchy || m.large && b.st.math_style).then_some((ch, m))
     }
-    /// Glyphe d'un signe, retourné de droite à gauche.
+    /// Glyph of a sign, mirrored from right to left.
     fn sign(&self, st: &Style, c: char) -> Option<(Rc<SFont>, u32)> {
         let f = self.f.primary(st);
         if st.dir == Dir::Rtl {
@@ -486,7 +486,7 @@ impl L<'_> {
         let g = f.face.gid(c as u32)?;
         Some((f, g))
     }
-    /// Plus grande largeur que peut prendre un signe étiré en hauteur.
+    /// Largest width a sign stretched in height can take.
     fn widest(&self, st: &Style, c: char) -> f32 {
         let Some((f, g)) = self.sign(st, c) else { return 0.0 };
         let t = Tab::of(&f.face);
@@ -500,7 +500,7 @@ impl L<'_> {
     fn count(&self, b: &Bx, n: usize) -> bool {
         flow(b).count() == n
     }
-    /// Un élément à exposants a-t-il les enfants qu'il lui faut ?
+    /// Does an element with scripts have the children it needs?
     fn scripted(&self, b: &Bx) -> bool {
         match self.tag(b) {
             "msub" | "msup" | "munder" | "mover" => self.count(b, 2),
@@ -528,13 +528,13 @@ impl L<'_> {
             _ => false,
         }
     }
-    /// Limites placées comme des exposants.
+    /// Limits placed like scripts.
     fn as_scripts(&self, b: &Bx) -> bool {
         !matches!(self.tag(b), "munder" | "mover" | "munderover") || !b.st.math_style && flow(b).next().and_then(|k| self.props(k)).is_some_and(|m| m.movable)
     }
 
-    // ------------------------------------------------------------ largeurs
-    /// Largeurs minimale et maximale du contenu d'une formule.
+    // ------------------------------------------------------------ widths
+    /// Minimum and maximum widths of the content of a formula.
     pub fn mm_math(&self, b: &Bx) -> (f32, f32) {
         let st = &b.st;
         let of = |k: &Bx| self.mm_signed(k, st);
@@ -586,7 +586,7 @@ impl L<'_> {
         });
         (r.0.max(0.0), r.1.max(0.0))
     }
-    /// Espaces avant et après l'indice d'une racine.
+    /// Spaces before and after the index of a root.
     fn degree(&self, st: &Style) -> (f32, f32) {
         let f = self.f.primary(st);
         (self.mk_or(&f, 49, 5.0 * st.font_size / 18.0), self.mk_or(&f, 50, -10.0 * st.font_size / 18.0))
@@ -594,7 +594,7 @@ impl L<'_> {
     fn after(&self, st: &Style) -> f32 {
         self.mk_or(&self.f.primary(st), 13, st.font_size / 5.0)
     }
-    /// Base, paires (indice, exposant), et rang de la première paire placée devant.
+    /// Base, pairs (subscript, superscript), and rank of the first pair placed in front.
     #[allow(clippy::type_complexity)]
     fn pairs<'b>(&self, b: &'b Bx) -> (&'b B, Vec<(Option<&'b B>, Option<&'b B>)>, Option<(&'b B, usize)>) {
         let mut k = flow(b);
@@ -616,7 +616,7 @@ impl L<'_> {
         (base, v, pre)
     }
 
-    // ------------------------------------------------------------ mise en page
+    // ------------------------------------------------------------ layout
     fn put(&self, k: &B, st: &Style, cw: f32, ch: Option<f32>, reach: Option<(bool, f32, f32)>) -> Put {
         let f = self.layout_new(k, &Cs { shrink: true, reach, ..Cs::new(cw, ch) });
         let (m, a) = (self.margin(&k.st, cw).map(q), Ax::of(st));
@@ -631,7 +631,7 @@ impl L<'_> {
         if TOKENS.contains(&t) && special.is_none() {
             let mut f = self.block(b, cs, bfc, bx, by);
             let (Some(tx), Some(base)) = (self.token(b), f.base) else { return f };
-            // Hauteur de l'encre, pas de la ligne
+            // Height of the ink, not of the line
             let tx: Vec<char> = tx.chars().map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c }).collect();
             let (mut hi, mut lo) = (0f32, 0f32);
             let mut seen = false;
@@ -663,7 +663,7 @@ impl L<'_> {
         let kid = |k: &B| self.put(k, st, cw, ch, None);
         let face = self.f.primary(st);
         let mut bars: Vec<Rect> = vec![];
-        // Du début de ligne au côté gauche
+        // From the start of the line to the left side
         let left = |i: f32, wi: f32| if st.dir == Dir::Rtl { w - i - wi } else { i };
         let (asc, desc);
         if let Some((c, m)) = special {
@@ -711,7 +711,7 @@ impl L<'_> {
             desc = od + bot + d;
             let h = self.bsize(b, cs, w, asc + desc);
             let mut f = self.make(b, FK::Box, w, h, asm, cs, Some((asc, asc)));
-            // L'exposant voisin en a besoin
+            // The neighbouring superscript needs it
             f.end.p = ital;
             return f;
         } else if t == "mspace" {
@@ -883,11 +883,11 @@ impl L<'_> {
             let limits = p.is_some_and(|p| p.large);
             let wide = p.is_some_and(|p| p.stretchy && !p.tall);
             let c = |i: usize| self.mk_or(&face, i, 0.0);
-            // Écarts et décalages minimaux dessous et dessus
+            // Minimum gaps and shifts below and above
             let (ug, og, us, os) = if limits { (c(16), c(14), c(17), c(15)) } else if wide { (c(27), c(26), c(25), c(24)) } else { (self.mk_or(&face, 42, 3.0 * face.face.ul.1 * face.size), self.mk_or(&face, 39, 3.0 * face.face.ul.1 * face.size), 0.0, 0.0) };
             let bar = !limits && !wide;
             let st_in: Vec<bool> = k.iter().map(|k| self.stretches(k, false)).collect();
-            // Largeur que les opérateurs doivent couvrir
+            // Width the operators must cover
             let mut l = 0f32;
             for (k, _) in k.iter().zip(&st_in).filter(|s| !s.1) {
                 l = l.max(kid(k).w)
@@ -982,11 +982,11 @@ impl L<'_> {
         f.bars = bars.into_iter().map(|r| (r, Border { w: r.h, s: BStyle::Solid, c: None }, 4)).collect::<Vec<_>>().into();
         f
     }
-    /// Correction d'italique d'un opérateur déjà posé.
+    /// Italic correction of an operator already placed.
     fn tilt(&self, f: &Frag) -> f32 {
         if f.bx.as_ref().is_some_and(|b| self.special(b).is_some()) { f.end.p } else { 0.0 }
     }
-    /// Ligne qui ne contient qu'un signe étiré.
+    /// Line that only contains a stretched sign.
     fn drawn(&self, b: &Bx, s: Sign, w: f32) -> Rc<Frag> {
         let n = s.gl.len();
         let t = Txt { gl: Rc::new(s.gl), pos: Rc::new(vec![0.0; n + 1]), asc: s.asc, desc: s.desc, text: Rc::default(), at: (0, 0), rtl: false, sym: None };

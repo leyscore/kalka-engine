@@ -1,4 +1,4 @@
-//! Attributs HTML et SVG qui valent du style.
+//! HTML and SVG attributes that act as style.
 use crate::css::*;
 use crate::dom::*;
 use std::rc::Rc;
@@ -7,7 +7,7 @@ fn d(o: &mut Vec<Decl>, n: &str, v: &str) {
     let t = trim(&tokenize(v)).to_vec();
     o.push(Decl { name: n.into(), has_var: has_var(&t), value: Rc::new(t), important: false })
 }
-/// L'attribut SVG n'accepte que des nombres nus ; à la moindre faute il ne vaut rien.
+/// The SVG attribute only accepts bare numbers; the slightest mistake makes it worthless.
 fn svg_transform(v: &str) -> bool {
     let mut s = v.trim_matches(|c: char| c.is_ascii_whitespace());
     let ws = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
@@ -50,7 +50,7 @@ fn svg_transform(v: &str) -> bool {
     }
     true
 }
-/// Longueur du nombre en tête, ou 0.
+/// Length of the leading number, or 0.
 fn number(s: &str) -> usize {
     let b = s.as_bytes();
     let dig = |mut i: usize| {
@@ -81,7 +81,7 @@ fn number(s: &str) -> usize {
     }
     e
 }
-/// Longueur à l'ancienne : « 50 », « 50% ».
+/// Old style length: "50", "50%".
 pub fn dim(v: &str) -> Option<String> {
     let v = v.trim_start();
     let mut e = 0;
@@ -102,7 +102,7 @@ pub fn int(v: &str) -> Option<i32> {
     let e = v.char_indices().find(|(i, c)| !(c.is_ascii_digit() || (*i == 0 && (*c == '-' || *c == '+')))).map(|x| x.0).unwrap_or(v.len());
     v[..e].parse().ok()
 }
-/// Couleur à l'ancienne.
+/// Old style colour.
 pub fn color(v: &str) -> Option<String> {
     let v = v.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("transparent") {
@@ -141,7 +141,7 @@ const SVG_PRES: &[&str] = &[
     "text-decoration", "text-overflow", "text-rendering", "transform-origin", "unicode-bidi", "vector-effect", "visibility", "white-space", "word-spacing", "writing-mode",
 ];
 
-/// Attributs de présentation d'un élément SVG.
+/// Presentation attributes of an SVG element.
 fn drawn(nm: &str, attrs: &[(String, String)]) -> Vec<Decl> {
     let mut o = vec![];
     for (k, v) in attrs {
@@ -167,14 +167,14 @@ fn drawn(nm: &str, attrs: &[(String, String)]) -> Vec<Decl> {
     }
     o
 }
-/// Attributs remplacés par une animation : ils passent avant les règles de l'auteur.
+/// Attributes replaced by an animation: they come before the author's rules.
 pub fn moved(dom: &Dom, n: NodeId) -> Vec<Decl> {
     match dom.over.as_ref().and_then(|o| o.get(&n)) {
         Some(l) => drawn(&dom.elem(n).unwrap().name, l),
         None => vec![],
     }
 }
-/// Longueur écrite dans une formule, sans calcul, et sans pourcentage ni signe moins si demandé.
+/// Length written in a formula, without math, and without a percentage or minus sign if asked.
 pub fn math_len(v: &str, strict: bool) -> bool {
     match trim(&tokenize(v)) {
         [T::Dim(v, ..)] => *v >= 0.0 || !strict,
@@ -461,7 +461,7 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
         },
         "ol" | "ul" | "li" => {
             let v = match a("type") {
-                // Une liste numérotée ne prend pas une puce, et une liste à puces ne prend pas un numéro
+                // A numbered list does not take a bullet, and a bulleted list does not take a number
                 Some("1" | "a" | "A" | "i" | "I") if nm == "ul" => return o,
                 Some(_) if nm == "ol" && matches!(low("type").as_deref(), Some("disc" | "circle" | "square" | "round" | "none")) => return o,
                 Some("1") => "decimal",

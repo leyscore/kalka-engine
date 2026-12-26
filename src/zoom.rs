@@ -1,5 +1,5 @@
-//! `zoom` : les longueurs d'un style sont gardées agrandies ; un enfant qui a son propre
-//! agrandissement reçoit donc celles de son parent remises à son échelle.
+//! `zoom`: the lengths of a style are kept enlarged; a child that has its own
+//! zoom therefore receives those of its parent brought back to its scale.
 use crate::motion::{OffPos, Way};
 use crate::style::*;
 use std::rc::Rc;
@@ -90,7 +90,7 @@ fn shape(s: &mut Shape, k: f32) {
             lp(r, k)
         }
         Shape::Path(_, _, z) => *z *= k,
-        // Les angles et les drapeaux d'un arc y sont écrits en nombres : laissé tel quel
+        // The angles and the flags of an arc are written there as numbers: left as is
         Shape::Cmds(..) => {}
     }
 }
@@ -130,12 +130,12 @@ fn bimage(b: &mut Rc<BorderImage>, k: f32) {
 }
 
 impl Style {
-    /// Le même style vu à une autre échelle.
+    /// The same style seen at another scale.
     pub fn scaled(&self, k: f32) -> Style {
         let mut s = self.clone();
         let l = |x: &mut LP| lp(x, k);
         s.zoom *= k;
-        // Hérités
+        // Inherited
         s.font_size *= k;
         if let Lh::Px(v) = &mut s.line_height {
             *v *= k
@@ -160,7 +160,7 @@ impl Style {
                 Rc::make_mut(&mut i.dash).iter_mut().for_each(l)
             }
         }
-        // Non hérités : pour `inherit` et les valeurs de départ
+        // Not inherited: for `inherit` and the starting values
         for x in s.inset.iter_mut().chain(&mut s.margin) {
             size(x, k)
         }

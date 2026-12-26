@@ -1,11 +1,11 @@
-//! `photos dossier.kalka fils disque|memoire` : ouvre chaque artboard d'un document plein de photos, peint l'ensemble
-//! de loin, puis s'approche d'un artboard à la fois. Donne les durées et la mémoire la plus haute.
+//! `photos folder.kalka threads disk|memory`: opens each artboard of a document full of photos, paints all of them
+//! from afar, then zooms in on one artboard at a time. Gives the times and the peak memory.
 #[global_allocator]
 static A: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn peak() -> String {
     let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let g = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).and_then(|l| l.trim().split(' ').next()?.parse::<u64>().ok()).unwrap_or(0) >> 10;
-    format!("{} Mo, au plus {} Mo", g("VmRSS:"), g("VmHWM:"))
+    format!("{} MB, at most {} MB", g("VmRSS:"), g("VmHWM:"))
 }
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -24,11 +24,11 @@ fn main() {
             all.push(own.concat())
         }
     }
-    let (n, disk) = (a[1].parse::<usize>().unwrap(), a[2] == "disque");
-    println!("{} artboards, {n} fils", boards.len());
+    let (n, disk) = (a[1].parse::<usize>().unwrap(), a[2] == "disk");
+    println!("{} artboards, {n} threads", boards.len());
     let (all, dir): (_, &'static str) = (&all, a[0].clone().leak());
     let gate = &std::sync::Barrier::new(n + 1);
-    let steps = [(0.03f32, 1, "de loin"), (0.12, 1, "à 12 %"), (0.03, 1, "de loin"), (0.5, 8, "à 50 %, un sur huit"), (2.0, 32, "à 200 %, un sur 32")];
+    let steps = [(0.03f32, 1, "from afar"), (0.12, 1, "at 12%"), (0.03, 1, "from afar"), (0.5, 8, "at 50%, one in eight"), (2.0, 32, "at 200%, one in 32")];
     std::thread::scope(|s| {
         for t in 0..n {
             std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(s, move || {
@@ -49,12 +49,12 @@ fn main() {
         }
         let t = std::time::Instant::now();
         gate.wait();
-        println!("ouvrir : {:.2} s, {}", t.elapsed().as_secs_f32(), peak());
+        println!("open: {:.2} s, {}", t.elapsed().as_secs_f32(), peak());
         for (_, _, k) in steps {
             let t = std::time::Instant::now();
             gate.wait();
             gate.wait();
-            println!("{k} : {:.2} s, {}", t.elapsed().as_secs_f32(), peak())
+            println!("{k}: {:.2} s, {}", t.elapsed().as_secs_f32(), peak())
         }
     })
 }

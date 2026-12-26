@@ -1,4 +1,4 @@
-//! Images AVIF : le conteneur et la conversion des couleurs sont lus ici, les images AV1 par rav1d.
+//! AVIF images: the container and the colour conversion are read here, the AV1 images by rav1d.
 use crate::photos::Pixels;
 use crate::res::premul;
 use rav1d::include::dav1d::{data::Dav1dData, dav1d::Dav1dContext, dav1d::Dav1dSettings, picture::Dav1dPicture};
@@ -9,7 +9,7 @@ pub fn is_avif(d: &[u8]) -> bool {
     d.get(4..8) == Some(b"ftyp") && d.get(8..256.min(d.len())).is_some_and(|b| b.chunks(4).take(16).any(|x| matches!(x, b"avif" | b"avis")))
 }
 
-/// Lecture d'octets gros-boutistes ; au-delà de la fin, des zéros.
+/// Big-endian byte reader; zeros past the end.
 struct In<'a> {
     d: &'a [u8],
     i: usize,
@@ -54,7 +54,7 @@ fn boxes(d: &[u8]) -> Vec<([u8; 4], &[u8])> {
 struct Item {
     id: u32,
     kind: [u8; 4],
-    /// Morceaux : début, longueur ; `local` : dans la boîte idat
+    /// Pieces: start, length; `local`: inside the idat box
     at: Vec<(usize, usize)>,
     local: bool,
     props: Vec<usize>,
@@ -64,7 +64,7 @@ struct File<'a> {
     idat: &'a [u8],
     items: Vec<Item>,
     props: Vec<([u8; 4], &'a [u8])>,
-    /// Lien : sorte, de, vers
+    /// Link: kind, from, to
     refs: Vec<([u8; 4], u32, Vec<u32>)>,
     main: u32,
 }
@@ -159,7 +159,7 @@ impl<'a> File<'a> {
     fn prop(&self, it: &Item, k: &[u8; 4]) -> Option<&'a [u8]> {
         it.props.iter().filter_map(|&i| self.props.get(i.checked_sub(1)?)).find(|p| &p.0 == k).map(|p| p.1)
     }
-    /// Couleurs annoncées : `nclx` pour des codes, `prof` ou `rICC` pour un profil. Une image peut porter les deux.
+    /// Announced colours: `nclx` for codes, `prof` or `rICC` for a profile. An image can carry both.
     fn color(&self, it: &Item, k: &[u8; 4]) -> Option<&'a [u8]> {
         it.props.iter().filter_map(|&i| self.props.get(i.checked_sub(1)?)).find(|p| &p.0 == b"colr" && p.1.starts_with(k)).map(|p| p.1)
     }
@@ -177,7 +177,7 @@ impl<'a> File<'a> {
         let (w, h) = (r.int(4) as usize, r.int(4) as usize);
         (w > 0 && h > 0 && w.saturating_mul(h) <= 1 << 28).then_some((w, h))
     }
-    /// Plans d'une image, d'une seule pièce ou assemblée en grille.
+    /// Planes of an image, in one piece or assembled from a grid.
     fn planes(&self, it: &Item) -> Option<Planes> {
         if &it.kind != b"grid" {
             let mut p = av1(&self.bytes(it)?)?;
@@ -226,12 +226,12 @@ impl<'a> File<'a> {
     }
 }
 
-/// Une image AV1 décodée : luminance, puis deux plans de couleur parfois réduits de moitié.
+/// A decoded AV1 image: luminance, then two colour planes, sometimes halved.
 struct Planes {
     w: usize,
     h: usize,
     bits: u32,
-    /// Réduction des plans de couleur, en puissances de deux
+    /// Reduction of the colour planes, in powers of two
     sx: usize,
     sy: usize,
     gray: bool,
@@ -243,7 +243,7 @@ impl Planes {
     fn like(&self) -> Planes {
         Planes { p: [vec![], vec![], vec![]], ..*self }
     }
-    /// Un plan de couleur à un pixel de l'image, lissé entre les échantillons voisins.
+    /// A colour plane at one pixel of the image, smoothed between neighbouring samples.
     fn chroma(&self, c: usize, x: usize, y: usize) -> f32 {
         let (w, h) = ((self.w + self.sx) >> self.sx, (self.h + self.sy) >> self.sy);
         let near = |v: usize, s: usize, n: usize| {
@@ -284,7 +284,7 @@ impl Planes {
                 let (cx, cy) = (i % self.w, i / self.w);
                 let (u, v) = (self.chroma(1, cx, cy), self.chroma(2, cx, cy));
                 if self.matrix == 0 {
-                    // Plans déjà rouge, vert, bleu
+                    // Planes already red, green, blue
                     ((v - y0) * ky, y, (u - y0) * ky)
                 } else {
                     let (u, v) = ((u - mid) * kc, (v - mid) * kc);
@@ -300,12 +300,12 @@ impl Planes {
     }
 }
 
-/// Décode une image AV1 seule.
+/// Decodes a single AV1 image.
 fn av1(d: &[u8]) -> Option<Planes> {
     if d.is_empty() {
         return None;
     }
-    // Chaque pointeur vient d'une variable locale vivante ; ce que rend rav1d est rendu avant de sortir
+    // Every pointer comes from a live local variable; what rav1d returns is given back before leaving
     unsafe {
         let mut s = std::mem::MaybeUninit::<Dav1dSettings>::uninit();
         dav1d_default_settings(NonNull::new_unchecked(s.as_mut_ptr()));
@@ -313,7 +313,7 @@ fn av1(d: &[u8]) -> Option<Planes> {
         s.n_threads = 1;
         s.max_frame_delay = 1;
         s.frame_size_limit = 1 << 28;
-        // Pas de messages : deux pointeurs facultatifs, vides quand tout est à zéro
+        // No messages: two optional pointers, empty when everything is zero
         std::ptr::write_bytes(&mut s.logger, 0, 1);
         let mut c: Option<Dav1dContext> = None;
         if dav1d_open(Some(NonNull::from(&mut c)), Some(NonNull::from(&mut s))).0 != 0 {
@@ -343,7 +343,7 @@ fn av1(d: &[u8]) -> Option<Planes> {
         out
     }
 }
-/// Copie les plans d'une image rendue par rav1d.
+/// Copies the planes of an image returned by rav1d.
 unsafe fn planes(pic: &Dav1dPicture) -> Option<Planes> {
     let (w, h, bits) = (pic.p.w as usize, pic.p.h as usize, pic.p.bpc as u32);
     let (gray, sx, sy) = match pic.p.layout {
@@ -361,7 +361,7 @@ unsafe fn planes(pic: &Dav1dPicture) -> Option<Planes> {
         let v = &mut o.p[c];
         v.reserve(w * h);
         for y in 0..h {
-            // rav1d garantit h lignes de w échantillons, séparées de `step` octets
+            // rav1d guarantees h lines of w samples, `step` bytes apart
             unsafe {
                 let row = base.offset(y as isize * step);
                 if bits == 8 {
@@ -375,7 +375,7 @@ unsafe fn planes(pic: &Dav1dPicture) -> Option<Planes> {
     Some(o)
 }
 
-/// Partie gardée (x, y, largeur, hauteur) d'une image recadrée.
+/// Kept part (x, y, width, height) of a cropped image.
 fn clap(c: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
     let mut r = In { d: c, i: 0 };
     let mut q = || {
@@ -386,7 +386,7 @@ fn clap(c: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
     let (x, y) = ((w as f64 - cw) / 2.0 + ox, (h as f64 - ch) / 2.0 + oy);
     (cw >= 1.0 && ch >= 1.0 && x >= 0.0 && y >= 0.0 && x + cw <= w as f64 && y + ch <= h as f64).then_some((x as usize, y as usize, cw as usize, ch as usize))
 }
-/// Taille d'une image, sans la décoder.
+/// Size of an image, without decoding it.
 pub fn size(d: &[u8]) -> Option<(u32, u32)> {
     let f = File::read(d)?;
     let it = f.items.iter().find(|i| i.id == f.main)?;
@@ -409,7 +409,7 @@ pub fn decode(d: &[u8]) -> Option<Pixels> {
     if let Some(c) = f.color(it, b"prof").or_else(|| f.color(it, b"rICC")) {
         crate::icc::apply(&c[4..], &mut px)
     }
-    // Transparence : une autre image, rattachée à la première
+    // Transparency: another image, attached to the first
     let alpha = f.refs.iter().filter(|r| &r.0 == b"auxl" && r.2.contains(&f.main)).find_map(|r| {
         let i = f.items.iter().find(|i| i.id == r.1)?;
         f.prop(i, b"auxC")?.windows(5).any(|w| w == b"alpha").then_some(i)
@@ -426,7 +426,7 @@ pub fn decode(d: &[u8]) -> Option<Pixels> {
             premul(&mut px)
         }
     }
-    // Recadrage, puis rotation, puis miroir
+    // Crop, then rotation, then mirror
     if let Some((x, y, cw, ch)) = f.prop(it, b"clap").and_then(|c| clap(c, w, h)) {
         px = remap(&px, w, cw, ch, |i, j| (i + x, j + y));
         (w, h) = (cw, ch)
@@ -451,7 +451,7 @@ pub fn decode(d: &[u8]) -> Option<Pixels> {
     }
     Some(Pixels::new(w as u32, h as u32, px))
 }
-/// Image de w × h dont chaque pixel est pris ailleurs dans `px`, large de `from`.
+/// Image of w × h whose pixels are each taken elsewhere in `px`, which is `from` wide.
 fn remap(px: &[u8], from: usize, w: usize, h: usize, at: impl Fn(usize, usize) -> (usize, usize)) -> Vec<u8> {
     let mut o = Vec::with_capacity(w * h * 4);
     for j in 0..h {

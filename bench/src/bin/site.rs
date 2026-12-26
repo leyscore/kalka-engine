@@ -1,4 +1,4 @@
-//! `site dossier hauteur sortie.png places.txt` : page importée (page.html, base.txt, files.tsv, N.bin), image et places des éléments.
+//! `site folder height output.png places.txt`: imported page (page.html, base.txt, files.tsv, N.bin), image and element places.
 #[global_allocator]
 static A: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -22,7 +22,7 @@ fn main() {
         let open = t.elapsed();
         let mut px = vec![0; (w * h * 4) as usize];
         p.paint(0, 0, w, h, 1.0, &mut px);
-        println!("ouvrir {:.0} ms, peindre {:.0} ms, {} morceaux, contenu {:?}, {} manquent", open.as_secs_f32() * 1e3, (t.elapsed() - open).as_secs_f32() * 1e3, p.boxes().len(), p.content_size(), p.missing().len());
+        println!("open {:.0} ms, paint {:.0} ms, {} pieces, content {:?}, {} missing", open.as_secs_f32() * 1e3, (t.elapsed() - open).as_secs_f32() * 1e3, p.boxes().len(), p.content_size(), p.missing().len());
         let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|i| (p[i] as u32 + 255 - p[3] as u32).min(255) as u8)).collect();
         image::save_buffer(&a[2], &rgb, w, h, image::ColorType::Rgb8).unwrap();
         let s: String = p.query_all("body *").into_iter().map(|n| match p.bounds(n) {
@@ -30,7 +30,7 @@ fn main() {
             None => format!("{}\t-\n", p.name(n)),
         }).collect();
         std::fs::write(&a[3], s).unwrap();
-        // Styles calculés des propriétés d'un fichier
+        // Computed styles of the properties listed in a file
         if let (Some(names), Some(to)) = (a.get(4), a.get(5)) {
             let names = std::fs::read_to_string(names).unwrap();
             let names: Vec<&str> = names.split_whitespace().collect();

@@ -1,4 +1,4 @@
-//! `memoire page.html [tailles]` : mémoire gardée par une page ouverte, une fois son dessin fait.
+//! `memory page.html [sizes]`: memory kept by an open page once it has been drawn.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 struct Count;
@@ -12,7 +12,7 @@ fn note(l: usize, k: isize) {
 }
 static SPY: AtomicIsize = AtomicIsize::new(-1);
 static SEEN: AtomicIsize = AtomicIsize::new(0);
-/// `TAILLE=4096` : montre d'où viennent quelques blocs de cette taille.
+/// `SIZE=4096`: shows where a few blocks of this size come from.
 fn spy(l: usize) {
     if SPY.load(Relaxed) == l as isize && SEEN.fetch_add(1, Relaxed) % 700 == 699 {
         SPY.store(-1, Relaxed);
@@ -42,38 +42,38 @@ fn run() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let html = std::fs::read_to_string(&a[0]).unwrap();
     let e = kalka_engine::Engine::new(|_| None);
-    // Une première page charge les polices et les règles communes
+    // A first page loads the fonts and the shared rules
     let first = kalka_engine::Page::open(&e, &html, "a:", 1280.0, 800.0);
     drop(first);
     let k0: Vec<isize> = BY.iter().map(|b| b.load(Relaxed)).collect();
     let m0 = LIVE.load(Relaxed);
     PEAK.store(m0, Relaxed);
-    if let Some(n) = std::env::var("TAILLE").ok().and_then(|v| v.parse().ok()) {
+    if let Some(n) = std::env::var("SIZE").ok().and_then(|v| v.parse().ok()) {
         SPY.store(n, Relaxed)
     }
     let t = std::time::Instant::now();
     let mut p = kalka_engine::Page::open(&e, &html, "a:", 1280.0, 800.0);
     let ms = t.elapsed().as_secs_f64() * 1e3;
     let n = p.query_all("*").len().max(1) as f64;
-    let show = |s: &str| println!("{s} : {:.0} Ko, {:.0} octets par élément", (LIVE.load(Relaxed) - m0) as f64 / 1e3, (LIVE.load(Relaxed) - m0) as f64 / n);
-    println!("{n} éléments, {} boîtes, ouverte en {ms:.1} ms, pic {:.0} octets par élément", p.boxes().len(), (PEAK.load(Relaxed) - m0) as f64 / n);
-    show("ouverte");
+    let show = |s: &str| println!("{s}: {:.0} KB, {:.0} bytes per element", (LIVE.load(Relaxed) - m0) as f64 / 1e3, (LIVE.load(Relaxed) - m0) as f64 / n);
+    println!("{n} elements, {} boxes, opened in {ms:.1} ms, peak {:.0} bytes per element", p.boxes().len(), (PEAK.load(Relaxed) - m0) as f64 / n);
+    show("open");
     let sizes = || {
         let mut v: Vec<(isize, usize, isize)> = (0..4096).map(|i| { let c = BY[i].load(Relaxed) - k0[i]; (c * i as isize * 8, i * 8, c) }).collect();
         v.sort_by_key(|x| -x.0);
         for (b, s, c) in v.iter().take(26) {
-            println!("{:>9.0} Ko  {c:>8} × {s}", *b as f64 / 1e3)
+            println!("{:>9.0} KB  {c:>8} × {s}", *b as f64 / 1e3)
         }
-        println!("plus de 32 Ko : {} blocs", BY[4095].load(Relaxed) - k0[4095])
+        println!("over 32 KB: {} blocks", BY[4095].load(Relaxed) - k0[4095])
     };
     if a.len() > 1 {
         sizes()
     }
     let mut px = vec![0; 512 * 512 * 4];
     p.paint(0, 0, 512, 512, 1.0, &mut px);
-    show("après une tuile");
+    show("after one tile");
     p.keep(true);
-    show("prête à modifier");
+    show("ready to edit");
     if a.len() > 1 {
         sizes()
     }

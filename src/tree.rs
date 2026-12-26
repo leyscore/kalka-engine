@@ -1,15 +1,15 @@
-//! Place de chaque boîte dans l'arbre : son parent et son rang, tenus à jour sans tout reparcourir.
+//! Place of each box in the tree: its parent and its rank, kept up to date without going through everything again.
 use crate::boxes::{B, K};
 use crate::style::Style;
 use std::rc::Rc;
 
 #[derive(Default)]
 struct Rank {
-    /// Parent (numéro), son propre style, enfant de flex ou de grille
+    /// Parent (number), its own style, child of a flex or a grid
     up: Option<(usize, Rc<Style>, bool)>,
-    /// Rang : depuis le parent si `Tree::near`, sinon depuis la racine
+    /// Rank: from the parent if `Tree::near`, otherwise from the root
     at: u32,
-    /// Nombre de rangs qu'il occupe, lui compris
+    /// Number of ranks it takes, itself included
     size: u32,
 }
 #[derive(Default)]
@@ -23,7 +23,7 @@ fn at(t: &mut Vec<Rank>, id: usize) -> &mut Rank {
     }
     &mut t[id]
 }
-/// Les enfants d'une boîte dans l'ordre où ils se peignent.
+/// The children of a box in the order in which they are painted.
 fn each(b: &B, mut f: impl FnMut(&B)) {
     if (b.st.display.is_flex() || b.st.display.is_grid()) && b.kids.iter().any(|k| k.st.order != 0) {
         let mut v: Vec<&B> = b.marker.iter().chain(b.kids.iter()).collect();
@@ -34,7 +34,7 @@ fn each(b: &B, mut f: impl FnMut(&B)) {
     }
 }
 impl Tree {
-    /// `old` et `fresh` : l'arbre d'avant, et ses boîtes nouvelles, chacune après son parent.
+    /// `old` and `fresh`: the previous tree, and its new boxes, each after its parent.
     pub fn new(root: &B, old: Option<(Tree, &[B])>) -> Tree {
         if let Some((mut t, fresh)) = old {
             if t.near && fresh.iter().all(|b| b.wrap.is_empty()) {
@@ -83,7 +83,7 @@ impl Tree {
         t
     }
     fn renew(&mut self, root: &B, fresh: &[B]) {
-        // Les tailles d'abord, des feuilles vers la racine
+        // Sizes first, from the leaves to the root
         for b in fresh.iter().rev() {
             let item = b.st.display.is_flex() || b.st.display.is_grid();
             let mut n = 1;
@@ -98,14 +98,14 @@ impl Tree {
         self.v[root.id].at = 1;
         self.top(root)
     }
-    /// La fenêtre est le parent de la racine.
+    /// The window is the parent of the root.
     fn top(&mut self, root: &B) {
         self.v[root.id].up = Some((usize::MAX >> 1, root.st.clone(), false))
     }
     pub fn up(&self, id: usize) -> Option<&(usize, Rc<Style>, bool)> {
         self.v.get(id)?.up.as_ref()
     }
-    /// Premier et dernier rangs d'une boîte et de ce qu'elle contient.
+    /// First and last ranks of a box and of what it contains.
     pub fn rank(&self, id: usize) -> (u32, u32) {
         let Some(r) = self.v.get(id).filter(|r| r.size > 0) else { return (0, 0) };
         let mut n = r.at;

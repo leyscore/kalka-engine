@@ -1,6 +1,6 @@
-//! Guillemets de chaque langue (données CLDR d'Unicode).
+//! Quotes of each language (Unicode CLDR data).
 
-/// Langues, puis ouvrant et fermant du premier et du deuxième niveau.
+/// Languages, then opening and closing marks of the first and second levels.
 const QUOTES: &[(&str, [&str; 4])] = &[
     ("ast blo bm br ca cv dyo el es-us eu ewo ie it kab kk lij mg mua nnh pms pt-ao pt-ch pt-cv pt-gq pt-gw pt-lu pt-mo pt-mz pt-pt pt-st pt-tl sc sg ti", ["«", "»", "“", "”"]),
     ("bs-cyrl cs de dsb et hr hsb is ksh lb luy mk nds sk sl", ["„", "“", "‚", "‘"]),

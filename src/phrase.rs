@@ -1,10 +1,10 @@
-//! Coupe du japonais par groupes de mots (`word-break: auto-phrase`) : modèle BudouX d'ICU, dans `phrase.txt`.
+//! Japanese broken by word groups (`word-break: auto-phrase`): ICU's BudouX model, in `phrase.txt`.
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use unicode_script::{Script, UnicodeScript};
 
 struct Model {
-    /// Par trait (six lettres seules, trois paires, quatre triplets), le poids de chaque suite
+    /// Per feature (six single letters, three pairs, four triplets), the weight of each sequence
     w: Vec<HashMap<[char; 3], i32>>,
     base: i32,
 }
@@ -33,7 +33,7 @@ fn model() -> &'static Model {
 fn cj(c: char) -> bool {
     matches!(c.script(), Script::Han | Script::Hiragana | Script::Katakana) || matches!(c, '\u{30fc}' | '\u{ff70}' | '\u{ff9e}' | '\u{ff9f}')
 }
-/// Avant chaque caractère : coupe entre deux groupes, coupe à l'intérieur d'un groupe, ou rien à dire.
+/// Before each character: break between two groups, break inside a group, or nothing to say.
 pub fn breaks(t: &[char]) -> Vec<Option<bool>> {
     use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
     let mut o = vec![None; t.len() + 1];

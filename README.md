@@ -72,7 +72,7 @@ cargo run --release -- shot page.html -o page.png --width 1280 --height 800
 
 ## Build
 
-A recent stable Rust toolchain is enough. `cargo build --release` gives the fast version, `cargo build --profile essai` a quicker build to iterate with. Speed measurements live in `mesures/`, a separate package.
+A recent stable Rust toolchain is enough. `cargo build --release` gives the fast version, `cargo build --profile quick` a quicker build to iterate with. Speed measurements live in `bench/`, a separate package.
 
 ## Licence
 

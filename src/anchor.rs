@@ -1,4 +1,4 @@
-//! Placement par ancres : anchor(), anchor-size(), position-area, replis et visibilité.
+//! Anchor positioning: anchor(), anchor-size(), position-area, fallbacks and visibility.
 use crate::boxes::B;
 use crate::css::T;
 use crate::geom::*;
@@ -6,17 +6,17 @@ use crate::layout::*;
 use crate::style::*;
 use std::rc::Rc;
 
-/// Fragments déjà posés dans le bloc conteneur, avec leur position.
+/// Fragments already placed in the containing block, with their position.
 pub type Seen<'a> = &'a dyn Fn() -> Vec<(f32, f32, Rc<Frag>)>;
 
-/// Ce que l'ancre change au placement d'un élément.
+/// What the anchor changes in the placement of an element.
 #[derive(Clone, Copy, Default)]
 pub struct Place {
-    /// Ancre par défaut, dans le repère du conteneur
+    /// Default anchor, in the container's space
     pub anchor: Option<Rect>,
-    /// position-area choisie : bits début, centre, fin de chaque axe
+    /// Chosen position-area: start, center, end bits of each axis
     pub area: Option<(u8, u8)>,
-    /// Bloc conteneur d'origine, limite des débordements
+    /// Original containing block, the limit for overflows
     pub limit: Rect,
     pub on: bool,
 }
@@ -52,14 +52,14 @@ enum Key<'a> {
 struct Search<'a, 'b> {
     l: &'a L<'b>,
     key: Key<'a>,
-    /// Élément visé, pour la portée des noms
+    /// Target element, for the scope of names
     from: Option<usize>,
     skip: usize,
-    /// Contenu du parent, dans le repère de la boîte visitée
+    /// Parent's content, in the space of the visited box
     room: Rect,
-    /// (boîte, rang dans l'arbre, rectangle, visible)
+    /// (box, rank in the tree, rectangle, visible)
     hit: Option<(usize, usize, Rect, bool)>,
-    /// Colonne visitée : seul ce qui y tombe compte
+    /// Visited column: only what falls in it counts
     slab: Option<Rect>,
 }
 impl Search<'_, '_> {
@@ -87,7 +87,7 @@ impl Search<'_, '_> {
         let m = m.mul(&H::tr(x, y)).mul(&tf(f));
         let mut clip = clip;
         if let Some(b) = f.bx.as_ref().filter(|b| own && b.id != self.skip) {
-            // Un bloc qui coupe une boîte en ligne fait aussi partie d'elle
+            // A block that splits an inline box is also part of it
             let me = b.id;
             for b in b.wrap.iter().chain([b]) {
                 let node = b.node.or(b.of);
@@ -104,7 +104,7 @@ impl Search<'_, '_> {
                 let r = match self.slab {
                     Some(s) => {
                         let i = Rect { w: (r.r().min(s.r()) - r.x.max(s.x)).max(0.0), h: (r.b().min(s.b()) - r.y.max(s.y)).max(0.0), x: r.x.max(s.x), y: r.y.max(s.y) };
-                        // Rien de cette boîte dans cette colonne
+                        // Nothing of this box in this column
                         if r.w > 0.0 && i.w < 0.01 || r.h > 0.0 && i.h < 0.01 || i.x > s.r() - 0.01 || i.y > s.b() - 0.01 || r.r() < s.x || r.b() < s.y {
                             continue;
                         }
@@ -118,7 +118,7 @@ impl Search<'_, '_> {
                 }) && st.vis == Vis::Visible;
                 let rank = node.map(|n| n * 4 + b.of.is_some() as usize * 2).unwrap_or(0);
                 self.hit = match self.hit {
-                    // Boîte coupée en plusieurs morceaux : on réunit
+                    // Box split into several pieces: merge them
                     Some((id, k, q, v)) if id == b.id || b.node.is_some() && k == rank => Some((id, k, q.union(&r), v || vis)),
                     Some(h) if h.1 > rank => Some(h),
                     _ => Some((b.id, rank, r, vis)),
@@ -147,7 +147,7 @@ impl Search<'_, '_> {
         self.slab = was
     }
 }
-/// Côté demandé à une ancre.
+/// Side asked of an anchor.
 fn side(t: &T, prop: &str, r: &Rect, st: &Style, cwm: Wm, cdir: Dir) -> Option<f32> {
     let hz = matches!(prop, "left" | "right");
     let (a, b) = if hz { (r.x, r.r()) } else { (r.y, r.b()) };
@@ -180,7 +180,7 @@ fn side(t: &T, prop: &str, r: &Rect, st: &Style, cwm: Wm, cdir: Dir) -> Option<f
     }
 }
 struct Env<'a, 'b> {
-    /// Contenu du bloc conteneur
+    /// Content of the containing block
     room: Rect,
     l: &'a L<'b>,
     b: &'a Bx,
@@ -197,11 +197,11 @@ impl Env<'_, '_> {
         }
         s.hit.map(|h| (h.2, h.3))
     }
-    /// Place où un débordement reste visible : la page entière si elle défile.
+    /// Place where an overflow stays visible: the whole page if it scrolls.
     fn limit(&self, cb: Rect) -> Rect {
         (self.seen)().iter().filter(|(_, _, f)| f.bx.as_ref().is_some_and(|b| b.root)).fold(self.l.wide.get().map_or(cb, |w| w.union(&cb)), |r, (x, y, f)| r.union(&Rect::new(*x, *y, f.w, f.h)))
     }
-    /// Ancre par défaut (position-anchor, ou l'élément qui porte le pseudo-élément).
+    /// Default anchor (position-anchor, or the element that carries the pseudo-element).
     fn default(&self, st: &Style) -> Option<(Rect, bool)> {
         match st.pos_anchor.as_deref() {
             Some("none") => None,
@@ -211,7 +211,7 @@ impl Env<'_, '_> {
             None => None,
         }
     }
-    /// Remplace anchor() et anchor-size() par des longueurs. None : une ancre manque, sans valeur de secours.
+    /// Replaces anchor() and anchor-size() with lengths. None: an anchor is missing, without a fallback value.
     fn subst(&self, t: &[T], prop: &str, cb: &Rect, st: &Style, z: f32) -> Option<Vec<T>> {
         let mut o = vec![];
         for x in t {
@@ -265,7 +265,7 @@ impl Env<'_, '_> {
         }
         Some(o)
     }
-    /// Style et bloc conteneur une fois les ancres connues.
+    /// Style and containing block once the anchors are known.
     fn resolve(&self, st: &Rc<Style>, cb: Rect) -> (Rc<Style>, Rect, Place) {
         let mut st = st.clone();
         let d = self.default(&st);
@@ -295,7 +295,7 @@ impl Env<'_, '_> {
         (st, nb, p)
     }
 }
-/// Échange les deux côtés d'un axe, ou les deux axes.
+/// Swaps the two sides of an axis, or the two axes.
 fn flip(st: &Style, how: &str, cv: bool) -> Style {
     let mut s = st.clone();
     let (x, y) = match how {
@@ -350,7 +350,7 @@ fn flip(st: &Style, how: &str, cv: bool) -> Style {
         swap_al(if cv { &mut s.js } else { &mut s.as_ })
     }
     if how == "flip-start" {
-        // Symétrie autour de la diagonale
+        // Mirror around the diagonal
         let f = |n: &str| Some(match n { "left" => "top", "top" => "left", "right" => "bottom", "bottom" => "right", "width" => "height", "height" => "width", "margin-left" => "margin-top", "margin-top" => "margin-left", "margin-right" => "margin-bottom", "margin-bottom" => "margin-right", "min-width" => "min-height", "min-height" => "min-width", "max-width" => "max-height", "max-height" => "max-width", _ => return None });
         s.anchored = Rc::new(s.anchored.iter().map(|(n, t)| (f(n).map(|v| v.into()).unwrap_or(n.clone()), Rc::new(names(t, &f, false)))).collect());
         s.inset.swap(0, 3);
@@ -366,14 +366,14 @@ fn flip(st: &Style, how: &str, cv: bool) -> Style {
     s
 }
 
-/// position-area en côtés physiques : bits début, centre, fin sur x puis sur y (128 : déjà fait).
+/// position-area as physical sides: start, center, end bits on x then on y (128: already done).
 fn area(p: (u8, u8), own: (Wm, Dir), cb: (Wm, Dir)) -> (u8, u8) {
     if p.0 & 128 != 0 {
         return (p.0 & 7, p.1 & 7);
     }
     let v = cb.0.vertical();
     let kind = |p: u8| p >> 3 & 7;
-    // 0 : axe x, 1 : axe y
+    // 0: x axis, 1: y axis
     let axis = |p: u8| match kind(p) {
         1 | 5 => Some(0),
         2 | 6 => Some(1),
@@ -382,7 +382,7 @@ fn area(p: (u8, u8), own: (Wm, Dir), cb: (Wm, Dir)) -> (u8, u8) {
         _ => None,
     };
     let (ax, ay) = (axis(p.0), axis(p.1));
-    // Sans axe : bloc puis ligne
+    // Without an axis: block then inline
     let first = ax.unwrap_or(ay.map_or(!v as u8, |a| 1 - a));
     let one = |p: u8, ax: u8| -> u8 {
         let b = p & 7;
@@ -397,7 +397,7 @@ fn area(p: (u8, u8), own: (Wm, Dir), cb: (Wm, Dir)) -> (u8, u8) {
     let (f, s) = (one(p.0, first), one(p.1, 1 - first));
     if first == 0 { (f, s) } else { (s, f) }
 }
-/// Place un élément concerné par les ancres. None : il ne doit pas se voir.
+/// Places an element that uses anchors. None: it must not be seen.
 pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f32, f32, Rc<Frag>)> {
     let base = &o.bx;
     let px = |i: usize| if let LP::Px(v) = &cst.padding[i] { *v } else { 0.0 };
@@ -458,7 +458,7 @@ pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f3
     for (i, st, nb, p, _) in r {
         let b = mk(st.clone(), i);
         let (x, y, f, fits) = l.place_abs(&b, o, nb, cst, &p);
-        // L'ordre de dessin suit le numéro d'origine
+        // Drawing order follows the original number
         let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
         let mut own = crate::boxes::clone(base);
         own.st = st.clone();
@@ -474,14 +474,14 @@ pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f3
     let (x, y, f, st) = first?;
     (base.st.pos_vis & 1 == 0).then_some(()).and_then(|_| visible(&e, &st, &opts[0])).map(|_| (x, y, f))
 }
-/// position-visibility : anchors-visible (défaut) et anchors-valid.
+/// position-visibility: anchors-visible (default) and anchors-valid.
 fn visible(e: &Env, st: &Style, raw: &Style) -> Option<()> {
     let v = st.pos_vis;
     if v & 8 != 0 {
         return Some(());
     }
     let d = e.default(st);
-    // L'ancre par défaut ne compte que si quelque chose s'y réfère
+    // The default anchor only counts if something refers to it
     fn uses(t: &[T]) -> bool {
         t.iter().any(|t| match t {
             T::Func(n, a) if &**n == "anchor" || &**n == "anchor-size" => {

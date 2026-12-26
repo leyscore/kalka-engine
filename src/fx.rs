@@ -1,4 +1,4 @@
-//! Filtres : fonctions CSS et primitives SVG (fe*).
+//! Filters: CSS functions and SVG primitives (fe*).
 use crate::maths::Maths;
 use crate::color::Color;
 use crate::dom::NodeId;
@@ -17,7 +17,7 @@ struct Buf {
     px: Rc<Vec<Px>>,
     lin: bool,
     taint: bool,
-    /// Zone de la primitive, en pixels
+    /// Area of the primitive, in pixels
     r: Rect,
 }
 fn s2l(v: f32) -> f32 {
@@ -88,7 +88,7 @@ fn hue_m(a: f32) -> [f32; 20] {
         0.0, 0.0, 0.0, 1.0, 0.0,
     ]
 }
-/// Fonctions de filtre CSS (sauf url()).
+/// CSS filter functions (except url()).
 pub fn simple(mut l: Layer, f: &Filter, h: &H) -> Layer {
     let s = h.scale_of();
     let mat = |l: &mut Layer, m: [[f32; 5]; 3]| {
@@ -156,7 +156,7 @@ pub fn simple(mut l: Layer, f: &Filter, h: &H) -> Layer {
     l
 }
 
-/// Applique un élément filter à un calque.
+/// Applies a filter element to a layer.
 #[allow(clippy::too_many_arguments)]
 pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Option<Rect>, st: &Style, e: &Env) -> Layer {
     let dom = s.c.dom;
@@ -173,7 +173,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Opt
     let (ux, uy) = if bu { (sx * b.w, sy * b.h) } else { (sx, sy) };
     let dev = |r: &Rect| bounds(&map(&crate::raster::rect_path(r), m)).unwrap_or_default();
     let full = dev(&reg);
-    // Calque de travail : la zone du filtre
+    // Working layer: the area of the filter
     let sb = src.bounds();
     let wb = [(full.x.floor() as i32).max(sb[0]), (full.y.floor() as i32).max(sb[1]), (full.r().ceil() as i32).min(sb[2]), (full.b().ceil() as i32).min(sb[3])];
     if wb[0] >= wb[2] || wb[1] >= wb[3] {
@@ -432,10 +432,10 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Opt
                     let bias = num("bias", 0.0);
                     let keep = at("preserveAlpha") == Some("true");
                     let em = at("edgeMode").unwrap_or("duplicate");
-                    // Le noyau vaut pour un pixel CSS : on lit la source à cet écart
+                    // The kernel is worth one CSS pixel: the source is read at that spacing
                     let (kx, ky) = (sx.round().max(1.0) as i32, sy.round().max(1.0) as i32);
                     let un: Vec<Px> = if keep { i.px.iter().map(|p| if p[3] > 0.0 { [p[0] / p[3], p[1] / p[3], p[2] / p[3], p[3]] } else { [0.0; 4] }).collect() } else { (*i.px).clone() };
-                    // Les bords prolongés sont ceux de la zone de cette primitive
+                    // The extended edges are those of this primitive's area
                     let q = sub(s, p, &ps, &reg, bu, &b, e).filter(|_| ["x", "y", "width", "height"].iter().any(|k| at(k).is_some())).map_or(i.r, |z| dev(&z).inter(&full));
                     let (r0, r1) = ((q.x.round() as i32 - wb[0]).max(0), (q.r().round() as i32 - wb[0]).min(w as i32));
                     let (c0, c1) = ((q.y.round() as i32 - wb[1]).max(0), (q.b().round() as i32 - wb[1]).min(h as i32));
@@ -481,7 +481,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Opt
             "feDisplacementMap" => {
                 let (a, b2) = (input(at("in")), input(at("in2")));
                 let k = if b2.taint { 0.0 } else { num("scale", 0.0) };
-                // Déplacement interdit : la source passe telle quelle
+                // Forbidden displacement: the source goes through as is
                 let still = b2.taint;
                 let ch = |n: &str| match at(n) {
                     Some("R") => 0,
@@ -580,7 +580,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Opt
             }
             _ => continue,
         };
-        // Zone de la primitive
+        // Area of the primitive
         let mut r = sub(s, p, &ps, &reg, bu, &b, e);
         let dflt = if std_in || ins.is_empty() || tile.is_some() { full } else { ins.iter().skip(1).fold(ins[0], |a, r| a.union(r)) };
         let explicit = ["x", "y", "width", "height"].map(|k| at(k).is_some());
@@ -598,7 +598,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Opt
         };
         let z = z.inter(&full);
         cut(&mut out, &z);
-        // Chromium garde huit bits par composante entre les étapes
+        // Chromium keeps eight bits per component between steps
         out.iter_mut().for_each(|p| *p = p.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5).floor() / 255.0));
         let o = Buf { px: Rc::new(out), lin, r: z, taint: tin.get() };
         if let Some(k) = at("result") {
@@ -617,7 +617,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Opt
     }
     o
 }
-/// Zone demandée par x, y, width, height.
+/// Area requested by x, y, width, height.
 fn sub(s: &S, p: NodeId, st: &Style, reg: &Rect, bu: bool, b: &Rect, e: &Env) -> Option<Rect> {
     let g = |k: &str, l: f32| s.alen(p, k, st, if bu { 1.0 } else { l });
     let (x, y, w, h) = (g("x", e.vp.0), g("y", e.vp.1), g("width", e.vp.0), g("height", e.vp.1));
@@ -698,7 +698,7 @@ fn light(s: &S, p: NodeId, st: &Style, i: &Buf, w: usize, h: usize, wb: [i32; 4]
     let mut o = vec![[0.0; 4]; w * h];
     for y in y0..y1 {
         for x in x0..x1 {
-            // Pente : Sobel réduit aux pixels présents
+            // Slope: Sobel reduced to the pixels that exist
             let slope = |hz: bool| {
                 let (c, lo, hi) = if hz { (x, x0, x1) } else { (y, y0, y1) };
                 let (d, dl, dh) = if hz { (y, y0, y1) } else { (x, x0, x1) };
@@ -747,7 +747,7 @@ fn light(s: &S, p: NodeId, st: &Style, i: &Buf, w: usize, h: usize, wb: [i32; 4]
     }
     o
 }
-/// Bruit de Perlin tel que décrit par la norme SVG.
+/// Perlin noise as described by the SVG specification.
 struct Noise {
     lat: Vec<usize>,
     g: Vec<Vec<[f32; 2]>>,
@@ -852,7 +852,7 @@ impl Noise {
     }
 }
 impl S<'_> {
-    /// Dessine une image dans un rectangle.
+    /// Draws an image in a rectangle.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_image(&self, i: &Image, a: Option<&str>, r: &Rect, m: &H, out: &mut Layer, clip: &Clip, st: &Style) {
         if r.empty() {

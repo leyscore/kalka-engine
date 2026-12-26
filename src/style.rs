@@ -1,4 +1,4 @@
-//! Style calculé d'un élément et types de valeurs.
+//! Computed style of an element and types of values.
 use crate::maths::Maths;
 use crate::color::{Color, Hue, Sp};
 use crate::css::T;
@@ -99,28 +99,28 @@ impl Calc {
     }
 }
 
-/// Longueur ou pourcentage.
+/// Length or percentage.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LP {
     Px(f32),
     Pct(f32),
     Calc(Rc<Calc>),
 }
-/// Arrondi à 1/64 de pixel, comme Chromium.
+/// Rounded to 1/64 of a pixel, like Chromium.
 pub fn q(x: f32) -> f32 {
     if !x.is_finite() {
         return if x.is_nan() { 0.0 } else { 33554430.0 * x.signum() };
     }
-    // Le passage par un entier coûte bien moins que `trunc`, qui est un appel de fonction sur les vieux processeurs
+    // Going through an integer costs much less than `trunc`, which is a function call on old processors
     let y = x as f64 * 64.0;
     ((if y.abs() < 1e15 { y as i64 as f64 } else { y.trunc() }) / 64.0) as f32
 }
-/// Défilement aimanté : place de départ des zones qui défilent.
+/// Scroll snap: starting place of the scrolling areas.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Snap {
-    /// 1 horizontal, 2 vertical, 4 axe des blocs, 8 axe des lignes, 16 obligatoire
+    /// 1 horizontal, 2 vertical, 4 block axis, 8 line axis, 16 mandatory
     pub kind: u8,
-    /// Alignement dans l'axe des blocs puis des lignes : 0 aucun, 1 début, 2 fin, 3 milieu
+    /// Alignment on the block axis then the line axis: 0 none, 1 start, 2 end, 3 middle
     pub align: [u8; 2],
     pub margin: [f32; 4],
     pub pad: [Option<LP>; 4],
@@ -140,7 +140,7 @@ impl LP {
     pub fn get(&self, base: f32) -> f32 {
         q(self.raw(base))
     }
-    /// Un pourcentage sur une base inconnue rend None.
+    /// A percentage on an unknown base returns None.
     pub fn opt(&self, base: Option<f32>) -> Option<f32> {
         match base {
             Some(b) => Some(self.get(b)),
@@ -208,7 +208,7 @@ pub enum Size {
     Stretch,
     Content,
     Len(LP),
-    /// calc-size(mot-clé, facteur, ajout)
+    /// calc-size(keyword, factor, addition)
     CalcSize(Box<Size>, Rc<Vec<T>>),
 }
 impl Size {
@@ -313,7 +313,7 @@ impl FlexWrap {
     pub fn balanced(self) -> bool {
         matches!(self, FlexWrap::Bal | FlexWrap::BalRev)
     }
-    /// Mots de la propriété, dans n'importe quel ordre.
+    /// Words of the property, in any order.
     pub fn words(v: &[&str]) -> Option<FlexWrap> {
         let v: Vec<String> = v.iter().map(|w| w.to_ascii_lowercase()).collect();
         match &v.iter().map(|w| &**w).collect::<Vec<_>>()[..] {
@@ -327,7 +327,7 @@ impl FlexWrap {
 kw!(Blend { Normal="normal", Multiply="multiply", Screen="screen", Overlay="overlay", Darken="darken", Lighten="lighten", ColorDodge="color-dodge", ColorBurn="color-burn", HardLight="hard-light", SoftLight="soft-light", Difference="difference", Exclusion="exclusion", Hue="hue", Saturation="saturation", Color="color", Luminosity="luminosity", PlusLighter="plus-lighter", PlusDarker="plus-darker" });
 kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", BorderText="border-area text", NoClip="no-clip", HalfBorder="half-border-box" });
 kw!(Fit { Fill="fill", Contain="contain", Cover="cover", None="none", ScaleDown="scale-down" });
-/// Masque de calques : ce que l'élément laisse voir de ses frères suivants
+/// Layer mask: what the element lets through of its following siblings
 kw!(KMask { None="none", Alpha="alpha", Luminance="luminance", Outline="outline" });
 kw!(Isolation { Auto="auto", Isolate="isolate" });
 kw!(UBidi { Normal="normal", Embed="embed", Isolate="isolate"|"-webkit-isolate", Override="bidi-override", IsolateOverride="isolate-override"|"-webkit-isolate-override", Plaintext="plaintext"|"-webkit-plaintext" });
@@ -339,7 +339,7 @@ impl Wm {
     pub fn vertical(self) -> bool {
         self != Wm::Htb
     }
-    /// La direction des blocs va vers la gauche.
+    /// The block direction goes to the left.
     pub fn flipped(self) -> bool {
         matches!(self, Wm::Vrl | Wm::Srl)
     }
@@ -370,7 +370,7 @@ pub enum Al {
 pub struct Align {
     pub k: Al,
     pub safe: bool,
-    /// « unsafe » écrit
+    /// "unsafe" is written
     pub hard: bool,
     pub legacy: bool,
 }
@@ -415,7 +415,7 @@ pub struct Shadow {
     pub blur: f32,
     pub spread: f32,
     pub color: Color,
-    /// Sans couleur à elle : chaque texte qui en hérite y met la sienne
+    /// Without a colour of its own: each text that inherits it puts its own
     pub own: bool,
     pub inset: bool,
 }
@@ -427,7 +427,7 @@ impl Shadow {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stop {
-    /// None = indication d'interpolation (hint)
+    /// None = interpolation hint
     pub color: Option<Color>,
     pub pos: Option<LP>,
 }
@@ -442,9 +442,9 @@ pub enum Extent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum GKind {
     Angle(f32),
-    /// Vers un coin : (droite ?, bas ?)
+    /// To a corner: (right?, bottom?)
     Corner(f32, f32),
-    /// circle, tailles x et y, centre
+    /// circle, x and y sizes, centre
     Radial(bool, Extent, Extent, (LP, LP)),
     Conic(f32, (LP, LP)),
 }
@@ -462,7 +462,7 @@ pub enum Img {
     Url(Rc<str>),
     Grad(Rc<Grad>),
     Color(Color),
-    /// image-set : image et densité
+    /// image-set: image and density
     Dense(Rc<Img>, f32),
     CrossFade(Rc<Vec<(Img, f32)>>),
 }
@@ -487,12 +487,12 @@ pub struct BgLayer {
     pub size: BgSize,
     pub repeat: (Rep, Rep),
     pub fixed: bool,
-    /// Défile avec le contenu
+    /// Scrolls with the content
     pub local: bool,
     pub origin: BoxRef,
     pub clip: BoxRef,
     pub blend: Blend,
-    /// Masques : opérateur de composition et mode luminance
+    /// Masks: compositing operator and luminance mode
     pub comp: MaskComp,
     pub lum: Option<bool>,
 }
@@ -528,14 +528,14 @@ pub struct Track {
     pub min: Ts,
     pub max: Ts,
     pub fit: Option<LP>,
-    /// Pistes nées d'une même répétition : elles s'arrondissent ensemble. 0 = piste seule
+    /// Tracks born from the same repetition: they are rounded together. 0 = single track
     pub grp: u32,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tl {
     Names(Vec<Rc<str>>),
     Track(Track),
-    /// répétition : 0 = auto-fill, -1 = auto-fit
+    /// repetition: 0 = auto-fill, -1 = auto-fit
     Repeat(i32, Vec<Tl>),
 }
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -585,13 +585,13 @@ pub enum Shape {
     Inset([LP; 4], [(LP, LP); 4]),
     Circle(Extent, Option<(LP, LP)>),
     Ellipse(Extent, Extent, Option<(LP, LP)>),
-    /// Points, rayon des coins
+    /// Points, radius of the corners
     Polygon(bool, Vec<(LP, LP)>, LP),
-    /// Tracé et agrandissement
+    /// Path and enlargement
     Path(bool, Rc<str>, f32),
-    /// shape() : commandes déjà traduites ; après les points d'une courbe, l'origine de chaque
-    /// point de contrôle (0 celle de la commande, 1 départ, 2 arrivée, 3 coin) ; un arc qui n'a
-    /// qu'un rayon porte une valeur de plus
+    /// shape(): commands already translated; after the points of a curve, the origin of each
+    /// control point (0 that of the command, 1 start, 2 end, 3 corner); an arc that has only
+    /// one radius carries one more value
     Cmds(bool, Rc<Vec<(char, Vec<LP>, bool)>>),
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -631,7 +631,7 @@ pub enum ListStyle {
     None,
     Name(Rc<str>),
     Str(Rc<str>),
-    /// symbols(type, symboles)
+    /// symbols(type, symbols)
     Symbols(Rc<str>, Vec<Rc<str>>),
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -657,7 +657,7 @@ pub struct Deco {
     pub color: Option<Color>,
     /// None = auto, Some(None) = from-font
     pub thick: Option<Option<LP>>,
-    /// text-decoration-inset ; None = auto
+    /// text-decoration-inset; None = auto
     pub inset: Option<[LP; 2]>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -682,7 +682,7 @@ pub struct BorderImage {
     pub src: Img,
     pub slice: [LP; 4],
     pub fill: bool,
-    /// Largeurs : Ok(longueur) ou Err(multiple) ; None = auto
+    /// Widths: Ok(length) or Err(multiple); None = auto
     pub width: [Option<Result<LP, f32>>; 4],
     pub outset: [Result<LP, f32>; 4],
     pub repeat: (Rep, Rep, bool, bool),
@@ -706,7 +706,7 @@ pub struct Emphasis {
     pub under: bool,
 }
 
-/// Bordure : haut, droite, bas, gauche.
+/// Border: top, right, bottom, left.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Border {
     pub w: f32,
@@ -722,7 +722,7 @@ impl Border {
 
 pub use crate::vars::Vars;
 
-/// Valeurs rares, partagées tant que personne ne les change.
+/// Rare values, shared as long as nobody changes them.
 #[derive(Debug)]
 pub struct Cold<T>(Rc<T>);
 impl<T> Clone for Cold<T> {
@@ -742,22 +742,22 @@ impl<T: Clone> std::ops::DerefMut for Cold<T> {
     }
 }
 
-/// Propriétés d'un élément. Les courantes sont ici, les rares dans `Own` et `Inh`,
-/// atteintes par le même nom : `style.filter` lit `style.own.filter`.
+/// Properties of an element. The common ones are here, the rare ones in `Own` and `Inh`,
+/// reached by the same name: `style.filter` reads `style.own.filter`.
 #[derive(Clone, Debug)]
 pub struct Style {
-    /// Fond ou bordure choisis par la page : le champ perd son dessin d'origine
+    /// Background or border chosen by the page: the field loses its original look
     pub themed: bool,
     pub ubidi: UBidi,
-    // ---- hérités
+    // ---- inherited
     pub vars: Vars,
     pub color: Color,
     pub family: Rc<Vec<Family>>,
     pub font_size: f32,
-    /// Mot-clé de taille (1 à 8, 4 = medium, 0 = aucun), taille absolue
+    /// Size keyword (1 to 8, 4 = medium, 0 = none), absolute size
     pub fkw: u8,
     pub fabs: bool,
-    /// Taille demandée avant zoom ou taille minimale
+    /// Size requested before zoom or minimum size
     pub weight: f32,
     pub fstyle: FontStyle,
     pub stretch: f32,
@@ -791,21 +791,21 @@ pub struct Style {
     pub caption_bottom: bool,
     pub empty_hide: bool,
     pub tshadow: Rc<Vec<Shadow>>,
-    /// 0 : jamais, 1 : sauf les idéogrammes, 2 : toujours
+    /// 0: never, 1: except ideographs, 2: always
     pub skip_ink: u8,
     pub img_render: ImgRender,
     pub dark: bool,
     pub zoom: f32,
-    /// Déclarations qui dépendent de currentcolor : un enfant qui les reprend les calcule avec sa couleur
+    /// Declarations that depend on currentcolor: a child that takes them over computes them with its colour
     pub cur_decls: Option<Rc<Vec<(Rc<str>, Rc<Vec<T>>)>>>,
     pub lang: Rc<str>,
     pub pointer_none: bool,
-    // ---- non hérités
+    // ---- not inherited
     pub display: Disp,
     pub orig_inline: bool,
-    /// Sans boîte (display:contents) dans un conteneur flexible ou une grille : ses enfants en sont les éléments
+    /// Without a box (display:contents) in a flex or grid container: its children are its items
     pub items: bool,
-    /// Commande de formulaire en ligne pour l'auteur, posée comme un bloc en ligne
+    /// Form control that is inline for the author, placed as an inline block
     pub faux: bool,
     pub pos: Pos,
     pub float: FloatK,
@@ -814,7 +814,7 @@ pub struct Style {
     pub ovy: Overflow,
     pub inset: [Size; 4],
     pub margin: [Size; 4],
-    /// Marges par défaut du navigateur, ignorées en mode ancien au bord de body et des cellules
+    /// Default margins of the browser, ignored in quirks mode at the edge of body and cells
     pub quirky: [bool; 4],
     pub padding: [LP; 4],
     pub border: [Border; 4],
@@ -828,7 +828,7 @@ pub struct Style {
     pub border_box: bool,
     pub fdir: FlexDir,
     pub fwrap: FlexWrap,
-    /// Nombre minimal de lignes d'un flex équilibré
+    /// Minimum number of lines of a balanced flex container
     pub flines: u32,
     pub grow: f32,
     pub shrink: f32,
@@ -848,7 +848,7 @@ pub struct Style {
     pub bgc: Color,
     pub bshadow: Rc<Vec<Shadow>>,
     pub valign: VAlign,
-    /// Bits : 1 size, 2 layout, 4 paint, 8 inline-size, 16 style
+    /// Bits: 1 size, 2 layout, 4 paint, 8 inline-size, 16 style
     pub contain: u8,
     pub ctype: u8,
     pub own: Cold<Own>,
@@ -875,16 +875,16 @@ impl std::ops::DerefMut for Own {
         &mut self.inh
     }
 }
-/// Propriétés rares non héritées.
+/// Rare properties, not inherited.
 #[derive(Clone, Debug)]
 pub struct Own {
     pub inh: Cold<Inh>,
-    /// Boîte de référence de « overflow: clip » et marge autour d'elle
+    /// Reference box of "overflow: clip" and margin around it
     pub ov_clip_margin: (BoxRef, f32),
     pub snap: Snap,
     pub corner: [f32; 4],
     pub bimage: Rc<BorderImage>,
-    /// (auto ?, rapport)
+    /// (auto?, ratio)
     pub aspect: Option<(bool, Option<f32>)>,
     pub tcols: Rc<Template>,
     pub trows: Rc<Template>,
@@ -926,7 +926,7 @@ pub struct Own {
     pub col_count: Option<u32>,
     pub col_width: Option<f32>,
     pub col_height: Option<f32>,
-    /// column-wrap : 0 auto, 1 wrap, 2 nowrap
+    /// column-wrap: 0 auto, 1 wrap, 2 nowrap
     pub col_wrap: u8,
     pub col_rule: Border,
     pub row_rule: Border,
@@ -938,7 +938,7 @@ pub struct Own {
     pub br_inside: BreakK,
     pub fit: Fit,
     pub opos: (LP, LP),
-    /// Partie de l'image qui sert d'image entière
+    /// Part of the image used as the whole image
     pub oview: Option<Rc<Shape>>,
     pub cname: Rc<Vec<Rc<str>>>,
     pub ci_size: (Option<Option<f32>>, Option<Option<f32>>),
@@ -948,19 +948,19 @@ pub struct Own {
     pub shape_margin: LP,
     pub shape_thresh: f32,
     pub will_sc: bool,
-    /// will-change : 1 et 2 bloc conteneur même pour les fixes (2 aussi en ligne), 4 pour les
-    /// absolus, 8 un rang ; 16 : l'élément porte un nom de transition
+    /// will-change: 1 and 2 containing block even for fixed ones (2 inline too), 4 for
+    /// absolute ones, 8 a rank; 16: the element carries a transition name
     pub will_cb: u8,
     pub line_clamp: Option<u32>,
     pub text_overflow: Option<Rc<str>>,
     pub box_trim: (bool, bool),
-    /// margin-trim : haut, fin de ligne, bas, début de ligne (dans le sens du texte)
+    /// margin-trim: top, line end, bottom, line start (in the text direction)
     pub mtrim: [bool; 4],
     pub resize: bool,
     pub gutter: u8,
-    /// `scroll-marker-group` : 1 avant, 2 après ; `scroll-target-group: auto`
+    /// `scroll-marker-group`: 1 before, 2 after; `scroll-target-group: auto`
     pub marks: u8,
-    /// border-shape : une ou deux formes et leur boîte
+    /// border-shape: one or two shapes and their box
     pub border_shape: Option<Rc<Vec<(Shape, BoxRef)>>>,
     pub targets: bool,
     pub sb_width: u8,
@@ -968,18 +968,18 @@ pub struct Own {
     pub field_content: bool,
     /// appearance: base-select
     pub bare_sel: bool,
-    /// baseline-source : première (1) ou dernière (2) ligne de base
+    /// baseline-source: first (1) or last (2) baseline
     pub base_src: u8,
     pub initial_letter: Option<(f32, f32)>,
     pub anchor_name: Rc<Vec<Rc<str>>>,
     pub pos_anchor: Option<Rc<str>>,
     pub pos_area: Option<(u8, u8)>,
     pub anchor_scope: Rc<Vec<Rc<str>>>,
-    /// position-try-fallbacks et position-try-order
+    /// position-try-fallbacks and position-try-order
     pub pos_try: (Rc<Vec<Vec<Rc<str>>>>, u8),
-    /// position-visibility : 1 no-overflow, 2 anchors-visible, 4 anchors-valid, 8 always
+    /// position-visibility: 1 no-overflow, 2 anchors-visible, 4 anchors-valid, 8 always
     pub pos_vis: u8,
-    /// Fonctions anchor() gardées pour la mise en page : (propriété, jetons)
+    /// anchor() functions kept for layout: (property, tokens)
     pub anchored: Rc<Vec<(Rc<str>, Rc<Vec<T>>)>>,
     pub box_orient_v: bool,
     pub box_flex: f32,
@@ -991,7 +991,7 @@ pub struct Own {
     pub stop_op: f32,
     pub flood: Color,
     pub flood_op: f32,
-    /// Couleur de filtre tirée de currentcolor : le résultat ne peut pas guider un déplacement
+    /// Filter colour taken from currentcolor: the result cannot guide a displacement
     pub taint: bool,
     pub lighting: Color,
     pub x: Option<LP>,
@@ -1012,7 +1012,7 @@ pub struct Own {
     pub offset_anchor: Option<(LP, LP)>,
     pub rule_break: u8,
 }
-/// Propriétés rares héritées.
+/// Rare inherited properties.
 #[derive(Clone, Debug)]
 pub struct Inh {
     pub features: Rc<Vec<([u8; 4], u32)>>,
@@ -1021,7 +1021,7 @@ pub struct Inh {
     pub numeric: Rc<Vec<([u8; 4], u32)>>,
     pub east_asian: Rc<Vec<([u8; 4], u32)>>,
     pub alternates: Rc<Vec<([u8; 4], u32)>>,
-    /// font-variant-alternates par noms : (genre, nom)
+    /// font-variant-alternates by name: (kind, name)
     pub alt_names: Rc<Vec<(Rc<str>, Rc<str>)>>,
     pub lang_ov: Rc<str>,
     pub emoji_variant: u8,
@@ -1033,7 +1033,7 @@ pub struct Inh {
     pub size_adjust: Option<(u8, f32)>,
     pub palette: Rc<str>,
     pub hyphen_char: Option<Rc<str>>,
-    /// Longueur du mot, lettres avant, lettres après
+    /// Length of the word, letters before, letters after
     pub hyph_lim: [u16; 3],
     pub tjustify: TJustify,
     pub orient: TextOrient,
@@ -1050,16 +1050,16 @@ pub struct Inh {
     pub orphans: i32,
     pub widows: i32,
     pub hanging: u8,
-    /// -webkit-text-security : signe qui cache chaque lettre
+    /// -webkit-text-security: sign that hides each letter
     pub veil: Option<char>,
     pub ruby_under: bool,
     pub ruby_align: u8,
     pub ruby_over: u8,
     pub in_ruby: bool,
     pub text_box_edge: (u8, u8),
-    /// `text-fit` : 1 agrandir ou 2 rétrécir, 0 ensemble, 1 par ligne ou 2 par ligne dernière comprise, facteur limite
+    /// `text-fit`: 1 grow or 2 shrink, 0 together, 1 per line or 2 per line including the last, limit factor
     pub text_fit: (u8, u8, f32),
-    /// Formules : niveau d'exposant, grand style, exposants à leur hauteur normale
+    /// Formulas: script level, display style, scripts at their normal height
     pub math_depth: i32,
     pub math_style: bool,
     pub math_shift: bool,
@@ -1371,7 +1371,7 @@ impl Default for Style {
     }
 }
 
-/// Retire tout ce qui ferait d'une boîte un repère ou un calque.
+/// Removes everything that would make a box a reference or a layer.
 pub fn plain(s: &mut Style) {
     let d = Style::default();
     s.transform = d.transform.clone();
@@ -1384,19 +1384,19 @@ pub fn plain(s: &mut Style) {
     }
 }
 impl Style {
-    /// Style de départ d'un enfant : propriétés héritées du parent, les autres à leur valeur initiale.
+    /// Starting style of a child: properties inherited from the parent, the others at their initial value.
     pub fn child_of(p: &Style, init: &Style) -> Style {
         let mut s = p.clone();
         s.reset_own(init);
         s
     }
-    /// Ce que reçoivent les éléments d'un svg agrandi : leurs mesures sont celles du dessin, agrandi en bloc.
+    /// What the elements of a zoomed svg receive: their measures are those of the drawing, zoomed as a block.
     pub fn unzoomed(&self) -> Style {
         let mut s = self.scaled(1.0 / self.zoom);
         s.zoom = 1.0;
         s
     }
-    /// Même style du point de vue des enfants : propriétés héritées égales.
+    /// Same style from the children's point of view: equal inherited properties.
     pub fn same_for_kids(&self, o: &Style) -> bool {
         macro_rules! r { ($($f:ident),*) => { $( (Rc::ptr_eq(&self.$f, &o.$f) || self.$f == o.$f) )&&* } }
         macro_rules! v { ($($f:ident),*) => { $( self.$f == o.$f )&&* } }
@@ -1416,7 +1416,7 @@ impl Style {
             )
             && self.vars.same(&o.vars)
     }
-    /// Même mise en page : seules des couleurs ou des ombres diffèrent.
+    /// Same layout: only colours or shadows differ.
     pub fn same_layout(&self, o: &Style) -> bool {
         if self.bgc.is_clear() != o.bgc.is_clear() || self.bshadow.is_empty() != o.bshadow.is_empty() {
             return false;
@@ -1428,18 +1428,18 @@ impl Style {
         for (a, b) in s.border.iter_mut().zip(&o.border) {
             a.c = b.c.clone()
         }
-        // Aucun champ n'échappe à l'écriture complète, même ajouté plus tard
+        // No field escapes being written in full, even if added later
         format!("{s:?}") == format!("{o:?}")
     }
-    /// Remet les propriétés non héritées à leur valeur initiale.
+    /// Resets the non-inherited properties to their initial value.
     pub fn reset_own(&mut self, i: &Style) {
         thread_local! {
-            /// Dernières valeurs rares de départ, pour les mêmes valeurs héritées
+            /// Last rare starting values, for the same inherited values
             static LAST: std::cell::RefCell<Option<(Cold<Own>, Cold<Own>)>> = const { std::cell::RefCell::new(None) };
         }
         macro_rules! r { ($($f:ident),*) => { $( self.$f = i.$f.clone(); )* } }
         r!(themed, ubidi, display, orig_inline, items, faux, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
-        // Écrire une valeur rare la sépare de celles des autres éléments : seulement si elle change
+        // Writing a rare value separates it from those of the other elements: only if it changes
         if self.in_ruby != i.in_ruby {
             self.in_ruby = i.in_ruby
         }
@@ -1455,7 +1455,7 @@ impl Style {
             o
         })
     }
-    /// Famille « monospace » seule : taille par défaut de 13 px
+    /// "monospace" family alone: default size of 13 px
     pub fn mono(&self) -> bool {
         matches!(&self.family[..], [Family::Generic("monospace")])
     }
@@ -1465,7 +1465,7 @@ impl Style {
     pub fn has_transform(&self) -> bool {
         !self.transform.is_empty() || self.translate.is_some() || self.rotate.is_some() || self.scale.is_some() || self.offset_path.is_some()
     }
-    /// Un effet qui fait un bloc conteneur même d'une boîte en ligne.
+    /// An effect that makes even an inline box a containing block.
     pub fn tinted(&self) -> bool {
         !self.filter.is_empty() || !self.backdrop.is_empty() || self.will_cb & 2 != 0
     }
@@ -1480,8 +1480,8 @@ impl Style {
     }
 }
 #[test]
-fn tailles() {
-    // La taille d'un style compte : il y en a des dizaines par petite page
+fn style_sizes() {
+    // The size of a style matters: there are dozens of them per small page
     eprintln!("{} {} {}", size_of::<Style>(), size_of::<Own>(), size_of::<Inh>());
     assert!(size_of::<Style>() < 1200)
 }

@@ -1,4 +1,4 @@
-//! `une page.html largeur hauteur sortie.png [échelle]` : dessine une page ouverte, sur blanc.
+//! `page page.html width height output.png [scale]`: draws an open page, on white.
 fn main() {
     std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
         let a: Vec<String> = std::env::args().skip(1).collect();
@@ -11,7 +11,7 @@ fn main() {
         let (w, h) = ((w as f32 * s) as u32, (h as f32 * s) as u32);
         let mut px = vec![0; (w * h * 4) as usize];
         p.paint(0, 0, w, h, s, &mut px);
-        println!("{} morceaux, étendue {:?}, contenu {:?}, premier pixel {:?}, manque {:?}", p.boxes().len(), p.ink(), p.content_size(), &px[..4], p.missing());
+        println!("{} pieces, extent {:?}, content {:?}, first pixel {:?}, missing {:?}", p.boxes().len(), p.ink(), p.content_size(), &px[..4], p.missing());
         let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|i| (p[i] as u32 + 255 - p[3] as u32).min(255) as u8)).collect();
         image::save_buffer(&a[3], &rgb, w, h, image::ColorType::Rgb8).unwrap();
     }).unwrap().join().unwrap()

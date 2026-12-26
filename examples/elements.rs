@@ -1,4 +1,4 @@
-//! `seuls page.html…` : dessiner seule la racine doit donner la page entière, et dessiner un élément ne doit rien changer à la page.
+//! `elements page.html…`: drawing the root alone must give the whole page, and drawing an element must change nothing in the page.
 use kalka_engine::{Engine, Page};
 fn main() {
     std::thread::Builder::new().stack_size(kalka_engine::STACK).spawn(run).unwrap().join().unwrap()
@@ -20,20 +20,20 @@ fn run() {
             bad += 1;
             println!("{d} {f}")
         }
-        // Rien ne se dessine hors de l'étendue annoncée
+        // Nothing is drawn outside the reported extent
         for k in p.query_all("body *").into_iter().step_by(7).take(6) {
             let [x, y, w, h] = p.ink_of(k);
             p.paint_node(k, 0, 0, 800, 600, 1.0, &mut b);
             let out = b.chunks(4).enumerate().filter(|(i, c)| c[3] > 8 && { let (u, v) = ((i % 800) as f32, (i / 800) as f32); u + 3.0 < x || v + 3.0 < y || u > x + w + 2.0 || v > y + h + 2.0 }).count();
             if out > 0 {
                 tight += 1;
-                println!("hors étendue {out} {} {f}", p.name(k))
+                println!("outside extent {out} {} {f}", p.name(k))
             }
         }
         p.paint(0, 0, 800, 600, 1.0, &mut b);
         if a != b {
-            println!("page changée {f}")
+            println!("page changed {f}")
         }
     }
-    println!("{n} pages, {bad} différentes, {tight} éléments débordent")
+    println!("{n} pages, {bad} different, {tight} elements overflow")
 }

@@ -34,7 +34,7 @@ fn main() {
                     let g = kalka_engine::Tools::new(kalka_engine::disk());
                     shot(&g, &s, &out, w, h).map_err(|e| eprintln!("{e}")).is_ok()
                 }
-                (Some("lot"), Some(s)) => {
+                (Some("batch" | "lot"), Some(s)) => {
                     let Ok(t) = std::fs::read_to_string(&s) else {
                         eprintln!("{s}: cannot read");
                         return false;
@@ -57,7 +57,7 @@ fn main() {
                             }
                             Err(e) => {
                                 let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-                                eprintln!("PANNE {} : {m}", v[0]);
+                                eprintln!("CRASH {} : {m}", v[0]);
                                 g = kalka_engine::Tools::new(kalka_engine::disk());
                                 ok = false
                             }
@@ -66,7 +66,7 @@ fn main() {
                     ok
                 }
                 _ => {
-                    eprintln!("kalka-engine shot page.html -o image.png --width 1280 --height 800\nkalka-engine lot list.tsv");
+                    eprintln!("kalka-engine shot page.html -o image.png --width 1280 --height 800\nkalka-engine batch list.tsv");
                     false
                 }
             }

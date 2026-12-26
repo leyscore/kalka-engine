@@ -1,6 +1,6 @@
 # Kalka Engine: library guide
 
-Programs in `examples/`: `hello.rs` (the simplest), `une.rs` (one page), `vif.rs` and `edits.rs` (editing), `lire.rs` (styles and letters), `svg.rs` (text export), `seul.rs` (a single element).
+Programs in `examples/`: `hello.rs` (the simplest), `page.rs` (one page), `tiles.rs` and `edits.rs` (editing), `read.rs` (styles and letters), `svg.rs` (text export), `element.rs` (a single element).
 
 ```rust
 // In a thread with a large stack: std::thread::Builder::new().stack_size(kalka_engine::STACK)
@@ -59,7 +59,7 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y in pixels of the zoomed image;
   - `after`: this run comes after the first `after` boxes of `boxes()`.
   - `letters`, a list of `Letter`: `font` (a small number), `glyph`, `x`, `y`, `advance`, `axes` (2 × 2 matrix of the letter), `text` it stands for.
 - `svg_text_runs() -> Vec<TextRun>`: the same for the `<text>` elements of the document's SVGs, by node and by style. The `x`, `y` and `axes` of each letter follow the path, `matrix` leads to the page, `after` places the text with its SVG. `color` is the fill if it is plain, transparent otherwise (gradient, pattern). Texts repeated by `<use>` are not listed.
-- For an SVG `<text>`, `lines` gives one `TextLine` per letter: `rect` = `[0, top, advance, height]` in the letter's own space, `matrix` from that space to the page (viewBox, transforms, rotation along the path), `xs` = 0 and the advance (shared if the letter covers several characters, reversed if `rtl`). A letter outside the path is absent. An empty text gives an empty `TextLine` where its first letter would be, with the element to fill as `node` (`text`, `tspan` or `textPath`). Example: `examples/svgtexte.rs`.
+- For an SVG `<text>`, `lines` gives one `TextLine` per letter: `rect` = `[0, top, advance, height]` in the letter's own space, `matrix` from that space to the page (viewBox, transforms, rotation along the path), `xs` = 0 and the advance (shared if the letter covers several characters, reversed if `rtl`). A letter outside the path is absent. An empty text gives an empty `TextLine` where its first letter would be, with the element to fill as `node` (`text`, `tspan` or `textPath`). Example: `examples/svg_text.rs`.
 - `letter(font, glyph) -> Option<Shape>`: `Contour { path, bold }`, or `Image { png, rect }` for colour emoji, in 1/1000 of the font size, y pointing down. Synthetic slant is part of the outline; `bold` is the width of a stroke to add around it (0 most of the time).
 - `font_family(font)`. Font numbers are only valid for this page.
 - `ink_of(node) -> [x, y, width, height]`: the extent of a single element with its content. The width is zero if it draws nothing.

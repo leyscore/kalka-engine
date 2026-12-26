@@ -1,4 +1,4 @@
-//! Lecture du HTML (et du XML pour les fichiers .xht et .svg).
+//! Reading HTML (and XML for .xht and .svg files).
 use crate::dom::*;
 use crate::entities::ENTITIES;
 
@@ -101,7 +101,7 @@ pub fn decode_entities(s: &str, attr: bool, extra: &[(String, String)]) -> Strin
     o
 }
 
-/// Annotation d'une formule écrite en HTML.
+/// Annotation of a formula written in HTML.
 fn written_html(e: &Elem) -> bool {
     e.ns == Ns::MathMl && e.name == "annotation-xml" && e.attr("encoding").is_some_and(|v| v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml"))
 }
@@ -150,7 +150,7 @@ impl<'a> Lexer<'a> {
                 return Tok::Comment;
             }
             let a = self.src[from..].find("-->").map(|x| x + 3);
-            // Cherché seulement avant la fin normale : ailleurs, toute la page serait relue à chaque commentaire
+            // Only looked for before the normal end: elsewhere, the whole page would be read again at each comment
             let b = self.src[from..a.map_or(self.s.len(), |a| from + a)].find("--!>").map(|x| x + 4);
             let e = [a, b].into_iter().flatten().min();
             self.i = e.map(|x| from + x).unwrap_or(self.s.len());
@@ -187,7 +187,7 @@ impl<'a> Lexer<'a> {
             let body = &self.src[from..j.min(self.s.len())];
             self.i = (j + 1).min(self.s.len());
             if let Some(k) = body.find('[') {
-                // Entités déclarées dans le sous-ensemble interne
+                // Entities declared in the internal subset
                 let mut r = &body[k..];
                 while let Some(e) = r.find("<!ENTITY") {
                     r = &r[e + 8..];
@@ -342,7 +342,7 @@ struct Builder<'a> {
     dom: Dom,
     lx: Lexer<'a>,
     open: Vec<NodeId>,
-    /// None = marqueur
+    /// None = marker
     fmt: Vec<Option<NodeId>>,
     mode: Mode,
     tmodes: Vec<Mode>,
@@ -645,7 +645,7 @@ impl<'a> Builder<'a> {
             self.lx.cdata = self.dom.elem(c).is_some_and(|e| e.ns != Ns::Html);
             let t = self.lx.next(&mut ents);
             if matches!(t, Tok::Eof) {
-                // Crée html, head et body s'ils manquent
+                // Creates html, head and body if they are missing
                 for _ in 0..4 {
                     if matches!(self.mode, Mode::Initial | Mode::BeforeHtml | Mode::BeforeHead | Mode::InHead | Mode::AfterHead) {
                         self.step(Tok::Eof)
@@ -1113,7 +1113,7 @@ impl<'a> Builder<'a> {
                                 )
                         })
                     {
-                        // La racine d'ombre reçoit le contenu ; l'élément template lui-même n'entre pas dans l'arbre.
+                        // The shadow root receives the content; the template element itself does not enter the tree.
                         let r = self.dom.push(Kind::ShadowRoot);
                         self.dom.shadow.insert(host, r);
                         let tn = self.dom.push(Kind::Element(Elem { name: "template".into(), ns: Ns::Html, attrs: attrs.clone() }));
@@ -1601,7 +1601,7 @@ pub fn parse_xml(src: &str) -> Dom {
     d.xml = true;
     let mut lx = Lexer { s: src.as_bytes(), src, i: 0, xml: true, raw: None, cdata: false };
     let mut open: Vec<(NodeId, String)> = vec![(0, String::new())];
-    // Pile des espaces de noms : (préfixe, uri)
+    // Stack of namespaces: (prefix, uri)
     let mut nss: Vec<Vec<(String, String)>> = vec![vec![]];
     let mut ents = vec![];
     loop {

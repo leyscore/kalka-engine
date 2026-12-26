@@ -1,9 +1,9 @@
-//! Filets dessinés dans les espaces entre pistes, lignes et colonnes (css-gaps).
+//! Rules drawn in the gaps between tracks, lines and columns (css-gaps).
 use crate::color::Color;
 use crate::style::*;
 use std::rc::Rc;
 
-/// Liste de valeurs avec une partie répétée au milieu.
+/// List of values with a repeated part in the middle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rep<T> {
     pub pre: Vec<T>,
@@ -33,7 +33,7 @@ impl<T: Clone> Rep<T> {
         Rep { pre: self.pre.iter().map(&f).collect(), auto: self.auto.iter().map(&f).collect(), post: self.post.iter().map(&f).collect() }
     }
 }
-/// Réglages d'un sens : 0 filets de colonnes, 1 filets de rangées.
+/// Settings of a direction: 0 column rules, 1 row rules.
 #[derive(Clone, Debug, Default)]
 pub struct Axis {
     pub w: Rep<f32>,
@@ -43,7 +43,7 @@ pub struct Axis {
     pub brk: u8,
     /// 0 normal, 1 all, 2 around, 3 between
     pub vis: u8,
-    /// Retraits : bout début, bout fin, croisement début, croisement fin ; None = overlap-join
+    /// Insets: start end, finish end, start crossing, finish crossing; None = overlap-join
     pub inset: [Option<LP>; 4],
 }
 #[derive(Clone, Debug, Default)]
@@ -57,24 +57,24 @@ impl Deco {
         Deco { ax: [z(), z()], over: false }
     }
 }
-/// Morceau d'un espace, entre deux croisements.
+/// Piece of a gap, between two crossings.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Seg {
     pub a: f32,
     pub b: f32,
     pub show: bool,
-    /// Couvert par un élément à cheval
+    /// Covered by a spanning item
     pub shut: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cross {
-    /// Largeur de l'espace croisé et de son filet
+    /// Width of the crossed gap and of its rule
     pub w: f32,
     pub rw: f32,
-    /// Un espace part d'ici ; son filet se voit
+    /// A gap starts here; its rule is seen
     pub open: bool,
     pub deco: bool,
-    /// Coupure de colonne qui tombe dedans
+    /// Column break that falls inside
     pub at: Option<f32>,
 }
 #[derive(Clone, Debug, Default)]
@@ -83,16 +83,16 @@ pub struct Line {
     pub i: usize,
     pub n: usize,
     pub segs: Vec<Seg>,
-    /// Une coupure de colonne tombe dans cet espace : pas de filet
+    /// A column break falls in this gap: no rule
     pub cut: bool,
-    /// Croisements entre deux morceaux
+    /// Crossings between two pieces
     pub x: Vec<Cross>,
-    /// Croisements aux deux bouts (boîte souple)
+    /// Crossings at both ends (flexible box)
     pub ends: [Option<Cross>; 2],
-    /// Coupé pour une seule colonne, dont il peut déborder
+    /// Clipped for a single column, which it can overflow
     pub own: bool,
 }
-/// Filet prêt à peindre, en coordonnées logiques : le long de l'axe, position, sens.
+/// Rule ready to paint, in logical coordinates: along the axis, position, direction.
 pub struct Bar {
     pub ax: usize,
     pub a: f32,
@@ -101,7 +101,7 @@ pub struct Bar {
     pub st: Border,
     pub own: bool,
 }
-/// Limite de colonne qui tombe dans l'espace [a, b], s'il y en a une.
+/// Column edge that falls in the gap [a, b], if there is one.
 pub fn cut(fr: Option<(f32, f32)>) -> impl Fn(f32, f32) -> Option<f32> {
     move |a, b| {
         let f = fr?;
@@ -153,7 +153,7 @@ pub fn bars(st: &Style, ax: usize, l: &[Line]) -> Vec<Bar> {
                     _ => 0.0,
                 }
             };
-            // Bout qui donne sur une coupure de colonne : le filet va jusqu'à elle
+            // End that opens on a column break: the rule goes up to it
             let end = if j + 1 < n { l.x[j].at } else { None };
             let a = match i.checked_sub(1).and_then(|k| l.x[k].at) {
                 Some(e) => e + off(Some(Cross { deco: false, ..l.x[i - 1] }), 0),
@@ -178,10 +178,10 @@ pub fn both(st: &Style, l: [Vec<Line>; 2]) -> Vec<Bar> {
         a
     }
 }
-/// Grille : pistes (début, taille) par axe, éléments (début et nombre de pistes par axe).
-/// `cols` et `rows` sont les pistes ; un élément est (colonne, nb, rangée, nb).
+/// Grid: tracks (start, size) per axis, items (start and number of tracks per axis).
+/// `cols` and `rows` are the tracks; an item is (column, count, row, count).
 pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2], items: &[(usize, usize, usize, usize)], cut: &dyn Fn(f32, f32) -> Option<f32>, tall: Option<f32>) -> Vec<Bar> {
-    // Pistes repliées : leurs espaces n'en font qu'un
+    // Collapsed tracks: their gaps are one
     let keep = |t: &[(f32, f32)], g: f32| -> Vec<usize> {
         let ok = |k: usize| t[k].1 > 0.0 || g <= 0.0 || !((k > 0 && (t[k].0 - t[k - 1].0 - t[k - 1].1).abs() < 0.01) || (k == 0 && t.len() > 1 && (t[1].0 - t[0].0 - t[0].1).abs() < 0.01) || (k + 1 < t.len() && (t[k + 1].0 - t[k].0).abs() < 0.01));
         (0..t.len()).filter(|k| ok(*k)).collect()
@@ -229,7 +229,7 @@ pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2],
         }
     }
     if let Some(tall) = tall {
-        // Une rangée de colonnes coupée en deux n'a pas d'espace entre ses morceaux
+        // A row of columns broken in two has no gap between its pieces
         let mut done = 0.0;
         let real: Vec<bool> = (0..l[1].len()).map(|k| {
             let r = rows[rk[k]];
@@ -245,7 +245,7 @@ pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2],
             i += r as usize
         }
     }
-    // Croisements : ce que montre l'autre sens de part et d'autre
+    // Crossings: what the other direction shows on either side
     for ax in 0..2 {
         let other = l[1 - ax].clone();
         let none = st.gaps.ax[1 - ax].brk == 1;
@@ -265,7 +265,7 @@ pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2],
     let cap = |k: usize| st.gaps.ax[0].inset[k].as_ref().map_or(0.0, |v| v.raw(0.0));
     let (c0, c1) = (cap(0), cap(1));
     if tall.is_none() && (c0 != 0.0 || c1 != 0.0) {
-        // Un filet coupé par une colonne a un bout de chaque côté
+        // A rule cut by a column has an end on each side
         let mut out = vec![];
         for b in v {
             let (mut hi, mut end) = (b.b, b.b);
@@ -283,7 +283,7 @@ pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2],
     }
     v
 }
-/// Boîte souple : une ligne = (début, fin sur l'axe transversal, éléments (début, fin) dans l'ordre de placement).
+/// Flexible box: a line = (start, end on the cross axis, items (start, end) in placement order).
 pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32)>)], fr: Option<(f32, f32)>, spans: &[Vec<(f32, f32, bool)>]) -> Vec<Bar> {
     let cut = &cut(fr);
     let (ia, la) = if row { (0, 1) } else { (1, 0) };
@@ -291,7 +291,7 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
     let ng: usize = lines.iter().map(|l| l.2.len().saturating_sub(1)).sum();
     let mut out: [Vec<Line>; 2] = [vec![], vec![]];
     let mut g = 0;
-    // Lignes dans l'ordre de l'écran
+    // Lines in screen order
     let cross = |a: usize, b: usize| {
         let (p, q) = if lines[a].0 <= lines[b].0 { (a, b) } else { (b, a) };
         (lines[p].1, lines[q].0)
@@ -308,7 +308,7 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
         if rev {
             std::mem::swap(&mut p, &mut n)
         }
-        // Les filets d'une ligne vont jusqu'à la coupure qui la suit ou la précède
+        // The rules of a line go up to the break that follows or precedes it
         let (mut l0, mut l1) = (l.0, l.1);
         if row {
             for o in [k.checked_sub(1), Some(k + 1)].into_iter().flatten().filter(|o| *o < nl) {
@@ -319,7 +319,7 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
             }
         }
         if let Some(fr) = fr.filter(|_| row && !spans.is_empty()) {
-            // Colonne par colonne : un filet avant chaque élément qui s'y trouve, sauf le premier de la ligne à l'écran
+            // Column by column: a rule before each item found in it, except the first of the line on screen
             let back = l.2.len() > 1 && l.2[0].0 > l.2[1].0;
             let (c0, c1) = (crate::brk::col_at(fr, l.0).0, crate::brk::col_at(fr, (l.1 - 0.03).max(l.0)).0);
             for c in c0..=c1 {
@@ -350,7 +350,7 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
             g += 1
         }
     }
-    // Des morceaux qui se rejoignent aux croisements ne font qu'un filet
+    // Pieces that join at the crossings are a single rule
     let brk = st.gaps.ax[la].brk == 2 && !(st.gaps.ax[la].inset[2].is_none() && st.gaps.ax[la].inset[3].is_none());
     for k in 0..nl.saturating_sub(1) {
         let (a, b) = cross(k, k + 1);

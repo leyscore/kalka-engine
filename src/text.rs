@@ -1,4 +1,4 @@
-//! Dessin des lettres et des traits de texte.
+//! Drawing of letters and text lines.
 use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::{Glyph, SFont, Seg};
@@ -14,13 +14,13 @@ type GKey = (usize, u32, u8, u8, [u32; 4]);
 #[derive(Default)]
 pub struct Glyphs {
     masks: RefCell<HashMap<GKey, Rc<Mask>>>,
-    /// Ombres de boîtes arrondies, sans leur milieu
+    /// Shadows of rounded boxes, without their middle
     pub shadows: RefCell<HashMap<[u32; 16], Rc<Mask>>>,
     luts: RefCell<HashMap<u8, Rc<[u8; 256]>>>,
     bits: RefCell<HashMap<(usize, u32, u32), Option<Rc<(Rc<crate::res::Bitmap>, f32, f32, f32)>>>>,
 }
 
-/// Contour d'un glyphe à sa taille, penché au besoin.
+/// Outline of a glyph at its size, slanted if needed.
 pub fn outline(f: &SFont, id: u32) -> Path {
     let s = f.size;
     let k = f.skew * s;
@@ -37,15 +37,15 @@ pub fn outline(f: &SFont, id: u32) -> Path {
         })
         .collect()
 }
-/// Épaisseur ajoutée par le faux gras.
+/// Thickness added by synthetic bold.
 pub fn embolden(size: f32) -> f32 {
     let k = if size <= 9.0 { 1.0 / 24.0 } else if size >= 36.0 { 1.0 / 32.0 } else { 1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * (size - 9.0) / 27.0 };
     size * k
 }
-/// Lettre en faux gras : son contour épaissi et son intérieur dans un même tracé, tournant dans le même sens.
+/// Letter in synthetic bold: its thickened outline and its interior in one path, turning the same way.
 fn fat(p: &Path, w: f32, res: f32) -> Path {
     let mut o = stroke(p, &Stroke { join: 0, ..Stroke::new(w) }, res);
-    // Sens du contour qui descend le plus bas : celui du dehors
+    // Direction of the outline that goes the lowest: the outer one
     let (mut low, mut turn) = (f32::MIN, 0.0);
     let (mut y1, mut area) = (f32::MIN, 0.0f32);
     let (mut a, mut b) = ((0.0, 0.0), (0.0, 0.0));
@@ -108,7 +108,7 @@ fn fat(p: &Path, w: f32, res: f32) -> Path {
 }
 const BIG: [i32; 4] = [-4000, -4000, 4000, 4000];
 
-/// Pixel où une lettre se pose, et le quart de pixel où elle y commence.
+/// Pixel where a letter lands, and the quarter pixel where it starts in it.
 fn seat(m: &H, x: f32, y: f32) -> Option<((i32, i32), u8, u8)> {
     let (dx, dy) = m.at(x, y);
     if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1e6 || dy.abs() > 1e6 {
@@ -120,14 +120,14 @@ fn seat(m: &H, x: f32, y: f32) -> Option<((i32, i32), u8, u8)> {
         let i = a.floor();
         (i as i32, ((a - i) * 4.0) as u8 & 3)
     };
-    // Pile entre deux pixels, aux erreurs de calcul près, on arrondit vers le bas de la page
+    // Exactly between two pixels, up to computation errors, we round towards the bottom of the page
     let whole = |a: f32| ((a + 0.50003).floor() as i32, 0u8);
-    // La ligne de base est calée sur un pixel entier quand le texte est droit
+    // The baseline is snapped to a whole pixel when the text is upright
     let ((ix, sx), (iy, sy)) = if v[3] == 0.0 && v[1] == 0.0 { (sub(dx), whole(dy)) } else if v[0] == 0.0 && v[4] == 0.0 { (whole(dx), sub(dy)) } else { (sub(dx), sub(dy)) };
     Some(((ix, iy), sx, sy))
 }
 impl Glyphs {
-    /// Correction de contraste de Skia (contraste 0,2, gamma 1,2).
+    /// Skia's contrast correction (contrast 0.2, gamma 1.2).
     fn lut(&self, c: [u8; 4]) -> Rc<[u8; 256]> {
         let f = |v: u8| (v as f32 / 255.0).powf_(1.1875);
         let a = c[3].max(1) as f32;
@@ -160,10 +160,10 @@ impl Glyphs {
         if let Some(m) = self.masks.borrow().get(&key) {
             return m.clone();
         }
-        // Points calés au soixante-quatrième de pixel, à la taille affichée, puis lettre penchée
+        // Points snapped to 1/64 of a pixel, at the displayed size, then the letter is slanted
         let z = m.scale_of().max(1e-6);
         let k = f.skew;
-        // Une matrice presque entière ne doit pas faire perdre un 64e à la taille
+        // A nearly whole matrix must not lose 1/64 of the size
         let sz = f.size * z * 64.0;
         let sz = if (sz - sz.round()).abs() < 0.02 { sz.round() } else { sz } / 64.0;
         let p: Path = f.face.drawn(id, sz).iter().map(|g| match *g {
@@ -180,8 +180,8 @@ impl Glyphs {
         self.masks.borrow_mut().insert(key, k.clone());
         k
     }
-    /// Pose un glyphe dont l'origine est (x, y) dans le repère m.
-    /// Lettre d'une ombre : un emoji n'y laisse que sa forme, dans la couleur de l'ombre.
+    /// Places a glyph whose origin is (x, y) in the space m.
+    /// Letter of a shadow: an emoji only leaves its shape there, in the colour of the shadow.
     #[allow(clippy::too_many_arguments)]
     pub fn shade(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, ink: &Color) {
         if !f.face.bitmap && !f.face.color {
@@ -201,7 +201,7 @@ impl Glyphs {
     #[allow(clippy::too_many_arguments)]
     pub fn glyph(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, fg: &Color, blend: Blend) {
         if f.face.bitmap || f.face.color {
-            // Mêmes places que les autres lettres : quart de pixel le long d'une ligne droite, ligne de base sur un pixel entier
+            // Same places as the other letters: quarter pixel along a straight line, baseline on a whole pixel
             let v = &m.0;
             let (qx, qy) = if m.scale_of() * f.size <= 256.0 && v[1] == 0.0 && v[3] == 0.0 && v[0] != 0.0 && v[4] != 0.0 && m.affine() {
                 let (dx, dy) = m.at(x, y);
@@ -227,7 +227,7 @@ impl Glyphs {
         let Some((at, sx, sy)) = seat(m, x, y) else { return };
         self.stamp(l, &self.mask(f, id, m, sx, sy), at, c, p, blend)
     }
-    /// Contour d'une lettre, d'épaisseur `w`, posé comme elle.
+    /// Outline of a letter, `w` thick, placed like it.
     #[allow(clippy::too_many_arguments)]
     pub fn outlined(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, w: f32, c: &Clip, p: &Paint) {
         let z = m.scale_of();
@@ -237,7 +237,7 @@ impl Glyphs {
         let Some((at, sx, sy)) = seat(m, x, y) else { return };
         let v = &m.0;
         let t = H::new(v[0], v[3], v[1], v[4], sx as f32 / 4.0, sy as f32 / 4.0);
-        // Le trait suit la lettre calée au soixante-quatrième de pixel, comme son remplissage
+        // The stroke follows the letter snapped to 1/64 of a pixel, like its fill
         let k = f.skew;
         let path: Path = f.face.drawn(id, f.size * z).iter().map(|g| match *g {
             Seg::M(x, y) => Seg::M(x - y * k, y),
@@ -278,7 +278,7 @@ impl Glyphs {
         let t = m.mul(&H::tr(x + b.1 * k, y - b.2 * k)).mul(&H::sc(k, k));
         if let Some(s) = ImgSh::glyph(&b.0, &t) {
             let r = Rect::new(0.0, 0.0, b.0.w as f32, b.0.h as f32);
-            // Droite, l'image remplit des pixels entiers, sans bord adouci
+            // Upright, the image fills whole pixels, without a softened edge
             let v = &t.0;
             let (t, r) = if t.affine() && v[1] == 0.0 && v[3] == 0.0 {
                 let ((x, y), (z, w)) = (t.at(0.0, 0.0), t.at(r.w, r.h));
@@ -321,7 +321,7 @@ fn load_bitmap(f: &SFont, id: u32, size: f32) -> Option<Rc<(Rc<crate::res::Bitma
     Some(Rc::new((Rc::new(bm), g.bearing_x + g.inner_bearing_x, top + g.inner_bearing_y, g.ppem_y)))
 }
 
-/// Repère d'une ligne : u le long du texte, v vers le dessous.
+/// Space of a line: u along the text, v downwards.
 pub fn line_h(wm: Wm, r: &Rect) -> H {
     match wm {
         Wm::Htb => H::tr(r.x, r.y),
@@ -329,8 +329,8 @@ pub fn line_h(wm: Wm, r: &Rect) -> H {
         _ => H::new(0.0, 1.0, -1.0, 0.0, r.x + r.w, r.y),
     }
 }
-/// Axe des lettres debout et ligne de base des lettres couchées. Dans une ligne verticale, tout part du haut du texte
-/// selon sa première police `p`  ; les lettres debout se centrent d’après les hauteurs de leur police `f`.
+/// Axis of upright letters and baseline of sideways letters. In a vertical line, everything starts from the top of the text
+/// according to its first font `p`; upright letters are centred using the heights of their own font `f`.
 pub fn axes(central: bool, asc: f32, p: &SFont, f: &SFont) -> (f32, f32) {
     if !central {
         return (asc, asc);
@@ -338,20 +338,20 @@ pub fn axes(central: bool, asc: f32, p: &SFont, f: &SFont) -> (f32, f32) {
     let top = asc - ((p.asc + p.desc) / 2.0).ceil();
     (top + p.asc - (f.asc - f.desc) / 2.0, top + p.asc)
 }
-/// Matrice et origine d'un glyphe dans le repère de la ligne.
-/// `asc` : axe des lettres debout ; `base` : ligne de base des lettres couchées.
+/// Matrix and origin of a glyph in the space of the line.
+/// `asc`: axis of upright letters; `base`: baseline of sideways letters.
 pub fn place(g: &Glyph, u: f32, (asc, base): (f32, f32)) -> (H, f32, f32) {
     if g.up {
-        // Debout dans une ligne tournée : on annule la rotation autour du point
-        // Repère local : x' = -v, y' = u
+        // Upright in a rotated line: we cancel the rotation around the point
+        // Local space: x' = -v, y' = u
         let r = H::new(0.0, -1.0, 1.0, 0.0, u, asc);
         return (r, g.xo, g.yo);
     }
     (H::ID, u + g.xo, base + g.yo)
 }
 
-/// Endroits où les glyphes croisent une bande horizontale. Comme dans Skia, les points de contrôle
-/// tombés dans la bande comptent aussi, même s'ils dépassent un peu du trait.
+/// Places where the glyphs cross a horizontal strip. As in Skia, the control points
+/// that fall in the strip count too, even if they stick out a little from the outline.
 pub fn crossings(f: &SFont, id: u32, x: f32, y: f32, top: f32, bot: f32, out: &mut Vec<(f32, f32)>) {
     let (top, bot) = (top - y, bot - y);
     let mut r: Option<(f32, f32)> = None;
@@ -391,7 +391,7 @@ pub fn crossings(f: &SFont, id: u32, x: f32, y: f32, top: f32, bot: f32, out: &m
                 add(p.0)
             }
         }
-        // Point de la courbe à l'instant `t`, par moitiés successives
+        // Point of the curve at time `t`, by successive halves
         let on = |t: f32| {
             let mut q = [(0.0, 0.0); 4];
             q[..n].copy_from_slice(v);

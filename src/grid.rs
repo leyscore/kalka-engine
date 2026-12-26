@@ -1,4 +1,4 @@
-//! Grilles.
+//! Grids.
 use crate::boxes::*;
 use crate::flex::spread;
 use crate::geom::Rect;
@@ -7,40 +7,40 @@ use crate::style::*;
 use std::rc::Rc;
 
 type Names = Vec<Vec<Rc<str>>>;
-/// Pistes reçues du parent par une sous-grille.
+/// Tracks received from the parent by a subgrid.
 #[derive(Clone, Default)]
 pub struct Sub {
     pub ax: [Option<(Vec<f32>, f32, Names)>; 2],
-    /// Lignes de base partagées avec la grille du dessus, dans les pistes d'ici
+    /// Baselines shared with the grid above, in the tracks here
     base: [Vec<Joint>; 2],
-    /// Ce qui manque à chaque piste pour ses bords et son écart : les suivantes commencent plus tôt
+    /// What each track lacks for its edges and gap: the following ones start earlier
     lack: [Vec<f32>; 2],
-    /// Nombre et noms des pistes dont la taille n'est pas encore connue
+    /// Number and names of the tracks whose size is not known yet
     count: [Option<(usize, Names)>; 2],
     pub ver: u32,
 }
-/// Ligne de base partagée : (piste, côté, distance au bord de ce côté).
+/// Shared baseline: (track, side, distance to the edge of that side).
 type Joint = (i32, bool, f32);
 struct Axis {
     tracks: Vec<Track>,
     names: Names,
-    /// Pistes d'un auto-fit : (début, fin)
+    /// Tracks of an auto-fit: (start, end)
     fit: Option<(usize, usize)>,
     sub: bool,
-    /// Noms écrits après « subgrid » sans parent à reprendre : seules les sous-grilles d'ici les voient
+    /// Names written after "subgrid" without a parent to take from: only the subgrids here see them
     lost: Names,
 }
 #[derive(Clone)]
 struct Gi {
     b: B,
-    /// Pour chaque axe (0 lignes, 1 colonnes) : début et longueur
+    /// For each axis (0 rows, 1 columns): start and length
     s: [i32; 2],
     n: [i32; 2],
 }
 struct Placed {
     ax: [Axis; 2],
     items: Vec<Gi>,
-    /// Nombre de pistes et décalage de la grille explicite
+    /// Number of tracks and offset of the explicit grid
     cnt: [i32; 2],
     off: [i32; 2],
 }
@@ -51,14 +51,14 @@ struct C {
     minc: f32,
     maxc: f32,
     j: Option<Joint>,
-    /// Marges, bordures et retraits : le minimum ne descend pas dessous
+    /// Margins, borders and padding: the minimum does not go below
     pad: f32,
-    /// Vient d'une sous-grille
+    /// Comes from a subgrid
     deep: bool,
-    /// Taille ou minimum écrits : une piste à limite fixe ne les réduit pas
+    /// Written size or minimum: a track with a fixed limit does not reduce them
     hard: bool,
 }
-/// Agrandit les enfants poussés par une ligne de base partagée.
+/// Enlarges the children pushed by a shared baseline.
 fn level(c: &mut [C]) {
     if c.iter().any(|x| x.j.is_some()) {
         let v: Vec<_> = c.iter().map(|x| x.j).collect();
@@ -69,15 +69,15 @@ fn level(c: &mut [C]) {
         }
     }
 }
-/// Axe de `k` posé le long de l'axe `i` de son parent.
+/// Axis of `k` that lies along axis `i` of its parent.
 fn along(k: &Style, p: &Style, i: usize) -> usize {
     if k.wm.vertical() == p.wm.vertical() { i } else { 1 - i }
 }
-/// L'enfant reprend-il les pistes de son parent le long de l'axe `i` du parent ?
+/// Does the child take its parent's tracks along axis `i` of the parent?
 fn takes(k: &Style, p: &Style, i: usize) -> bool {
     k.display.is_grid() && k.contain & (2 | 4) == 0 && k.ctype == 0 && [&k.trows, &k.tcols][along(k, p, i)].subgrid
 }
-/// Cet axe est-il parcouru à contresens du parent ?
+/// Is this axis travelled in the opposite direction to the parent?
 fn against(k: &Style, p: &Style, i: usize) -> bool {
     let (ka, a) = (Ax::of(k), Ax::of(p));
     [ka.bs, ka.is][along(k, p, i)] == [a.be, a.ie][i]
@@ -87,7 +87,7 @@ enum Mode {
     Def(f32),
     Min,
     Max,
-    /// Rangées d'une grille sans hauteur connue
+    /// Rows of a grid without a known height
     Rows,
 }
 const AUTO: Track = Track { min: Ts::Auto, max: Ts::Auto, fit: None, grp: 0 };
@@ -130,7 +130,7 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
         }
     }
     if t.subgrid {
-        // Noms de lignes seulement ; la répétition automatique prend ce qui reste
+        // Line names only; the automatic repetition takes what remains
         let mut v: Names = vec![];
         let mut auto = None;
         for x in &t.list {
@@ -159,7 +159,7 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
     for x in &t.list {
         match x {
             Tl::Repeat(k, l) if *k <= 0 => {
-                // Répétition automatique
+                // Automatic repetition
                 let (mut a, mut b) = (vec![], vec![vec![]]);
                 let rest: Vec<Tl> = t.list.iter().filter(|y| !matches!(y, Tl::Repeat(k, _) if *k <= 0)).cloned().collect();
                 flat(&rest, &mut a, &mut b);
@@ -191,7 +191,7 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
     Axis { tracks: tr, names: nm, fit, sub: false, lost: vec![] }
 }
 
-/// Marge automatique en haut ou en bas : l'enfant garde la hauteur de son contenu.
+/// Automatic margin at the top or bottom: the child keeps the height of its content.
 fn tall_ma(k: &Style, p: &Style) -> bool {
     let a = Ax::of(p);
     k.margin[a.bs].is_auto() || k.margin[a.be].is_auto()
@@ -200,7 +200,7 @@ impl L<'_> {
     fn sub_of(&self, b: &Bx) -> Option<Sub> {
         self.grid_sub.borrow().get(&(b.id & ((1 << 39) - 1))).cloned()
     }
-    /// Trouve la place de chaque enfant. `sp` : nombre de pistes imposées par un parent (lignes, colonnes).
+    /// Finds the place of each child. `sp`: number of tracks imposed by a parent (rows, columns).
     fn grid_place(&self, b: &Bx, aw: [Option<f32>; 2], gap: [f32; 2], least: [bool; 2], sp: [Option<usize>; 2], pn: [Option<&Names>; 2]) -> Placed {
         let st = &b.st;
         let tpl = [&st.trows, &st.tcols];
@@ -225,7 +225,7 @@ impl L<'_> {
                 }
             }
         }
-        // Zones nommées
+        // Named areas
         let ar = &st.areas;
         let expl0 = [ax[0].tracks.len(), ax[1].tracks.len()];
         let an = [ar.len(), ar.first().map(|r| r.len()).unwrap_or(0)];
@@ -251,7 +251,7 @@ impl L<'_> {
                 let c1 = (c..row.len()).take_while(|k| row[*k] == *n).last().unwrap_or(c) + 1;
                 let (s, e): (Rc<str>, Rc<str>) = (format!("{n}-start").into(), format!("{n}-end").into());
                 for (i, a, z) in [(0, r, r1), (1, c, c1)] {
-                    // Une zone plus longue que la sous-grille s'arrête à sa dernière ligne
+                    // An area longer than the subgrid stops at its last line
                     let end = if ax[i].sub { ax[i].tracks.len() } else { usize::MAX };
                     let (a, z) = (a.min(end), z.min(end));
                     if let Some(x) = ax[i].names.get_mut(a) {
@@ -264,7 +264,7 @@ impl L<'_> {
             }
         }
         let expl = [ax[0].tracks.len() as i32, ax[1].tracks.len() as i32];
-        // Ligne visée par une propriété
+        // Line targeted by a property
         let line = |i: usize, g: &GridLine, end: bool| -> Option<i32> {
             if g.is_auto() || g.span {
                 return None;
@@ -289,7 +289,7 @@ impl L<'_> {
             Some(if g.n > 0 { g.n - 1 } else { expl[i] + 1 + g.n })
         };
         let span = |i: usize, g: &GridLine, from: i32, back: bool| -> (i32, i32) {
-            // Longueur ; avec un nom, compte les lignes de ce nom
+            // Length; with a name, counts the lines with that name
             let n = g.n.max(1);
             if let Some(nm) = &g.name {
                 let mut left = n;
@@ -298,7 +298,7 @@ impl L<'_> {
                     k += if back { -1 } else { 1 };
                     let inside = k >= 0 && k <= expl[i];
                     if !inside && ax[i].sub {
-                        // Pas de ligne de plus dans une sous-grille : une seule piste
+                        // No extra line in a subgrid: a single track
                         return (if back { from - 1 } else { from + 1 }, 1);
                     }
                     if !inside || ax[i].names.get(k as usize).is_some_and(|v| v.contains(nm)) {
@@ -330,7 +330,7 @@ impl L<'_> {
             };
             match sp[i].filter(|_| ax[i].sub) {
                 Some(n) => {
-                    // Une sous-grille n'a pas de pistes en plus
+                    // A subgrid has no extra tracks
                     let n = n as i32;
                     match r {
                         (Some(a), l) => {
@@ -349,7 +349,7 @@ impl L<'_> {
             .map(|k| {
                 let mut r = resolve(0, &k.st);
                 let mut c = resolve(1, &k.st);
-                // Sous-grille sans longueur : autant que de noms de lignes
+                // Subgrid without a length: as many as line names
                 let kt = [&k.st.trows, &k.st.tcols];
                 for (i, x) in [(0usize, &mut r), (1, &mut c)] {
                     if kt[i].subgrid && k.st.display.is_grid() && !k.st.gline[i].span && !k.st.gline[i + 2].span && x.1 == 1 && (k.st.gline[i].is_auto() || k.st.gline[i + 2].is_auto()) {
@@ -360,7 +360,7 @@ impl L<'_> {
                 ([r.0, c.0], [r.1, c.1])
             })
             .collect();
-        // Bornes de la grille implicite
+        // Bounds of the implicit grid
         let mut lo = [0i32; 2];
         let mut hi = expl;
         for p in &pos {
@@ -371,7 +371,7 @@ impl L<'_> {
                 }
             }
         }
-        // Axe majeur : lignes (0) sauf si grid-auto-flow: column
+        // Major axis: rows (0) unless grid-auto-flow: column
         let (mj, mn) = if st.gflow_col { (1, 0) } else { (0, 1) };
         for p in &pos {
             if p.0[mn].is_none() {
@@ -454,7 +454,7 @@ impl L<'_> {
                 hi[i] = n as i32
             }
         }
-        // Pistes implicites avant et après
+        // Implicit tracks before and after
         for i in 0..2 {
             let au = autos[i];
             let pre = (-lo[i]) as usize;
@@ -481,7 +481,7 @@ impl L<'_> {
         let r = ax.pop().unwrap();
         Placed { cnt: [hi[0] - lo[0], hi[1] - lo[1]], ax: [r, c], items, off: [-lo[0], -lo[1]] }
     }
-    /// Écriture croisée : la hauteur d'un enfant est une longueur de ligne, du mot le plus long à la ligne entière. `m` : ses marges.
+    /// Orthogonal flow: the height of a child is a line length, from the longest word to the whole line. `m`: its margins.
     fn across(&self, k: &B, p: &Style, aw: f32, base: Option<f32>, m: f32) -> Option<(f32, f32)> {
         let (ks, v) = (&k.st, p.wm.vertical());
         if ks.wm.vertical() == v || k.is_repl() || self.ratio(k).is_some() && !sz(ks, v).is_auto() || !sz(ks, !v).is_auto() && (base.is_some() || !matches!(sz(ks, !v), Size::Len(l) if l.has_pct())) {
@@ -495,7 +495,7 @@ impl L<'_> {
         let x = self.mm(k);
         Some(((x.0 + e).min(hi).max(lo) + m, (x.1 + e).min(hi).max(lo) + m))
     }
-    /// Rangées estimées d'une grille de hauteur connue `h`, pour les enfants dont la largeur en dépend.
+    /// Estimated rows of a grid of known height `h`, for the children whose width depends on it.
     fn guess_rows(&self, b: &Bx, pl: &Placed, gap: f32, h: f32) -> Option<Vec<Track>> {
         let st = &b.st;
         let (v, a) = (st.wm.vertical(), Ax::of(st));
@@ -518,7 +518,7 @@ impl L<'_> {
         }
         Some(given(&tracks(t, &c, Mode::Def(h), &vec![gap; t.len()], matches!(st.ac.k, Al::Normal | Al::Stretch), 0.0, &[])))
     }
-    /// Rangées d'une grille de hauteur connue, quand leur contenu n'y change rien.
+    /// Rows of a grid of known height, when their content changes nothing.
     fn known_rows(&self, b: &Bx, pl: &Placed, gap: f32, h: Option<f32>) -> Option<Vec<Track>> {
         let t = &pl.ax[0].tracks;
         let h = h.or_else(|| {
@@ -535,7 +535,7 @@ impl L<'_> {
     fn gaps(&self, st: &Style, w: f32, h: Option<f32>) -> [f32; 2] {
         [st.gap.0.as_ref().map(|g| g.get(h.unwrap_or(0.0))).unwrap_or(0.0), st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(0.0)]
     }
-    /// Un enfant tire-t-il sa largeur d'une rangée pas encore connue ?
+    /// Does a child get its width from a row that is not known yet?
     fn by_rows(&self, b: &Bx, pl: &Placed, gap: f32) -> bool {
         let (st, v) = (&b.st, b.st.wm.vertical());
         pl.items.iter().any(|g| {
@@ -544,7 +544,7 @@ impl L<'_> {
             self.ratio(k).is_some() && sz(&k.st, v).is_auto() && sz(&k.st, !v).is_auto() && !tall_ma(&k.st, st) && (al == Al::Stretch || al == Al::Normal && !k.is_repl()) && fixed_area(pl, g, gap).is_none()
         })
     }
-    /// Largeur d'un enfant qui la tire de sa hauteur, quand ses rangées sont de hauteur fixe.
+    /// Width of a child that gets it from its height, when its rows have a fixed height.
     fn by_height(&self, k: &B, p: &Style, w: f32, area: Option<f32>) -> Option<(f32, f32)> {
         let (h, ks, v) = (area?, &k.st, p.wm.vertical());
         if !sz(ks, v).is_auto() {
@@ -576,7 +576,7 @@ impl L<'_> {
             return Some((x, x));
         }
         if !k.is_repl() && ks.wm.vertical() == v && self.tall(k, true) {
-            // Un descendant tire sa largeur de cette hauteur
+            // A descendant gets its width from this height
             let inner = (bh? - sum(&bo, ax.bs, ax.be) - sum(&pa, ax.bs, ax.be)).max(0.0);
             let c = self.mm_in(k, Some(inner));
             let pb = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie) + m;
@@ -584,8 +584,8 @@ impl L<'_> {
         }
         None
     }
-    /// Contributions en largeur des enfants (ceux des sous-grilles compris).
-    /// `gap` : écart entre colonnes, et ce que chaque côté intérieur prend déjà sur l'écart de la grille de départ.
+    /// Width contributions of the children (those of subgrids included).
+    /// `gap`: gap between columns, and what each inner side already takes from the starting grid's gap.
     #[allow(clippy::too_many_arguments)]
     fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize, gap: (f32, f32), rg: f32) {
         for g in &pl.items {
@@ -621,7 +621,7 @@ impl L<'_> {
             out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e, j, pad: mbp + e, deep: false, hard: !c0_auto || !sz_min(ks, v).is_auto() })
         }
     }
-    /// Contributions des enfants d'une sous-grille le long de l'axe `i` de son parent. `aw` : sa zone sur l'autre axe si `i` = 1, sinon sur l'axe en ligne.
+    /// Contributions of the children of a subgrid along axis `i` of its parent. `aw`: its area on the other axis if `i` = 1, otherwise on the inline axis.
     #[allow(clippy::too_many_arguments)]
     fn descend(&self, p: &Style, pl: &Placed, g: &Gi, i: usize, w: f32, aw: Option<f32>, out: &mut Vec<C>, base: usize, edge: (f32, f32), gap: (f32, f32)) {
         let k = &g.b;
@@ -649,7 +649,7 @@ impl L<'_> {
             }
         }
         let mut kp = self.grid_place(k, [None, if ci == 0 { iw } else { None }], if ci == 0 { kg } else { [0.0; 2] }, [false; 2], sp, [nm[0].as_ref(), nm[1].as_ref()]);
-        // Pistes de l'autre axe déjà connues chez le parent
+        // Tracks of the other axis already known in the parent
         let q = 1 - i;
         if ci == 1 && takes(ks, p, q) {
             let t: Vec<&Track> = pl.ax[q].tracks.iter().skip(g.s[q] as usize).take(g.n[q] as usize).collect();
@@ -676,7 +676,7 @@ impl L<'_> {
             }
             self.col_contrib(ks, &kp, w, &mut c, 0, e, n, ngap, kg[0])
         } else {
-            // Ses colonnes : celles du parent, ou les siennes
+            // Its columns: the parent's, or its own
             let (cols, cg) = match self.sub_of(k).filter(|_| i == 0).and_then(|s| s.ax[1].clone()) {
                 Some(x) => (x.0, x.1),
                 None => {
@@ -689,7 +689,7 @@ impl L<'_> {
             };
             self.row_contrib(k, &kp, iw.unwrap_or(0.0), &cols, cg, &mut c, e, n, ngap)
         }
-        // Chaque bord compte dans sa piste, même sans enfant dedans
+        // Each edge counts in its track, even without a child in it
         let (e0, e1) = (x + edge.0, y + edge.1);
         for (at, t) in if n == 1 { vec![(0, e0 + e1)] } else { vec![(0, e0), (n - 1, e1)] } {
             out.push(C { s: base + s + at, n: 1, min: t, minc: t, maxc: t, j: None, pad: 0.0, deep: true, hard: false })
@@ -705,7 +705,7 @@ impl L<'_> {
             out.push(x)
         }
     }
-    /// Contributions en hauteur des enfants de la sous-grille `b`, aux largeurs `cols`.
+    /// Height contributions of the children of subgrid `b`, at the widths `cols`.
     #[allow(clippy::too_many_arguments)]
     fn row_contrib(&self, b: &B, pl: &Placed, w: f32, cols: &[f32], cg: f32, out: &mut Vec<C>, edge: (f32, f32), cnt: usize, gap: (f32, f32)) {
         let st = &b.st;
@@ -732,7 +732,7 @@ impl L<'_> {
             out.push(C { s: rs, n: rn, min: h, minc: h, maxc: hmax, j, pad: 0.0, deep: false, hard: false })
         }
     }
-    /// Donne à une sous-grille les pistes de son parent : colonnes, et rangées quand elles sont connues.
+    /// Gives a subgrid its parent's tracks: columns, and rows when they are known.
     #[allow(clippy::too_many_arguments)]
     fn set_sub(&self, st: &Style, pl: &Placed, g: &Gi, cw: f32, cols: Option<(&[f32], &[f32])>, rows: Option<(&[f32], &[f32])>, base: [&[Joint]; 2]) {
         let ks = &g.b.st;
@@ -765,7 +765,7 @@ impl L<'_> {
                 Some(_) => kg[c],
                 None => pg,
             };
-            // La différence d'écart se prend sur les pistes voisines
+            // The difference between gaps is taken from the neighbouring tracks
             let d = (pg - own) / 2.0;
             let m = v.len();
             for (k, x) in v.iter_mut().enumerate() {
@@ -797,7 +797,7 @@ impl L<'_> {
             e.ax[c] = Some((v, own, names_for(pl, g, i, back)))
         }
     }
-    /// Ligne de base partagée d'un enfant sur l'un des axes : (piste, côté, distance au bord de ce côté).
+    /// Shared baseline of a child on one of the axes: (track, side, distance to the edge of that side).
     fn grid_joint(&self, pl: &Placed, g: &Gi, p: &Style, inline: bool, f: Option<&Frag>, aw: f32) -> Option<(i32, bool, f32)> {
         let (k, a, i) = (&g.b, Ax::of(p), inline as usize);
         let ks = &k.st;
@@ -809,7 +809,7 @@ impl L<'_> {
             (Al::Auto, false) => p.ai.k,
             (x, _) => x,
         };
-        // Une taille en pourcentage d'une piste qui dépend de son contenu : pas de partage
+        // A percentage size of a track that depends on its content: no sharing
         let soft = |t: &Track| !matches!((&t.min, &t.max), (Ts::Len(_), Ts::Len(_)));
         if matches!(sz(ks, p.wm.vertical() == inline), Size::Len(l) if l.has_pct()) && pl.ax[i].tracks.iter().skip(g.s[i] as usize).take(g.n[i] as usize).any(soft) {
             return None;
@@ -831,7 +831,7 @@ impl L<'_> {
         let len = if inline { f.is(p.wm) } else { f.bs(p.wm) };
         Some(if far { (g.s[i] + g.n[i] - 1, true, ma[b1] + len - d) } else { (g.s[i], false, ma[b0] + d) })
     }
-    /// Bornes de largeur d'une grille à répétition automatique que seul son conteneur fait connaître.
+    /// Width bounds of a grid with automatic repetition that only its container makes known.
     pub fn grid_lim(&self, b: &Bx, cs: &Cs, pb: f32, m: f32, wide: bool) -> Option<(f32, f32)> {
         let st = &b.st;
         if !st.display.is_grid() || !st.tcols.list.iter().any(|x| matches!(x, Tl::Repeat(k, _) if *k <= 0)) {
@@ -844,7 +844,7 @@ impl L<'_> {
             if wide && far(s) {
                 return self.is_of(b, s, cs, pb, m).map(|w| (w - pb).max(0.0));
             }
-            // Part de la hauteur du conteneur, reportée par le rapport de forme
+            // Share of the container's height, transferred through the aspect ratio
             let (r, bb) = self.ratio(b).filter(|_| far(t))?;
             let h = self.bs_of(b, t, cs, None)?;
             Some((self.ratio_is(b, h, r, bb, &self.border(b), &self.padding(b, cs.mp)) - pb).max(0.0))
@@ -866,7 +866,7 @@ impl L<'_> {
             let t = v.iter().sum::<f32>() + gap * (v.len() as f32 - 1.0).max(0.0);
             return (t, t);
         }
-        // Rangées reçues du parent : leur nombre et leurs noms changent la place des enfants
+        // Rows received from the parent: their number and names change the place of the children
         let rows = sub.as_ref().and_then(|s| s.ax[0].as_ref());
         let g = [rows.map_or(g[0], |r| r.1), g[1]];
         let count = sub.as_ref().and_then(|s| s.count[0].as_ref());
@@ -878,7 +878,7 @@ impl L<'_> {
             _ => None,
         };
         let v = st.wm.vertical();
-        // Une borne de hauteur passe par le rapport de forme
+        // A height bound goes through the aspect ratio
         let via = |s: &Size| match (s, self.ratio(b)) {
             (Size::Len(l), Some((r, bb))) if !l.has_pct() => {
                 let (a, bo, pa) = (Ax::of(st), self.border(b), self.padding(b, 0.0));
@@ -907,7 +907,7 @@ impl L<'_> {
         };
         let (x, y) = (f(Mode::Min, &c), f(Mode::Max, &c));
         if sub.is_none() && self.by_rows(b, &pl, g[0]) {
-            // Même second passage que la mise en page : les rangées trouvées à cette largeur redonnent les colonnes
+            // Same second pass as layout: the rows found at this width give the columns again
             let (a, bo, pa) = (Ax::of(st), self.border(b), self.padding(b, 0.0));
             let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
             let again = |w: f32, m: Mode| {
@@ -960,13 +960,13 @@ impl L<'_> {
             }
         }
         let lanes = matches!(st.display, Disp::GridLanes | Disp::InlineGridLanes);
-        // Colonnes
+        // Columns
         let nc = pl.ax[1].tracks.len();
         let nr = pl.ax[0].tracks.len();
         let mut gc = vec![gap[1]; nc];
         let mut gr = vec![gap[0]; nr];
         let str_ = |x: Align| matches!(x.k, Al::Normal | Al::Stretch);
-        // Lignes de base partagées : toutes, et celles venues des sous-grilles
+        // Shared baselines: all of them, and those that come from subgrids
         let (mut all, mut deep) = ([vec![], vec![]], [vec![], vec![]]);
         for i in 0..2 {
             if sub.ax[i].is_some() {
@@ -1050,8 +1050,8 @@ impl L<'_> {
         if lanes {
             return self.lanes(b, cs, &pl, &cp, w, top, bot, start, gap[0]);
         }
-        // Rangées
-        // Une sous-grille remplit toujours sa zone le long des pistes qu'elle reçoit
+        // Rows
+        // A subgrid always fills its area along the tracks it receives
         let held = |k: &Bx, inline: bool| {
             takes(&k.st, st, inline as usize)
         };
@@ -1067,18 +1067,18 @@ impl L<'_> {
                 let other = if ks.as_.k == Al::Auto { st.ai.k } else { ks.as_.k };
                 let row = || k.is_repl() || k.st.scrolls() && hdef.is_some() || pl.items.iter().find(|g| std::ptr::eq(&*g.b, k)).is_none_or(|g| fixed_area(&pl, g, 0.0).is_some());
                 if inline && ratio && other == Al::Stretch && sz(ks, !wm.vertical()).is_auto() && row() {
-                    // Étiré en hauteur seulement, dans une rangée fixe : la largeur suit
+                    // Stretched in height only, in a fixed row: the width follows
                     return al(Al::Start);
                 }
                 if !inline && ratio && !k.is_repl() && sz(ks, wm.vertical()).is_auto() && sz(ks, !wm.vertical()).is_auto() {
-                    // La largeur n'est pas étirée : c'est la hauteur qui l'est
+                    // The width is not stretched: the height is
                     let j = if ks.js.k == Al::Auto { st.ji.k } else { ks.js.k };
                     x.k = if matches!(j, Al::Normal | Al::Auto | Al::Stretch) { Al::Start } else { Al::Stretch };
                     return x;
                 }
                 x.k = if k.is_repl() || ratio && {
                     let v = wm.vertical();
-                    // Un pourcentage d'une rangée pas encore connue vaut auto
+                    // A percentage of a row not known yet means auto
                     let auto = |s: &Size| s.is_auto() || !k.is_repl() && matches!(s, Size::Min | Size::Max | Size::Fit) || !known.get() && matches!(s, Size::Len(l) if l.has_pct());
                     !(sz(ks, v).is_auto() && auto(sz(ks, !v))) || !inline
                 } { Al::Start } else { Al::Stretch }
@@ -1087,7 +1087,7 @@ impl L<'_> {
         };
         let kid_ma = |k: &Bx, aw: f32| self.margin(&k.st, aw);
         let v = wm.vertical();
-        // Largeur imposée par l'étirement
+        // Width imposed by stretching
         let fi = |k: &B, aw: f32, ah: Option<f32>| -> Option<f32> {
             let ks = &k.st;
             let al = self_al(k, true);
@@ -1099,7 +1099,7 @@ impl L<'_> {
                 if held(k, true) {
                     return Some(x.max(pb));
                 }
-                // Étirement par défaut : les bornes de hauteur y passent par le rapport de forme
+                // Default stretching: the height bounds go through the aspect ratio
                 let ja = if ks.js.k == Al::Auto { st.ji.k } else { ks.js.k };
                 if ja == Al::Normal && ks.wm.vertical() == v {
                     x = self.carried(k, x, &self.child_cs(st, ks, aw, ah, None), &bo, &pa, pb)
@@ -1126,7 +1126,7 @@ impl L<'_> {
                 ih = rows.iter().sum::<f32>() + total_gap(&gr, nr)
             }
             None => {
-                // Hauteurs des enfants à la largeur de leur zone
+                // Heights of the children at the width of their area
                 let mut c: Vec<C> = vec![];
                 let fit = collapse(&pl, 0, &mut gr);
                 for g in &pl.items {
@@ -1141,7 +1141,7 @@ impl L<'_> {
                     }
                     let ma = kid_ma(k, aw);
                     let m = sum(&ma, a.bs, a.be);
-                    // Rangées fixes : la hauteur de la zone est connue
+                    // Fixed rows: the height of the area is known
                     let ahd = {
                         let t = &pl.ax[0].tracks;
                         let mut tot = Some(0.0);
@@ -1172,7 +1172,7 @@ impl L<'_> {
                     let j = self.grid_joint(&pl, g, st, false, Some(&f), aw);
                     c.push(C { s, n, min, minc: h, maxc: hmax, j, pad: mbp, deep: false, hard: !h0_auto || !sz_min(ks, !v).is_auto() })
                 }
-                // Lignes de base partagées
+                // Shared baselines
                 (all[0], deep[0]) = gather(&c);
                 level(&mut c);
                 let t = &pl.ax[0].tracks;
@@ -1188,7 +1188,7 @@ impl L<'_> {
                         let h = (self.bsize(b, cs, w, tot + top + bot) - top - bot).max(0.0);
                         ih = h;
                         let pct = t.iter().any(|t| [&t.min, &t.max].iter().any(|x| matches!(x, Ts::Len(l) if l.has_pct())));
-                        // Des parts dont la somme ne fait pas 1 se reprennent sur la hauteur trouvée
+                        // Shares whose sum is not 1 are computed again on the height found
                         let parts: f32 = t.iter().map(|t| if let Ts::Fr(f) = t.max { f } else { 0.0 }).sum();
                         if pct || h > tot + 0.01 || parts > 0.0 && (parts < 1.0 || h < tot - 0.01) {
                             rows = tracks(t, &c, Mode::Def(h), &gr, str_(st.ac), 0.0, &fit)
@@ -1198,7 +1198,7 @@ impl L<'_> {
             }
         }
         if second.is_none() && hdef.is_none() && sub.ax[0].is_none() && sub.ax[1].is_none() {
-            // Un enfant étiré par sa rangée peut en tirer une autre largeur : les colonnes se refont avec ces rangées
+            // A child stretched by its row can get another width from it: the columns are redone with these rows
             if self.by_rows(b, &pl, gap[0]) {
                 self.rows1.borrow_mut().clone_from(&rows);
                 *self.guess.borrow_mut() = Some((b.id, rows.clone(), ih));
@@ -1206,9 +1206,9 @@ impl L<'_> {
             }
         }
         if cs.fh.is_none() && sub.ax[0].is_none() {
-            // Hauteur finale du conteneur
+            // Final height of the container
             let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
-            // La hauteur de la grille reste celle du premier passage
+            // The height of the grid stays that of the first pass
             ih = hdef.or(second).unwrap_or(ih.max(0.0));
             let _ = tot;
         }
@@ -1224,7 +1224,7 @@ impl L<'_> {
             }
             None => self.bsize(b, cs, w, ih + top + bot).max(self.quirk_fill(b, cs).unwrap_or(0.0)),
         };
-        // Hauteur trouvée : les pourcentages des rangées et de leurs écarts la suivent
+        // Height found: the percentages of the rows and their gaps follow it
         let pct = |t: &Track| [&t.min, &t.max].iter().any(|s| matches!(s, Ts::Len(l) if l.has_pct())) || t.fit.as_ref().is_some_and(|l| l.has_pct());
         if hdef.is_none() && cs.fh.is_none() && sub.ax[0].is_none() && (st.gap.0.as_ref().is_some_and(|g| g.has_pct()) || pl.ax[0].tracks.iter().any(pct)) {
             return self.grid(b, &Cs { fh: Some(h), fdef: true, ..*cs });
@@ -1296,7 +1296,7 @@ impl L<'_> {
             }
             raw.push((ax + x, ay + y, f))
         }
-        // Lignes de base partagées
+        // Shared baselines
         for (i, v) in joints.iter().enumerate().filter(|(_, v)| v.iter().any(|j| j.is_some())) {
             let s = crate::flex::shims(&v.iter().map(|j| j.map(|j| j.0)).chain(deep[i].iter().map(|j| Some(*j))).collect::<Vec<_>>());
             for ((r, j), s) in raw.iter_mut().zip(v).zip(s) {
@@ -1311,7 +1311,7 @@ impl L<'_> {
             fb.push((g.s[0], g.s[1], y + self.item_base(&f, &g.b, st, true, false), self_al(&g.b, false).k == Al::Baseline));
             asm.v.push((x, y, crate::layout::reuse(&f)))
         }
-        // Dans des colonnes : rangées poussées ou agrandies
+        // In columns: rows pushed or enlarged
         let mut h = h;
         if let Some(fr) = cs.frag.filter(|_| !st.scrolls() && st.contain & 1 == 0) {
             let fr = (fr.0, fr.1 + top);
@@ -1319,7 +1319,7 @@ impl L<'_> {
             let n = rp.len();
             let mut grown = vec![0f32; n + 1];
             let orig: Vec<(f32, Rc<Frag>)> = asm.v.iter().map(|k| (k.1, k.2.clone())).collect();
-            // Rangée dont le contenu donne la hauteur : la coupure peut l'agrandir
+            // Row whose height comes from its content: the break can enlarge it
             let soft = |r: usize| pl.ax[0].tracks.get(r).is_none_or(|t| matches!(t.min, Ts::Auto | Ts::Min | Ts::Max) || hdef.is_none() && cs.fh.is_none() && !matches!(t.max, Ts::Len(_)));
             let mut loose: Vec<usize> = vec![];
             let mut seq: Vec<crate::brk::Seq> = vec![];
@@ -1331,10 +1331,10 @@ impl L<'_> {
                 let must = eb.0 || ea.0 || early.contains(&r);
                 let s0 = rp0[r].0;
                 let g0 = if r > 0 { (s0 - rp0[r - 1].0 - rp0[r - 1].1).max(0.0).min(if sub.ax[0].is_some() { f32::MAX } else { gap[0] }) } else { 0.0 };
-                // Un élément à cheval sur cet espace le porte jusque dans la colonne suivante
+                // An item that spans this gap carries it into the next column
                 let subg = |k: &Bx| k.st.display.is_grid() && k.st.trows.subgrid;
                 let over = |sub: bool| pl.items.iter().any(|g| subg(&g.b) == sub && (g.s[0] as usize) < r && r < (g.s[0] + g.n[0]) as usize);
-                // Les voisins d’un élément à cheval montent jusqu’à la coupure, les pistes restent
+                // The neighbours of a spanning item move up to the break, the tracks stay
                 let p = s0 + dl - g0;
                 let lift = if g0 > 0.0 && (over(true) || over(false)) && crate::brk::within(fr, p) == 0.0 && fr.1 + p > 0.01 { g0 } else { 0.0 };
                 let g0 = if over(true) || over(false) { 0.0 } else { g0 };
@@ -1366,13 +1366,13 @@ impl L<'_> {
                 let was = self.loose.replace(loose.contains(&r));
                 let mut l = lay_all(dl);
                 if l.iter().any(|x| x.2 > x.1 + 0.01 && crate::brk::within(fr, s0 + dl) > 0.0) {
-                    // Un enfant ne tient pas : toute la rangée passe à la colonne suivante
+                    // A child does not fit: the whole row goes to the next column
                     dl = Self::next_col(fr, s0 + dl) - s0;
                     l = lay_all(dl)
                 }
                 self.loose.set(was);
                 rp[r].0 = s0 + dl;
-                // Des insécables plus hauts que leur colonne n'y prennent que sa hauteur : la rangée raccourcit
+                // Unbreakable items taller than their column only take its height there: the row gets shorter
                 let mut less = 0f32;
                 if soft(r) && hdef.is_none() && cs.fh.is_none() && !pl.items.iter().any(|g| g.n[0] > 1 && g.s[0] as usize <= r && r < (g.s[0] + g.n[0]) as usize) && l.iter().any(|x| self.mono(&pl.items[x.0].b, wm) || x.3.kids.iter().any(|k| k.f.bx.as_ref().is_some_and(|b| self.mono(b, wm)))) {
                     let mut e = 0f32;
@@ -1392,7 +1392,7 @@ impl L<'_> {
                     }
                     less = (rp0[r].0 + rp0[r].1 + dl - e).max(0.0);
                     if less > 0.02 {
-                        // Les étirés suivent la nouvelle hauteur
+                        // Stretched ones follow the new height
                         for x in l.iter_mut() {
                             let k = &pl.items[x.0].b;
                             if !self.solid2(k, wm) && self_al(k, false).k == Al::Stretch && sz(&k.st, !v).is_auto() {
@@ -1433,7 +1433,7 @@ impl L<'_> {
                     continue;
                 }
                 if crate::brk::viol(&seq, fr) && !loose.contains(&r) {
-                    // Mieux vaut des lignes trop seules qu'une coupure à éviter
+                    // Better too few lines than a break to avoid
                     loose.push(r);
                     seq.clear();
                     grown.fill(0.0);
@@ -1446,7 +1446,7 @@ impl L<'_> {
                 }
                 r += 1
             }
-            // Les enfants étirés suivent leurs rangées agrandies
+            // Stretched children follow their enlarged rows
             for (z, g) in pl.items.iter().enumerate() {
                 let k = &g.b;
                 let (_, o) = area(&rp0, g.s[0] as usize, g.n[0] as usize);
@@ -1474,7 +1474,7 @@ impl L<'_> {
             let r1 = fb.iter().map(|f| f.0).max();
             fb.iter().filter(|f| Some(f.0) == r1).max_by_key(|f| f.1).map(|f| f.2)
         };
-        // Zone visée par un positionné ; auto = bord de retrait
+        // Area targeted by a positioned box; auto = padding edge
         let edge = |ks: &Style, i: usize, p: &[(f32, f32)], lo: f32, hi: f32, o: f32| -> (f32, f32) {
             let find = |g: &GridLine, end: bool| -> Option<i32> {
                 if g.is_auto() || g.span {
@@ -1502,14 +1502,14 @@ impl L<'_> {
                 }
                 let ln = ln as usize;
                 if pl.ax[i].sub && ln == p.len() {
-                    // La dernière ligne reste au bord intérieur, même si les marges mangent la piste
+                    // The last line stays at the inner edge, even if the margins eat the track
                     return Some(o + if i == 1 { cw } else { ih });
                 }
                 Some(o + if end && ln > 0 || ln == p.len() { p[ln - 1].0 + p[ln - 1].1 } else { p[ln].0 })
             };
             let (gs, ge) = (&ks.gline[i], &ks.gline[i + 2]);
             let (mut s, mut e) = (find(gs, false), find(ge, true));
-            // Une étendue se compte depuis l'autre bord, s'il est donné
+            // A span is counted from the other edge, if it is given
             let names = &pl.ax[i].names;
             let far = |g: &GridLine, from: i32, d: i32| match &g.name {
                 None => from + d * g.n.max(1),
@@ -1561,7 +1561,7 @@ impl L<'_> {
             o.area = owns(ks).then(|| rect((x, aw, y, ah)));
             asm.oof.push((sx + p(ja, sw), sy + p(aa, sh), o))
         }
-        // Les positionnés venus de plus bas visent aussi les lignes de cette grille
+        // Positioned boxes from further down also target the lines of this grid
         for (i, bb, f) in asm.v.iter() {
             let (x, y) = Asm::phys(wm, st.dir, *i, *bb, f.is(wm), f.bs(wm), w, h);
             for o in f.oof.borrow_mut().iter_mut().filter(|o| owns(&o.bx.st)) {
@@ -1569,7 +1569,7 @@ impl L<'_> {
             }
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))));
-        // Filets entre les pistes
+        // Rules between the tracks
         if crate::gaps::any(st) {
             let it: Vec<_> = pl.items.iter().map(|g| (g.s[1] as usize, g.n[1] as usize, g.s[0] as usize, g.n[0] as usize)).collect();
             let l = crate::gaps::grid(st, &cp, &rp, [gap[1], gap[0]], &it, &crate::gaps::cut(cs.frag.map(|f| (f.0, f.1 + top))), None);
@@ -1577,7 +1577,7 @@ impl L<'_> {
         }
         f
     }
-    /// Colonnes en maçonnerie : chaque enfant va dans la colonne la plus courte.
+    /// Masonry columns: each child goes into the shortest column.
     #[allow(clippy::too_many_arguments)]
     fn lanes(&self, b: &Bx, cs: &Cs, pl: &Placed, cp: &[(f32, f32)], w: f32, top: f32, bot: f32, start: f32, gap: f32) -> Frag {
         let st = &b.st;
@@ -1609,7 +1609,7 @@ impl L<'_> {
             if base.is_none() {
                 base = Some(top + y + ma[a.bs] + self.item_base(&f, k, st, true, false))
             }
-            // Alignement dans la colonne
+            // Alignment in the column
             let ks = &k.st;
             let al = if ks.js.k == Al::Auto { st.ji } else { ks.js };
             let room = aw - f.is(wm) - sum(&ma, a.is, a.ie);
@@ -1640,11 +1640,11 @@ impl L<'_> {
         self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, x)))
     }
 }
-/// Pistes reçues, déjà mesurées.
+/// Received tracks, already measured.
 fn given(v: &[f32]) -> Vec<Track> {
     v.iter().map(|x| Track { min: Ts::Len(LP::Px(*x)), max: Ts::Len(LP::Px(*x)), fit: None, grp: 0 }).collect()
 }
-/// Noms des lignes de la zone d'une sous-grille, dans son sens de lecture.
+/// Line names of the area of a subgrid, in its reading direction.
 fn names_for(pl: &Placed, g: &Gi, i: usize, back: bool) -> Names {
     let (s, n, l) = (g.s[i] as usize, g.n[i] as usize, pl.ax[i].names.len());
     let mut v = pl.ax[i].names[s.min(l)..(s + n + 1).min(l)].to_vec();
@@ -1658,11 +1658,11 @@ fn names_for(pl: &Placed, g: &Gi, i: usize, back: bool) -> Names {
     }
     v
 }
-/// Vrai si un enfant couvre plusieurs pistes dont une flexible : son contenu ne fixe pas leur minimum.
+/// True if a child covers several tracks, one of them flexible: its content does not set their minimum.
 fn loose(pl: &Placed, ax: usize, s: usize, n: usize) -> bool {
     n > 1 && pl.ax[ax].tracks.iter().skip(s).take(n).any(|t| matches!(t.max, Ts::Fr(_)))
 }
-/// Hauteur de la zone d'un enfant quand toutes ses rangées ont une longueur écrite.
+/// Height of a child's area when all its rows have a written length.
 fn fixed_area(pl: &Placed, g: &Gi, gap: f32) -> Option<f32> {
     let t = &pl.ax[0].tracks;
     let (s, n) = (g.s[0] as usize, g.n[0] as usize);
@@ -1675,8 +1675,8 @@ fn fixed_area(pl: &Placed, g: &Gi, gap: f32) -> Option<f32> {
     }
     Some(h)
 }
-/// Partage un espace entre des pistes, à parts égales et sans dépasser la place de chacune. Rend ce qui reste.
-/// Les parts tombent sur des 64es de pixel ; ce que l'arrondi laisse passe aux suivantes.
+/// Shares space between tracks, in equal parts and without going past the room of each one. Returns what remains.
+/// The shares fall on 64ths of a pixel; what rounding leaves goes to the next ones.
 fn share(space: f32, mut v: Vec<(usize, f32)>, to: &mut [f32]) -> f32 {
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
     let mut left = (space as f64 * 64.0 + 0.01).floor();
@@ -1692,7 +1692,7 @@ fn share(space: f32, mut v: Vec<(usize, f32)>, to: &mut [f32]) -> f32 {
 fn total_gap(g: &[f32], n: usize) -> f32 {
     if n == 0 { 0.0 } else { g[..n - 1].iter().sum() }
 }
-/// Pistes vides d'un auto-fit : elles et leur écart disparaissent.
+/// Empty tracks of an auto-fit: they and their gap disappear.
 fn collapse(pl: &Placed, i: usize, gaps: &mut [f32]) -> Vec<usize> {
     let Some((s, e)) = pl.ax[i].fit else { return vec![] };
     let n = pl.ax[i].tracks.len();
@@ -1702,7 +1702,7 @@ fn collapse(pl: &Placed, i: usize, gaps: &mut [f32]) -> Vec<usize> {
             gaps[*k] = 0.0
         }
     }
-    // L'écart avant une suite vide en fin de grille disparaît aussi
+    // The gap before an empty run at the end of the grid disappears too
     let mut k = n;
     while k > 0 && v.contains(&(k - 1)) {
         k -= 1
@@ -1713,7 +1713,7 @@ fn collapse(pl: &Placed, i: usize, gaps: &mut [f32]) -> Vec<usize> {
     v
 }
 
-/// Tailles des pistes (CSS Grid § 12).
+/// Track sizes (CSS Grid § 12).
 fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min_total: f32, gone: &[usize]) -> Vec<f32> {
     let n = t.len();
     if n == 0 {
@@ -1794,9 +1794,9 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
     }
     for (gi, g) in groups.iter().enumerate() {
         let flex = gi >= nf;
-        // Limites devenues finies à l'étape 3 : elles restent ouvertes à la suivante
+        // Limits that became finite at step 3: they stay open at the next one
         let mut opened = vec![false; n];
-        // Étape : 0 minimum, 1 min-content, 2 max-content, 3 et 4 limites de croissance
+        // Step: 0 minimum, 1 min-content, 2 max-content, 3 and 4 growth limits
         for step in 0..5 {
             if flex && step > 2 {
                 break;
@@ -1822,7 +1822,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                 let want = match step {
                     0 => match mode {
                         Mode::Def(_) | Mode::Rows => {
-                            // Le minimum automatique ne dépasse pas des pistes à limite fixe
+                            // The automatic minimum does not go past tracks with a fixed limit
                             let mut m = c.min;
                             if (s..e).all(|i| kmax[i] == K::Fix) {
                                 m = m.min(((s..e).map(|i| lim[i]).sum::<f32>() + gsum(s, e)).max(c.pad)).max(0.0)
@@ -1852,7 +1852,7 @@ Mode::Max => c.min.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| li
                         add[i - s] = if f > 0.0 { space * fr[*i] / f } else { space / tr.len() as f32 }
                     }
                 } else {
-                    // Jusqu'aux limites, à parts égales
+                    // Up to the limits, in equal parts
                     let room = |i: usize| {
                         let l = if limits { if lim[i] == INF || opened[i] { INF } else { lim[i] } } else { lim[i] };
                         let l = if cap[i] < INF && lim[i] == INF { cap[i].max(base[i]) } else { l };
@@ -1861,7 +1861,7 @@ Mode::Max => c.min.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| li
                     let v: Vec<(usize, f32)> = tr.iter().map(|i| (i - s, room(*i))).collect();
                     space = share(space, v, &mut add);
                     if space > 1e-4 {
-                        // Au-delà des limites
+                        // Past the limits
                         let b: Vec<usize> = if limits {
                             tr.clone()
                         } else {
@@ -1906,7 +1906,7 @@ Mode::Max => c.min.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| li
         }
     }
     let gt = total_gap(gaps, n);
-    // Agrandir jusqu'aux limites
+    // Grow up to the limits
     match mode {
         Mode::Max | Mode::Rows => {
             for i in 0..n {
@@ -1924,14 +1924,14 @@ Mode::Max => c.min.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| li
         }
         _ => {}
     }
-    // Pistes flexibles
+    // Flexible tracks
     if fr.iter().any(|f| *f > 0.0) {
         let find = |s: usize, e: usize, space: f32, base: &[f32]| -> f64 {
             let mut inflex: Vec<bool> = (s..e).map(|i| fr[i] == 0.0).collect();
             loop {
                 let left = space - (s..e).filter(|i| inflex[i - s]).map(|i| base[i]).sum::<f32>();
                 let f: f32 = (s..e).filter(|i| !inflex[i - s]).map(|i| fr[i]).sum::<f32>().max(1.0);
-                // Un quotient en simple précision, comme Chromium : 1112 / 30 × 30 perd ainsi un 64e
+                // A single precision quotient, like Chromium: 1112 / 30 × 30 thus loses a 64th
                 let h = (left / f) as f64;
                 let mut again = false;
                 for i in s..e {
@@ -1970,13 +1970,13 @@ Mode::Max => c.min.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| li
                 f
             }
         };
-        // Les pistes que rien ne sépare s'arrondissent ensemble ; ce qui reste passe à la suite
+        // Tracks that nothing separates are rounded together; what remains goes to the next
         let mut cut = vec![false; n + 1];
         for c in items {
             cut[c.s.min(n)] = true;
             cut[(c.s + c.n).min(n)] = true
         }
-        // Tout en simple précision, comme Chromium : ses rares 64e perdus tombent aux mêmes largeurs
+        // All in single precision, like Chromium: its rare lost 64ths fall at the same widths
         let raw = f as f32 * 64.0;
         let mut left = 0f32;
         let mut done = vec![false; n];
@@ -2007,7 +2007,7 @@ Mode::Max => c.min.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| li
             }
         }
     }
-    // Étirer les pistes auto
+    // Stretch the auto tracks
     if stretch {
         if let Mode::Def(w) = mode {
             let free = w - gt - base.iter().sum::<f32>();
