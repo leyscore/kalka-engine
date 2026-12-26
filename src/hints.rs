@@ -7,6 +7,80 @@ fn d(o: &mut Vec<Decl>, n: &str, v: &str) {
     let t = trim(&tokenize(v)).to_vec();
     o.push(Decl { name: n.into(), has_var: has_var(&t), value: Rc::new(t), important: false })
 }
+/// L'attribut SVG n'accepte que des nombres nus ; à la moindre faute il ne vaut rien.
+fn svg_transform(v: &str) -> bool {
+    let mut s = v.trim_matches(|c: char| c.is_ascii_whitespace());
+    let ws = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+    while !s.is_empty() {
+        let Some((n, r)) = s.split_once('(') else { return false };
+        let Some((a, r)) = r.split_once(')') else { return false };
+        let ok: &[usize] = match n.trim_end() {
+            "matrix" => &[6],
+            "translate" | "scale" => &[1, 2],
+            "rotate" => &[1, 3],
+            "skewX" | "skewY" => &[1],
+            _ => return false,
+        };
+        let (mut k, mut a) = (0, a.trim());
+        let mut comma = false;
+        while !a.is_empty() {
+            let l = number(a);
+            if l == 0 {
+                return false;
+            }
+            k += 1;
+            a = &a[l..];
+            a = &a[ws(a)..];
+            comma = a.starts_with(',');
+            if comma {
+                a = &a[1..];
+                a = &a[ws(a)..]
+            }
+        }
+        if comma || !ok.contains(&k) {
+            return false;
+        }
+        s = &r[ws(r)..];
+        if let Some(x) = s.strip_prefix(',') {
+            s = &x[ws(x)..];
+            if s.is_empty() {
+                return false;
+            }
+        }
+    }
+    true
+}
+/// Longueur du nombre en tête, ou 0.
+fn number(s: &str) -> usize {
+    let b = s.as_bytes();
+    let dig = |mut i: usize| {
+        while b.get(i).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1
+        }
+        i
+    };
+    let i = matches!(b.first(), Some(b'+' | b'-')) as usize;
+    let mut e = dig(i);
+    let mut any = e > i;
+    if b.get(e) == Some(&b'.') {
+        let f = dig(e + 1);
+        if f > e + 1 {
+            any = true;
+            e = f
+        }
+    }
+    if !any {
+        return 0;
+    }
+    if matches!(b.get(e), Some(b'e' | b'E')) {
+        let k = e + 1 + matches!(b.get(e + 1), Some(b'+' | b'-')) as usize;
+        let f = dig(k);
+        if f > k {
+            e = f
+        }
+    }
+    e
+}
 /// Longueur à l'ancienne : « 50 », « 50% ».
 pub fn dim(v: &str) -> Option<String> {
     let v = v.trim_start();
@@ -78,7 +152,9 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
             if SVG_PRES.contains(&k) {
                 d(&mut o, k, v)
             } else if (k == "transform" && !matches!(nm, "linearGradient" | "radialGradient" | "pattern")) || (k == "gradientTransform" && nm.ends_with("Gradient")) || (k == "patternTransform" && nm == "pattern") {
-                d(&mut o, "transform", v)
+                if svg_transform(v) {
+                    d(&mut o, "transform", v)
+                }
             } else if matches!(k, "x" | "y" | "cx" | "cy" | "r" | "rx" | "ry") && matches!(nm, "rect" | "circle" | "ellipse" | "image" | "use" | "svg" | "foreignObject") {
                 d(&mut o, k, v)
             } else if matches!(k, "width" | "height") && matches!(nm, "rect" | "image" | "svg" | "foreignObject") {

@@ -788,7 +788,7 @@ impl S<'_> {
         }
         let r = match st.tbox {
             BoxRef::Fill | BoxRef::Content => self.bbox(n, st, e, false).unwrap_or_default(),
-            BoxRef::Stroke | BoxRef::Border => self.bbox(n, st, e, true).unwrap_or_default(),
+            BoxRef::Stroke | BoxRef::Border => self.bbox(n, st, e, !st.vec_effect).unwrap_or_default(),
             _ => Rect::new(0.0, 0.0, e.vp.0, e.vp.1),
         };
         self.tf_in(st, &r)

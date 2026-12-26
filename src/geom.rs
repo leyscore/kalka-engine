@@ -271,3 +271,128 @@ impl Rect {
         self.w <= 0.0 || self.h <= 0.0
     }
 }
+
+/// Un rectangle posé dans l'espace, vu de face depuis z infini : x et y en pixels, z la profondeur.
+#[derive(Clone, Debug)]
+pub struct Poly {
+    /// Numéro du plan d'origine
+    pub n: usize,
+    p: Vec<[f64; 3]>,
+    /// Normale unité et distance
+    k: [f64; 4],
+    /// Demi-plans de l'image qui restent : a·x + b·y + c ≥ 0
+    pub cuts: Vec<[f32; 3]>,
+}
+impl Poly {
+    pub fn new(n: usize, m: &M4, r: &Rect) -> Option<Poly> {
+        let (w, h) = (r.w.max(1.0), r.h.max(1.0));
+        let m = m.0.map(|v| v as f64);
+        let at = |x: f32, y: f32| -> [f64; 4] { std::array::from_fn(|i| m[i] * x as f64 + m[4 + i] * y as f64 + m[12 + i]) };
+        let q = [at(r.x, r.y), at(r.x + w, r.y), at(r.x + w, r.y + h), at(r.x, r.y + h)];
+        // Ce qui passe derrière l'œil ne se voit pas
+        const E: f64 = 1e-3;
+        let mut p = vec![];
+        for i in 0..4 {
+            let (a, b) = (q[i], q[(i + 1) % 4]);
+            if a[3] >= E {
+                p.push([a[0] / a[3], a[1] / a[3], a[2] / a[3]])
+            }
+            if (a[3] >= E) != (b[3] >= E) {
+                let t = (E - a[3]) / (b[3] - a[3]);
+                let c: [f64; 3] = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t) / E);
+                p.push(c)
+            }
+        }
+        if p.len() < 3 {
+            return None;
+        }
+        // Normale par la somme des produits (Newell)
+        let mut k = [0.0; 3];
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            k[0] += (a[1] - b[1]) * (a[2] + b[2]);
+            k[1] += (a[2] - b[2]) * (a[0] + b[0]);
+            k[2] += (a[0] - b[0]) * (a[1] + b[1])
+        }
+        let l = (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt();
+        if l.is_nan() || l < 1e-9 {
+            return None;
+        }
+        let k = k.map(|v| v / l);
+        let c = p.iter().fold([0.0; 3], |s, a| std::array::from_fn(|i| s[i] + a[i] / p.len() as f64));
+        Some(Poly { n, k: [k[0], k[1], k[2], k[0] * c[0] + k[1] * c[1] + k[2] * c[2]], p, cuts: vec![] })
+    }
+}
+/// Range des plans du plus loin au plus proche (arbre binaire de l'espace), en coupant ceux qui se
+/// traversent. Des plans confondus gardent leur ordre.
+pub fn order(mut v: Vec<Poly>, out: &mut Vec<Poly>, depth: usize) {
+    // Tolérance de Chromium, en pixels
+    const E: f64 = 0.05;
+    if v.len() < 2 || depth > 200 {
+        out.append(&mut v);
+        return;
+    }
+    let mut it = v.into_iter();
+    let Some(root) = it.next() else { return };
+    let k = root.k;
+    let (mut same, mut front, mut back) = (vec![root], vec![], vec![]);
+    for q in it {
+        let d: Vec<f64> = q.p.iter().map(|p| k[0] * p[0] + k[1] * p[1] + k[2] * p[2] - k[3]).collect();
+        let (lo, hi) = d.iter().fold((0f64, 0f64), |a, v| (a.0.min(*v), a.1.max(*v)));
+        if lo >= -E && hi <= E {
+            same.push(q)
+        } else if lo >= -E {
+            front.push(q)
+        } else if hi <= E {
+            back.push(q)
+        } else {
+            let part = |s: f64| {
+                let mut o = vec![];
+                for i in 0..q.p.len() {
+                    let j = (i + 1) % q.p.len();
+                    let (a, b, da, db) = (q.p[i], q.p[j], d[i] * s, d[j] * s);
+                    if da >= 0.0 {
+                        o.push(a)
+                    }
+                    if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+                        let t = da / (da - db);
+                        o.push(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
+                    }
+                }
+                let mut r = q.clone();
+                r.p = o;
+                // Vu de face, le côté du plan devient un demi-plan de l'image
+                if q.k[2].abs() > 1e-9 {
+                    let z = [-q.k[0] / q.k[2], -q.k[1] / q.k[2], q.k[3] / q.k[2]];
+                    let c = [k[0] + k[2] * z[0], k[1] + k[2] * z[1], k[2] * z[2] - k[3]];
+                    let l = (c[0] * c[0] + c[1] * c[1]).sqrt().max(1e-12);
+                    r.cuts.push(c.map(|v| (v * s / l) as f32))
+                }
+                r
+            };
+            front.push(part(1.0));
+            back.push(part(-1.0))
+        }
+    }
+    let (far, near) = if k[2] >= 0.0 { (back, front) } else { (front, back) };
+    order(far, out, depth + 1);
+    out.append(&mut same);
+    order(near, out, depth + 1)
+}
+/// La part d'un polygone convexe du bon côté d'une droite.
+pub fn half(p: &[(f32, f32)], c: &[f32; 3]) -> Vec<(f32, f32)> {
+    let d = |a: &(f32, f32)| c[0] * a.0 + c[1] * a.1 + c[2];
+    let mut o = vec![];
+    for (i, a) in p.iter().enumerate() {
+        let b = &p[(i + 1) % p.len()];
+        let (da, db) = (d(a), d(b));
+        if da >= 0.0 {
+            o.push(*a)
+        }
+        if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+            let t = da / (da - db);
+            o.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
+        }
+    }
+    o
+}

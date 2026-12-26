@@ -41,6 +41,8 @@ struct Env {
     /// Perspective donnée par le parent
     persp: Option<M4>,
     p3d: bool,
+    /// La boîte qui les donne : ils ne valent que pour ses enfants directs
+    par: Option<usize>,
     /// Bloc conteneur : contenu, hauteur connue, sens
     cb: Rect,
     cbh: bool,
@@ -218,6 +220,19 @@ struct ZItem {
     z: i32,
     o: usize,
     w: Z,
+}
+
+/// Un plan d'un espace 3D partagé : ce qui s'y peint, et sa matrice.
+struct Face {
+    m: M4,
+    r: Rect,
+    w: Fw,
+}
+enum Fw {
+    Own(Rc<Sub>),
+    Body(Rc<Sub>),
+    /// Avec la matrice de son parent
+    Item(ZItem, M4),
 }
 
 /// Un morceau d'élément posé sur la page.
@@ -544,6 +559,8 @@ pub struct Painter<'a> {
     tmask: RefCell<Option<Rc<Mask>>>,
     /// Boîte en ligne coupée : toutes ses lignes bout à bout, où se posent ses images
     strip: std::cell::Cell<Option<Rect>>,
+    /// Dans un élément transformé, un fond fixe défile comme les autres
+    moved: std::cell::Cell<bool>,
     runs: RefCell<HashMap<usize, Rc<RefCell<Run>>>>,
     pub probe: Option<Probe>,
     /// Zone de la page à peindre : le reste est écarté sans être parcouru
@@ -719,6 +736,10 @@ fn has_mask(st: &Style) -> bool {
 fn has_bg(s: &Style) -> bool {
     !s.bgc.is_clear() || s.bg.iter().any(|l| l.image != Img::None)
 }
+/// Un décor qui ne peint rien.
+fn blank(o: &Op) -> bool {
+    matches!(o, Op::Deco(f, ..) if !has_bg(&f.st) && f.st.bshadow.is_empty() && f.st.border.iter().all(|b| b.width() <= 0.0) && f.st.border_shape.is_none())
+}
 fn full(c: &Clip) -> Clip {
     Clip { r: c.r, m: None }
 }
@@ -805,7 +826,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), strip: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), strip: Default::default(), moved: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
     }
 
     /// Le fond de la page a-t-il des images ?
@@ -851,14 +872,14 @@ impl<'a> Painter<'a> {
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, base: clip.clone(), cols: Rc::default() };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, base: clip.clone(), cols: Rc::default() };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y).filter(|s| self.solo.as_ref().is_none_or(|o| o.has(&s.0))) {
                 let (x, y, f) = f.kids.first().map(|k| (x + k.x, y + k.y, &k.f)).unwrap_or((x, y, f));
                 let r = Rect::new(x, y, f.w, f.h);
-                let mm = m.mul(&self.tf(f, &Rect::new(x, y, f.w, f.h)).h());
-                let mm = if s.0.st.has_transform() && s.0.bx.as_ref().map(|b| b.id) == f.bx.as_ref().map(|b| b.id) { mm } else { *m };
+                // La transformation de la racine ne touche pas le fond du canevas
+                let mm = *m;
                 let rs = &f.st.clone();
                 if rs.opacity < 1.0 || !rs.filter.is_empty() || *rs.clip_path != ClipPath::None || has_mask(rs) {
                     *self.root_bg.borrow_mut() = Some((mm, s.0.st.clone(), r, f.clone()))
@@ -964,6 +985,10 @@ impl<'a> Painter<'a> {
             x += o.0;
             y += o.1
         }
+        if (env.persp.is_some() || env.p3d) && !self.near3d(b, env.par) {
+            env.persp = None;
+            env.p3d = false
+        }
         let item = !b.oof() && (p.st.display.is_flex() || p.st.display.is_grid()) && matches!(p.k, FK::Box);
         let ctx = is_ctx(st, item, inline) || b.node.is_some_and(|n| self.masks.contains_key(&n));
         // Un positionné peut appartenir à un contexte situé entre lui et son bloc conteneur
@@ -1038,6 +1063,26 @@ impl<'a> Painter<'a> {
         }
         self.collect(f, x, y, &env, sub, zs, true)
     }
+    /// La boîte `par` est-elle le parent de `b` dans le document, boîtes anonymes sautées ?
+    fn near3d(&self, b: &Bx, par: Option<usize>) -> bool {
+        if !b.wrap.is_empty() {
+            return false;
+        }
+        if !b.oof() {
+            return true;
+        }
+        let dom = &self.l.c.dom;
+        match (b.node, par) {
+            (Some(n), Some(p)) if n != p => {
+                let mut u = dom.parent(n);
+                while let Some(k) = u.filter(|k| *k != p && self.l.c.styles.get(*k).and_then(|s| s.as_ref()).is_some_and(|s| s.display == Disp::Contents)) {
+                    u = dom.parent(k)
+                }
+                u == Some(p)
+            }
+            _ => true,
+        }
+    }
     /// Pour un parcours à blanc : note un texte que la colonne en cours ne montre pas.
     fn beyond(&self, f: &Rc<Frag>, x: f32, y: f32, env: &Env) {
         let Some(b) = self.probe.as_ref().filter(|_| !env.cols.is_empty()) else { return };
@@ -1048,7 +1093,11 @@ impl<'a> Painter<'a> {
         }
     }
     fn item(&self, f: &Rc<Frag>, x: f32, y: f32, env: Env, ctx: Option<bool>, zs: &mut Vec<ZItem>) {
-        let z = if let ZIndex::N(n) = f.st.z { n } else { 0 };
+        // z-index ne vaut que pour les positionnés et les enfants de flex ou de grille
+        let z = match f.st.z {
+            ZIndex::N(n) if f.st.pos != Pos::Static || f.bx.as_ref().and_then(|b| self.up(b.id)).is_some_and(|u| u.2) => n,
+            _ => 0,
+        };
         let o = self.rank(f).0 as usize;
         if ctx.unwrap_or(true) {
             zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, env, more: vec![] })) });
@@ -1210,6 +1259,10 @@ impl<'a> Painter<'a> {
             }
             _ => {}
         }
+        if matches!(f.k, FK::Inline(..)) {
+            env.persp = None;
+            env.p3d = false
+        }
         if own {
             let d = &st.deco;
             if d.under || d.over || d.through {
@@ -1256,7 +1309,8 @@ impl<'a> Painter<'a> {
                     let (ox, oy) = (x + st.porigin.0.raw(f.w), y + st.porigin.1.raw(f.h));
                     M4::translate(ox, oy, 0.0).mul(&M4::persp(d.max(1.0))).mul(&M4::translate(-ox, -oy, 0.0))
                 });
-                env.p3d = st.preserve3d && !flattens(st)
+                env.p3d = st.preserve3d && !flattens(st);
+                env.par = f.bx.as_ref().and_then(|b| b.node)
             }
             let paint_c = st.contain & 4 != 0;
             let (cx, cy) = (st.ovx != Overflow::Visible, st.ovy != Overflow::Visible);
@@ -1751,11 +1805,13 @@ impl<'a> Painter<'a> {
         if m.0.iter().any(|v| !v.is_finite()) {
             return;
         }
-        if st.backface_hidden && m.back_facing() && env.inside {
+        // Son plan peut être caché ou vu par la tranche sans que ses enfants 3D le soient
+        let deep = !inline && st.preserve3d && !flattens(&st);
+        if st.backface_hidden && m.back_facing() && env.inside && !deep {
             return;
         }
         let h = m.h();
-        if h.0[0] * h.0[4] - h.0[1] * h.0[3] == 0.0 && h.affine() {
+        if m.det() == 0.0 || edge_on(&h) && !deep {
             return;
         }
         if !env.inside {
@@ -1959,9 +2015,9 @@ impl<'a> Painter<'a> {
         self.zone.set(zone);
         r
     }
-    /// Contenu d'un contexte d'empilement.
+    /// Les plans d'un espace 3D partagé, dans l'ordre de la peinture.
     #[allow(clippy::too_many_arguments)]
-    fn inside(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, m: &M4, clip: Clip, base: Clip) {
+    fn faces(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, m: &M4, clip: Clip, base: Clip, v: &mut Vec<Face>) {
         let h = m.h();
         CUR.with(|c| c.borrow_mut().push(h));
         let bg = if f.bx.as_ref().is_some_and(|b| b.root) { self.root_bg.borrow_mut().take() } else { None };
@@ -1981,31 +2037,142 @@ impl<'a> Painter<'a> {
                 z.extend(e)
             }
         }
-        // Espace 3D partagé : du plus loin au plus proche
-        if f.st.preserve3d && !flattens(&f.st) {
-            let depth = |c: &Ctx| {
-                let mut k = *m;
-                if let Some(p) = &c.env.persp {
-                    k = k.mul(p)
-                }
-                let t = k.mul(&self.tf(&c.f, &c.env.piece(Rect::new(c.x, c.y, c.f.w, c.f.h)))).0;
-                let (a, b) = (c.x + c.f.w / 2.0, c.y + c.f.h / 2.0);
-                let w = t[3] * a + t[7] * b + t[15];
-                (t[2] * a + t[6] * b + t[14]) / if w != 0.0 { w } else { 1.0 }
-            };
-            let mut v: Vec<(f32, ZItem)> = z.into_iter().map(|i| (if let Z::Ctx(c) = &i.w { depth(c) } else { 0.0 }, i)).collect();
-            v.sort_by_key(|i| i.1.z);
-            v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            let (mut back, mut front) = (vec![], vec![]);
-            for (d, mut i) in v {
-                i.z = 0;
-                if d < 0.0 { back.push(i) } else { front.push(i) }
+        z.sort_by_key(|i| (i.z, i.o));
+        let mut z = lines(z);
+        self.bind(&mut z);
+        let r = f.kids.iter().fold(Rect::new(x, y, f.w, f.h), |r, k| r.union(&Rect::new(x + k.x, y + k.y, k.f.w, k.f.h)));
+        let shown = !(f.st.backface_hidden && m.back_facing()) && !edge_on(&h);
+        let s = Rc::new(s);
+        // Un plan où rien ne se peint n'en coupe pas d'autres
+        if shown && !s.own.iter().all(blank) {
+            v.push(Face { m: *m, r, w: Fw::Own(s.clone()) })
+        }
+        let empty = s.floats.is_empty() && s.bgs.iter().chain(&s.inl).chain(&s.outl).all(blank);
+        let mut body = (shown && !empty).then(|| Face { m: *m, r, w: Fw::Body(s) });
+        for i in z {
+            if i.z >= 0 {
+                v.extend(body.take())
             }
-            self.zs(out, back, m, &|_| true);
-            self.sub(out, &s, &h);
-            self.zs(out, front, m, &|_| true);
-            CUR.with(|c| c.borrow_mut().pop());
-            return;
+            let Z::Ctx(c) = &i.w else {
+                if shown && !matches!(i.w, Z::Hole) {
+                    v.push(Face { m: *m, r, w: Fw::Item(i, *m) })
+                }
+                continue;
+            };
+            let q = Rect::new(c.x, c.y, c.f.w, c.f.h);
+            if !c.env.p3d {
+                if shown {
+                    v.push(Face { m: *m, r: q, w: Fw::Item(i, *m) })
+                }
+                continue;
+            }
+            let mut k = *m;
+            if let Some(p) = &c.env.persp {
+                k = k.mul(p)
+            }
+            k = k.mul(&self.tf(&c.f, &c.env.piece(q)));
+            if k.0.iter().any(|v| !v.is_finite()) || k.det() == 0.0 {
+                continue;
+            }
+            let st = &c.f.st;
+            if st.preserve3d && !flattens(st) && c.env.inside && c.more.is_empty() && self.depth.get() < 300 {
+                let e = &c.env;
+                let whole = if e.cols.is_empty() { e.clip.clone() } else { e.base.clone() };
+                let h = k.h();
+                let clip = e.cols.iter().fold(whole.clone(), |a, c| a.rect(&h, &c.0));
+                self.depth.set(self.depth.get() + 1);
+                self.faces(out, &c.f, c.x, c.y, e, &k, clip, whole, v);
+                self.depth.set(self.depth.get() - 1)
+            } else {
+                v.push(Face { m: k, r: q, w: Fw::Item(i, *m) })
+            }
+        }
+        v.extend(body);
+        CUR.with(|c| c.borrow_mut().pop());
+    }
+    /// Peint les plans du plus loin au plus proche, en coupant ceux qui se traversent.
+    fn scene(&self, out: &mut Layer, v: Vec<Face>) {
+        let mut p = vec![];
+        for (n, f) in v.iter().enumerate() {
+            if let Some(q) = Poly::new(n, &f.m, &f.r) {
+                p.push(q)
+            }
+        }
+        let mut o = vec![];
+        crate::geom::order(p, &mut o, 0);
+        let b = out.bounds();
+        let all = Rect::new(b[0] as f32, b[1] as f32, (b[2] - b[0]) as f32, (b[3] - b[1]) as f32);
+        let mut v: Vec<Option<Face>> = v.into_iter().map(Some).collect();
+        let mut img: HashMap<usize, Layer> = HashMap::default();
+        for q in &o {
+            if q.cuts.is_empty() {
+                if let Some(f) = v[q.n].take() {
+                    self.face(out, f)
+                }
+                continue;
+            }
+            // Morceau d'un plan coupé : le plan se peint une fois, chaque morceau en montre sa part
+            if let Some(f) = v[q.n].take() {
+                let mut l = Layer::new(b);
+                self.face(&mut l, f);
+                img.insert(q.n, l);
+            }
+            let part = q.cuts.iter().fold(vec![(all.x, all.y), (all.r(), all.y), (all.r(), all.b()), (all.x, all.b())], |p, c| half(&p, c));
+            if part.len() < 3 {
+                continue;
+            }
+            let mut path: Path = part.iter().enumerate().map(|(i, p)| if i == 0 { Seg::M(p.0, p.1) } else { Seg::L(p.0, p.1) }).collect();
+            path.push(Seg::Z);
+            let c = Clip { r: b, m: None }.path(&H::ID, &path, false);
+            if let Some(l) = img.get(&q.n) {
+                out.compose(l, &c, 1.0, Blend::Normal)
+            }
+        }
+    }
+    fn face(&self, out: &mut Layer, f: Face) {
+        let h = f.m.h();
+        match f.w {
+            Fw::Own(s) => {
+                CUR.with(|c| c.borrow_mut().push(h));
+                self.ops(out, &s.own, &h)
+            }
+            Fw::Body(s) => {
+                CUR.with(|c| c.borrow_mut().push(h));
+                self.body(out, &s, &h)
+            }
+            Fw::Item(i, m) => {
+                CUR.with(|c| c.borrow_mut().push(m.h()));
+                self.zs(out, vec![i], &m, &|_| true)
+            }
+        }
+        CUR.with(|c| c.borrow_mut().pop());
+    }
+    /// Contenu d'un contexte d'empilement.
+    #[allow(clippy::too_many_arguments)]
+    fn inside(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, m: &M4, clip: Clip, base: Clip) {
+        if self.probe.is_none() && env.inside && f.st.preserve3d && !flattens(&f.st) {
+            let mut v = vec![];
+            self.faces(out, f, x, y, env, m, clip, base, &mut v);
+            return self.scene(out, v);
+        }
+        let h = m.h();
+        CUR.with(|c| c.borrow_mut().push(h));
+        let bg = if f.bx.as_ref().is_some_and(|b| b.root) { self.root_bg.borrow_mut().take() } else { None };
+        if let Some((bm, bs, br, bf)) = bg {
+            self.canvas_bg(out, &bm, &clip, &bs, &br, &bf)
+        }
+        let mut env = env.clone();
+        env.clip = clip;
+        env.base = base;
+        env.persp = None;
+        env.p3d = false;
+        let mut s = Sub::default();
+        let mut z = vec![];
+        self.collect(f, x, y, &env, &mut s, &mut z, false);
+        if let Some(b) = &f.bx {
+            if let Some(e) = self.escaped.borrow_mut().remove(&b.id) {
+                z.extend(e)
+            }
         }
         self.bind(&mut z);
         let (neg, pos): (Vec<ZItem>, Vec<ZItem>) = z.into_iter().partition(|i| i.z < 0);
@@ -2183,6 +2350,13 @@ impl<'a> Painter<'a> {
     fn deco(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let st = &f.st;
         let b = f.bx.as_ref().unwrap();
+        if st.bg.iter().any(|l| l.fixed) {
+            let mut u = self.up(b.id);
+            while u.is_some_and(|u| !u.1.has_transform()) {
+                u = u.and_then(|u| self.up(u.0))
+            }
+            self.moved.set(st.has_transform() || u.is_some())
+        }
         if st.box_deco_clone {
             let v = L::pieces(f);
             if !v.is_empty() {
@@ -2463,6 +2637,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let c = clip.cut(out.bounds());
+        self.moved.set(false);
         if !st.bgc.is_clear() {
             out.rect(c.r, &c, &solid(&st.bgc), Blend::Normal)
         }
@@ -2555,10 +2730,9 @@ impl<'a> Painter<'a> {
         if l.image == Img::None {
             return;
         }
-        let mut m = *m;
+        let m = *m;
         let mut area = *area;
-        let pos = if l.fixed {
-            let _ = &mut m;
+        let pos = if l.fixed && !self.moved.get() {
             Rect::new(0.0, 0.0, self.vw, self.vh)
         } else {
             let s = snap(r);
@@ -3407,6 +3581,10 @@ thread_local! {
 fn M4_of(h: &H) -> M4 {
     let m = &h.0;
     M4([m[0], m[3], 0.0, m[6], m[1], m[4], 0.0, m[7], 0.0, 0.0, 1.0, 0.0, m[2], m[5], 0.0, m[8]])
+}
+/// Un plan vu exactement par la tranche.
+fn edge_on(h: &H) -> bool {
+    h.affine() && h.0[0] * h.0[4] - h.0[1] * h.0[3] == 0.0
 }
 fn flattens(st: &Style) -> bool {
     st.opacity < 1.0 || !st.filter.is_empty() || st.clips() || st.blend != Blend::Normal || *st.clip_path != ClipPath::None || has_mask(st) || st.isolate == Isolation::Isolate || !st.backdrop.is_empty() || st.contain & 4 != 0

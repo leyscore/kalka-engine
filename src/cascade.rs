@@ -2356,6 +2356,11 @@ impl<'a> Cascade<'a> {
             }
         }
         adjust(&mut st, parent, is_root);
+        // Dans un espace 3D, une face cachée de dos se peint à part
+        if st.backface_hidden && parent.preserve3d {
+            st.will_sc = true;
+            st.will_cb = true
+        }
         st
     }
     /// Applique une déclaration à un style déjà calculé.
@@ -2410,7 +2415,7 @@ impl<'a> Cascade<'a> {
             let Some(fr) = fr else { continue };
             // Une animation finie est montrée à sa fin, une infinie ou en pause à son début
             let total = a.dur * a.iter;
-            let t = if a.iter.is_finite() && !a.paused { total } else { -a.delay };
+            let t = if a.iter.is_finite() && !a.paused && total + a.delay < 600.0 { total } else { -a.delay };
             let phase = if t < 0.0 {
                 0
             } else if t >= total {
