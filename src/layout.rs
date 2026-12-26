@@ -264,13 +264,23 @@ pub struct Bfc {
     /// Jusqu'où descendent le texte déjà posé et ses annotations : une annotation ne monte pas plus haut
     pub ann: (f32, Option<f32>),
 }
+/// Flottants déjà rencontrés en remontant une suite de marges encore ouvertes.
+#[derive(Default)]
+struct Adj {
+    bits: u8,
+    fl: Vec<(B, f32)>,
+}
 impl Bfc {
+    /// Bornes laissées par les flottants à une boîte qui ne doit pas les recouvrir.
+    fn room(&self, y: f32, h: f32, x0: f32, x1: f32) -> (f32, f32) {
+        self.hard_over(y, h.max(0.015), x0, x1)
+    }
     /// Bornes gauche et droite libres sur [y, y+h).
     pub fn bounds(&self, y: f32, h: f32, x0: f32, x1: f32) -> (f32, f32) {
         let (mut l, mut r) = (x0, x1);
         let h = h.max(0.015);
         for f in &self.fl {
-            if f.y0 < y + h && f.y1 > y && f.y1 > f.y0 {
+            if f.y0 < y + h && f.y1 > y && f.x1 > f.x0 {
                 match &f.shape {
                     None => {
                         if f.left {
@@ -298,7 +308,7 @@ impl Bfc {
     fn hard(&self, y: f32, x0: f32, x1: f32) -> (f32, f32) {
         let (mut l, mut r) = (x0, x1);
         for f in &self.fl {
-            if f.y0 < y + 0.015 && f.y1 > y {
+            if f.y0 < y + 0.015 && f.y1 > y && f.x1 > f.x0 {
                 if f.left { l = l.max(f.x1) } else { r = r.min(f.x0) }
             }
         }
@@ -306,7 +316,7 @@ impl Bfc {
     }
     fn hard_over(&self, y: f32, h: f32, x0: f32, x1: f32) -> (f32, f32) {
         let (mut l, mut r) = (x0, x1);
-        for f in self.fl.iter().filter(|f| f.y0 < y + h && f.y1 > y) {
+        for f in self.fl.iter().filter(|f| f.y0 < y + h && f.y1 > y && f.x1 > f.x0) {
             if f.left { l = l.max(f.x1) } else { r = r.min(f.x0) }
         }
         (l, r)
@@ -329,7 +339,7 @@ impl Bfc {
             if r - l >= w - 0.01 || (l <= x0 && r >= x1) {
                 let x = if left { l } else { r - w };
                 self.top = y;
-                self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, cap: false, shape: None });
+                self.fl.push(Fl { x0: x, x1: x + w.max(0.0), y0: y, y1: y + h, left, cap: false, shape: None });
                 return (x, y);
             }
             match self.fl.iter().map(|f| f.y1).filter(|v| *v > y).min_by(|a, b| a.partial_cmp(b).unwrap()) {
@@ -337,7 +347,7 @@ impl Bfc {
                 None => {
                     let x = if left { l } else { r - w };
                     self.top = y;
-                    self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, cap: false, shape: None });
+                    self.fl.push(Fl { x0: x, x1: x + w.max(0.0), y0: y, y1: y + h, left, cap: false, shape: None });
                     return (x, y);
                 }
             }
@@ -1474,6 +1484,42 @@ impl<'a> L<'a> {
     }
     /// Marge haute fusionnée d'un bloc avec ses premiers enfants ; vrai si tout le bloc est traversé.
     pub fn top_strut(&self, b: &Bx, cbw: f32, wm: Wm) -> (Strut, bool) {
+        self.strut(b, cbw, wm, &mut Adj::default())
+    }
+    /// Premier enfant à dégager d'un flottant dans la suite de marges ouverte par ce bloc.
+    fn chain_clear(&self, b: &Bx, wm: Wm) -> u8 {
+        if bfc_root(b) || b.st.wm != wm || b.has_lines() {
+            return 0;
+        }
+        for k in b.kids.iter().filter(|k| !k.oof() && !k.floating()) {
+            let c = self.clear_bits(k.st.clear, &b.st);
+            let c = if c != 0 { c } else { self.chain_clear(k, wm) };
+            if c != 0 {
+                return c;
+            }
+            if !hollow(k) && !k.kids.is_empty() && !k.has_lines() || bfc_root(k) {
+                break;
+            }
+        }
+        0
+    }
+    /// Une boîte qui évite les flottants tient-elle à côté de ceux de la suite ?
+    fn beside(&self, k: &Bx, p: &Bx, w: f32, wm: Wm, adj: &Adj) -> bool {
+        let a = Ax::of(&p.st);
+        let used: f32 = adj.fl.iter().map(|(f, cw)| {
+            let m = self.margin(&f.st, *cw);
+            let c = Cs { shrink: true, ..self.child_cs(&p.st, &f.st, *cw, None, None) };
+            (self.layout_new(f, &c).is(wm) + m[a.is] + m[a.ie]).max(0.0)
+        }).sum();
+        if used <= 0.0 {
+            return true;
+        }
+        let free = w - used;
+        let m = self.margin(&k.st, w);
+        let auto = matches!(sz(&k.st, wm.vertical()), Size::Auto | Size::Stretch) && !k.is_repl() && k.st.display != Disp::Table;
+        if auto { free > 0.0 } else { self.isize(k, &Cs { shrink: true, ..Cs::new(free.max(0.0), None) }) + m[a.is].max(0.0) + m[a.ie].min(0.0) <= free + 0.02 }
+    }
+    fn strut(&self, b: &Bx, cbw: f32, wm: Wm, adj: &mut Adj) -> (Strut, bool) {
         let a = Ax::new(wm, Dir::Ltr);
         let mut s = Strut::default();
         let m = |i: usize| if let Size::Len(l) = &b.st.margin[i] { l.get(cbw) } else { 0.0 };
@@ -1481,15 +1527,20 @@ impl<'a> L<'a> {
         if bfc_root(b) || b.st.wm != wm {
             return (s, false);
         }
-        if let Some(r) = self.tmc.borrow().get(&b.id).and_then(|v| v.iter().find(|x| x.0 == cbw.to_bits())) {
+        let fresh = adj.bits == 0 && adj.fl.is_empty();
+        if fresh && let Some(r) = self.tmc.borrow().get(&b.id).and_then(|v| v.iter().find(|x| x.0 == cbw.to_bits())) {
             return r.1;
         }
-        let r = self.top_strut2(b, cbw, wm, s, m(a.be));
+        let r = self.top_strut2(b, cbw, wm, s, m(a.be), adj);
+        // Le résultat ne vaut que sans flottant avant, ni flottant à transmettre
+        if !fresh || adj.bits != 0 {
+            return r;
+        }
         self.tmc.borrow_mut().entry(b.id).or_default().push((cbw.to_bits(), r));
         self.strange(b.id);
         r
     }
-    fn top_strut2(&self, b: &Bx, cbw: f32, wm: Wm, mut s: Strut, mb: f32) -> (Strut, bool) {
+    fn top_strut2(&self, b: &Bx, cbw: f32, wm: Wm, mut s: Strut, mb: f32, adj: &mut Adj) -> (Strut, bool) {
         let a = Ax::new(wm, Dir::Ltr);
         if !self.no_edge(b, cbw, a.bs) {
             return (s, false);
@@ -1502,21 +1553,25 @@ impl<'a> L<'a> {
             let bo = self.border(b);
             let pa = self.padding(b, cbw);
             let w = self.isize(b, &cs) - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
-            let mut floats = 0;
             for k in &b.kids {
                 if k.floating() {
-                    floats |= if self.float_left(k.st.float, &b.st) { 1 } else { 2 };
+                    adj.bits |= if self.float_left(k.st.float, &b.st) { 1 } else { 2 };
+                    adj.fl.push((k.clone(), w));
                     continue;
                 }
                 if k.oof() {
                     continue;
                 }
                 // Dégagé d'un flottant : sa marge ne remonte pas dans celle du parent
-                if self.clear_bits(k.st.clear, &b.st) & floats != 0 {
+                if self.clear_bits(k.st.clear, &b.st) & adj.bits != 0 {
                     through = false;
                     break;
                 }
-                let (mut t, mut th) = self.top_strut(k, w, wm);
+                if bfc_root(k) && !adj.fl.is_empty() && !self.beside(k, b, w, wm, adj) {
+                    through = false;
+                    break;
+                }
+                let (mut t, mut th) = self.strut(k, w, wm, adj);
                 // `stretch` dans une hauteur écrite : la boîte n'est pas vide
                 let v = !wm.vertical();
                 if th && [sz(&k.st, v), sz_min(&k.st, v)].iter().any(|s| matches!(s, Size::Stretch)) && matches!(sz(&b.st, v), Size::Len(l) if !l.has_pct() && l.get(0.0) > 0.0) {
@@ -2080,10 +2135,23 @@ impl<'a> L<'a> {
             if quirky {
                 mt.q = 0.0
             }
+            // Un enfant à dégager plus bas : ses marges ne remontent pas jusqu'ici
+            let mut stop_at = 0;
+            if !bfc.fl.is_empty() && !bfc_root(k) && ks.wm == wm {
+                let bits = self.chain_clear(k, wm);
+                if bits != 0 && let Some(c) = bfc.clear(bits) {
+                    let mut t = s;
+                    t.join(mt);
+                    if y0 + if at_top { y } else { y + t.sum() } < c {
+                        stop_at = bits;
+                        (mt, through) = self.strut(k, cw, wm, &mut Adj { bits, fl: vec![] })
+                    }
+                }
+            }
             let mut own = if through && !bfc_root(k) {
                 let mut t = Strut::default();
                 t.put(ma[kax.bs], ks.quirky[kax.bs]);
-                self.top_strut2(k, cw, wm, t, 0.0).0
+                self.top_strut2(k, cw, wm, t, 0.0, &mut Adj { bits: stop_at, fl: vec![] }).0
             } else {
                 mt
             };
@@ -2184,8 +2252,10 @@ impl<'a> L<'a> {
             if new {
                 // Nouveau contexte : à côté des flottants si la place suffit
                 let mut py = y0 + pos;
+                let (mut hh, mut tries, mut none) = (0.0f32, 0, false);
                 loop {
-                    let (l, r) = bfc.bounds(py, 0.0, x0, x0 + cw);
+                    let (l, r) = bfc.room(py, hh, x0, x0 + cw);
+                    let mut soft = false;
                     let blocked = l > x0 || r < x0 + cw;
                     let mut c = kcs;
                     let (il, ir) = (l - x0, x0 + cw - r);
@@ -2196,6 +2266,8 @@ impl<'a> L<'a> {
                         let me = ma[kax.ie].max(ine);
                         let kv = wm.vertical();
                         let auto = (matches!(sz(ks, kv), Size::Auto | Size::Stretch) || matches!(sz_min(ks, kv), Size::Stretch) || matches!(sz_max(ks, kv), Size::Stretch)) && !matches!(ks.display, Disp::Table) && ks.wm.vertical() == wm.vertical();
+                        soft = auto && !k.is_repl() || matches!(ks.display, Disp::Table);
+                        none = auto && !k.is_repl() && cw - ms - me < -0.01;
                         if auto && !k.is_repl() {
                             c.aw = cw - ms - me + ma[kax.is] + ma[kax.ie]
                         } else if matches!(ks.display, Disp::Table) {
@@ -2207,11 +2279,22 @@ impl<'a> L<'a> {
                     }
                     f = self.layout_new(k, &c);
                     let w = kis(&f);
-                    if blocked {
-                        let (l2, r2) = bfc.bounds(py, f.bs(wm), x0, x0 + cw);
+                    let (l2, r2) = bfc.room(py, f.bs(wm), x0, x0 + cw);
+                    if blocked || l2 > x0 || r2 < x0 + cw {
                         let (il, ir) = (l2 - x0, x0 + cw - r2);
                         let (ins, ine) = if rtl { (ir, il) } else { (il, ir) };
-                        if w > cw - ins - ine + 0.02 && (w > 0.0) {
+                        // La marge de début compte depuis le bord du conteneur
+                        let ms = if ine > 0.0 && !mis.is_auto() { ma[kax.is].max(ins) } else { ins };
+                        if w > cw - ms - ine + 0.02 && (w > 0.0) || none {
+                            // Plus haute que prévu : une place plus étroite au même niveau
+                            let can = soft || matches!(sz(ks, wm.vertical()), Size::Auto | Size::Stretch) && !k.is_repl();
+                            if can && !none && f.bs(wm) > hh && (l2, r2) != (l, r) && tries < 6 {
+                                hh = f.bs(wm);
+                                tries += 1;
+                                continue;
+                            }
+                            hh = 0.0;
+                            none = false;
                             if let Some(n) = bfc.next(py) {
                                 py = n;
                                 continue;
@@ -2280,15 +2363,9 @@ impl<'a> L<'a> {
             asm.v.push((start + i, top + pos, f));
             if through && !new {
                 if cleared {
-                    // Un bloc vide dégagé : sa marge basse repart de sa position
-                    y = pos;
-                    s = Strut::default();
-                    s.put(ma[kax.be], ks.quirky[kax.be]);
-                    s.n = 0.0f32.min(ma[kax.be]);
-                    let own = ma[kax.bs];
-                    if own > 0.0 {
-                        y -= own.min(0.0);
-                    }
+                    // Un bloc vide dégagé : ses deux marges se rejoignent, sa place est donnée par celle du haut
+                    y = pos - own.sum();
+                    s = mt;
                     after_clr = true;
                 } else if !at_top {
                     s.join(mt)
@@ -2308,13 +2385,16 @@ impl<'a> L<'a> {
                 }
             }
         }
-        let _ = after_clr;
         if let Some((y, base)) = stop {
             return (y, base, Strut::default());
         }
         if at_top {
             // Tout est traversé : rien à rendre, la marge est dans celle du bloc
             return (y, base, Strut::default());
+        }
+        if after_clr {
+            // La marge d'un bloc dégagé ne sort pas par le bas du parent
+            return ((y + s.sum()).max(0.0), base, Strut::default());
         }
         (y, base, s)
     }
@@ -2358,7 +2438,7 @@ impl<'a> L<'a> {
         if let Some(v) = bfc.caps(if cap { None } else { Some(left) }) {
             y = y.max(v)
         }
-        let (tw, th) = ((w + ml + mr).max(0.0), (h + ma[ax.bs] + ma[ax.be]).max(0.0));
+        let (tw, th) = (w + ml + mr, (h + ma[ax.bs] + ma[ax.be]).max(0.0));
         if let Some(fr) = frag {
             if Self::crosses(fr, y, th) && self.solid2(k, wm) {
                 y = Self::push(fr, y, th)
@@ -2371,7 +2451,7 @@ impl<'a> L<'a> {
                 }
             }
         }
-        let (x, py) = if cap { bfc.place_cap(tw, th, left, y, x0, x0 + cw) } else { bfc.place(tw, th, left, y, x0, x0 + cw) };
+        let (x, py) = if cap { bfc.place_cap(tw.max(0.0), th, left, y, x0, x0 + cw) } else { bfc.place(tw, th, left, y, x0, x0 + cw) };
         let mut f = f;
         if let Some(fr) = frag.filter(|_| k.st.wm.vertical() == wm.vertical()) {
             let auto = sz(&k.st, !wm.vertical()).is_auto();
