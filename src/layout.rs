@@ -428,7 +428,7 @@ impl Asm {
             let (x, y) = Asm::phys(self.wm, self.dir, i, b, f.is(self.wm), f.bs(self.wm), is, bs);
             for mut o in f.oof.take().into_iter() {
                 for w in f.bx.iter().flat_map(|b| &b.wrap).filter(|w| L::abs_cb(&w.st, &FK::Inline(true, true), false)) {
-                    o.inl.insert(0, (w.id, !w.st.filter.is_empty()))
+                    o.inl.insert(0, (w.id, w.st.tinted()))
                 }
                 // Un fixe garde sa place dans la page : le décalage relatif de ses parents compte
                 let d = if o.bx.st.pos == Pos::Fixed && f.st.pos == Pos::Relative { rel_offset(&f.st, if self.wm.vertical() { bs } else { is }, None, self.wm, self.dir) } else { (0.0, 0.0) };
@@ -1140,6 +1140,13 @@ impl<'a> L<'a> {
         let mut fill = if v { self.vw } else { self.vh } - sum(&ma, a.bs, a.be);
         if let Some(r) = self.c.styles[root].clone().filter(|_| is_body) {
             let rm = self.margin(&r, cs.mp);
+            // Une hauteur donnée à html remplace celle de la fenêtre
+            if let Size::Len(l) = sz(&r, !v) {
+                if !l.has_pct() {
+                    let l = l.get(0.0);
+                    return Some(if r.border_box { l - r.border[a.bs].width() - r.border[a.be].width() - r.padding[a.bs].get(cs.mp) - r.padding[a.be].get(cs.mp) } else { l } - sum(&ma, a.bs, a.be));
+                }
+            }
             fill -= sum(&rm, a.bs, a.be) + r.border[a.bs].width() + r.border[a.be].width() + r.padding[a.bs].get(cs.mp) + r.padding[a.be].get(cs.mp)
         }
         Some(fill)
@@ -1731,7 +1738,7 @@ impl<'a> L<'a> {
             K::Text(_) | K::Br | K::Sym(_) => true,
             _ => {
                 use Disp::*;
-                matches!(st.display, Block | Inline | InlineBlock | ListItem | Flex | InlineFlex | Grid | InlineGrid | FlowRoot)
+                matches!(st.display, Block | Inline | InlineBlock | ListItem | Flex | InlineFlex | Grid | InlineGrid | FlowRoot | Table | InlineTable | RowGroup | HeaderGroup | FooterGroup | Row | Cell | Caption | Column | ColumnGroup)
                     && b.ctl.is_none()
                     && !st.wm.vertical()
                     && px(&st.height)
@@ -1756,7 +1763,8 @@ impl<'a> L<'a> {
     /// Un dessin déjà fait qui convient aussi à cette demande : même largeur, et la hauteur imposée est celle qu'il a prise seul.
     fn settled(&self, b: &Bx, cs: &Cs, key: &BKey) -> Option<Rc<Frag>> {
         const FREE: u32 = 0b111;
-        if cs.frag.is_some() || cs.hstretch || self.quirks {
+        // Les morceaux d'un tableau se calent les uns sur les autres
+        if cs.frag.is_some() || cs.hstretch || self.quirks || b.st.display.table_part() || matches!(b.st.display, Disp::Table | Disp::InlineTable) {
             return None;
         }
         let cache = self.cache.borrow();
@@ -2798,7 +2806,7 @@ impl<'a> L<'a> {
         is.contain &= !1;
         // Les positionnés se placent par rapport au groupe lui-même
         is.contain &= !6;
-        is.will_cb = false;
+        is.will_cb = 0;
         is.preserve3d = false;
         crate::style::plain(&mut is);
         is.pos = Pos::Static;
@@ -3774,10 +3782,10 @@ impl<'a> L<'a> {
         if matches!(k, FK::Text(_) | FK::Line | FK::Bare | FK::Col(..)) {
             return false;
         }
-        st.pos != Pos::Static || !st.filter.is_empty() || (Self::fixed_cb(st) && !(matches!(k, FK::Inline(..)) || (st.display == Disp::Inline && !repl)))
+        st.pos != Pos::Static || st.tinted() || st.will_cb & 4 != 0 || (Self::fixed_cb(st) && !(matches!(k, FK::Inline(..)) || (st.display == Disp::Inline && !repl)))
     }
     pub fn fixed_cb(st: &Style) -> bool {
-        st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_cb
+        st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_cb & 3 != 0
     }
     /// Page entière : la racine dans une boîte de la taille de la fenêtre.
     pub fn root(&self, r: &B, _aw: f32, _ah: f32) -> (f32, f32, Rc<Frag>) {

@@ -146,7 +146,8 @@ impl<'a> Lexer<'a> {
                 return Tok::Comment;
             }
             let a = self.src[from..].find("-->").map(|x| x + 3);
-            let b = self.src[from..].find("--!>").map(|x| x + 4);
+            // Cherché seulement avant la fin normale : ailleurs, toute la page serait relue à chaque commentaire
+            let b = self.src[from..a.map_or(self.s.len(), |a| from + a)].find("--!>").map(|x| x + 4);
             let e = [a, b].into_iter().flatten().min();
             self.i = e.map(|x| from + x).unwrap_or(self.s.len());
             return Tok::Comment;

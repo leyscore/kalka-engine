@@ -630,6 +630,11 @@ pub fn clip_path(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Opt
     let e = Env::new(p.vw, p.vh);
     s.at(u, |s, n| s.clip(n, &Some(Rect::new(0.0, 0.0, r.w / z, r.h / z)), &m.mul(&H::new(z, 0.0, 0.0, z, r.x, r.y)), c, &e)).flatten()
 }
+/// Tracé d'une forme désignée par une url.
+pub fn outline(p: &Painter, u: &str, z: f32) -> Option<Path> {
+    let l = of(p).at(u, |s, n| s.line(n)).flatten()?;
+    Some(map(&l, &H::sc(z, z)))
+}
 pub fn mask(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Option<(Layer, bool)> {
     let s = of(p);
     let e = Env::new(p.vw, p.vh);
@@ -896,9 +901,14 @@ impl S<'_> {
             BoxRef::Stroke | BoxRef::Border => self.bbox(n, st, e, !st.vec_effect).unwrap_or_default(),
             _ => Rect::new(0.0, 0.0, e.vp.0, e.vp.1),
         };
-        self.tf_in(st, &r)
+        self.tf_in(st, &r, e)
     }
-    fn tf_in(&self, st: &Style, r: &Rect) -> H {
+    /// Contour d'une forme et sa propre transformation.
+    fn line(&self, n: NodeId) -> Option<Path> {
+        let st = self.c.styles[n].clone()?;
+        self.shape(n, &st, &Env::new(self.c.vw, self.c.vh))
+    }
+    fn tf_in(&self, st: &Style, r: &Rect, e: &Env) -> H {
         let (ox, oy) = (r.x + st.torigin.0.raw(r.w), r.y + st.torigin.1.raw(r.h));
         let mut m = M4::translate(ox, oy, 0.0);
         if let Some(t) = &st.translate {
@@ -911,13 +921,11 @@ impl S<'_> {
             m = m.mul(&M4::scale(s.0, s.1, s.2))
         }
         if let Some(p) = &st.offset_path {
-            let p = shape_path(&p.0, r, r);
-            let len = path_len(&p);
-            let d = st.offset_dist.raw(len);
-            let d = if matches!(p.last(), Some(Seg::Z)) && len > 0.0 { d.rem_euclid(len) } else { d.clamp(0.0, len) };
-            if let Some((x, y, a)) = point_at(&p, d) {
-                let a = if st.offset_rot.0 { a.to_degrees() } else { 0.0 } + st.offset_rot.1;
-                m = m.mul(&M4::translate(x - ox, y - oy, 0.0)).mul(&M4::rotate(0.0, 0.0, 1.0, a))
+            use crate::motion::*;
+            let room = page(e.vp.0, e.vp.1, (r.x, r.y));
+            let url = |u: &str| self.at(u, |k, z| k.line(z)).flatten();
+            if let Some(k) = place(st, (r.w, r.h), (ox - r.x, oy - r.y), &room, true, url) {
+                m = m.mul(&k)
             }
         }
         m.mul(&list_matrix(&st.transform, r.w, r.h)).mul(&M4::translate(-ox, -oy, 0.0)).flat().h()
@@ -1500,7 +1508,7 @@ impl S<'_> {
             t = t.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y))
         }
         if let Some(c) = ch.iter().find(|c| self.c.styles[**c].as_ref().is_some_and(|s| s.has_transform())) {
-            t = t.mul(&self.tf_in(self.c.styles[*c].as_ref().unwrap(), &Rect::new(0.0, 0.0, bw, bh)))
+            t = t.mul(&self.tf_in(self.c.styles[*c].as_ref().unwrap(), &Rect::new(0.0, 0.0, bw, bh), e))
         }
         let spread = match a("spreadMethod") {
             Some("repeat") => 1,
@@ -1554,7 +1562,7 @@ impl S<'_> {
         }
         let mut t = *m;
         if let Some(c) = ch.iter().find(|c| self.c.styles[**c].as_ref().is_some_and(|s| s.has_transform())) {
-            t = t.mul(&self.tf_in(self.c.styles[*c].as_ref().unwrap(), &Rect::new(0.0, 0.0, e.vp.0, e.vp.1)))
+            t = t.mul(&self.tf_in(self.c.styles[*c].as_ref().unwrap(), &Rect::new(0.0, 0.0, e.vp.0, e.vp.1), e))
         }
         let v = &t.0;
         let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
@@ -1752,7 +1760,7 @@ impl S<'_> {
                 c = k
             }
         }
-        let mut t = m.mul(&self.tf_in(&st, &Rect::new(0.0, 0.0, e.vp.0, e.vp.1)));
+        let mut t = m.mul(&self.tf_in(&st, &Rect::new(0.0, 0.0, e.vp.0, e.vp.1), e));
         if self.c.dom.attr(n, "clipPathUnits") == Some("objectBoundingBox") {
             let Some(b) = bb else { return none };
             t = t.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y))

@@ -297,6 +297,16 @@ impl<'a> Builder<'a> {
     }
 
     // ------------------------------------------------------------ compteurs
+    /// Nombre d'éléments d'une liste, sans ceux des listes qu'elle contient.
+    fn items_of(&self, n: NodeId) -> i32 {
+        let dom = self.c.dom;
+        let own = |&&c: &&NodeId| self.c.styles[c].as_ref().is_some_and(|s| s.display != Disp::None);
+        dom.nodes[n].children.iter().filter(own).map(|&c| {
+            let s = self.c.styles[c].as_ref().unwrap();
+            let list = s.contain & 16 != 0 || ["ol", "ul", "menu"].iter().any(|k| dom.is_html(c, k)) || s.c_reset.iter().any(|x| &*x.0 == "list-item");
+            matches!(s.display, Disp::ListItem | Disp::RootListItem) as i32 + if list { 0 } else { self.items_of(c) }
+        }).sum()
+    }
     fn enter(&self, st: &Style, owner: usize, implicit: Option<(i32, bool)>, pre_reset: Option<(i32, bool)>) {
         for n in st.c_reset.iter().map(|x| &x.0).chain(st.c_inc.iter().map(|x| &x.0)).chain(st.c_set.iter().map(|x| &x.0)) {
             self.uses(n)
@@ -648,6 +658,29 @@ impl<'a> Builder<'a> {
             implicit = Some((1, false))
         }
         let mut pre = None;
+        let mine = |s: &Style| s.c_reset.iter().map(|x| &x.0).chain(s.c_inc.iter().map(|x| &x.0)).chain(s.c_set.iter().map(|x| &x.0)).any(|x| &**x == "list-item");
+        if implicit.is_some() && !mine(&st) {
+            // Sans liste autour, chaque parent compte ses propres éléments
+            let list = |x: NodeId| ["ol", "ul", "menu"].iter().any(|k| dom.is_html(x, k)) || self.c.styles[x].as_ref().is_some_and(|s| mine(s));
+            let up = dom.parent_elem(n);
+            if !std::iter::successors(up, |&x| dom.parent_elem(x)).any(list) {
+                if let Some(p) = up {
+                    let mut k = 0;
+                    for &c in dom.nodes[p].children.iter() {
+                        if self.c.styles[c].as_ref().is_some_and(|s| s.display.list_item()) {
+                            k = match dom.attr(c, "value").filter(|_| dom.is_html(c, "li")).and_then(crate::hints::int) {
+                                Some(v) => v,
+                                None => k + 1,
+                            }
+                        }
+                        if c == n {
+                            break;
+                        }
+                    }
+                    implicit = Some((k, true))
+                }
+            }
+        }
         if html {
             if nm == "li" {
                 if let Some(v) = e.attr("value").and_then(crate::hints::int) {
@@ -657,7 +690,7 @@ impl<'a> Builder<'a> {
                 let rev = e.attr("reversed").is_some();
                 let start = e.attr("start").and_then(crate::hints::int);
                 pre = Some(if rev {
-                    let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| matches!(s.display, Disp::ListItem | Disp::RootListItem))).count() as i32;
+                    let k = self.items_of(n);
                     (start.unwrap_or(k) + 1, true)
                 } else {
                     (start.unwrap_or(1) - 1, false)
@@ -671,7 +704,7 @@ impl<'a> Builder<'a> {
         // Compteur inversé posé en CSS : part du nombre d'éléments
         let st = if st.c_reset.iter().any(|x| x.2 && x.1 == i32::MIN) {
             let mut s = (*st).clone();
-            let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| matches!(s.display, Disp::ListItem | Disp::RootListItem))).count() as i32;
+            let k = self.items_of(n);
             s.c_reset = Rc::new(s.c_reset.iter().map(|x| if x.2 && x.1 == i32::MIN { (x.0.clone(), k + 1, true) } else { x.clone() }).collect());
             Rc::new(s)
         } else {
@@ -1791,6 +1824,9 @@ impl<'a> Builder<'a> {
                 s.ws = WsCollapse::Preserve
             }
             s.nowrap = !wrap;
+            if st.ubidi == UBidi::Plaintext {
+                s.ubidi = UBidi::Plaintext
+            }
             Rc::new(s)
         };
         let make = |ctl: Ctl, w: f32, h: Option<f32>, kids: Vec<B>| {

@@ -934,8 +934,9 @@ pub struct Own {
     pub shape_margin: LP,
     pub shape_thresh: f32,
     pub will_sc: bool,
-    /// will-change qui fait un bloc conteneur, même pour les fixes
-    pub will_cb: bool,
+    /// will-change : 1 et 2 bloc conteneur même pour les fixes (2 aussi en ligne), 4 pour les
+    /// absolus, 8 un rang ; 16 : l'élément porte un nom de transition
+    pub will_cb: u8,
     pub line_clamp: Option<u32>,
     pub text_overflow: Option<Rc<str>>,
     pub box_trim: (bool, bool),
@@ -990,7 +991,8 @@ pub struct Own {
     pub mask_lum: bool,
     pub vec_effect: bool,
     pub alt_base: VAlign,
-    pub offset_path: Option<Rc<(Shape, BoxRef)>>,
+    pub offset_path: Option<Rc<(crate::motion::Way, BoxRef)>>,
+    pub offset_pos: crate::motion::OffPos,
     pub offset_dist: LP,
     pub offset_rot: (bool, f32),
     pub offset_anchor: Option<(LP, LP)>,
@@ -1287,7 +1289,7 @@ impl Default for Style {
             shape_margin: LP::ZERO,
             shape_thresh: 0.0,
             will_sc: false,
-            will_cb: false,
+            will_cb: 0,
             line_clamp: None,
             text_overflow: None,
             box_trim: (false, false),
@@ -1334,6 +1336,7 @@ impl Default for Style {
             vec_effect: false,
             alt_base: VAlign::Baseline,
             offset_path: None,
+            offset_pos: crate::motion::OffPos::Normal,
             offset_dist: LP::ZERO,
             offset_rot: (true, 0.0),
             offset_anchor: None,
@@ -1362,30 +1365,13 @@ impl Style {
         s.reset_own(init);
         s
     }
-    /// Même style du point de vue des enfants : propriétés héritées égales.
     /// Ce que reçoivent les éléments d'un svg agrandi : leurs mesures sont celles du dessin, agrandi en bloc.
     pub fn unzoomed(&self) -> Style {
-        let mut s = self.clone();
-        let k = 1.0 / s.zoom;
-        let px = |l: &mut LP| {
-            if let LP::Px(v) = l {
-                *v *= k
-            }
-        };
+        let mut s = self.scaled(1.0 / self.zoom);
         s.zoom = 1.0;
-        s.font_size *= k;
-        if let Lh::Px(v) = &mut s.line_height {
-            *v *= k
-        }
-        px(&mut s.letter);
-        px(&mut s.word);
-        px(&mut s.stroke_w);
-        px(&mut s.dash_off);
-        if !s.dash.is_empty() {
-            Rc::make_mut(&mut s.dash).iter_mut().for_each(px)
-        }
         s
     }
+    /// Même style du point de vue des enfants : propriétés héritées égales.
     pub fn same_for_kids(&self, o: &Style) -> bool {
         macro_rules! r { ($($f:ident),*) => { $( (Rc::ptr_eq(&self.$f, &o.$f) || self.$f == o.$f) )&&* } }
         macro_rules! v { ($($f:ident),*) => { $( self.$f == o.$f )&&* } }
@@ -1438,6 +1424,10 @@ impl Style {
     }
     pub fn has_transform(&self) -> bool {
         !self.transform.is_empty() || self.translate.is_some() || self.rotate.is_some() || self.scale.is_some() || self.offset_path.is_some()
+    }
+    /// Un effet qui fait un bloc conteneur même d'une boîte en ligne.
+    pub fn tinted(&self) -> bool {
+        !self.filter.is_empty() || !self.backdrop.is_empty() || self.will_cb & 2 != 0
     }
     pub fn clips(&self) -> bool {
         self.ovx != Overflow::Visible || self.ovy != Overflow::Visible

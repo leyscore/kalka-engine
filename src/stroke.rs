@@ -342,25 +342,34 @@ pub fn length(v: &[P], closed: bool) -> f32 {
 pub fn point_at(p: &Path, d: f32) -> Option<(f32, f32, f32)> {
     let mut d = d;
     let mut last = None;
-    for (v, closed) in polys(p, 0.01) {
+    for (mut v, closed) in polys(p, 0.001) {
+        v.dedup();
+        if closed && v.len() > 1 && v[0] == v[v.len() - 1] {
+            v.pop();
+        }
         let n = v.len();
-        for i in 0..n - if closed { 0 } else { 1 } {
+        let segs = n - if closed && n > 1 { 0 } else { 1.min(n) };
+        let dir = |i: usize| (v[(i + 1) % n].1 - v[i].1).atan2(v[(i + 1) % n].0 - v[i].0);
+        for i in 0..segs {
             let (a, b) = (v[i], v[(i + 1) % n]);
             let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-            if l <= 0.0 {
-                continue;
-            }
-            let an = (b.1 - a.1).atan2(b.0 - a.0);
+            let an = dir(i);
+            // Sur une courbe, l'angle passe sans saut d'un petit segment au suivant
+            let turn = |t: f32| {
+                let k = if t < 0.5 { if i > 0 { Some(i - 1) } else if closed { Some(segs - 1) } else { None } } else if i + 1 < segs { Some(i + 1) } else if closed { Some(0) } else { None };
+                let z = k.map_or(0.0, |k| (dir(k) - an + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI);
+                an + if z.abs() < 0.1 { z * (t - 0.5).abs() } else { 0.0 }
+            };
             if d <= l {
                 let t = d / l;
-                return Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, an));
+                return Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, turn(t)));
             }
             d -= l;
-            last = Some((b.0, b.1, an))
+            last = Some((b.0, b.1, turn(1.0)))
         }
     }
     last
 }
 pub fn path_len(p: &Path) -> f32 {
-    polys(p, 0.01).iter().filter(|v| v.0.len() > 1).map(|v| length(&v.0, v.1)).sum()
+    polys(p, 0.001).iter().filter(|v| v.0.len() > 1).map(|v| length(&v.0, v.1)).sum()
 }

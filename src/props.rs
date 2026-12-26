@@ -142,6 +142,8 @@ impl<'a> Cx<'a> {
     }
     pub fn lh(&self, st: &Style) -> f32 {
         match st.line_height {
+            // La hauteur naturelle s'arrondit avant l'agrandissement
+            Lh::Normal if st.zoom != 1.0 => (self.metrics)(&Style { font_size: st.font_size / st.zoom, ..st.clone() })[4] * st.zoom,
             Lh::Normal => (self.metrics)(st)[4],
             Lh::Num(n) => n * st.font_size,
             Lh::Px(v) => v,
@@ -1189,7 +1191,9 @@ impl<'a> Cx<'a> {
                     Tf::Matrix([v[0], v[1], 0.0, 0.0, v[2], v[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, v[4] * st.zoom, v[5] * st.zoom, 0.0, 1.0])
                 }
                 ("matrix3d", 16) => {
-                    let v: Vec<f32> = (0..16).map(f).collect::<Option<_>>()?;
+                    let mut v: Vec<f32> = (0..16).map(f).collect::<Option<_>>()?;
+                    v[12..15].iter_mut().for_each(|x| *x *= st.zoom);
+                    [3, 7, 11].map(|i| v[i] /= st.zoom);
                     Tf::Matrix(v.try_into().ok()?)
                 }
                 ("perspective", 1) => {
@@ -1279,6 +1283,40 @@ impl<'a> Cx<'a> {
             i += 1;
             (a, y[i - 1].clone())
         }))
+    }
+    /// ray(angle taille? contain? at place?)
+    fn ray(&self, st: &Style, a: &[T]) -> Option<crate::motion::Ray> {
+        use crate::motion::*;
+        let mut p = P::new(a);
+        let (mut angle, mut size, mut contain, mut at) = (None, None, false, None);
+        while let Some(t) = p.peek() {
+            if at.is_some() {
+                return None;
+            }
+            if let Some(v) = self.angle(st, t).filter(|_| angle.is_none()) {
+                angle = Some(v)
+            } else if t.is("contain") && !contain {
+                contain = true
+            } else if t.is("at") {
+                p.next();
+                at = Some(self.position(st, &mut p)?);
+                continue;
+            } else {
+                let k = match t.ident()? {
+                    "closest-side" => Reach::ClosestSide,
+                    "farthest-side" => Reach::FarthestSide,
+                    "closest-corner" => Reach::ClosestCorner,
+                    "farthest-corner" => Reach::FarthestCorner,
+                    "sides" => Reach::Sides,
+                    _ => return None,
+                };
+                if size.replace(k).is_some() {
+                    return None;
+                }
+            }
+            p.next();
+        }
+        Some(Ray { angle: angle?, size: size.unwrap_or(Reach::ClosestSide), contain, at })
     }
     pub fn shape(&self, st: &Style, t: &T) -> Option<Shape> {
         let T::Func(n, a) = t else { return None };
@@ -2969,13 +3007,6 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             };
             let z = if z == 0.0 { 1.0 } else { z };
             st.zoom = cx.parent.zoom * z;
-            st.font_size = cx.parent.font_size * z;
-            if let Lh::Px(v) = cx.parent.line_height {
-                st.line_height = Lh::Px(v * z)
-            }
-            if let LP::Px(v) = cx.parent.letter {
-                st.letter = LP::Px(v * z)
-            }
             Some(())
         }
 
@@ -3618,12 +3649,17 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             _ => return None,
         }),
         "will-change" => {
-            let sc = split_comma(v).iter().any(|x| {
-                x.first().and_then(|t| t.ident()).is_some_and(|i| {
-                    matches!(i, "transform" | "opacity" | "filter" | "backdrop-filter" | "mix-blend-mode" | "clip-path" | "mask" | "isolation" | "z-index" | "perspective" | "translate" | "rotate" | "scale" | "position" | "-webkit-transform" | "mask-image" | "contain")
-                })
-            });
-            let cb = split_comma(v).iter().any(|x| x.first().and_then(|t| t.ident()).is_some_and(|i| matches!(i, "transform" | "-webkit-transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "contain")));
+            let (mut sc, mut cb) = (false, st.will_cb & 16);
+            for i in split_comma(v).iter().filter_map(|x| x.first().and_then(|t| t.ident())) {
+                match i.strip_prefix("-webkit-").unwrap_or(i) {
+                    "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "offset-path" | "contain" => (sc, cb) = (true, cb | 1),
+                    "filter" | "backdrop-filter" => (sc, cb) = (true, cb | 2),
+                    "position" => (sc, cb) = (true, cb | 4),
+                    "z-index" => cb |= 8,
+                    "opacity" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image" | "mask-border" | "isolation" | "view-transition-name" => sc = true,
+                    _ => {}
+                }
+            }
             st.will_cb = cb;
             set!(will_sc = sc)
         }
@@ -4112,7 +4148,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "animation" | "-webkit-animation" => {
             let mut l = vec![];
             for p in split_comma(v) {
-                let mut a = Anim { name: "none".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) };
+                let mut a = Anim { name: "".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) };
                 let mut nt = 0;
                 let mut hn = false;
                 // Chaque sorte de valeur une seule fois
@@ -4166,11 +4202,13 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                             "both" => a.fill = 3,
                             "paused" => a.paused = true,
                             _ => {
-                                a.name = i.clone();
+                                if &**i != "none" {
+                                    a.name = i.clone()
+                                }
                                 hn = true
                             }
                         },
-                        T::Str(i) => a.name = i.clone(),
+                        T::Str(i) if !i.is_empty() => a.name = i.clone(),
                         _ => return None,
                     }
                 }
@@ -4184,7 +4222,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if ["name", "duration", "delay", "iteration-count", "direction", "fill-mode", "play-state", "timing-function"].contains(&sub) && parts.iter().any(|p| no_ws(p).len() != 1) {
                 return None;
             }
-            let base = Anim { name: "none".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) };
+            let base = Anim { name: "".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) };
             let mut l = (*s.anims).clone();
             if l.is_empty() {
                 l.push(base.clone())
@@ -4193,7 +4231,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 let b = l.clone();
                 l = parts.iter().enumerate().map(|(i, _)| b[i % b.len()].clone()).collect()
             }
-            if l.len() < parts.len() && l.iter().all(|a| &*a.name == "none") {
+            if l.len() < parts.len() && l.iter().all(|a| a.name.is_empty()) {
                 let b = l[0].clone();
                 l.resize(parts.len(), b)
             }
@@ -4202,7 +4240,9 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 match sub {
                     "name" => {
                         a.name = match x {
-                            T::Ident(i) | T::Str(i) => i.clone(),
+                            T::Ident(i) if &**i == "none" => "".into(),
+                            T::Ident(i) if &**i != "default" => i.clone(),
+                            T::Str(i) if !i.is_empty() => i.clone(),
                             _ => return None,
                         }
                     }
@@ -4565,21 +4605,37 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if ids == Some("none") {
                 return set!(offset_path = None);
             }
-            let mut sh = None;
+            use crate::motion::*;
+            let mut way = Way::Box;
             let mut b = BoxRef::Border;
             for x in &nw {
                 if let Some(k) = BoxRef::parse(x) {
-                    b = k
-                } else if let T::Func(n, a) = x {
-                    if &**n == "ray" {
-                        let ang = no_ws(a).iter().find_map(|t| cx.angle(s, t))?;
-                        sh = Some(Shape::Cmds(false, Rc::new(vec![('R', vec![LP::Px(ang)], false)])))
-                    } else {
-                        sh = Some(cx.shape(s, x)?)
+                    if !matches!(k, BoxRef::Border | BoxRef::Padding | BoxRef::Content | BoxRef::Fill | BoxRef::Stroke | BoxRef::View) {
+                        return None;
                     }
+                    b = k
+                } else if let T::Url(u) = x {
+                    way = Way::Url(u.to_string().into())
+                } else if let T::Func(n, a) = x {
+                    way = if &**n == "ray" { Way::Ray(cx.ray(s, a)?) } else { Way::Shape(cx.shape(s, x)?) }
                 }
             }
-            set!(offset_path = Some(Rc::new((sh.unwrap_or(Shape::Inset([LP::ZERO, LP::ZERO, LP::ZERO, LP::ZERO], no_radii())), b))))
+            set!(offset_path = Some(Rc::new((way, b))))
+        }
+        "offset-position" => {
+            use crate::motion::OffPos;
+            let mut p = P::new(v);
+            set!(offset_pos = match ids {
+                Some("normal") => OffPos::Normal,
+                Some("auto") => OffPos::Auto,
+                _ => {
+                    let (x, y) = cx.position(s, &mut p)?;
+                    if !p.end() {
+                        return None;
+                    }
+                    OffPos::At(x, y)
+                }
+            })
         }
         "offset" => {
             let k = nw.iter().position(|x| matches!(x, T::Delim('/'))).unwrap_or(nw.len());
@@ -4611,7 +4667,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 return None;
             }
             let mut n = st.clone();
-            for (p, t) in [("offset-path", &path[..]), ("offset-rotate", &turn), ("offset-distance", &dist), ("offset-anchor", &nw[(k + 1).min(nw.len())..])] {
+            for (p, t) in [("offset-position", &place[..]), ("offset-path", &path[..]), ("offset-rotate", &turn), ("offset-distance", &dist), ("offset-anchor", &nw[(k + 1).min(nw.len())..])] {
                 if !t.is_empty() {
                     if !sound(st, p, t, cx) {
                         return None;
@@ -4640,12 +4696,16 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let mut p = P::new(v);
             set!(offset_anchor = Some(cx.position(s, &mut p)?))
         }
+        "view-transition-name" => {
+            st.will_cb = st.will_cb & !16 | if ids == Some("none") { 0 } else { 16 };
+            Some(())
+        }
         // Reconnues mais sans effet sur une image fixe
         "cursor" | "user-select" | "-webkit-user-select" | "scroll-behavior" | "touch-action" | "-webkit-font-smoothing" | "text-rendering" | "caret-color"
         | "scroll-snap-type" | "scroll-snap-align" | "scroll-margin" | "scroll-padding" | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
-        | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "view-transition-name" | "timeline-scope"
+        | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "timeline-scope"
         | "interpolate-size" | "animation-timeline" | "math-depth" | "math-style" | "math-shift" | "color-adjust" | "speak" | "size" | "page"
-        | "overlay" | "offset-position" => Some(()),
+        | "overlay" => Some(()),
         _ => None,
     }
 }

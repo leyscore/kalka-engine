@@ -67,6 +67,8 @@ struct Env {
     /// Les décalages et transformations déplacent les colonnes avec le contenu.
     base: Clip,
     cols: Rc<Vec<(Rect, Rect)>>,
+    /// Bloc conteneur, pour les tracés de mouvement seulement
+    room: Option<(Rect, Rc<Frag>)>,
 }
 impl Env {
     /// Découpe du décor d'une boîte : entière dans sa colonne, son ombre en déborde ;
@@ -572,6 +574,8 @@ pub struct Painter<'a> {
     /// La page mélange des couches (mix-blend-mode), relit son fond (backdrop-filter)
     blends: bool,
     backs: bool,
+    /// Un élément suit un tracé (offset-path)
+    moves: bool,
     tmask: RefCell<Option<Rc<Mask>>>,
     /// Dessin de la bordure, où se voit un fond en border-area
     bmask: RefCell<Option<Rc<Mask>>>,
@@ -713,6 +717,8 @@ pub fn is_ctx(st: &Style, item: bool, inline: bool) -> bool {
         || *st.clip_path != ClipPath::None
         || has_mask(st)
         || st.will_sc
+        || st.will_cb & 16 != 0
+        || st.will_cb & 8 != 0 && (st.pos != Pos::Static || item)
         || st.ctype & 3 != 0 && false
         || (!inline && (st.has_transform() || st.perspective.is_some() || st.preserve3d || st.contain & 6 != 0))
 }
@@ -841,7 +847,7 @@ impl<'a> Painter<'a> {
                 view.push(*id)
             }
         }
-        let (mut blends, mut backs, mut back_blur, mut masks) = (false, false, 0f32, false);
+        let (mut blends, mut backs, mut back_blur, mut masks, mut moves) = (false, false, 0f32, false, false);
         // Beaucoup d'éléments partagent leur style : chacun n'est lu qu'une fois, ou presque
         let mut seen = [std::ptr::null(); 256];
         for s in l.c.styles.iter().flatten().chain(l.c.pseudo.values()) {
@@ -850,6 +856,7 @@ impl<'a> Painter<'a> {
                 continue;
             }
             blends |= s.blend != Blend::Normal;
+            moves |= s.offset_path.is_some();
             masks |= s.kmask != KMask::None;
             for f in s.backdrop.iter() {
                 backs = true;
@@ -858,7 +865,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), bmask: RefCell::default(), strip: Default::default(), inside: Default::default(), moved: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), bmask: RefCell::default(), strip: Default::default(), inside: Default::default(), moved: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, moves, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
     }
 
     /// Le fond de la page a-t-il des images ?
@@ -972,7 +979,7 @@ impl<'a> Painter<'a> {
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, itop: 0.0, flow: 0, base: clip.clone(), cols: Rc::default() };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, itop: 0.0, flow: 0, base: clip.clone(), cols: Rc::default(), room: None };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y).filter(|s| self.solo.as_ref().is_none_or(|o| o.has(&s.0))) {
@@ -1109,6 +1116,18 @@ impl<'a> Painter<'a> {
         if b.oof() {
             env.decos = Rc::default();
             if let Some(pid) = p.bx.as_ref().map(|b| b.id) {
+                let mut id = b.id;
+                // `clip` coupe aussi ceux dont le bloc conteneur est plus haut
+                while let Some((q, _, _)) = self.up(id).filter(|u| u.0 != pid) {
+                    if let Some(c) = self.up(*q).filter(|u| u.1.is_abs()).and_then(|u| u.1.clip) {
+                        let o = p.kids.iter().find(|k| Rc::ptr_eq(&k.f, f)).map(|k| (x - k.x, y - k.y));
+                        if let Some((o, r)) = o.zip(spot(p, *q)) {
+                            env.clip = self.clip_rect(&env.clip, &clip_box(c, &Rect::new(r.x + o.0, r.y + o.1, r.w, r.h)));
+                            env.base = env.clip.clone()
+                        }
+                    }
+                    id = *q
+                }
                 let mut id = b.id;
                 let mut found = None;
                 while let Some((q, _, _)) = self.up(id) {
@@ -1268,11 +1287,9 @@ impl<'a> Painter<'a> {
         let mut env = env.clone();
         let own = matches!(f.k, FK::Box | FK::Repl | FK::Inline(..));
         let ctl = f.bx.as_ref().and_then(|b| b.ctl).filter(|_| matches!(f.k, FK::Box));
-        if let Some([t, r, b, l]) = st.clip.filter(|_| st.is_abs() && own && st.filter.is_empty()) {
-            let q = |v: Option<f32>, d: f32| v.unwrap_or(d);
-            let (l, t, r, b) = (q(l, 0.0), q(t, 0.0), q(r, f.w), q(b, f.h));
+        if let Some(c) = st.clip.filter(|_| st.is_abs() && own && st.filter.is_empty()) {
             // Appliqué dans le repère de la page : la matrice est posée plus tard
-            env.clip = self.clip_rect(&env.clip, &Rect::new(x + l, y + t, (r - l).max(0.0), (b - t).max(0.0)));
+            env.clip = self.clip_rect(&env.clip, &clip_box(c, &Rect::new(x, y, f.w, f.h)));
             env.base = env.clip.clone()
         }
         // Morceaux aux bords répétés : chacun est dessiné entier, dans sa colonne seulement
@@ -1483,6 +1500,9 @@ impl<'a> Painter<'a> {
             }
             env.cdir = st.dir;
             env.cwm = st.wm;
+            if self.moves && f.bx.as_ref().is_some_and(|b| b.id != usize::MAX >> 1) {
+                env.room = Some((r, f.clone()))
+            }
             if f.bx.as_ref().is_some_and(|b| !b.anon) {
                 env.persp = st.perspective.map(|d| {
                     let (ox, oy) = (x + st.porigin.0.raw(f.w), y + st.porigin.1.raw(f.h));
@@ -1982,7 +2002,7 @@ impl<'a> Painter<'a> {
         }
     }
     /// Matrice de transformation d'un fragment, dans le repère de son parent.
-    fn tf(&self, f: &Frag, r: &Rect) -> M4 {
+    fn tf(&self, f: &Frag, r: &Rect, cb: &Option<(Rect, Rc<Frag>)>) -> M4 {
         let st = &f.st;
         if !st.has_transform() || matches!(f.k, FK::Inline(..)) {
             return M4::ID;
@@ -2006,31 +2026,29 @@ impl<'a> Painter<'a> {
         if let Some(s) = st.scale {
             m = m.mul(&M4::scale(s.0, s.1, s.2))
         }
-        if let Some(p) = &st.offset_path {
-            // Point du chemin, dans le bloc conteneur
-            let cb = Rect::new(-1.0, -1.0, 0.0, 0.0);
-            let _ = cb;
-            if let Some(pt) = self.motion(f, &p.0, x, y) {
-                m = m.mul(&pt)
+        if st.offset_path.is_some() {
+            if let Some(k) = self.motion(f, r, cb, (ox - x, oy - y)) {
+                m = m.mul(&k)
             }
         }
         m.mul(&list_matrix(&st.transform, bw, bh)).mul(&M4::translate(-ox, -oy, -oz))
     }
-    fn motion(&self, f: &Frag, s: &Shape, x: f32, y: f32) -> Option<M4> {
-        let st = &f.st;
-        let r = Rect::new(0.0, 0.0, f.w, f.h);
-        let _ = (x, y);
-        let p = shape_path(s, &r, &r);
-        let len = path_len(&p);
-        let closed = matches!(p.last(), Some(Seg::Z));
-        let mut d = st.offset_dist.raw(len);
-        d = if closed && len > 0.0 { d.rem_euclid(len) } else { d.clamp(0.0, len) };
-        let (px, py, a) = point_at(&p, d)?;
-        let a = if st.offset_rot.0 { a.to_degrees() } else { 0.0 } + st.offset_rot.1;
-        let (ox, oy) = (st.torigin.0.raw(f.w), st.torigin.1.raw(f.h));
-        let (ax, ay) = st.offset_anchor.as_ref().map(|z| (z.0.raw(f.w), z.1.raw(f.h))).unwrap_or((ox, oy));
-        let _ = (ox, oy);
-        Some(M4::translate(px - ax, py - ay, 0.0).mul(&M4::rotate(0.0, 0.0, 1.0, a)))
+    /// Place et angle donnés par un tracé de mouvement.
+    fn motion(&self, f: &Frag, r: &Rect, cb: &Option<(Rect, Rc<Frag>)>, o: (f32, f32)) -> Option<M4> {
+        use crate::motion::*;
+        let p = f.st.offset_path.as_ref()?;
+        let room = match cb {
+            Some((c, g)) => {
+                let k = match p.1 {
+                    BoxRef::Stroke | BoxRef::View => BoxRef::Border,
+                    k => k,
+                };
+                let b = self.refbox(g, k, &Rect::new(0.0, 0.0, c.w, c.h));
+                Room { size: (b.r.w, b.r.h), outline: RRect { r: Rect::new(0.0, 0.0, b.r.w, b.r.h), ..b }.path(), off: (r.x - c.x - b.r.x, r.y - c.y - b.r.y) }
+            }
+            None => page(self.vw, self.vh, (r.x, r.y)),
+        };
+        place(&f.st, (r.w, r.h), o, &room, false, |u| crate::svg::outline(self, u, f.st.zoom))
     }
     fn ctx(&self, out: &mut Layer, c: Ctx, pm: &M4) {
         let Ctx { f, x, y, mut env, more } = c;
@@ -2048,7 +2066,7 @@ impl<'a> Painter<'a> {
             if let Some(p) = &env.persp {
                 m = m.mul(p)
             }
-            m = m.mul(&self.tf(&f, &env.piece(Rect::new(x, y, f.w, f.h))))
+            m = m.mul(&self.tf(&f, &env.piece(Rect::new(x, y, f.w, f.h)), &env.room))
         }
         if m.0.iter().any(|v| !v.is_finite()) {
             return;
@@ -2155,7 +2173,7 @@ impl<'a> Painter<'a> {
         }) * h.scale_of().max(1.0);
         let mask = has_mask(&st);
         let op = if solid_on() { 1.0 } else { st.opacity };
-        let group = op < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1) && (!self.backs || mixes(&f) || more.iter().any(|c| mixes(&c.f)))) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
+        let group = op < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1) && (!self.backs || mixes(&f) || more.iter().any(|c| mixes(&c.f)))) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc || st.will_cb & 16 != 0));
         self.depth.set(self.depth.get() + 1);
         if !group {
             self.inside(out, &f, x, y, &env, &m, clip, whole);
@@ -2252,8 +2270,8 @@ impl<'a> Painter<'a> {
         let (cx, cy) = (x + f.w / 2.0, y + f.h / 2.0);
         let (o, a, b) = (h.at(cx, cy), h.at(cx + 1.0, cy), h.at(cx, cy + 1.0));
         let d = ((a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)).abs().sqrt();
-        let r = size.grow(e).inter(&Rect::new(x, y, f.w, f.h).grow(1500.0));
-        let s = if d.is_finite() { d.clamp(0.5, 4.0) } else { 1.0 }.min(4096.0 / r.w.max(r.h).max(1.0));
+        let r = size.grow(e).inter(&Rect::new(x, y, f.w, f.h).grow(3000.0));
+        let s = if d.is_finite() { d.clamp(0.5, 4.0) } else { 1.0 }.min(8192.0 / r.w.max(r.h).max(1.0)).min((6e7 / (r.w * r.h).max(1.0)).sqrt());
         let q = H::sc(s, s);
         let g = r.map(&q);
         let mut l = Layer::new([g.x.floor() as i32, g.y.floor() as i32, g.r().ceil() as i32, g.b().ceil() as i32]);
@@ -2281,7 +2299,8 @@ impl<'a> Painter<'a> {
             if let Z::Ctx(c) = i.w {
                 let mut k = self.sized(&c.f, c.x, c.y, &c.env);
                 if !matches!(c.f.k, FK::Inline(..)) {
-                    k = k.map(&self.tf(&c.f, &c.env.piece(Rect::new(c.x, c.y, c.f.w, c.f.h))).h())
+                    let t = self.tf(&c.f, &c.env.piece(Rect::new(c.x, c.y, c.f.w, c.f.h)), &c.env.room);
+                    k = k.map(&c.env.persp.as_ref().map_or(t, |p| p.mul(&t)).h())
                 }
                 r = r.union(&k)
             }
@@ -2344,7 +2363,7 @@ impl<'a> Painter<'a> {
             if let Some(p) = &c.env.persp {
                 k = k.mul(p)
             }
-            k = k.mul(&self.tf(&c.f, &c.env.piece(q)));
+            k = k.mul(&self.tf(&c.f, &c.env.piece(q), &c.env.room));
             if k.0.iter().any(|v| !v.is_finite()) || k.det() == 0.0 {
                 continue;
             }
@@ -2513,7 +2532,7 @@ impl<'a> Painter<'a> {
                 // Un positionné échappe aux découpes entre lui et son bloc conteneur
                 let holds = match pos {
                     Pos::Fixed => L::fixed_cb(s),
-                    Pos::Absolute => s.pos != Pos::Static || L::fixed_cb(s),
+                    Pos::Absolute => s.pos != Pos::Static || s.will_cb & 4 != 0 || L::fixed_cb(s),
                     _ => true,
                 };
                 if !holds || s.display == Disp::Contents {
@@ -3223,6 +3242,7 @@ impl<'a> Painter<'a> {
             area = if l.clip == BoxRef::Padding { s.inset(bor) } else { s.inset(std::array::from_fn(|i| bor[i] + pad[i])) }
         }
         let (iw, ih, ir) = self.natural(&l.image);
+        let (iw, ih) = (iw.map(|v| v * st.zoom), ih.map(|v| v * st.zoom));
         let (pw, ph) = (pos.w, pos.h);
         // Taille d'un carreau
         let concrete = |w: Option<f32>, h: Option<f32>| -> (f32, f32) {
@@ -4163,7 +4183,7 @@ fn mixes(f: &Frag) -> bool {
     })
 }
 fn flattens(st: &Style) -> bool {
-    st.opacity < 1.0 || !st.filter.is_empty() || st.clips() || st.blend != Blend::Normal || *st.clip_path != ClipPath::None || has_mask(st) || st.isolate == Isolation::Isolate || !st.backdrop.is_empty() || st.contain & 4 != 0
+    st.opacity < 1.0 || !st.filter.is_empty() || st.clips() || st.blend != Blend::Normal || *st.clip_path != ClipPath::None || has_mask(st) || st.isolate == Isolation::Isolate || !st.backdrop.is_empty() || st.contain & 4 != 0 || st.will_cb & 16 != 0
 }
 fn blur_mirror(l: &Layer, s: f32) -> Layer {
     let s = s.min(BLUR_MAX);
@@ -4401,4 +4421,19 @@ fn boxed(f: &Frag) -> bool {
     let st = &f.st;
     let zero = |s: &Size| matches!(s, Size::Len(l) if l.is_zero());
     has_bg(st) || !st.bshadow.is_empty() || st.pos != Pos::Static || f.bor != [0.0; 4] || f.pad != [0.0; 4] || !st.margin.iter().all(zero)
+}
+
+/// Rectangle gardé par la propriété `clip` d'une boîte.
+fn clip_box([t, r, b, l]: [Option<f32>; 4], k: &Rect) -> Rect {
+    let (l, t, r, b) = (l.unwrap_or(0.0), t.unwrap_or(0.0), r.unwrap_or(k.w), b.unwrap_or(k.h));
+    Rect::new(k.x + l, k.y + t, (r - l).max(0.0), (b - t).max(0.0))
+}
+/// Place d'une boîte dans un fragment qui la contient.
+fn spot(p: &Frag, id: usize) -> Option<Rect> {
+    p.kids.iter().find_map(|k| {
+        if k.f.bx.as_ref().is_some_and(|b| b.id == id) {
+            return Some(Rect::new(k.x, k.y, k.f.w, k.f.h));
+        }
+        spot(&k.f, id).map(|r| Rect::new(r.x + k.x, r.y + k.y, r.w, r.h))
+    })
 }

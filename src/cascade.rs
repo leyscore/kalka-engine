@@ -52,6 +52,8 @@ pub struct M {
     decls: Rc<Vec<Decl>>,
     origin: u8,
     important: bool,
+    /// Racine de l'arbre qui porte la règle
+    tree: NodeId,
 }
 type Matched = Rc<Vec<M>>;
 /// Colonnes d'un bloc, et s'il peut défiler vers la fin de l'axe de bloc et de l'axe en ligne.
@@ -163,6 +165,7 @@ pub struct Cascade<'a> {
     /// Une propriété enregistrée ne s'hérite pas
     own_props: bool,
     pub init: Rc<Style>,
+    inits: RefCell<Vec<Rc<Style>>>,
     pub styles: Vec<Option<Rc<Style>>>,
     pub pseudo: HashMap<(NodeId, Rc<str>), Rc<Style>>,
     matched: Vec<Option<Rc<MatchMap>>>,
@@ -437,6 +440,7 @@ impl<'a> Cascade<'a> {
             props: HashMap::default(),
             own_props: false,
             init: Rc::new(Style::default()),
+            inits: RefCell::default(),
             styles: vec![],
             pseudo: HashMap::default(),
             matched: vec![],
@@ -604,7 +608,8 @@ impl<'a> Cascade<'a> {
             } else if e.name == "link" && e.ns == Ns::Html {
                 let rel = e.attr("rel").unwrap_or("").to_ascii_lowercase();
                 let has = |k: &str| rel.split_ascii_whitespace().any(|x| x == k);
-                if has("stylesheet") && !has("alternate") && e.attr("disabled").is_none() {
+                let ty = e.attr("type").unwrap_or("").split(';').next().unwrap().trim();
+                if has("stylesheet") && !has("alternate") && e.attr("disabled").is_none() && (ty.is_empty() || ty.eq_ignore_ascii_case("text/css")) {
                     if let Some(h) = e.attr("href").filter(|h| !h.is_empty()) {
                         let u = crate::res::join(&self.url, h);
                         if let Some((d, m)) = self.res.fetch(&u) {
@@ -724,6 +729,7 @@ impl<'a> Cascade<'a> {
             has("dark") && !has("light") && !has("normal")
         });
         self.init = Rc::new(Style { vars, dark, ..Style::default() });
+        self.inits.borrow_mut().clear();
     }
     fn palette(&self, n: &str, d: &[Decl]) {
         let f = |k: &str| d.iter().rev().find(|x| &*x.name == k).map(|x| x.value.clone());
@@ -1330,7 +1336,7 @@ impl<'a> Cascade<'a> {
                     absolutize(Rc::make_mut(&mut d.value).as_mut_slice(), &self.url)
                 }
             }
-            own.push(M { key: (1, 0, Rc::new([]), (0, 0, 0), 0, 0), decls: Rc::new(h), origin: 1, important: false })
+            own.push(M { key: (1, 0, Rc::new([]), (0, 0, 0), 0, 0), decls: Rc::new(h), origin: 1, important: false, tree: self.root_of(n) })
         }
         if let Some(s) = e.attr("style") {
             let known = self.inline.borrow().get(s).cloned();
@@ -1341,15 +1347,15 @@ impl<'a> Cascade<'a> {
             });
             for imp in [false, true] {
                 if d.iter().any(|x| x.important == imp) {
-                    own.push(M { key: (if imp { 6 } else { 3 }, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: d.clone(), origin: 2, important: imp })
+                    own.push(M { key: (if imp { 6 } else { 3 }, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: d.clone(), origin: 2, important: imp, tree: self.root_of(n) })
                 }
             }
         }
         let l = crate::hints::moved(self.dom, n);
         if !l.is_empty() {
-            own.push(M { key: (5, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: Rc::new(l), origin: 2, important: false })
+            own.push(M { key: (5, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: Rc::new(l), origin: 2, important: false, tree: self.root_of(n) })
         }
-        let ua = |s: &str| M { key: (0, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: Rc::new(crate::css::style_attr(s, "")), origin: 0, important: false };
+        let ua = |s: &str| M { key: (0, 0, Rc::new([u32::MAX, u32::MAX]), (0, 0, 0), i64::MAX, u32::MAX), decls: Rc::new(crate::css::style_attr(s, "")), origin: 0, important: false, tree: self.root_of(n) };
         if e.name == "button" && self.dom.parent_elem(n).is_some_and(|p| self.dom.is_html(p, "select")) {
             own.push(ua("font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit"))
         }
@@ -1466,7 +1472,7 @@ impl<'a> Cascade<'a> {
                 };
                 let layer = r.layer[imp as usize].clone();
                 let ctx = if imp { ctx } else { -ctx };
-                out.entry(r.sel.pseudo.clone()).or_default().push(M { key: (rank, ctx, layer, r.sel.spec, prox, r.order), decls: decls.clone(), origin: r.origin, important: imp })
+                out.entry(r.sel.pseudo.clone()).or_default().push(M { key: (rank, ctx, layer, r.sel.spec, prox, r.order), decls: decls.clone(), origin: r.origin, important: imp, tree: sc })
             }
         }
     }
@@ -1806,12 +1812,61 @@ impl<'a> Cascade<'a> {
         v
     }
 
+    /// Agrandissement effectif de l'élément.
+    fn zoom_of(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)], svg: bool) -> f32 {
+        let any = |n: &str| n == "zoom";
+        if !m.iter().any(|m| m.decls.iter().any(|d| any(&d.name))) && !over.iter().any(|o| any(&o.0)) {
+            return parent.zoom;
+        }
+        let mx = |s: &Style| self.fonts.metrics(s);
+        let cx = self.cx(parent, &mx, svg);
+        let mut st = Style::child_of(parent, &self.init);
+        if list(m).any(|(_, d)| any(&d.name) && d.has_var) {
+            st.vars = self.variables(m, parent, el, over)
+        }
+        for (_, d) in list(m).filter(|x| any(&x.1.name)) {
+            self.one(&mut st, d, 0, &cx, parent, el, &|_| None)
+        }
+        for (n, v) in over.iter().filter(|o| any(&o.0)) {
+            let d = Decl { name: n.clone(), has_var: has_var(v) || has_place(v), value: v.clone(), important: false };
+            self.one(&mut st, &d, 0, &cx, parent, el, &|_| None)
+        }
+        st.zoom
+    }
+    /// Valeurs de départ à cette échelle.
+    fn init_at(&self, z: f32) -> Rc<Style> {
+        let mut c = self.inits.borrow_mut();
+        if let Some(x) = c.iter().find(|x| x.zoom == z) {
+            return x.clone();
+        }
+        if c.len() > 16 {
+            c.clear()
+        }
+        let s = Rc::new(self.init.scaled(z));
+        c.push(s.clone());
+        s
+    }
     /// Calcule un style à partir des règles retenues.
     fn compute(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)]) -> Style {
         let e = el.and_then(|e| self.dom.elem(e));
-        let mut st = Style::child_of(parent, &self.init);
         let mx = |s: &Style| self.fonts.metrics(s);
-        let mut cx = self.cx(parent, &mx, e.is_some_and(|e| e.ns == Ns::Svg));
+        let svg = e.is_some_and(|e| e.ns == Ns::Svg);
+        // Un agrandissement propre change d'abord l'échelle de tout ce qui vient du parent
+        let (grown, init);
+        let mut parent = parent;
+        let z = self.zoom_of(m, parent, el, over, svg);
+        if z != parent.zoom {
+            grown = Rc::new(Style { zoom: z, ..parent.scaled(z / parent.zoom) });
+            parent = &grown
+        }
+        let mut st = if z != 1.0 {
+            init = self.init_at(z);
+            Style::child_of(parent, &init)
+        } else {
+            init = self.init.clone();
+            Style::child_of(parent, &init)
+        };
+        let mut cx = Cx { init: &init, ..self.cx(parent, &mx, svg) };
         if !self.containers.is_empty() {
             cx.cq = self.cq_size(el)
         }
@@ -1844,7 +1899,7 @@ impl<'a> Cascade<'a> {
             let mut snap: Vec<(u8, Style)> = vec![];
             let mut lsnap: Vec<(u8, Vec<u32>, Style)> = vec![];
             for (mm, d) in list(m) {
-                if d.name.starts_with("--") {
+                if d.name.starts_with("--") || &*d.name == "zoom" {
                     continue;
                 }
                 if rv {
@@ -1891,7 +1946,7 @@ impl<'a> Cascade<'a> {
                 }
             }
             for (n, v) in over {
-                if !n.starts_with("--") {
+                if !n.starts_with("--") && &**n != "zoom" {
                     let d = Decl { name: n.clone(), has_var: has_var(v) || has_place(v), value: v.clone(), important: false };
                     self.one(&mut st, &d, pass, &cx, parent, el, &|_| None)
                 }
@@ -1961,7 +2016,7 @@ impl<'a> Cascade<'a> {
                     subbed = x;
                     v = &subbed
                 }
-                None => return self.unset(st, name, parent),
+                None => return self.unset(st, name, parent, cx),
             }
         }
         let v = trim(v);
@@ -1971,7 +2026,7 @@ impl<'a> Cascade<'a> {
                 let phys = props::physical(name, st);
                 let src: Option<Style> = match k.as_str() {
                     "inherit" => Some((**parent).clone()),
-                    "initial" => Some((*self.init).clone()),
+                    "initial" => Some(cx.init.clone()),
                     "unset" => None,
                     k => back(k),
                 };
@@ -1984,10 +2039,21 @@ impl<'a> Cascade<'a> {
                             copy::copy(st, s, &n);
                             if k == "inherit" {
                                 self.own_color(st, s, &n, cx)
+                            } else if k == "initial" && &*n == "color" && st.dark {
+                                // CanvasText
+                                st.color = crate::color::Color::rgb8(255, 255, 255)
                             }
                         }
-                        None => self.unset(st, &n, parent),
+                        None => self.unset(st, &n, parent, cx),
                     }
+                }
+                return;
+            }
+            if k == "-internal-quirk-inherit" {
+                // Mode ancien : un tableau prend la couleur de body
+                let body = self.dom.root().and_then(|r| self.dom.nodes[r].children.iter().copied().find(|&c| self.dom.is_html(c, "body")));
+                if let Some(s) = body.and_then(|b| self.styles[b].as_ref()) {
+                    st.color = s.color
                 }
                 return;
             }
@@ -2004,7 +2070,7 @@ impl<'a> Cascade<'a> {
             st.cur_decls = (!l.is_empty()).then(|| Rc::new(l))
         }
         if !ok && d.has_var {
-            self.unset(st, name, parent)
+            self.unset(st, name, parent, cx)
         }
     }
     /// Reprend d'un parent `s` une valeur en currentcolor : elle suit la couleur de l'enfant.
@@ -2018,10 +2084,10 @@ impl<'a> Cascade<'a> {
         l.push(x.clone());
         st.cur_decls = Some(Rc::new(l))
     }
-    fn unset(&self, st: &mut Style, name: &str, parent: &Rc<Style>) {
+    fn unset(&self, st: &mut Style, name: &str, parent: &Rc<Style>, cx: &Cx) {
         let phys = props::physical(name, st);
         for n in names_of(phys.as_deref().unwrap_or(name)) {
-            let from = if copy::INHERITED.contains(&&*n) { parent } else { &self.init };
+            let from = if copy::INHERITED.contains(&&*n) { &**parent } else { cx.init };
             copy::copy(st, from, &n);
         }
     }
@@ -2145,7 +2211,7 @@ impl<'a> Cascade<'a> {
             v.sort_by(|a, b| a.key.cmp(&b.key));
             v
         };
-        let ua = |t: &str| M { key: (0, 0, Rc::new([]), (0, 0, 0), 0, 0), decls: Rc::new(decls(&tokenize(t))), origin: 0, important: false };
+        let ua = |t: &str| M { key: (0, 0, Rc::new([]), (0, 0, 0), 0, 0), decls: Rc::new(decls(&tokenize(t))), origin: 0, important: false, tree: 0 };
         // Le parent de style n'est pas celui de la mise en page
         let mut free = (**st).clone();
         free.display = Disp::Block;
@@ -2481,7 +2547,7 @@ impl<'a> Cascade<'a> {
             parent = &flat
         }
         let mut st = self.compute(m, parent, Some(n), &[]);
-        if st.anims.iter().any(|a| &*a.name != "none") {
+        if st.anims.iter().any(|a| &*a.name != "") {
             if let Some(s) = self.animate(&st, m, parent, n) {
                 st = s
             }
@@ -2496,7 +2562,7 @@ impl<'a> Cascade<'a> {
         // Dans un espace 3D, une face cachée de dos se peint à part
         if st.backface_hidden && parent.preserve3d {
             st.will_sc = true;
-            st.will_cb = true
+            st.will_cb |= 1
         }
         st
     }
@@ -2556,8 +2622,10 @@ impl<'a> Cascade<'a> {
             let p = props::physical(&d.name, base);
             names_of(p.as_deref().unwrap_or(&d.name)).into_iter().map(|k| k.to_string()).collect::<Vec<_>>()
         }).collect();
+        // Un nom écrit par une feuille extérieure (::part) se cherche d'abord dans son arbre
+        let from = list(m).filter(|(_, d)| matches!(&*d.name, "animation" | "animation-name" | "-webkit-animation" | "-webkit-animation-name")).last().map(|x| x.0.tree);
         for a in base.anims.iter() {
-            let r = self.root_of(el);
+            let r = from.unwrap_or(self.root_of(el));
             let fr = self.trees.get(&r).and_then(|t| t.frames.get(&a.name)).or_else(|| self.trees.get(&0).and_then(|t| t.frames.get(&a.name)));
             let Some(fr) = fr else { continue };
             // Une animation finie est montrée à sa fin, une infinie ou en pause à son début
@@ -2777,6 +2845,7 @@ fn names_of(n: &str) -> Vec<Rc<str>> {
     if n == "all" {
         return copy::INHERITED.iter().chain(copy::OWN).filter(|x| !matches!(**x, "direction" | "unicode-bidi")).map(|x| (*x).into()).collect();
     }
+    let n = copy::modern(n);
     match copy::shorthand(n) {
         Some(l) => l.iter().flat_map(|x| names_of(x)).collect(),
         None => vec![n.into()],

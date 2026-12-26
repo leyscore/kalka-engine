@@ -751,6 +751,9 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         "offset-path" => {
             d.offset_path = s.offset_path.clone();
         }
+        "offset-position" => {
+            d.offset_pos = s.offset_pos.clone();
+        }
         "offset-distance" => {
             d.offset_dist = s.offset_dist.clone();
         }
@@ -760,6 +763,34 @@ pub fn copy(d: &mut Style, s: &Style, n: &str) -> bool {
         "offset-anchor" => {
             d.offset_anchor = s.offset_anchor.clone();
         }
+        "column-height" => {
+            d.col_height = s.col_height;
+        }
+        "column-wrap" => {
+            d.col_wrap = s.col_wrap;
+        }
+        "anchor-scope" => {
+            d.anchor_scope = s.anchor_scope.clone();
+        }
+        "position-try-fallbacks" => {
+            d.pos_try.0 = s.pos_try.0.clone();
+        }
+        "position-try-order" => {
+            d.pos_try.1 = s.pos_try.1;
+        }
+        "position-visibility" => {
+            d.pos_vis = s.pos_vis;
+        }
+        "view-transition-name" => {
+            d.will_cb = d.will_cb & !16 | s.will_cb & 16;
+        }
+        "animation-delay" => anims(d, s, |a, b| a.delay = b.delay.clone()),
+        "animation-duration" => anims(d, s, |a, b| a.dur = b.dur.clone()),
+        "animation-iteration-count" => anims(d, s, |a, b| a.iter = b.iter.clone()),
+        "animation-direction" => anims(d, s, |a, b| a.dir = b.dir.clone()),
+        "animation-fill-mode" => anims(d, s, |a, b| a.fill = b.fill.clone()),
+        "animation-play-state" => anims(d, s, |a, b| a.paused = b.paused.clone()),
+        "animation-timing-function" => anims(d, s, |a, b| a.timing = b.timing.clone()),
         "column-rule-break" => {
             d.gaps = s.gaps.clone();
         }
@@ -920,6 +951,38 @@ fn layers(d: &mut Rc<Vec<BgLayer>>, s: &[BgLayer], f: impl Fn(&mut BgLayer, &BgL
         f(l, &s[i % s.len()])
     }
 }
+/// Une seule propriété d'animation, reprise en boucle quand les listes n'ont pas la même longueur.
+fn anims(d: &mut Style, s: &Style, f: impl Fn(&mut Anim, &Anim)) {
+    let none = [Anim { name: "".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) }];
+    let from: &[Anim] = if s.anims.is_empty() { &none } else { &s.anims };
+    let mut l = if d.anims.is_empty() { none.to_vec() } else { (*d.anims).clone() };
+    if l.len() < from.len() && l.iter().all(|a| a.name.is_empty()) {
+        l.resize(from.len(), l[0].clone())
+    }
+    for (i, a) in l.iter_mut().enumerate() {
+        f(a, &from[i % from.len()])
+    }
+    d.anims = Rc::new(l)
+}
+/// Ancien nom d'une propriété vers le nom actuel.
+pub fn modern(n: &str) -> &str {
+    let known = |n: &&str| n.starts_with("animation-") || shorthand(n).is_some() || INHERITED.contains(n) || OWN.contains(n);
+    match n {
+        "word-wrap" => "overflow-wrap",
+        "grid-gap" => "gap",
+        "grid-row-gap" => "row-gap",
+        "grid-column-gap" => "column-gap",
+        "page-break-before" | "-webkit-column-break-before" => "break-before",
+        "page-break-after" | "-webkit-column-break-after" => "break-after",
+        "page-break-inside" | "-webkit-column-break-inside" => "break-inside",
+        "-webkit-box-ordinal-group" => "order",
+        "-webkit-text-combine" => "text-combine-upright",
+        "baseline-shift" => "vertical-align",
+        "-moz-tab-size" => "tab-size",
+        _ if n.starts_with("-webkit-") && !known(&n) => n.strip_prefix("-webkit-").filter(known).unwrap_or(n),
+        _ => n,
+    }
+}
 pub fn shorthand(n: &str) -> Option<&'static [&'static str]> {
     Some(match n {
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
@@ -934,8 +997,9 @@ pub fn shorthand(n: &str) -> Option<&'static [&'static str]> {
         "overflow" => &["overflow-x", "overflow-y"],
         "flex" => &["flex-grow", "flex-shrink", "flex-basis"],
         "flex-flow" => &["flex-direction", "flex-wrap"],
+        "position-try" => &["position-try-order", "position-try-fallbacks"],
         "gap" => &["row-gap", "column-gap"],
-        "offset" => &["offset-path", "offset-distance", "offset-rotate", "offset-anchor"],
+        "offset" => &["offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor"],
         "place-content" => &["align-content", "justify-content"],
         "place-items" => &["align-items", "justify-items"],
         "place-self" => &["align-self", "justify-self"],
@@ -970,4 +1034,4 @@ pub fn shorthand(n: &str) -> Option<&'static [&'static str]> {
     })
 }
 pub const INHERITED: &[&str] = &["-webkit-text-security", "color", "font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-feature-settings", "font-variation-settings", "font-variant-caps", "font-variant-position", "font-variant-ligatures", "font-variant-numeric", "font-variant-east-asian", "font-variant-alternates", "font-variant-emoji", "font-language-override", "font-kerning", "font-optical-sizing", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-size-adjust", "font-palette", "line-height", "letter-spacing", "word-spacing", "white-space-collapse", "text-wrap-mode", "text-wrap-style", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character", "hyphenate-limit-chars", "tab-size", "text-align", "text-align-last", "text-justify", "text-indent", "text-transform", "direction", "writing-mode", "text-orientation", "text-combine-upright", "visibility", "list-style-type", "list-style-position", "list-style-image", "quotes", "border-collapse", "border-spacing", "caption-side", "empty-cells", "text-shadow", "-webkit-text-fill-color", "-webkit-text-stroke-width", "-webkit-text-stroke-color", "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "text-underline-position", "text-underline-offset", "text-decoration-skip-ink", "image-rendering", "color-scheme", "accent-color", "orphans", "widows", "hanging-punctuation", "ruby-position", "ruby-align", "ruby-overhang", "text-box-edge", "text-fit", "text-autospace", "text-spacing-trim", "pointer-events", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "clip-rule", "marker-start", "marker-mid", "marker-end", "paint-order", "text-anchor", "dominant-baseline", "color-interpolation-filters", "color-interpolation"];
-pub const OWN: &[&str] = &["display", "position", "float", "clear", "overflow-x", "overflow-y", "overflow-clip-margin", "width", "height", "min-width", "min-height", "max-width", "max-height", "box-sizing", "aspect-ratio", "flex-direction", "flex-wrap", "flex-line-count", "flex-grow", "flex-shrink", "flex-basis", "order", "justify-content", "align-content", "justify-items", "align-items", "justify-self", "align-self", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-auto-columns", "grid-auto-rows", "grid-auto-flow", "grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end", "z-index", "opacity", "transform", "translate", "rotate", "scale", "transform-origin", "transform-box", "perspective", "perspective-origin", "transform-style", "backface-visibility", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "-kalka-mask", "-kalka-hole", "background-color", "clip-path", "clip", "box-shadow", "outline-width", "outline-style", "outline-color", "outline-offset", "text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-decoration-inset", "vertical-align", "content", "counter-reset", "counter-increment", "counter-set", "table-layout", "column-count", "column-width", "column-rule-width", "column-rule-style", "column-rule-color", "row-rule-width", "row-rule-style", "row-rule-color", "column-fill", "column-span", "break-before", "break-after", "break-inside", "object-fit", "object-position", "object-view-box", "contain", "container-type", "container-name", "contain-intrinsic-width", "contain-intrinsic-height", "content-visibility", "unicode-bidi", "animation", "shape-outside", "shape-margin", "shape-image-threshold", "will-change", "-webkit-line-clamp", "text-overflow", "text-box-trim", "margin-trim", "resize", "scroll-marker-group", "border-shape", "scroll-target-group", "scrollbar-gutter", "scrollbar-width", "appearance", "field-sizing", "baseline-source", "initial-letter", "anchor-name", "position-anchor", "position-area", "-webkit-box-orient", "-webkit-box-flex", "-webkit-box-pack", "-webkit-box-align", "-webkit-box-direction", "box-decoration-break", "stop-color", "stop-opacity", "flood-color", "flood-opacity", "lighting-color", "x", "y", "cx", "cy", "r", "rx", "ry", "d", "mask-type", "vector-effect", "alignment-baseline", "offset-path", "offset-distance", "offset-rotate", "offset-anchor", "column-rule-break", "border-image-source", "mask-border-source", "top", "margin-top", "padding-top", "border-top-width", "border-top-style", "border-top-color", "right", "margin-right", "padding-right", "border-right-width", "border-right-style", "border-right-color", "bottom", "margin-bottom", "padding-bottom", "border-bottom-width", "border-bottom-style", "border-bottom-color", "left", "margin-left", "padding-left", "border-left-width", "border-left-style", "border-left-color", "border-top-left-radius", "corner-top-left-shape", "border-top-right-radius", "corner-top-right-shape", "border-bottom-right-radius", "corner-bottom-right-shape", "border-bottom-left-radius", "corner-bottom-left-shape", "background", "mask", "border-image"];
+pub const OWN: &[&str] = &["display", "position", "float", "clear", "overflow-x", "overflow-y", "overflow-clip-margin", "width", "height", "min-width", "min-height", "max-width", "max-height", "box-sizing", "aspect-ratio", "flex-direction", "flex-wrap", "flex-line-count", "flex-grow", "flex-shrink", "flex-basis", "order", "justify-content", "align-content", "justify-items", "align-items", "justify-self", "align-self", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-auto-columns", "grid-auto-rows", "grid-auto-flow", "grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end", "z-index", "opacity", "transform", "translate", "rotate", "scale", "transform-origin", "transform-box", "perspective", "perspective-origin", "transform-style", "backface-visibility", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "-kalka-mask", "-kalka-hole", "background-color", "clip-path", "clip", "box-shadow", "outline-width", "outline-style", "outline-color", "outline-offset", "text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-decoration-inset", "vertical-align", "content", "counter-reset", "counter-increment", "counter-set", "table-layout", "column-count", "column-width", "column-height", "column-wrap", "anchor-scope", "position-try-fallbacks", "position-try-order", "position-visibility", "view-transition-name", "column-rule-width", "column-rule-style", "column-rule-color", "row-rule-width", "row-rule-style", "row-rule-color", "column-fill", "column-span", "break-before", "break-after", "break-inside", "object-fit", "object-position", "object-view-box", "contain", "container-type", "container-name", "contain-intrinsic-width", "contain-intrinsic-height", "content-visibility", "unicode-bidi", "animation", "shape-outside", "shape-margin", "shape-image-threshold", "will-change", "-webkit-line-clamp", "text-overflow", "text-box-trim", "margin-trim", "resize", "scroll-marker-group", "border-shape", "scroll-target-group", "scrollbar-gutter", "scrollbar-width", "appearance", "field-sizing", "baseline-source", "initial-letter", "anchor-name", "position-anchor", "position-area", "-webkit-box-orient", "-webkit-box-flex", "-webkit-box-pack", "-webkit-box-align", "-webkit-box-direction", "box-decoration-break", "stop-color", "stop-opacity", "flood-color", "flood-opacity", "lighting-color", "x", "y", "cx", "cy", "r", "rx", "ry", "d", "mask-type", "vector-effect", "alignment-baseline", "offset-path", "offset-distance", "offset-rotate", "offset-anchor", "column-rule-break", "border-image-source", "mask-border-source", "top", "margin-top", "padding-top", "border-top-width", "border-top-style", "border-top-color", "right", "margin-right", "padding-right", "border-right-width", "border-right-style", "border-right-color", "bottom", "margin-bottom", "padding-bottom", "border-bottom-width", "border-bottom-style", "border-bottom-color", "left", "margin-left", "padding-left", "border-left-width", "border-left-style", "border-left-color", "border-top-left-radius", "corner-top-left-shape", "border-top-right-radius", "corner-top-right-shape", "border-bottom-right-radius", "corner-bottom-right-shape", "border-bottom-left-radius", "corner-bottom-left-shape", "background", "mask", "border-image"];

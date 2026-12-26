@@ -816,8 +816,8 @@ impl<'a> Parser<'a> {
             }
             ("keyframes" | "-webkit-keyframes", Some(b)) => {
                 let name = match pre.first() {
-                    Some(T::Ident(i)) => i.clone(),
-                    Some(T::Str(i)) => i.clone(),
+                    Some(T::Ident(i)) if !matches!(&*i.to_ascii_lowercase(), "none" | "default" | "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule") => i.clone(),
+                    Some(T::Str(i)) if !i.is_empty() => i.clone(),
                     _ => return,
                 };
                 let mut frames = vec![];

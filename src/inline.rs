@@ -3007,7 +3007,7 @@ impl L<'_> {
         let mut ext: Vec<Option<(f32, f32)>> = (0..nn)
             .map(|i| {
                 let n = &nodes[i];
-                if quirk && !n.text { None } else { Some(n.lm) }
+                if quirk && !n.text && !(i == 0 && b.st.display.list_item()) { None } else { Some(n.lm) }
             })
             .collect();
         fn join(e: &mut Option<(f32, f32)>, a: f32, d: f32) {
@@ -3030,7 +3030,8 @@ impl L<'_> {
                     let pk = self.f.primary(&it.st).face.id;
                     let mut seen = pk;
                     for g in it.gl.iter() {
-                        if g.font.face.id != seen && g.font.face.id != pk && (x.a..x.b).contains(&(g.cl as usize)) {
+                        let sign = |c: &char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+                        if g.font.face.id != seen && g.font.face.id != pk && (x.a..x.b).contains(&(g.cl as usize)) && !f.tx.get(g.cl as usize).is_some_and(sign) {
                             seen = g.font.face.id;
                             let z = &g.font;
                             let (a, d) = base_of(&it.st, z.asc, z.desc);
@@ -3116,6 +3117,9 @@ impl L<'_> {
         }
         if !content {
             (a, d) = (0.0, 0.0)
+        }
+        if a + d < 0.0 {
+            d = -a
         }
         let h = a + d;
         // Fragments
@@ -3676,7 +3680,7 @@ fn collect(f: &Frag, x: f32, y: f32, to: &Frag, up: &mut Vec<(usize, bool)>) {
     if matches!(f.k, FK::Inline(..)) {
         let own = f.bx.as_ref().filter(|_| L::abs_cb(&f.st, &f.k, false));
         if let Some(b) = own {
-            up.push((b.shell.unwrap_or(b.id), !f.st.filter.is_empty()))
+            up.push((b.shell.unwrap_or(b.id), f.st.tinted()))
         }
         for k in &f.kids {
             collect(&k.f, x + k.x, y + k.y, to, up)
@@ -3695,7 +3699,7 @@ fn holders(f: &Ifc, it: usize) -> Vec<(usize, bool)> {
     let mut u = f.it[it].up;
     while u != NO {
         if L::abs_cb(&f.it[u].st, &FK::Inline(true, true), false) {
-            inl.push((f.it[u].bx.shell.unwrap_or(f.it[u].bx.id), !f.it[u].st.filter.is_empty()))
+            inl.push((f.it[u].bx.shell.unwrap_or(f.it[u].bx.id), f.it[u].st.tinted()))
         }
         u = f.it[u].up
     }

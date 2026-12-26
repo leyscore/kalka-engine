@@ -21,7 +21,7 @@ li{display:list-item}
 :is(ul,ol,menu,dir) :is(ul,ol,menu,dir,dl),dl :is(ul,ol,menu,dir,dl){margin-block:0}
 :is(ul,ol,menu,dir) :is(ul,menu,dir){list-style-type:circle}
 :is(ul,ol,menu,dir) :is(ul,ol,menu,dir) :is(ul,menu,dir){list-style-type:square}
-ul,ol,menu,dir{counter-reset:list-item}
+ul,ol,menu{counter-reset:list-item}
 dd{margin-inline-start:40px}
 strong,b{font-weight:bolder}
 code,kbd,samp,tt,pre,listing,plaintext,xmp{font-family:monospace}
@@ -68,8 +68,8 @@ details>summary:first-of-type{display:list-item;counter-increment:list-item 0;li
 details[open]>summary:first-of-type{list-style-type:disclosure-open}
 dialog{position:absolute;inset-inline-start:0;inset-inline-end:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:1em;color:CanvasText;background:Canvas}
 dialog:not([open]){display:none}
-[popover]{position:fixed;width:fit-content;height:fit-content;color:CanvasText;background-color:Canvas;inset:0;margin:auto;border:solid;padding:.25em;overflow:auto}
-[popover]:not(:popover-open):not(dialog[open]){display:none}
+[popover]:not(svg,math){position:fixed;width:fit-content;height:fit-content;color:CanvasText;background-color:Canvas;inset:0;margin:auto;border:solid;padding:.25em;overflow:auto}
+[popover]:not(svg,math,:popover-open):not(dialog[open]){display:none}
 fieldset{margin-inline:2px;padding-block:.35em .625em;padding-inline:.75em;border:2px groove ThreeDFace;min-inline-size:min-content}
 legend{padding-inline:2px}
 input,textarea,select,button{margin:0;font:400 13.333px Arial;color:FieldText;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;text-align:start}

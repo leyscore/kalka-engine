@@ -33,6 +33,7 @@ mod inline;
 mod brk;
 mod layout;
 mod media;
+mod motion;
 mod page;
 mod jpeg;
 mod photos;
@@ -56,6 +57,7 @@ mod tile;
 
 
 mod vif;
+mod zoom;
 pub use fonts::builtin;
 pub use paint::{Arrondi, Kind, Trou};
 pub use fonts::Seg;
