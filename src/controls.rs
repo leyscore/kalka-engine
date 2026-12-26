@@ -103,7 +103,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                 rr(&q, 2.0 * z, &accent);
                 let u = s / 13.0;
                 let v = vec![Seg::M(q.x + 2.6 * u, q.y + 6.6 * u), Seg::L(q.x + 5.3 * u, q.y + 9.2 * u), Seg::L(q.x + 10.5 * u, q.y + 3.8 * u)];
-                sink.borrow_mut().fill(m, &stroke(&v, &Stroke::new(1.9 * u), 0.02), false, clip, &solid(&rgb(255, 255, 255)), n)
+                sink.borrow_mut().stroke(m, &v, &Stroke::new(1.9 * u), clip, &solid(&rgb(255, 255, 255)), n)
             } else {
                 rr(&q.inset([0.5; 4]), 2.0 * z, &paper);
                 edge(&q, 2.5 * z, &line)
@@ -183,7 +183,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let cx = if st.rtl() { r.x + 9.0 * z } else { r.r() - 9.0 * z };
             let cy = (r.y + r.h / 2.0).floor();
             let v = vec![Seg::M(cx - 4.0 * z, cy - 2.0 * z), Seg::L(cx, cy + 2.0 * z), Seg::L(cx + 4.0 * z, cy - 2.0 * z)];
-            sink.borrow_mut().fill(m, &stroke(&v, &Stroke::new(2.0 * z), 0.02), false, clip, &solid(&st.color), n)
+            sink.borrow_mut().stroke(m, &v, &Stroke::new(2.0 * z), clip, &solid(&st.color), n)
         }
         Ctl::Color => {
             let q = snap(&Rect::new(x, y, f.w, f.h).inset(f.bor).inset(f.pad)).inset([4.0 * z, 2.0 * z, 4.0 * z, 2.0 * z]);

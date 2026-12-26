@@ -108,10 +108,10 @@ impl Glyphs {
             Seg::Z => Seg::Z,
         }).collect();
         let t = H::new(v[0] / z, v[3] / z, v[1] / z, v[4] / z, sx as f32 / 4.0, sy as f32 / 4.0);
-        let mut k = cover_small(&t, &p, BIG);
+        let mut k = cover(&t, &p, false, BIG);
         if f.bold {
             let w = embolden(f.size * z);
-            k = union(k, cover(&t, &stroke(&p, &Stroke { join: 0, ..Stroke::new(w) }, 0.05), false, BIG))
+            k = union(k, cover(&t, &stroke(&p, &Stroke { join: 0, ..Stroke::new(w) }, t.scale_of()), false, BIG))
         }
         let k = Rc::new(k);
         self.masks.borrow_mut().insert(key, k.clone());
@@ -132,7 +132,7 @@ impl Glyphs {
             let o = outline(f, id);
             l.fill(&t, &o, false, c, p, blend);
             if f.bold {
-                l.fill(&t, &stroke(&o, &Stroke::new(embolden(f.size)), 0.05), false, c, p, blend)
+                l.fill(&t, &stroke(&o, &Stroke::new(embolden(f.size)), sc / f.size), false, c, p, blend)
             }
             return;
         }

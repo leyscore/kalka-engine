@@ -33,7 +33,26 @@ impl Edge {
         if d.abs() < 1e-4 {
             return k;
         }
-        let t = cover(&m, &pen(&self.path, d.abs() * 2.0), false, b);
+        let line = pen(&m, &self.path, d.abs() * 2.0);
+        let one = |p: &Path| p.iter().filter(|s| matches!(s, Seg::M(..))).count();
+        // Pour agrandir une forme d'un seul tenant, tout l'intérieur du bord extérieur est plein :
+        // un trait plus large que les courbes se replierait en laissant des trous
+        let (mut t, mut rest) = (None, &line[..]);
+        if d > 0.0 && one(&self.path) == 1 && one(&line) == 2 {
+            let n = line.iter().rposition(|s| matches!(s, Seg::M(..))).unwrap();
+            t = Some(cover(&m, &line[..n].to_vec(), false, b));
+            rest = &line[n..]
+        }
+        let u = cover(&m, &rest.to_vec(), false, b);
+        let t = match t {
+            Some(t) if t.a.is_empty() => u,
+            Some(t) if !u.a.is_empty() => {
+                let (p, q) = (t.bounds(), u.bounds());
+                merge(&t, [p[0].min(q[0]), p[1].min(q[1]), p[2].max(q[2]), p[3].max(q[3])], |x, y, v| v.max(u.at(x, y)))
+            }
+            Some(t) => t,
+            None => u,
+        };
         if d < 0.0 {
             return merge(&k, k.bounds(), |x, y, v| v.min(255 - t.at(x, y)));
         }
@@ -55,10 +74,10 @@ impl Edge {
         e.unwrap_or_default()
     }
 }
-fn pen(p: &Path, w: f32) -> Path {
+fn pen(m: &H, p: &Path, w: f32) -> Path {
     // Des côtés droits gardent toutes leurs pointes
     let miter = if p.iter().any(|s| matches!(s, Seg::Q(..) | Seg::C(..))) { 4.0 } else { 1000.0 };
-    stroke(p, &Stroke { miter, ..Stroke::new(w) }, 0.05 / (1.0 + w / 2.0))
+    stroke(p, &Stroke { miter, ..Stroke::new(w) }, m.scale_of())
 }
 /// Nouveau masque sur `b`, calculé point par point depuis `k`.
 fn merge(k: &Mask, b: [i32; 4], f: impl Fn(i32, i32, u32) -> u32) -> Mask {
@@ -72,7 +91,7 @@ fn merge(k: &Mask, b: [i32; 4], f: impl Fn(i32, i32, u32) -> u32) -> Mask {
     Mask { x: b[0], y: b[1], w, h, a }
 }
 /// Tout `b` sauf le masque.
-fn except(k: &Mask, b: [i32; 4]) -> Mask {
+pub fn except(k: &Mask, b: [i32; 4]) -> Mask {
     merge(k, b, |_, _, v| 255 - v)
 }
 
@@ -162,7 +181,7 @@ impl Painter<'_> {
     }
     fn shaped_line(&self, out: &mut Layer, s: &Shaped, m: &H, vis: &Clip, p: &crate::raster::Paint) {
         match s.pen {
-            Some(w) => out.fill(m, &pen(&s.out.path, w), false, vis, p, Blend::Normal),
+            Some(w) => out.fill(m, &pen(m, &s.out.path, w), false, vis, p, Blend::Normal),
             None => {
                 let b = vis.r;
                 let (o, i) = (s.out.mask(m, 0.0, (0.0, 0.0), b), s.inn.mask(m, 0.0, (0.0, 0.0), b));

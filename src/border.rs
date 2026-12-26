@@ -103,8 +103,7 @@ pub fn bar(l: &mut Layer, m: &H, r: &Rect, st: BStyle, c: &Color, horiz: bool, s
                     s.dash = vec![0.0, 1e6]
                 }
             }
-            let q = stroke(&vec![Seg::M(a.0, a.1), Seg::L(b.0, b.1)], &s, 0.05);
-            l.fill(m, &q, false, clip, &p, blend)
+            l.stroke(m, &vec![Seg::M(a.0, a.1), Seg::L(b.0, b.1)], &s, clip, &p, blend)
         }
         BStyle::Double if t >= 3.0 => {
             let k = (t / 3.0).ceil();
@@ -137,6 +136,27 @@ fn ring(o: &RRect, i: &RRect) -> Path {
     }
     p
 }
+/// Remplit l'anneau entre deux boîtes arrondies. D'épaisseur égale et aux coins ronds, c'est un trait.
+fn band(l: &mut Layer, m: &H, o: &RRect, i: &RRect, clip: &Clip, p: &Paint, blend: Blend) {
+    let w = i.r.x - o.r.x;
+    let eq = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let even = eq(i.r.y - o.r.y, w) && eq(o.r.r() - i.r.r(), w) && eq(o.r.b() - i.r.b(), w);
+    let simple = |k: usize| {
+        let (a, b) = (o.rad[k], i.rad[k]);
+        o.shape[k] == 2.0 && (a == (0.0, 0.0) && b == (0.0, 0.0) || eq(a.0, a.1) && eq(b.0, b.1) && eq(a.0, b.0 + w))
+    };
+    if w > 0.0 && even && !i.r.empty() && (0..4).all(simple) {
+        let mut q = o.clone();
+        q.r = o.r.grow(-w / 2.0);
+        q.rad = o.rad.map(|r| ((r.0 - w / 2.0).max(0.0), (r.1 - w / 2.0).max(0.0)));
+        let v = q.rad;
+        // Des rayons trop grands pour le milieu du trait : l'anneau se remplit
+        if v[0].0 + v[1].0 <= q.r.w && v[2].0 + v[3].0 <= q.r.w && v[1].0 + v[2].0 <= q.r.h && v[3].0 + v[0].0 <= q.r.h {
+            return l.stroke(m, &q.path(), &Stroke::new(w), clip, p, blend);
+        }
+    }
+    l.fill(m, &ring(o, i), true, clip, p, blend)
+}
 /// Bordure complète autour d'une boîte.
 #[allow(clippy::too_many_arguments)]
 pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [Color; 4], clip: &Clip, blend: Blend) {
@@ -165,19 +185,19 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
                     return;
                 }
             }
-            l.fill(m, &ring(o, &i), true, clip, &p, blend);
+            band(l, m, o, &i, clip, &p, blend);
             return;
         }
         let t = w.map(|x| third(x));
         let a = o.inset(t);
         let b = o.inset(std::array::from_fn(|k| w[k] - t[k]));
-        l.fill(m, &ring(o, &a), true, clip, &p, blend);
-        l.fill(m, &ring(&b, &i), true, clip, &p, blend);
+        band(l, m, o, &a, clip, &p, blend);
+        band(l, m, &b, &i, clip, &p, blend);
         return;
     }
     // Côté par côté
     let mut order = vis.clone();
-    let pri = |k: usize| [3, 1, 2, 0][k];
+    let pri = |k: usize| [0, 2, 1, 3][k];
     let stp = |s: BStyle| match s {
         BStyle::Dotted | BStyle::Dashed => 0,
         BStyle::Double => 1,
@@ -193,6 +213,9 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
         2 => Rect::new(oa.x, oa.b() - w[2], oa.w, w[2]),
         _ => Rect::new(oa.x, oa.y, w[3], oa.h),
     };
+    // Un côté dont les coins intérieurs sont droits se peint comme un rectangle, coupé par le contour extérieur
+    let flat = |k: usize| sq || !matches!(st[k], BStyle::Double | BStyle::Groove | BStyle::Ridge) && [k, (k + 1) % 4].iter().all(|j| i.rad[*j].0 <= 0.0 && i.rad[*j].1 <= 0.0);
+    let round = (!sq && (0..4).any(flat)).then(|| clip.path(m, &o.path(), false));
     let mut done = [false; 4];
     for k in order {
         done[k] = true;
@@ -200,7 +223,8 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
         // Biseau utile seulement si le voisin diffère
         let differs = |j: usize| w[j] > 0.0 && (c[j].srgb() != c[k].srgb() || st[j] != st[k] || c[k].srgb()[3] < 1.0 || matches!(st[k], BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge | BStyle::Double));
         let mitre = differs(p) || differs(n);
-        let mut cl = clip.clone();
+        let sq = flat(k);
+        let mut cl = if let (Some(c), true) = (&round, sq) { c.clone() } else { clip.clone() };
         let quad = |k: usize| -> [(f32, f32); 4] {
             // Trapèze : coin extérieur a, coin extérieur b, coin intérieur b, coin intérieur a
             let (a, b, bi, ai) = match k {
@@ -274,7 +298,7 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
                     s.dash = d;
                     s.cap = cap
                 }
-                l.fill(m, &stroke(&pth, &s, 0.05), false, &cl, &solid(&c[k]), blend)
+                l.stroke(m, &pth, &s, &cl, &solid(&c[k]), blend)
             }
             BStyle::Double if w[k] >= 3.0 => {
                 let t = w.map(third);

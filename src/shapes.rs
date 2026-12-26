@@ -102,7 +102,7 @@ pub fn outside(l: &L, k: &Bx, f: &Frag, ma: &[f32; 4], wm: Wm, cbw: f32) -> Opti
         };
         go(&p);
         if mg > 0.0 {
-            go(&stroke(&p, &Stroke { join: 1, ..Stroke::new(mg * 2.0) }, 0.01))
+            go(&stroke(&p, &Stroke { join: 1, ..Stroke::new(mg * 2.0) }, 4.0))
         }
         Contour::Poly(e)
     };

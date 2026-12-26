@@ -1011,7 +1011,7 @@ impl S<'_> {
             let b = bounds(&p)?;
             if strk && st.stroke != SvgPaint::None {
                 if let Some(s) = self.stroke_of(n, st, &p, e) {
-                    return uni(Some(b), bounds(&stroke(&p, &Stroke { dash: vec![], ..s }, 0.05)));
+                    return uni(Some(b), bounds(&stroke(&p, &Stroke { dash: vec![], ..s }, 4.0)));
                 }
             }
             return Some(b);
@@ -1295,10 +1295,9 @@ impl S<'_> {
         };
         if st.vec_effect {
             let Some(hi) = e.host.inv() else { return };
-            let q = stroke(&map(p, &hi.mul(m)), s, Self::tol(&e.host));
-            out.fill(&e.host, &q, false, clip, &paint, Blend::Normal)
+            out.stroke(&e.host, &map(p, &hi.mul(m)), s, clip, &paint, Blend::Normal)
         } else {
-            out.fill(m, &stroke(p, s, Self::tol(m)), false, clip, &paint, Blend::Normal)
+            out.stroke(m, p, s, clip, &paint, Blend::Normal)
         }
     }
     #[allow(clippy::too_many_arguments)]

@@ -759,7 +759,7 @@ pub fn symbol(st: &Style, a: f32, asc: f32, k: u8) -> Path {
     let e = |r: &Rect| ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
     match k {
         0 => e(&r),
-        1 => stroke(&e(&r.inset([0.5; 4])), &Stroke::new(1.0), 0.02),
+        1 => stroke(&e(&r.inset([0.5; 4])), &Stroke::new(1.0), 2.0),
         2 => vec![Seg::M(r.x, r.y), Seg::L(r.r(), r.y), Seg::L(r.r(), r.b()), Seg::L(r.x, r.b()), Seg::Z],
         _ => {
             let s = crate::style::q(st.font_size * 0.66);
@@ -2554,9 +2554,20 @@ impl<'a> Painter<'a> {
             return;
         }
         // La boîte elle-même reste vide
-        let mut p = rect_path(&q.r.grow(h.blur * 2.0 + 10.0).union(&rr.r.grow(10.0)));
-        rr.add(&mut p);
-        let c = clip.path(m, &p, true).cut(out.bounds());
+        let far = q.r.grow(h.blur * 2.0 + 10.0).union(&rr.r.grow(10.0));
+        let c = if rr.square() || !m.affine() {
+            let mut p = rect_path(&far);
+            rr.add(&mut p);
+            clip.path(m, &p, true).cut(out.bounds())
+        } else {
+            let v = [m.at(far.x, far.y), m.at(far.r(), far.y), m.at(far.x, far.b()), m.at(far.r(), far.b())];
+            let b = v.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, v| [b[0].min(v.0), b[1].min(v.1), b[2].max(v.0), b[3].max(v.1)]);
+            let c = clip.cut(out.bounds()).cut([b[0].floor() as i32, b[1].floor() as i32, b[2].ceil() as i32, b[3].ceil() as i32]);
+            if c.empty() {
+                return;
+            }
+            c.with(Rc::new(crate::bshape::except(&cover(m, &rr.path(), false, c.r), c.r)))
+        };
         if c.empty() {
             return;
         }
@@ -2644,8 +2655,8 @@ impl<'a> Painter<'a> {
             }
             // Un liseré clair, à moitié caché dessous, le détache du fond
             let s = Stroke::new(2.0);
-            out.fill(m, &stroke(&q.widen(1.0).path(), &s, 0.05), false, clip, &solid(&HALO), Blend::Normal);
-            out.fill(m, &stroke(&q.path(), &s, 0.05), false, clip, &solid(&c), Blend::Normal);
+            out.stroke(m, &q.widen(1.0).path(), &s, clip, &solid(&HALO), Blend::Normal);
+            out.stroke(m, &q.path(), &s, clip, &solid(&c), Blend::Normal);
             return;
         }
         // Le contour extérieur garde au moins deux fois l'épaisseur du trait
@@ -3255,7 +3266,7 @@ impl<'a> Painter<'a> {
                     let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
                     let q = if g.up { lh.mul(&gm) } else { lh }.mul(&H::tr(gx, gy));
                     let s = Stroke::new(*sw);
-                    out.fill(&q, &stroke(&outline(&g.font, g.id), &s, 0.05), false, clip, &p, Blend::Normal)
+                    out.fill(&q, &stroke(&outline(&g.font, g.id), &s, q.scale_of()), false, clip, &p, Blend::Normal)
                 }
             }
         };
@@ -3525,7 +3536,7 @@ impl<'a> Painter<'a> {
                         s.dash = v;
                         s.cap = cap
                     }
-                    out.fill(h, &stroke(&vec![Seg::M(d.a + i, y), Seg::L(d.a + d.w - i, y)], &s, 0.05), false, &cl, &p, Blend::Normal)
+                    out.stroke(h, &vec![Seg::M(d.a + i, y), Seg::L(d.a + d.w - i, y)], &s, &cl, &p, Blend::Normal)
                 }
                 DecoStyle::Wavy => {
                     let (cp, step) = (0.5 + (3.0 * d.th + 0.5).round(), 0.5 + (2.0 * d.th + 0.5).round());
@@ -3538,7 +3549,7 @@ impl<'a> Painter<'a> {
                         x += 2.0 * step
                     }
                     let k = cl.rect(h, &Rect::new(d.a, y - cp - d.th * 2.0, d.w, 2.0 * cp + 4.0 * d.th));
-                    out.fill(h, &stroke(&q, &Stroke { join: 0, ..Stroke::new(d.th) }, 0.02), false, &k, &p, Blend::Normal)
+                    out.stroke(h, &q, &Stroke { join: 0, ..Stroke::new(d.th) }, &k, &p, Blend::Normal)
                 }
             }
         }
