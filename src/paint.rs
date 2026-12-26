@@ -3808,21 +3808,26 @@ impl Shader for Slice {
                 let (x0, x1, y0, y1) = (self.s.x * kx, (self.s.r() * kx).min(w), self.s.y * ky, (self.s.b() * ky).min(h));
                 let (x0, x1) = if self.crisp && x1.floor() > x0.ceil() { (x0.ceil(), x1.floor()) } else { (x0, x1) };
                 let (y0, y1) = if self.crisp && y1.floor() > y0.ceil() { (y0.ceil(), y1.floor()) } else { (y0, y1) };
-                let px = |i: f32, j: f32| -> [f32; 4] {
+                let px = |i: f32, j: f32| -> [u8; 4] {
                     let i = i.clamp(x0.floor(), (x1.ceil() - 1.0).max(x0.floor())) as usize;
                     let j = j.clamp(y0.floor(), (y1.ceil() - 1.0).max(y0.floor())) as usize;
                     let k = (j.min(b.h as usize - 1) * b.w as usize + i.min(b.w as usize - 1)) * 4;
-                    [d[k] as f32, d[k + 1] as f32, d[k + 2] as f32, d[k + 3] as f32]
+                    [d[k], d[k + 1], d[k + 2], d[k + 3]]
                 };
                 let (s, t) = (u * kx, v * ky);
                 if self.near {
-                    return px(s.floor(), t.floor()).map(|v| v as u8);
+                    return px(s.floor(), t.floor());
                 }
                 let (s, t) = (s - 0.5, t - 0.5);
-                let (a, c) = (s - s.floor(), t - t.floor());
-                let (i, j) = (s.floor(), t.floor());
-                let (p, q, r, z) = (px(i, j), px(i + 1.0, j), px(i, j + 1.0), px(i + 1.0, j + 1.0));
-                std::array::from_fn(|k| ((p[k] * (1.0 - a) + q[k] * a) * (1.0 - c) + (r[k] * (1.0 - a) + z[k] * a) * c + 0.5) as u8)
+                let four = |i: f32, j: f32| (px(i, j), px(i + 1.0, j), px(i, j + 1.0), px(i + 1.0, j + 1.0));
+                // Un morceau répété ou tourné se lit sans perte
+                if self.sx.is_some() || self.sy.is_some() || self.inv.0[1] != 0.0 || self.inv.0[3] != 0.0 {
+                    let (p, q, r, z) = four(s.floor(), t.floor());
+                    return tile::smooth(p, q, r, z, s - s.floor(), t - t.floor());
+                }
+                let ((i, a), (j, c)) = (tile::step(s), tile::step(t));
+                let (p, q, r, z) = four(i as f32, j as f32);
+                tile::blend(p, q, r, z, a, c)
             }
         }
     }

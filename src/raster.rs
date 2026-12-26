@@ -1148,12 +1148,12 @@ impl ImgSh {
         if !near {
             let v = &m.0;
             let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
-            let s = (sx * sy).sqrt();
-            if s < 0.71 && s > 0.0 && m.affine() {
-                let l = (-s.log2()).round().max(0.0) as usize;
-                let n = b.mip(l);
-                m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32));
-                b = n
+            if m.affine() {
+                let n = b.fit(sx, sy);
+                if !Rc::ptr_eq(&n, &b) {
+                    m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32));
+                    b = n
+                }
             }
         }
         let whole = m.is_tr() && m.0[2].fract() == 0.0 && m.0[5].fract() == 0.0;
@@ -1175,16 +1175,17 @@ impl Shader for ImgSh {
         if self.near {
             return self.px((u + 1e-4).floor() as i64, (v + 1e-4).floor() as i64);
         }
-        let (u, v) = (u - 0.5, v - 0.5);
-        let (fu, fv) = (u.floor(), v.floor());
-        let (a, b) = ((u - fu), (v - fv));
-        let (i, j) = (fu as i64, fv as i64);
-        let (p, q, r, s) = (self.px(i, j), self.px(i + 1, j), self.px(i, j + 1), self.px(i + 1, j + 1));
-        std::array::from_fn(|k| {
-            let t = p[k] as f32 * (1.0 - a) + q[k] as f32 * a;
-            let z = r[k] as f32 * (1.0 - a) + s[k] as f32 * a;
-            (t * (1.0 - b) + z * b + 0.5) as u8
-        })
+        let k = &self.inv.0;
+        if k[1] != 0.0 || k[3] != 0.0 {
+            let (u, v) = (u - 0.5, v - 0.5);
+            let (i, j) = (u.floor() as i64, v.floor() as i64);
+            return crate::tile::smooth(self.px(i, j), self.px(i + 1, j), self.px(i, j + 1), self.px(i + 1, j + 1), u - u.floor(), v - v.floor());
+        }
+        let ((i, a), (j, c)) = (crate::tile::step(u - 0.5), crate::tile::step(v - 0.5));
+        if a | c == 0 {
+            return self.px(i, j);
+        }
+        crate::tile::blend(self.px(i, j), self.px(i + 1, j), self.px(i, j + 1), self.px(i + 1, j + 1), a, c)
     }
 }
 

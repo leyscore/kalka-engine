@@ -158,6 +158,10 @@ impl<'a> File<'a> {
     fn prop(&self, it: &Item, k: &[u8; 4]) -> Option<&'a [u8]> {
         it.props.iter().filter_map(|&i| self.props.get(i.checked_sub(1)?)).find(|p| &p.0 == k).map(|p| p.1)
     }
+    /// Couleurs annoncées : `nclx` pour des codes, `prof` ou `rICC` pour un profil. Une image peut porter les deux.
+    fn color(&self, it: &Item, k: &[u8; 4]) -> Option<&'a [u8]> {
+        it.props.iter().filter_map(|&i| self.props.get(i.checked_sub(1)?)).find(|p| &p.0 == b"colr" && p.1.starts_with(k)).map(|p| p.1)
+    }
     fn bytes(&self, it: &Item) -> Option<Vec<u8>> {
         let src = if it.local { self.idat } else { self.d };
         let mut v = vec![];
@@ -176,7 +180,7 @@ impl<'a> File<'a> {
     fn planes(&self, it: &Item) -> Option<Planes> {
         if &it.kind != b"grid" {
             let mut p = av1(&self.bytes(it)?)?;
-            if let Some(c) = self.prop(it, b"colr").filter(|c| c.starts_with(b"nclx")) {
+            if let Some(c) = self.color(it, b"nclx") {
                 let mut r = In { d: c, i: 8 };
                 p.matrix = r.int(2) as u32;
                 p.full = r.int(1) >> 7 == 1
@@ -401,6 +405,9 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
     let p = f.planes(it)?;
     let (mut w, mut h) = (p.w, p.h);
     let mut px = p.rgba();
+    if let Some(c) = f.color(it, b"prof").or_else(|| f.color(it, b"rICC")) {
+        crate::icc::apply(&c[4..], &mut px)
+    }
     // Transparence : une autre image, rattachée à la première
     let alpha = f.refs.iter().filter(|r| &r.0 == b"auxl" && r.2.contains(&f.main)).find_map(|r| {
         let i = f.items.iter().find(|i| i.id == r.1)?;

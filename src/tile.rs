@@ -233,6 +233,25 @@ pub fn to8(c: [f32; 4]) -> [u8; 4] {
     c.map(|x| (x * 255.0 + 0.5) as u8)
 }
 
+/// Position entre deux texels : le premier, puis l'avance vers le second en seizièmes, comme les images de Chromium.
+#[inline]
+pub fn step(t: f32) -> (i64, u32) {
+    let k = ((t + 1e-4) * 16.0).floor() as i64;
+    (k >> 4, (k & 15) as u32)
+}
+/// Mélange de quatre texels voisins, `a` et `c` en seizièmes. Le résultat est arrondi en dessous.
+#[inline]
+pub fn blend(p: [u8; 4], q: [u8; 4], r: [u8; 4], z: [u8; 4], a: u32, c: u32) -> [u8; 4] {
+    let (kp, kq, kr, kz) = ((16 - a) * (16 - c), a * (16 - c), (16 - a) * c, a * c);
+    std::array::from_fn(|k| ((p[k] as u32 * kp + q[k] as u32 * kq + r[k] as u32 * kr + z[k] as u32 * kz) >> 8) as u8)
+}
+/// Le même mélange sans pas ni perte, pour une image tournée ou préparée à l'avance.
+#[inline]
+pub fn smooth(p: [u8; 4], q: [u8; 4], r: [u8; 4], z: [u8; 4], a: f32, c: f32) -> [u8; 4] {
+    let (kp, kq, kr, kz) = ((1.0 - a) * (1.0 - c), a * (1.0 - c), (1.0 - a) * c, a * c);
+    std::array::from_fn(|k| (p[k] as f32 * kp + q[k] as f32 * kq + r[k] as f32 * kr + z[k] as f32 * kz + 0.5) as u8)
+}
+
 pub enum Src {
     Grad(GradF),
     Color([u8; 4]),
@@ -258,10 +277,7 @@ impl Tile {
         if !near {
             let v = &m.0;
             let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt() * w / b.w as f32, (v[1] * v[1] + v[4] * v[4]).sqrt() * h / b.h as f32);
-            let s = (sx * sy).sqrt();
-            if s < 0.7072 && s > 0.0 && s.is_finite() {
-                n = b.mip((-s.log2()).round().max(0.0) as usize)
-            }
+            n = b.fit(sx, sy)
         }
         let (kx, ky) = (n.w as f32 / w, n.h as f32 / h);
         Src::Bmp(n, kx, ky, near)
@@ -294,27 +310,14 @@ impl Shader for Tile {
                 }
                 Src::Bmp(b, kx, ky, false) if self.sx.is_none() && self.sy.is_none() => {
                     let (w, h, d) = (b.w as usize, b.h as usize, b.px());
-                    let t = v * ky - 0.5;
-                    let ft = (t + 1e-3).floor();
-                    let c = (t - ft).max(0.0);
+                    let (j, c) = step(v * ky - 0.5);
                     let line = |j: i64| &d[j.clamp(0, h as i64 - 1) as usize * w * 4..][..w * 4];
-                    let (up, low) = (line(ft as i64).as_chunks::<4>().0, line(ft as i64 + 1).as_chunks::<4>().0);
+                    let (up, low) = (line(j).as_chunks::<4>().0, line(j + 1).as_chunks::<4>().0);
                     for (k, o) in o.iter_mut().enumerate() {
-                        let s = u(k) * kx - 0.5;
-                        let fs = (s + 1e-3).floor();
-                        let a = (s - fs).max(0.0);
-                        let i = |i: i64| i.clamp(0, w as i64 - 1) as usize;
-                        let (p, q) = (i(fs as i64), i(fs as i64 + 1));
-                        if a < 2e-3 && c < 2e-3 {
-                            *o = up[p];
-                            continue;
-                        }
-                        let (p, q, r, z) = (up[p], up[q], low[p], low[q]);
-                        *o = std::array::from_fn(|k| {
-                            let e = p[k] as f32 * (1.0 - a) + q[k] as f32 * a;
-                            let f = r[k] as f32 * (1.0 - a) + z[k] as f32 * a;
-                            (e * (1.0 - c) + f * c + 0.5) as u8
-                        })
+                        let (i, a) = step(u(k) * kx - 0.5);
+                        let at = |i: i64| i.clamp(0, w as i64 - 1) as usize;
+                        let (p, q) = (at(i), at(i + 1));
+                        *o = if a | c == 0 { up[p] } else { blend(up[p], up[q], low[p], low[q], a, c) }
                     }
                     return;
                 }
@@ -383,19 +386,17 @@ impl Shader for Tile {
                 if *near {
                     return px((s + 1e-3).floor() as i64, (t + 1e-3).floor() as i64);
                 }
-                let (s, t) = (s - 0.5, t - 0.5);
-                let (fs, ft) = ((s + 1e-3).floor(), (t + 1e-3).floor());
-                let (a, c) = ((s - fs).max(0.0), (t - ft).max(0.0));
-                let (i, j) = (fs as i64, ft as i64);
-                if a < 2e-3 && c < 2e-3 {
+                let k = &self.inv.0;
+                if k[1] != 0.0 || k[3] != 0.0 {
+                    let (s, t) = (s - 0.5, t - 0.5);
+                    let (i, j) = (s.floor() as i64, t.floor() as i64);
+                    return smooth(px(i, j), px(i + 1, j), px(i, j + 1), px(i + 1, j + 1), s - s.floor(), t - t.floor());
+                }
+                let ((i, a), (j, c)) = (step(s - 0.5), step(t - 0.5));
+                if a | c == 0 {
                     return px(i, j);
                 }
-                let (p, q, r, z) = (px(i, j), px(i + 1, j), px(i, j + 1), px(i + 1, j + 1));
-                std::array::from_fn(|k| {
-                    let e = p[k] as f32 * (1.0 - a) + q[k] as f32 * a;
-                    let f = r[k] as f32 * (1.0 - a) + z[k] as f32 * a;
-                    (e * (1.0 - c) + f * c + 0.5) as u8
-                })
+                blend(px(i, j), px(i + 1, j), px(i, j + 1), px(i + 1, j + 1), a, c)
             }
         }
     }

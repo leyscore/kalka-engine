@@ -126,7 +126,8 @@ pub struct Bitmap {
     raw: OnceCell<(Vec<u8>, bool)>,
     /// Fichier à décoder au premier dessin
     file: Option<Vec<u8>>,
-    mips: RefCell<Vec<Rc<Bitmap>>>,
+    /// Niveaux réduits de moitié en moitié, puis images ramenées à la taille d'un niveau (voir `fit`)
+    mips: RefCell<(Vec<Rc<Bitmap>>, Vec<(usize, Rc<Bitmap>)>)>,
 }
 impl Bitmap {
     pub fn new(w: u32, h: u32, px: Vec<u8>) -> Bitmap {
@@ -175,12 +176,60 @@ impl Bitmap {
     pub fn opaque(&self) -> bool {
         self.all().1
     }
+    /// Image à lire pour un dessin de `sx` × `sy` pixels par texel : la plus petite moitié de moitié qui reste au moins
+    /// aussi grande que le dessin dans les deux sens. Une taille impaire est arrondie au-dessus, comme dans Chromium.
+    pub fn fit(self: &Rc<Self>, sx: f32, sy: f32) -> Rc<Bitmap> {
+        let want = |n: u32, s: f32| (n as f32 * s).round().max(1.0);
+        let (tw, th) = (want(self.w, sx), want(self.h, sy));
+        if !(tw * 2.0 <= self.w as f32 + 1.0 && th * 2.0 <= self.h as f32 + 1.0) {
+            return self.clone();
+        }
+        let at = |n: u32, l: usize| n.div_ceil(1 << l);
+        let l = (1..16).take_while(|&l| (at(self.w, l) as f32) >= tw && (at(self.h, l) as f32) >= th).last().unwrap_or(0);
+        let l = l.min(32 - self.w.max(self.h).leading_zeros() as usize);
+        let (w, h) = (at(self.w, l), at(self.h, l));
+        if l == 0 || (w, h) == (self.w, self.h) {
+            return self.clone();
+        }
+        if let Some(b) = self.mips.borrow().1.iter().find(|x| x.0 == l) {
+            return b.1.clone();
+        }
+        // Le niveau de départ garde plus de détails que l'arrivée quand la division ne tombe pas juste
+        let s = (w as f32 / self.w as f32 * (h as f32 / self.h as f32)).sqrt();
+        let from = self.mip((-s.log2()).floor().max(0.0) as usize);
+        let b = if (from.w, from.h) == (w, h) { from } else { Rc::new(from.stretched(w, h)) };
+        self.mips.borrow_mut().1.push((l, b.clone()));
+        b
+    }
+    /// L'image à une autre taille, chaque pixel lissé entre ses quatre voisins.
+    fn stretched(&self, w: u32, h: u32) -> Bitmap {
+        let axis = |n: u32, of: u32| -> Vec<(usize, usize, f32)> {
+            (0..n)
+                .map(|i| {
+                    let u = (i as f32 + 0.5) * of as f32 / n as f32 - 0.5;
+                    let c = |v: f32| v.clamp(0.0, (of - 1) as f32) as usize;
+                    (c(u.floor()), c(u.floor() + 1.0), u - u.floor())
+                })
+                .collect()
+        };
+        let (xs, ys) = (axis(w, self.w), axis(h, self.h));
+        let from = self.px().as_chunks::<4>().0;
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for &(y0, y1, ty) in &ys {
+            let row = |y: usize| &from[y * self.w as usize..][..self.w as usize];
+            let (a, b) = (row(y0), row(y1));
+            for &(x0, x1, tx) in &xs {
+                px.extend(crate::tile::smooth(a[x0], a[x1], b[x0], b[x1], tx, ty))
+            }
+        }
+        Bitmap { w, h, raw: OnceCell::from((px, self.opaque())), file: None, mips: RefCell::default() }
+    }
     /// Niveau réduit n (moitié à chaque fois).
     pub fn mip(self: &Rc<Self>, n: usize) -> Rc<Bitmap> {
         if n == 0 {
             return self.clone();
         }
-        let mut m = self.mips.borrow_mut();
+        let m = &mut self.mips.borrow_mut().0;
         while m.len() < n {
             let src = m.last().unwrap_or(self).clone();
             if src.w == 1 && src.h == 1 {
