@@ -788,7 +788,7 @@ impl S<'_> {
                 };
                 let (rx, ry) = (rx.min(rw / 2.0), ry.min(rh / 2.0));
                 let r = Rect::new(l(&st.x, w), l(&st.y, h), rw, rh);
-                RRect { r, rad: if rx > 0.0 && ry > 0.0 { [(rx, ry); 4] } else { [(0.0, 0.0); 4] }, shape: [2.0; 4] }.path()
+                RRect { r, rad: if rx > 0.0 && ry > 0.0 { [(rx, ry); 4] } else { [(0.0, 0.0); 4] }, shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.path()
             }
             "circle" => {
                 let r = l(&st.r, d);

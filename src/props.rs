@@ -3325,6 +3325,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "mix-blend-mode" => set!(blend = kwf!(Blend)),
         "isolation" => set!(isolate = kwf!(Isolation)),
         "-kalka-mask" => set!(kmask = kwf!(KMask)),
+        "-kalka-hole" => set!(khole = match ids? {
+            "open" => true,
+            "none" => false,
+            _ => return None,
+        }),
         "will-change" => {
             let sc = split_comma(v).iter().any(|x| {
                 x.first().and_then(|t| t.ident()).is_some_and(|i| {

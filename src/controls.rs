@@ -11,8 +11,8 @@ use crate::style::*;
 use std::rc::Rc;
 
 fn ring(r: &Rect, rad: f32, w: f32) -> Vec<Seg> {
-    let mut p = RRect { r: *r, rad: [(rad, rad); 4], shape: [2.0; 4] }.fit().path();
-    RRect { r: r.inset([w; 4]), rad: [((rad - w).max(0.0), (rad - w).max(0.0)); 4], shape: [2.0; 4] }.fit().add(&mut p);
+    let mut p = RRect { r: *r, rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path();
+    RRect { r: r.inset([w; 4]), rad: [((rad - w).max(0.0), (rad - w).max(0.0)); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().add(&mut p);
     p
 }
 fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
@@ -51,7 +51,7 @@ pub fn frame(p: &Painter, out: &mut Layer, f: &Rc<Frag>, r: &Rect, m: &H, clip: 
     match k {
         Ctl::Button | Ctl::Color => {
             let fill = if off { g(0xee) } else { st.bgc };
-            out.fill(m, &RRect { r: r.inset([z / 2.0; 4]), rad: [(2.0 * z, 2.0 * z); 4], shape: [2.0; 4] }.fit().path(), false, clip, &solid(&fill), Blend::Normal);
+            out.fill(m, &RRect { r: r.inset([z / 2.0; 4]), rad: [(2.0 * z, 2.0 * z); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false, clip, &solid(&fill), Blend::Normal);
             out.fill(m, &ring(r, 2.5 * z, z), true, clip, &solid(&line), Blend::Normal);
             true
         }
@@ -85,7 +85,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
     let sink = std::cell::RefCell::new(out);
     let edge = |q: &Rect, rad: f32, c: &Color| sink.borrow_mut().fill(m, &ring(q, rad, 1.0), true, clip, &solid(c), n);
     let rr = |q: &Rect, rad: f32, c: &Color| {
-        let v = RRect { r: *q, rad: [(rad, rad); 4], shape: [2.0; 4] }.fit();
+        let v = RRect { r: *q, rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit();
         sink.borrow_mut().fill(m, &v.path(), false, clip, &solid(c), n)
     };
     let num = |s: Option<&str>| s.and_then(|v| v.trim().parse::<f32>().ok());
@@ -166,7 +166,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                 };
                 let w = r.w * t;
                 let e = if st.rtl() { Rect { x: r.r() - w, w, ..q } } else { Rect { w, ..q } };
-                let cl = clip.path(m, &RRect { r: q, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4] }.fit().path(), false);
+                let cl = clip.path(m, &RRect { r: q, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);
                 sink.borrow_mut().frect(m, &e, &cl, &solid(&c), n)
             }
             edge(&q, h / 2.0, &if k == Ctl::Meter { rgb(203, 203, 203) } else { half })

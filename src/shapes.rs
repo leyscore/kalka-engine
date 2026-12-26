@@ -78,7 +78,7 @@ pub fn outside(l: &L, k: &Bx, f: &Frag, ma: &[f32; 4], wm: Wm, cbw: f32) -> Opti
             BoxRef::Border | BoxRef::Stroke | BoxRef::View => rr,
             _ => {
                 let r = &rr.rad;
-                RRect { r: Rect::new(0.0, 0.0, tw, th), rad: [grow(r[0], ma[3], ma[0]), grow(r[1], ma[1], ma[0]), grow(r[2], ma[1], ma[2]), grow(r[3], ma[3], ma[2])], shape: rr.shape }
+                RRect { r: Rect::new(0.0, 0.0, tw, th), rad: [grow(r[0], ma[3], ma[0]), grow(r[1], ma[1], ma[0]), grow(r[2], ma[1], ma[2]), grow(r[3], ma[3], ma[2])], shape: rr.shape, cut: rr.cut }
             }
         }
     };

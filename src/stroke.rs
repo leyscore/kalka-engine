@@ -12,10 +12,17 @@ pub struct RRect {
     pub r: Rect,
     pub rad: [(f32, f32); 4],
     pub shape: [f32; 4],
+    /// Par coin, retrait des bords de départ et d'arrivée (sens horaire) depuis la boîte d'origine :
+    /// un coin biseauté, creusé ou en encoche garde ses rayons et se décale le long de ses normales.
+    pub cut: [(f32, f32); 4],
+}
+/// Le coin suit un décalage de sa courbe d'origine au lieu de changer de rayon.
+fn moved(s: f32) -> bool {
+    s != 2.0 && !s.is_infinite()
 }
 impl RRect {
     pub fn rect(r: Rect) -> RRect {
-        RRect { r, rad: [(0.0, 0.0); 4], shape: [2.0; 4] }
+        RRect { r, rad: [(0.0, 0.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }
     }
     pub fn square(&self) -> bool {
         self.rad.iter().zip(&self.shape).all(|(r, s)| r.0 <= 0.0 || r.1 <= 0.0 || s.is_infinite())
@@ -40,7 +47,13 @@ impl RRect {
     pub fn inset(&self, e: [f32; 4]) -> RRect {
         let s = |v: f32, d: f32| (v - d).max(0.0);
         let r = &self.rad;
-        RRect { r: self.r.inset(e), rad: [(s(r[0].0, e[3]), s(r[0].1, e[0])), (s(r[1].0, e[1]), s(r[1].1, e[0])), (s(r[2].0, e[1]), s(r[2].1, e[2])), (s(r[3].0, e[3]), s(r[3].1, e[2]))], shape: self.shape }
+        let rad = [(s(r[0].0, e[3]), s(r[0].1, e[0])), (s(r[1].0, e[1]), s(r[1].1, e[0])), (s(r[2].0, e[1]), s(r[2].1, e[2])), (s(r[3].0, e[3]), s(r[3].1, e[2]))];
+        RRect {
+            r: self.r.inset(e),
+            rad: std::array::from_fn(|i| if moved(self.shape[i]) { r[i] } else { rad[i] }),
+            shape: self.shape,
+            cut: std::array::from_fn(|i| (self.cut[i].0 + e[(i + 3) % 4], self.cut[i].1 + e[i])),
+        }
     }
     /// Agrandit, les petits rayons grandissent moins (ombres, contours).
     pub fn outset(&self, v: f32) -> RRect {
@@ -48,7 +61,14 @@ impl RRect {
             return self.inset([-v; 4]);
         }
         let f = |x: f32| if x <= 0.0 { 0.0 } else if x >= v { x + v } else { x + v * (1.0 + (x / v - 1.0).powi(3)) };
-        RRect { r: self.r.grow(v), rad: self.rad.map(|x| (f(x.0), f(x.1))), shape: self.shape }
+        // Un coin bombé garde sa courbe, élargie ; les autres se décalent
+        let grown = |i: usize| !moved(self.shape[i]) || self.shape[i] >= 2.0;
+        RRect {
+            r: self.r.grow(v),
+            rad: std::array::from_fn(|i| if grown(i) { (f(self.rad[i].0), f(self.rad[i].1)) } else { self.rad[i] }),
+            shape: self.shape,
+            cut: std::array::from_fn(|i| if grown(i) { self.cut[i] } else { (self.cut[i].0 - v, self.cut[i].1 - v) }),
+        }
     }
     pub fn path(&self) -> Path {
         let mut p = vec![];
@@ -62,10 +82,17 @@ impl RRect {
             return;
         }
         let d = &self.rad;
-        p.push(Seg::M(r.x + d[0].0, r.y));
+        // Départ en haut à gauche : les tirets d'une bordure en dépendent
+        let any = self.shape.iter().any(|s| *s < 2.0);
+        if !any {
+            p.push(Seg::M(r.x + d[0].0, r.y))
+        }
+        let from = p.len();
         let corner = |p: &mut Path, i: usize, a: P, c: P, b: P| {
             // de a vers b autour du coin c
-            p.push(Seg::L(a.0, a.1));
+            if !moved(self.shape[i]) || d[i].0 <= 0.0 || d[i].1 <= 0.0 {
+                p.push(Seg::L(a.0, a.1))
+            }
             if (a.0 == b.0 && a.1 == b.1) || d[i].0 <= 0.0 || d[i].1 <= 0.0 {
                 p.push(Seg::L(c.0, c.1));
                 p.push(Seg::L(b.0, b.1));
@@ -77,30 +104,146 @@ impl RRect {
             } else if s.is_infinite() {
                 p.push(Seg::L(c.0, c.1));
                 p.push(Seg::L(b.0, b.1))
-            } else if s == 1.0 {
-                p.push(Seg::L(b.0, b.1))
             } else {
-                // Centre opposé au coin
-                let o = (a.0 + b.0 - c.0, a.1 + b.1 - c.1);
-                if s <= 0.001 {
-                    p.push(Seg::L(o.0, o.1))
-                } else {
-                    let n = 48;
-                    for k in 1..n {
-                        let t = std::f32::consts::FRAC_PI_2 * k as f32 / n as f32;
-                        let (u, v) = (t.cos().powf(2.0 / s), t.sin().powf(2.0 / s));
-                        p.push(Seg::L(o.0 + (a.0 - o.0) * u + (b.0 - o.0) * v, o.1 + (a.1 - o.1) * u + (b.1 - o.1) * v))
-                    }
-                }
-                p.push(Seg::L(b.0, b.1))
+                shaped(p, a, c, b, s, self.cut[i].0, self.cut[i].1)
             }
         };
+        let mut mark = [from; 5];
         corner(p, 1, (r.r() - d[1].0, r.y), (r.r(), r.y), (r.r(), r.y + d[1].1));
+        mark[1] = p.len();
         corner(p, 2, (r.r(), r.b() - d[2].1), (r.r(), r.b()), (r.r() - d[2].0, r.b()));
+        mark[2] = p.len();
         corner(p, 3, (r.x + d[3].0, r.b()), (r.x, r.b()), (r.x, r.b() - d[3].1));
+        mark[3] = p.len();
         corner(p, 0, (r.x, r.y + d[0].1), (r.x, r.y), (r.x + d[0].0, r.y));
+        mark[4] = p.len();
+        if any {
+            uncross(p, mark);
+            if let Seg::L(x, y) = p[from] {
+                p[from] = Seg::M(x, y)
+            }
+        }
         p.push(Seg::Z)
     }
+}
+/// Deux coins voisins qui se croisent s'arrêtent à leur rencontre.
+fn uncross(p: &mut Path, mark: [usize; 5]) {
+    let end = |s: &Seg| match *s {
+        Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) => (x, y),
+        Seg::Z => (0.0, 0.0),
+    };
+    let edge = [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
+    let back = |i: usize| {
+        let (a, b) = (end(&p[mark[i + 1] - 1]), end(&p[mark[(i + 1) % 4]]));
+        (b.0 - a.0) * edge[i].0 + (b.1 - a.1) * edge[i].1 < -0.01
+    };
+    if !(0..4).any(back) {
+        return;
+    }
+    let mut c: [Vec<P>; 4] = std::array::from_fn(|i| {
+        let mut v: Vec<P> = vec![];
+        for s in &p[mark[i]..mark[i + 1]] {
+            if let (Seg::C(x1, y1, x2, y2, x, y), Some(&a)) = (*s, v.last()) {
+                for k in 1..=24 {
+                    let t = k as f32 / 24.0;
+                    let u = 1.0 - t;
+                    let f = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
+                    v.push((f(a.0, x1, x2, x), f(a.1, y1, y2, y)))
+                }
+            } else {
+                v.push(end(s))
+            }
+        }
+        v
+    });
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        // Première rencontre en suivant le premier coin
+        let hit = (1..c[i].len()).find_map(|a| {
+            let (p0, p1) = (c[i][a - 1], c[i][a]);
+            (1..c[j].len()).rev().find_map(|b| {
+                let (q0, q1) = (c[j][b - 1], c[j][b]);
+                let (d, e) = ((p1.0 - p0.0, p1.1 - p0.1), (q1.0 - q0.0, q1.1 - q0.1));
+                let z = d.0 * e.1 - d.1 * e.0;
+                let g = (q0.0 - p0.0, q0.1 - p0.1);
+                let (t, u) = ((g.0 * e.1 - g.1 * e.0) / z, (g.0 * d.1 - g.1 * d.0) / z);
+                (z != 0.0 && (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then(|| (a, b, (p0.0 + d.0 * t, p0.1 + d.1 * t)))
+            })
+        });
+        if let Some((a, b, x)) = hit {
+            c[i].truncate(a);
+            c[i].push(x);
+            c[j].drain(..b);
+            c[j].insert(0, x)
+        }
+    }
+    p.truncate(mark[0]);
+    p.extend(c.iter().flatten().map(|v| Seg::L(v.0, v.1)))
+}
+/// Coin en superellipse `s`, de `a` vers `b` autour du coin `c` de la boîte courante. `ta`, `tb` :
+/// retrait des deux bords depuis la boîte d'origine, où la courbe a ses vrais rayons.
+fn shaped(p: &mut Path, a: P, c: P, b: P, s: f32, ta: f32, tb: f32) {
+    // Repère du coin : `u` le long du bord de départ, `v` vers l'intérieur, tous deux depuis le coin
+    let (rx, ry) = (((a.0 - c.0).abs() + (a.1 - c.1).abs()), ((b.0 - c.0).abs() + (b.1 - c.1).abs()));
+    let (du, dv) = (((a.0 - c.0) / rx, (a.1 - c.1) / rx), ((b.0 - c.0) / ry, (b.1 - c.1) / ry));
+    let at = |u: f32, v: f32| Seg::L(c.0 + du.0 * u + dv.0 * v, c.1 + du.1 * u + dv.1 * v);
+    // Tangente au départ : celle d'une courbe du second degré par le milieu du coin
+    let q = 2.0 * 0.5f32.powf(1.0 / s.clamp(0.5, 2.0)) - 0.5;
+    let unit = |x: f32, y: f32| {
+        let l = x.hypot(y).max(1e-6);
+        (x / l, y / l)
+    };
+    let (na, nb) = (unit((1.0 - q) * ry, q * rx), unit(q * ry, (1.0 - q) * rx));
+    // Extrémités de la courbe décalée, mesurées depuis le coin de la boîte courante
+    let (a1, b1) = ((rx + na.0 * ta - tb, na.1 * ta - ta), (nb.0 * tb - tb, ry + nb.1 * tb - ta));
+    let mut v: Vec<P> = vec![a1];
+    let (w, h) = (a1.0 - b1.0, b1.1 - a1.1);
+    if w > 0.0 && h > 0.0 {
+        if s <= 0.001 {
+            v.push((a1.0, b1.1))
+        } else if s != 1.0 {
+            // Une courbe creuse est le miroir de la courbe bombée opposée
+            let (e, hollow) = if s < 1.0 { (2.0 * s, true) } else { (2.0 / s, false) };
+            let n = 48;
+            for k in 1..n {
+                let t = std::f32::consts::FRAC_PI_2 * k as f32 / n as f32;
+                let (x, y) = (t.cos().powf(e), t.sin().powf(e));
+                v.push(if hollow { (b1.0 + w * x, a1.1 + h * y) } else { (a1.0 - w * y, b1.1 - h * x) })
+            }
+        }
+    }
+    v.push(b1);
+    // Bords agrandis : la courbe se prolonge tout droit jusqu'au bord
+    if a1.1 > 0.0 {
+        let k = a1.1 / na.0.max(1e-6);
+        v.insert(0, (a1.0 + na.1 * k, 0.0))
+    }
+    if b1.0 > 0.0 {
+        let k = b1.0 / nb.1.max(1e-6);
+        v.push((0.0, b1.1 + nb.0 * k))
+    }
+    // Bords rétrécis : seule la partie dans la boîte reste
+    for side in 0..2 {
+        let d = |p: &P| if side == 0 { p.1 } else { p.0 };
+        let mut o: Vec<P> = Vec::with_capacity(v.len());
+        for (i, z) in v.iter().enumerate() {
+            if i > 0 {
+                let y = v[i - 1];
+                if (d(&y) < 0.0) != (d(z) < 0.0) {
+                    let t = d(&y) / (d(&y) - d(z));
+                    o.push((y.0 + (z.0 - y.0) * t, y.1 + (z.1 - y.1) * t))
+                }
+            }
+            if d(z) >= 0.0 {
+                o.push(*z)
+            }
+        }
+        v = o
+    }
+    if v.is_empty() {
+        v.push((0.0, 0.0))
+    }
+    p.extend(v.into_iter().map(|z| at(z.0, z.1)))
 }
 pub fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32) -> Path {
     let (a, b) = (rx * K, ry * K);

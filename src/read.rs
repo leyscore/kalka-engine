@@ -546,6 +546,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         "corner-bottom-left-shape" => curve(st.corner[3]),
         "isolation" => st.isolate.name().into(),
         "-kalka-mask" => st.kmask.name().into(),
+        "-kalka-hole" => if st.khole { "open" } else { "none" }.into(),
         "pointer-events" => if st.pointer_none { "none" } else { "auto" }.into(),
         // Enfants alignés
         "flex-direction" => st.fdir.name().into(),

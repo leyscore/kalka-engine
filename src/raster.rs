@@ -587,6 +587,19 @@ impl Layer {
             }
         }
     }
+    /// Efface ce qui est peint sous une découpe.
+    pub fn erase(&mut self, clip: &Clip) {
+        let c = clip.cut(self.bounds());
+        for y in c.r[1]..c.r[3] {
+            for x in c.r[0]..c.r[2] {
+                let k = 255 - c.cov(x, y, 255);
+                let j = (((y - self.y) * self.w + x - self.x) * 4) as usize;
+                for v in &mut self.px[j..j + 4] {
+                    *v = ((*v as u32 * k + 127) / 255) as u8
+                }
+            }
+        }
+    }
     pub fn bitmap(self) -> Bitmap {
         Bitmap::new(self.w as u32, self.h as u32, self.px)
     }

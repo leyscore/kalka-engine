@@ -850,6 +850,8 @@ pub struct Own {
     pub blend: Blend,
     pub isolate: Isolation,
     pub kmask: KMask,
+    /// `-kalka-hole: open`
+    pub khole: bool,
     pub mask: Rc<Vec<BgLayer>>,
     pub mask_border: Rc<BorderImage>,
     pub clip_path: Rc<ClipPath>,
@@ -1182,6 +1184,7 @@ impl Default for Style {
             blend: Blend::Normal,
             isolate: Isolation::Auto,
             kmask: KMask::None,
+            khole: false,
             mask: Rc::new(vec![BgLayer { origin: BoxRef::Border, ..BgLayer::default() }]),
             mask_border: Rc::default(),
             clip_path: Rc::new(ClipPath::None),

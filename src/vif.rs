@@ -12,7 +12,7 @@ use crate::layout::{Ax, Frag, FK, Kept, L};
 use crate::svg::Laid;
 use crate::read::{self, Forme, Ligne, Trait};
 use crate::style::{TAlign, WsCollapse};
-use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Written};
+use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Trou, Written};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
 use crate::text::Glyphs;
@@ -187,6 +187,7 @@ pub struct Page {
     texts: Vec<Written>,
     /// Polices données par `text_runs`
     given_fonts: RefCell<Vec<Rc<SFont>>>,
+    holes: Vec<Trou>,
     ink: Option<Rect>,
     reach: (f32, f32),
     dom: Rc<Dom>,
@@ -219,7 +220,7 @@ impl Page {
         Page::of(e, if xml { parse_xml(html) } else { parse_html(html) }, base, w, h)
     }
     fn of(e: &Engine, dom: Dom, base: &str, w: f32, h: f32) -> Page {
-        let mut p = Page { view: None, placed: vec![], parts: RefCell::default(), texts: vec![], given_fonts: RefCell::default(), ink: None, reach: (0.0, 0.0), dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], spare: None, recs: vec![], same: vec![], fled: (false, false), keep: false, tangled: false, given: 0 };
+        let mut p = Page { view: None, placed: vec![], parts: RefCell::default(), texts: vec![], given_fonts: RefCell::default(), holes: vec![], ink: None, reach: (0.0, 0.0), dom: Rc::new(dom), kit: e.0.clone(), url: base.into(), size: (w, h), missing: vec![], ground: [0; 4], edits: Edits::default(), looks: vec![], looks_before: vec![], spare: None, recs: vec![], same: vec![], fled: (false, false), keep: false, tangled: false, given: 0 };
         p.rebuild();
         p
     }
@@ -265,6 +266,10 @@ impl Page {
                 (vec![], vec![], None, vec![])
             }
         };
+        if let Some(v) = &mut self.view {
+            self.holes = v.painter.find_holes(&self.placed);
+            v.painter.holes = self.holes.iter().map(|h| h.node).collect()
+        }
     }
     /// Prépare la page à être modifiée souvent : la première modification va alors aussi vite que les suivantes.
     /// `false` rend la mémoire que cela occupe.
@@ -284,12 +289,17 @@ impl Page {
             return vec![];
         }
         let before = self.extent();
+        let open: Vec<(Node, [f32; 4])> = self.holes.iter().map(|h| (h.node, h.seen())).collect();
         if late || self.edits.all || !self.keep || self.tangled || !self.partly() {
             self.keep = true;
             self.rebuild();
             return vec![before.union(&self.extent()).arr()];
         }
-        self.zones(before)
+        let mut z = self.zones(before);
+        // Un trou qui s'ouvre ou se ferme à cause d'un parent
+        z.extend(open.iter().filter(|o| self.holes.iter().all(|h| h.node != o.0)).map(|o| o.1));
+        z.extend(self.holes.iter().filter(|h| open.iter().all(|o| h.node != o.0)).map(|h| h.seen()));
+        z
     }
     /// Tout ce que la page peut avoir peint, fenêtre comprise.
     fn extent(&self) -> Rect {
@@ -1025,6 +1035,19 @@ impl Page {
     /// Dessine une zone de la page agrandie `scale` fois. `x` et `y` sont en pixels de l'image agrandie ;
     /// `px` reçoit `w * h` pixels RGBA prémultipliés, transparents là où rien n'est peint.
     pub fn paint(&self, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
+        self.paint_to(None, x, y, w, h, scale, px)
+    }
+    /// Les trous réellement ouverts par `-kalka-hole`, dans l'ordre du document.
+    pub fn holes(&self) -> &[Trou] {
+        &self.holes
+    }
+    /// Comme `paint`, arrêté juste avant le fond de cet élément : ce qui se voit derrière lui.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_under(&self, n: Node, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
+        self.paint_to(Some(n), x, y, w, h, scale, px)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn paint_to(&self, until: Option<Node>, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
         let Some(v) = &self.view else { return px.fill(0) };
         let p = &v.painter;
         // Un fond relu et flouté dépend de ce qui entoure la tuile
@@ -1035,10 +1058,12 @@ impl Page {
             l.px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&self.ground))
         }
         p.reset();
+        p.stop_at(until);
         let k = 1.0 / scale;
         p.zone.set(Some(Rect::new(r[0] as f32 * k, r[1] as f32 * k, (r[2] - r[0]) as f32 * k, (r[3] - r[1]) as f32 * k)));
         p.page(&mut l, &v.frag, 0.0, 0.0, &H::sc(scale, scale), &Clip { r, m: None });
         p.zone.set(None);
+        p.stop_at(None);
         let n = w as usize * 4;
         for (j, d) in px.chunks_exact_mut(n).take(h as usize).enumerate() {
             let o = ((j as i32 + e) * l.w + e) as usize * 4;

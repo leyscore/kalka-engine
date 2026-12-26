@@ -65,6 +65,16 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 - `update()` rend les zones justes quand le masque bouge, change ou disparaît. `boxes()` et `hit` montrent toujours le masque et les masqués en entier.
 - `paint_node` d'un élément masqué ou d'un masque le montre sans masque ; d'un parent, avec ses masques. `paint_box` : jamais de masque.
 
+## Trous pour ce qui se dessine derrière la page
+
+`-kalka-hole: open` sur un élément efface tout ce qui est peint avant lui dans sa boîte de bordure (coins arrondis et découpes des parents compris) au lieu de peindre son fond. Ses ombres, sa bordure et ses enfants se peignent normalement. `none` par défaut, non héritée.
+
+- `holes() -> &[Trou]` : les trous réellement ouverts, dans l'ordre du document. `node` ; `rect` avant transformation, calé sur les pixels CSS comme le fond ; `matrix` vers la page ; `radii` (horizontal, vertical, depuis le coin haut gauche dans le sens horaire) ; `clip`, zone de la page où il reste visible ; `round`, le parent arrondi qui le découpe aussi (`rect`, `radii`, `matrix`), s'il y en a un. `seen()` donne le rectangle de la page à couvrir.
+- Un élément demandé mais absent de `holes()` peint son fond habituel. C'est le cas si lui ou un parent a une opacité, un filtre, un mélange, un masque, un `clip-path` ou un verre dépoli, si deux parents arrondis ou un parent tourné le découpent, si ses coins ont une autre forme que `round` ou `square`, s'il est en `inline`, coupé entre des colonnes, une partie de tableau (cellule comprise), `html` ou `body`.
+- `paint_under(nœud, x, y, w, h, zoom, &mut rgba)` : comme `paint`, arrêté juste avant cet élément. Les trous peints avant lui y restent des trous.
+- `update()` rend les bonnes zones quand un trou s'ouvre, bouge ou se ferme. `paint_node` et `paint_box` peignent le fond habituel, sans trou.
+- La couleur de `set_ground` est effacée aussi, sauf si la page a des mélanges (`mix-blend-mode`).
+
 ## Limites connues
 
 - Un élément à l'intérieur d'un SVG ne se peint pas seul : prendre le `<svg>`.

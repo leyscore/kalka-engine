@@ -152,6 +152,34 @@ pub struct Before {
     pub looks: Vec<Look>,
     pub recs: Vec<Rec>,
 }
+/// Un trou ouvert dans la page : ce qui se dessine derrière elle s'y voit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trou {
+    pub node: usize,
+    /// x, y, largeur, hauteur avant transformation, en pixels CSS
+    pub rect: [f32; 4],
+    /// Matrice vers la page, par lignes
+    pub matrix: [f32; 9],
+    /// Rayons horizontal et vertical : haut gauche, haut droite, bas droite, bas gauche
+    pub radii: [[f32; 2]; 4],
+    /// Zone de la page où le trou reste visible
+    pub clip: [f32; 4],
+    /// Parent arrondi qui le découpe aussi
+    pub round: Option<Arrondi>,
+}
+impl Trou {
+    /// Rectangle de la page qui contient sa partie visible.
+    pub fn seen(&self) -> [f32; 4] {
+        let r = |a: [f32; 4]| Rect::new(a[0], a[1], a[2], a[3]);
+        r(self.rect).map(&H(self.matrix)).inter(&r(self.clip)).arr()
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrondi {
+    pub rect: [f32; 4],
+    pub radii: [[f32; 2]; 4],
+    pub matrix: [f32; 9],
+}
 struct Ctx {
     f: Rc<Frag>,
     x: f32,
@@ -393,7 +421,7 @@ impl Probe {
             v.to_bits().hash(&mut h)
         }
         c.r.hash(&mut h);
-        let flat = matches!(o, Op::Deco(..)) && st.kmask == KMask::None && m.0[1] == 0.0 && m.0[3] == 0.0 && m.0[6] == 0.0 && m.0[7] == 0.0 && f.bor == [0.0; 4] && st.bshadow.is_empty() && st.bimage.src == Img::None && st.bg.iter().all(|l| l.image == Img::None) && st.radius.iter().all(|r| r.0.is_zero() && r.1.is_zero()) && !(st.deco.under || st.deco.over || st.deco.through);
+        let flat = matches!(o, Op::Deco(..)) && st.kmask == KMask::None && !st.khole && m.0[1] == 0.0 && m.0[3] == 0.0 && m.0[6] == 0.0 && m.0[7] == 0.0 && f.bor == [0.0; 4] && st.bshadow.is_empty() && st.bimage.src == Img::None && st.bg.iter().all(|l| l.image == Img::None) && st.radius.iter().all(|r| r.0.is_zero() && r.1.is_zero()) && !(st.deco.under || st.deco.over || st.deco.through);
         let skin = flat.then(|| (h.finish(), !st.bgc.is_clear()));
         (r.w.to_bits(), r.h.to_bits()).hash(&mut h);
         match &f.k {
@@ -414,7 +442,7 @@ impl Probe {
             Rc::as_ptr(f).hash(&mut h)
         }
         let reads = !st.backdrop.is_empty() || !st.filter.is_empty() || !st.mask.is_empty() && has_mask(st);
-        let deep = reads || is_ctx(st, false, true) || st.z != ZIndex::Auto || st.clips() || st.order != 0 || *st.clip_path != ClipPath::None;
+        let deep = reads || is_ctx(st, false, true) || st.z != ZIndex::Auto || st.clips() || st.order != 0 || st.khole || *st.clip_path != ClipPath::None;
         let node = f.bx.as_ref().and_then(|b| b.node.or(b.of)).unwrap_or(usize::MAX);
         l.borrow_mut().push(Look { sig: h.finish(), skin, node, own, all: own, deep: deep as u8 | (reads as u8) << 1, from: Rc::as_ptr(f) })
     }
@@ -503,6 +531,11 @@ pub struct Painter<'a> {
     pub solo: Option<Solo>,
     /// Masques de calques : le masque de chaque élément qui en a un, lui-même pour le masque
     pub masks: HashMap<usize, (usize, KMask)>,
+    /// Trous ouverts dans la page (`-kalka-hole`)
+    pub holes: std::collections::HashSet<usize>,
+    /// S'arrêter juste avant le fond de cet élément, et si c'est fait
+    until: std::cell::Cell<Option<usize>>,
+    halted: std::cell::Cell<bool>,
     /// Le fond de la page a des images
     sheet: bool,
     /// Matrice de la page
@@ -692,7 +725,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), sheet }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
     }
 
     /// Le fond de la page a-t-il des images ?
@@ -706,6 +739,11 @@ impl<'a> Painter<'a> {
         f.bx.as_ref().map_or((0, 0), |b| self.tree.rank(b.id))
     }
     /// Efface les restes du dessin précédent.
+    /// Arrête le prochain dessin juste avant le fond de cet élément.
+    pub fn stop_at(&self, n: Option<usize>) {
+        self.until.set(n);
+        self.halted.set(false)
+    }
     pub fn reset(&self) {
         self.runs.borrow_mut().clear();
         self.escaped.borrow_mut().clear();
@@ -1447,6 +1485,9 @@ impl<'a> Painter<'a> {
         }
         let plain = solid_on();
         for o in v {
+            if self.halted.get() {
+                return;
+            }
             let bold = if plain { bold(o) } else { None };
             match bold.as_ref().unwrap_or(o) {
                 Op::Outline(..) if plain => {}
@@ -1548,7 +1589,7 @@ impl<'a> Painter<'a> {
             env.clip = s.clip.clone();
             env.base = s.clip.clone()
         }
-        if self.depth.get() > 300 || (env.clip.empty() && self.probe.is_none()) {
+        if self.depth.get() > 300 || self.halted.get() || (env.clip.empty() && self.probe.is_none()) {
             return;
         }
         let mut m = if env.p3d { *pm } else { pm.flat() };
@@ -1743,6 +1784,76 @@ impl<'a> Painter<'a> {
         CUR.with(|c| c.borrow_mut().pop());
     }
 
+    // ------------------------------------------------------------ trous
+    /// Les trous que la page peut vraiment ouvrir. Un trou reste un fond ordinaire quand un parent
+    /// se peint à part (opacité, filtre, mélange, masque) ou le découpe autrement qu'en rectangle
+    /// droit et un seul rectangle arrondi.
+    pub fn find_holes(&self, placed: &[Placed]) -> Vec<Trou> {
+        let c = self.l.c;
+        let asked: Vec<usize> = c.styles.iter().enumerate().filter(|(_, s)| s.as_ref().is_some_and(|s| s.khole)).map(|(n, _)| n).collect();
+        if asked.is_empty() {
+            return vec![];
+        }
+        let mut at: HashMap<usize, Vec<usize>> = HashMap::default();
+        for &n in &asked {
+            c.dom.ups(n).for_each(|u| {
+                at.entry(u).or_default();
+            })
+        }
+        for (i, p) in placed.iter().enumerate().filter(|(_, p)| p.kind == Kind::Element) {
+            if let Some(v) = at.get_mut(&p.node) {
+                v.push(i)
+            }
+        }
+        let one = |n: usize| match at.get(&n).map(|v| &v[..]) {
+            Some([i]) => Some(&placed[*i]),
+            _ => None,
+        };
+        let plain = |s: &Style| s.corner.iter().all(|c| *c == 2.0 || c.is_infinite());
+        let hole = |n: usize| -> Option<Trou> {
+            let st = c.styles[n].as_ref()?;
+            let p = one(n)?;
+            let apart = |n: usize, s: &Style| s.opacity < 1.0 || !s.filter.is_empty() || !s.backdrop.is_empty() || has_mask(s) || s.blend != Blend::Normal || *s.clip_path != ClipPath::None || self.masks.contains_key(&n) || (self.blends || self.backs) && is_ctx(s, true, false);
+            let page = |n: usize| c.dom.is_html(n, "html") || c.dom.is_html(n, "body");
+            if page(n) || apart(n, st) || !plain(st) || st.vis != Vis::Visible || st.display == Disp::Inline || st.display.table_part() || p.rect.empty() {
+                return None;
+            }
+            let (mut round, mut pos) = (None, st.pos);
+            for u in c.dom.ups(n).skip(1) {
+                let Some(s) = c.styles.get(u).and_then(|s| s.as_ref()) else { continue };
+                if c.dom.elem(u).is_some_and(|e| e.ns != crate::dom::Ns::Html) || !page(u) && apart(u, s) {
+                    return None;
+                }
+                // Un positionné échappe aux découpes entre lui et son bloc conteneur
+                let holds = match pos {
+                    Pos::Fixed => L::fixed_cb(s),
+                    Pos::Absolute => s.pos != Pos::Static || L::fixed_cb(s),
+                    _ => true,
+                };
+                if !holds || s.display == Disp::Contents {
+                    continue;
+                }
+                if (s.clips() || s.contain & 4 != 0 || s.clip.is_some()) && !page(u) {
+                    let q = one(u)?;
+                    if q.m.0[1] != 0.0 || q.m.0[3] != 0.0 || !q.m.affine() {
+                        return None;
+                    }
+                    let rr = rrect(s, &snap(&q.rect)).inset(std::array::from_fn(|i| s.border[i].width()));
+                    if !rr.square() && (s.ovx == s.ovy || s.contain & 4 != 0) {
+                        if round.is_some() || !plain(s) || s.ov_clip_margin != 0.0 {
+                            return None;
+                        }
+                        round = Some(Arrondi { rect: rr.r.arr(), radii: rr.rad.map(|r| [r.0, r.1]), matrix: q.m.0 })
+                    }
+                }
+                pos = s.pos
+            }
+            let rr = rrect(st, &snap(&p.rect));
+            Some(Trou { node: n, rect: rr.r.arr(), matrix: p.m.0, radii: rr.rad.map(|r| [r.0, r.1]), clip: p.clip.arr(), round })
+        };
+        asked.into_iter().filter_map(hole).collect()
+    }
+
     // ------------------------------------------------------------ effets
     fn backdrop(&self, out: &mut Layer, st: &Style, r: &Rect, h: &H, clip: &Clip) {
         let rr = rrect(st, &snap(r));
@@ -1847,7 +1958,7 @@ impl<'a> Painter<'a> {
             BoxRef::Margin => {
                 let m = self.l.margin(&f.st, r.w);
                 let o = |v: (f32, f32), a: f32, b: f32| (if v.0 > 0.0 { v.0 + a } else { 0.0 }, if v.1 > 0.0 { v.1 + b } else { 0.0 });
-                RRect { r: Rect { x: r.x - m[3], y: r.y - m[0], w: r.w + m[1] + m[3], h: r.h + m[0] + m[2] }, rad: [o(rr.rad[0], m[3], m[0]), o(rr.rad[1], m[1], m[0]), o(rr.rad[2], m[1], m[2]), o(rr.rad[3], m[3], m[2])], shape: rr.shape }
+                RRect { r: Rect { x: r.x - m[3], y: r.y - m[0], w: r.w + m[1] + m[3], h: r.h + m[0] + m[2] }, rad: [o(rr.rad[0], m[3], m[0]), o(rr.rad[1], m[1], m[0]), o(rr.rad[2], m[1], m[2]), o(rr.rad[3], m[3], m[2])], shape: rr.shape, cut: rr.cut }
             }
             _ => rr,
         }
@@ -1907,6 +2018,10 @@ impl<'a> Painter<'a> {
             }
         }
         let is_canvas = self.canvas == Some(b.id);
+        if b.node.is_some() && b.node == self.until.get() {
+            return self.halted.set(true);
+        }
+        let open = b.node.is_some_and(|n| self.holes.contains(&n));
         // Ombres portées
         if !st.bshadow.is_empty() && !collapsed {
             for h in st.bshadow.iter().rev().filter(|h| !h.inset) {
@@ -1917,7 +2032,9 @@ impl<'a> Painter<'a> {
         if crate::controls::frame(self, out, f, &s, m, clip) {
             return self.inset_shadows(out, m, clip, st, &rr, bor);
         }
-        if !is_canvas && has_bg(st) {
+        if open {
+            out.erase(&if rr.square() { clip.rect(m, &rr.r) } else { clip.path(m, &rr.path(), false) })
+        } else if !is_canvas && has_bg(st) {
             if st.bg.iter().any(|l| l.clip == BoxRef::Text) {
                 let c = clip.cut(out.bounds());
                 if !c.empty() {
@@ -2023,7 +2140,9 @@ impl<'a> Painter<'a> {
             let (kx, ky) = (m.0[0], m.0[4]);
             let (a, b) = (m.at(q.r.x, q.r.y), m.at(q.r.r(), q.r.b()));
             let rad = q.rad.map(|r| (r.0 * kx, r.1 * ky));
-            let side = |v: [f32; 4]| v.iter().fold(0f32, |a, b| a.max(*b)).ceil() as i32 + e;
+            let cut: [(f32, f32); 4] = std::array::from_fn(|i| if i % 2 == 0 { (q.cut[i].0 * kx, q.cut[i].1 * ky) } else { (q.cut[i].0 * ky, q.cut[i].1 * kx) });
+            let far = cut.iter().fold(0f32, |a, b| a.max(b.0.abs()).max(b.1.abs()));
+            let side = |v: [f32; 4]| (v.iter().fold(0f32, |a, b| a.max(*b)) + far).ceil() as i32 + e;
             let (nx, ny) = (side(rad.map(|r| r.0)), side(rad.map(|r| r.1)));
             let (x, y) = (a.0.floor(), a.1.floor());
             let (bw, bh) = (b.0 - a.0, b.1 - a.1);
@@ -2033,10 +2152,11 @@ impl<'a> Painter<'a> {
             let v = [r.x, r.y, r.w, r.h, sg].into_iter().chain(rad.iter().flat_map(|r| [r.0, r.1])).map(|v| (v * 256.0).round() as u32);
             key.iter_mut().zip(v).for_each(|(k, v)| *k = v);
             key[13] = q.shape[0].to_bits() ^ q.shape[1].to_bits().rotate_left(8);
+            key[15] = cut.iter().fold(0u32, |k, c| k.rotate_left(8) ^ (c.0 * 256.0).round() as i32 as u32 ^ ((c.1 * 256.0).round() as i32 as u32).rotate_left(13));
             key[14] = q.shape[2].to_bits() ^ q.shape[3].to_bits().rotate_left(8);
             let kept = self.g.shadows.borrow().get(&key).cloned();
             let k = kept.unwrap_or_else(|| {
-                let s = RRect { r, rad, shape: q.shape };
+                let s = RRect { r, rad, shape: q.shape, cut };
                 let k = Rc::new(blur_mask(&cover(&H::ID, &s.path(), false, [-e, -e, r.r().ceil() as i32 + e, r.b().ceil() as i32 + e]), sg, sg));
                 let mut t = self.g.shadows.borrow_mut();
                 if t.len() > 500 {
@@ -2075,7 +2195,7 @@ impl<'a> Painter<'a> {
         let w = st.outline.width();
         let c = st.outline.c.unwrap_or(st.color);
         if st.outline_auto {
-            let q = rrect(st, &r).outset(1.0);
+            let q = rrect(st, &r).outset(1.0 + st.outline_off.max(-r.w.min(r.h) / 2.0));
             let s = Stroke::new(2.0);
             out.fill(m, &stroke(&q.path(), &s, 0.05), false, clip, &solid(&c), Blend::Normal);
             return;
@@ -3046,7 +3166,7 @@ pub fn snap(r: &Rect) -> Rect {
 }
 /// Rectangle arrondi d'une boîte.
 pub fn rrect(st: &Style, r: &Rect) -> RRect {
-    RRect { r: *r, rad: std::array::from_fn(|i| (st.radius[i].0.raw(r.w).max(0.0), st.radius[i].1.raw(r.h).max(0.0))), shape: st.corner }.fit()
+    RRect { r: *r, rad: std::array::from_fn(|i| (st.radius[i].0.raw(r.w).max(0.0), st.radius[i].1.raw(r.h).max(0.0))), shape: st.corner, cut: [(0.0, 0.0); 4] }.fit()
 }
 fn sticky(st: &Style, r: &Rect, e: &Env) -> (f32, f32) {
     let g = |s: &Size, b: f32| if let Size::Len(l) = s { Some(l.get(b)) } else { None };
@@ -3095,7 +3215,7 @@ pub fn shape_path(s: &Shape, r: &Rect, _p: &Rect) -> Path {
                 y += h * e[0] / (e[0] + e[2]);
                 h = 0.0
             }
-            RRect { r: Rect::new(x, y, w, h), rad: std::array::from_fn(|i| (d[i].0.raw(r.w), d[i].1.raw(r.h))), shape: [2.0; 4] }.fit().path()
+            RRect { r: Rect::new(x, y, w, h), rad: std::array::from_fn(|i| (d[i].0.raw(r.w), d[i].1.raw(r.h))), shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path()
         }
         Shape::Circle(e, p) => {
             let (cx, cy) = at(p);
