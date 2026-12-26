@@ -63,6 +63,24 @@ fn union(a: Mask, b: Mask) -> Mask {
 }
 const BIG: [i32; 4] = [-4000, -4000, 4000, 4000];
 
+/// Pixel où une lettre se pose, et le quart de pixel où elle y commence.
+fn seat(m: &H, x: f32, y: f32) -> Option<((i32, i32), u8, u8)> {
+    let (dx, dy) = m.at(x, y);
+    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1e6 || dy.abs() > 1e6 {
+        return None;
+    }
+    let v = &m.0;
+    let sub = |a: f32| {
+        let a = a + 0.125;
+        let i = a.floor();
+        (i as i32, ((a - i) * 4.0) as u8 & 3)
+    };
+    // Pile entre deux pixels, aux erreurs de calcul près, on arrondit vers le bas de la page
+    let whole = |a: f32| ((a + 0.50003).floor() as i32, 0u8);
+    // La ligne de base est calée sur un pixel entier quand le texte est droit
+    let ((ix, sx), (iy, sy)) = if v[3] == 0.0 && v[1] == 0.0 { (sub(dx), whole(dy)) } else if v[0] == 0.0 && v[4] == 0.0 { (whole(dx), sub(dy)) } else { (sub(dx), sub(dy)) };
+    Some(((ix, iy), sx, sy))
+}
 impl Glyphs {
     /// Correction de contraste de Skia (contraste 0,2, gamma 1,2).
     fn lut(&self, c: [u8; 4]) -> Rc<[u8; 256]> {
@@ -166,21 +184,23 @@ impl Glyphs {
             }
             return;
         }
-        let (dx, dy) = m.at(x, y);
-        if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1e6 || dy.abs() > 1e6 {
-            return;
+        let Some((at, sx, sy)) = seat(m, x, y) else { return };
+        self.stamp(l, &self.mask(f, id, m, sx, sy), at, c, p, blend)
+    }
+    /// Contour d'une lettre, d'épaisseur `w`, posé comme elle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn outlined(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, w: f32, c: &Clip, p: &Paint) {
+        let z = m.scale_of();
+        let s = Stroke::new(w);
+        if !m.affine() || z * f.size > 256.0 {
+            return l.fill(&m.mul(&H::tr(x, y)), &stroke(&outline(f, id), &s, z), false, c, p, Blend::Normal);
         }
+        let Some((at, sx, sy)) = seat(m, x, y) else { return };
         let v = &m.0;
-        let sub = |a: f32| {
-            let a = a + 0.125;
-            let i = a.floor();
-            (i as i32, ((a - i) * 4.0) as u8 & 3)
-        };
-        // Pile entre deux pixels, aux erreurs de calcul près, on arrondit vers le bas de la page
-        let whole = |a: f32| ((a + 0.50003).floor() as i32, 0u8);
-        // La ligne de base est calée sur un pixel entier quand le texte est droit
-        let ((ix, sx), (iy, sy)) = if v[3] == 0.0 && v[1] == 0.0 { (sub(dx), whole(dy)) } else if v[0] == 0.0 && v[4] == 0.0 { (whole(dx), sub(dy)) } else { (sub(dx), sub(dy)) };
-        let k = self.mask(f, id, m, sx, sy);
+        let t = H::new(v[0], v[3], v[1], v[4], sx as f32 / 4.0, sy as f32 / 4.0);
+        self.stamp(l, &cover(&t, &stroke(&outline(f, id), &s, z), false, BIG), at, c, p, Blend::Normal)
+    }
+    fn stamp(&self, l: &mut Layer, k: &Mask, (ix, iy): (i32, i32), c: &Clip, p: &Paint, blend: Blend) {
         if k.a.is_empty() {
             return;
         }
@@ -189,7 +209,7 @@ impl Glyphs {
             return;
         }
         let t = if let Paint::Solid(s) = p { self.lut(*s) } else { Rc::new(std::array::from_fn(|i| i as u8)) };
-        l.mask_lut(&k, (ix, iy), &t, c, p, blend)
+        l.mask_lut(k, (ix, iy), &t, c, p, blend)
     }
     #[allow(clippy::too_many_arguments)]
     fn bitmap(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, blend: Blend) -> bool {

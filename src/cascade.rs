@@ -64,7 +64,7 @@ pub struct Gauge {
     pub inline: bool,
 }
 /// Style d'origine d'un bouton de défilement : celui d'un bouton ordinaire.
-const SCROLL_BUTTON: &str = "writing-mode:horizontal-tb;margin:0;font:400 13.333px Arial;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;appearance:auto;align-items:flex-start;text-align:center;padding:1px 6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText";
+const SCROLL_BUTTON: &str = "writing-mode:horizontal-tb;margin:0;font:400 13.3333333px Arial;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;appearance:auto;align-items:flex-start;text-align:center;padding:1px 6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText";
 const SCROLL_BUTTON_OFF: &str = "color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))";
 /// Les déclarations retenues, par adresse, avec la nature de l'élément (SVG, pseudo-élément).
 type ShareKey = (Vec<(usize, bool)>, u8);

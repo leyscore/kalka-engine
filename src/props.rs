@@ -2347,7 +2347,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if let Some(k) = ids {
                 if matches!(k, "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar" | "-webkit-small-control" | "-webkit-mini-control" | "-webkit-control") {
                     st.family = Rc::new(vec![Family::Generic("system-ui")]);
-                    st.font_size = 13.333 * st.zoom;
+                    st.font_size = 13.3333333 * st.zoom;
                     st.weight = 400.0;
                     st.fstyle = FontStyle::Normal;
                     st.line_height = Lh::Normal;
@@ -2722,7 +2722,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "uppercase" => r.0 = 2,
                     "lowercase" => r.0 = 3,
                     "math-auto" => r.0 = 4,
-                    "full-width" => r.1 = true,
+                    // Chromium accepte ce mot sans rien changer au texte
+                    "full-width" => {}
                     "full-size-kana" => r.2 = true,
                     _ => return None,
                 }

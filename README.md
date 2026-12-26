@@ -40,7 +40,7 @@ A second list of 944 newer or harder tests (MathML, form controls, scroll snap) 
 
 Most of the remaining failures are about content split between columns.
 
-The same engine built on a Mac (M4, macOS 27) and on a Windows 11 PC drew 25,595 of the 25,597 test images exactly like Linux, pixel for pixel, with the same fonts. The last two came from the system's own sine and power functions, which the engine no longer uses. Without those fonts, each system uses its own, as browsers do.
+The engine built on a Windows 11 PC draws all 25,597 test images exactly like Linux, pixel for pixel, with the same fonts, and gets the same 17,276. On a Mac (M4, macOS 27), an earlier build of the same day matched 25,595 of them; the last two came from the system's own sine and power functions, which the engine no longer uses. Without those fonts, each system uses its own, as browsers do.
 
 ## Use it
 

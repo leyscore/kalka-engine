@@ -785,15 +785,18 @@ fn bullet(a: f32, asc: f32) -> Rect {
     let w = ((t + 1.0) / 2.0).trunc();
     Rect::new(1.0, asc - a + (3.0 * (a - t) / 2.0).trunc(), w, w)
 }
+/// Disque, ou cercle dont le trait déborde d'un demi-pixel.
+fn round(r: &Rect, k: u8) -> Path {
+    let e = ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
+    if k == 0 { e } else { stroke(&e, &Stroke::new(1.0), 2.0) }
+}
 /// Contour d'une puce dans le repère de la ligne. `a` : ascendante de la police, `asc` : du morceau.
 pub fn symbol(st: &Style, a: f32, asc: f32, k: u8) -> Path {
     let v = st.wm.vertical();
     let asc = if v { a } else { asc };
     let r = bullet(a, asc);
-    let e = |r: &Rect| ellipse(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, r.h / 2.0);
     match k {
-        0 => e(&r),
-        1 => stroke(&e(&r.inset([0.5; 4])), &Stroke::new(1.0), 2.0),
+        0 | 1 => round(&r, k),
         2 => vec![Seg::M(r.x, r.y), Seg::L(r.r(), r.y), Seg::L(r.r(), r.b()), Seg::L(r.x, r.b()), Seg::Z],
         _ => {
             let s = crate::style::q(st.font_size * 0.66);
@@ -3705,7 +3708,7 @@ impl<'a> Painter<'a> {
         let base = |f: &crate::fonts::SFont| if central(st) { t.asc + (f.asc - f.desc) / 2.0 } else { t.asc };
         let fill = st.fill_color.unwrap_or(st.color);
         if let Some(k) = t.sym {
-            return self.symbol(out, f, k, t, &lh, clip, &fill);
+            return self.symbol(out, f, k, t, &lh, clip, &fill, (x, y));
         }
         let run = |l: &mut Layer, h: &H, c: &Clip, p: &Paint, col: &Color, shade: bool| {
             for (g, u) in t.gl.iter().zip(t.pos.iter()) {
@@ -3769,9 +3772,8 @@ impl<'a> Painter<'a> {
                 let p = solid(&c);
                 for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                     let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
-                    let q = if g.up { lh.mul(&gm) } else { lh }.mul(&H::tr(gx, gy));
-                    let s = Stroke::new(*sw);
-                    out.fill(&q, &stroke(&outline(&g.font, g.id), &s, q.scale_of()), false, clip, &p, Blend::Normal)
+                    let q = if g.up { lh.mul(&gm) } else { lh };
+                    self.g.outlined(out, &q, &g.font, g.id, gx, gy, *sw, clip, &p)
                 }
             }
         };
@@ -3834,12 +3836,20 @@ impl<'a> Painter<'a> {
     }
     /// Puces dessinées : disque, cercle, carré, triangles.
     #[allow(clippy::too_many_arguments)]
-    fn symbol(&self, out: &mut Layer, f: &Frag, k: u8, t: &Txt, lh: &H, clip: &Clip, c: &Color) {
+    fn symbol(&self, out: &mut Layer, f: &Frag, k: u8, t: &Txt, lh: &H, clip: &Clip, c: &Color, at: (f32, f32)) {
         let a = self.l.f.primary(&f.st).asc;
         let p = solid(c);
+        if k > 2 || f.st.wm.vertical() {
+            return out.fill(lh, &symbol(&f.st, a, t.asc, k), false, clip, &p, Blend::Normal);
+        }
+        // La puce occupe des pixels entiers
+        let r = bullet(a, t.asc);
+        let r = snap(&Rect::new(r.x + at.0, r.y + at.1, r.w, r.h));
+        let r = Rect::new(r.x - at.0, r.y - at.1, r.w, r.h);
         match k {
-            2 => out.frect(lh, &bullet(a, if f.st.wm.vertical() { a } else { t.asc }), clip, &p, Blend::Normal),
-            _ => out.fill(lh, &symbol(&f.st, a, t.asc, k), false, clip, &p, Blend::Normal),
+            2 => out.frect(lh, &r, clip, &p, Blend::Normal),
+            0 => out.fill(lh, &round(&r, 0), false, clip, &p, Blend::Normal),
+            _ => out.stroke(lh, &round(&r, 0), &Stroke::new(1.0), clip, &p, Blend::Normal),
         }
     }
     /// Texte d'une boîte en noir : sert de découpe à background-clip: text.
@@ -4053,17 +4063,37 @@ impl<'a> Painter<'a> {
                     bar(out, if d.down { d.y + g } else { d.y - g })
                 }
                 DecoStyle::Dotted | DecoStyle::Dashed => {
-                    let mut s = Stroke::new(d.th);
+                    let round = d.st == DecoStyle::Dotted && d.th > 3.0;
+                    // Le trait part d'un pixel entier de l'écran, son milieu aussi si son épaisseur est paire
+                    let (o, e) = (h.at(d.a, 0.0), h.at(d.a + 1.0, 0.0));
+                    let e = (e.0 - o.0, e.1 - o.1);
+                    let whole = |x: f32| match (e.0.abs() < 1e-4, e.1.abs() < 1e-4) {
+                        (false, true) if (e.0 - 1.0).abs() < 1e-4 => (o.0 + x + 0.001).floor() - o.0,
+                        (true, false) if (e.1 - 1.0).abs() < 1e-4 => (o.1 + x + 0.001).floor() - o.1,
+                        _ => x,
+                    };
+                    let (a, w) = (whole(0.0), whole(d.w));
+                    let (a, w) = (d.a + a, w - a);
+                    let y = d.y + (d.raw / 2.0).floor() + if d.th % 2.0 == 1.0 { 0.5 } else { 0.0 };
                     let sty = if d.st == DecoStyle::Dotted { BStyle::Dotted } else { BStyle::Dashed };
-                    let round = sty == BStyle::Dotted && d.th > 3.0;
-                    let y = d.y + d.th / 2.0;
+                    let dash = border::dashes(sty, d.th, w.floor(), false);
+                    if sty == BStyle::Dotted && !round && dash.is_some() {
+                        // Petits points carrés : un espacement exact, coupés au bout du texte
+                        let mut x = 0.0;
+                        let n = if w <= 2.0 * d.th { w } else { d.th };
+                        while x < w {
+                            out.frect(h, &Rect::new(a + x, y - d.raw / 2.0, n.min(w - x), d.raw), &cl, &p, Blend::Normal);
+                            x += 2.0 * d.th
+                        }
+                        continue;
+                    }
+                    let mut s = Stroke::new(d.raw);
                     let i = if round { d.th / 2.0 } else { 0.0 };
-                    if let Some((v, cap)) = border::dashes(sty, d.th, d.w.floor(), false) {
-                        // Les petits points carrés gardent un espacement exact, coupés au bout du texte
-                        s.dash = if sty == BStyle::Dotted && !round { vec![d.th; 2] } else { v };
+                    if let Some((v, cap)) = dash {
+                        s.dash = v;
                         s.cap = cap
                     }
-                    out.stroke(h, &vec![Seg::M(d.a + i, y), Seg::L(d.a + d.w - i, y)], &s, &cl, &p, Blend::Normal)
+                    out.stroke(h, &vec![Seg::M(a + i, y), Seg::L(a + w - i, y)], &s, &cl, &p, Blend::Normal)
                 }
                 DecoStyle::Wavy => {
                     let (cp, step) = (0.5 + (3.0 * d.raw + 0.5).round(), 0.5 + (2.0 * d.raw + 0.5).round());

@@ -52,7 +52,7 @@ pub enum Ctl {
     Clock,
 }
 /// Vignette d'une image absente : une page cornée et déchirée.
-const TORN: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><clipPath id='c'><path d='M0 0H11L16 4.5V8L7 16H0ZM16 11V16H10Z'/></clipPath><g clip-path='url(%23c)'><path fill='%23c8d8f5' d='M0 0H11V4.5H16V16H0Z'/><path fill='%23fff' d='M2 6Q2 5 3.5 4.7Q4 3 5.5 3Q7 3 7.4 4.6Q8 5 8 6Z'/><path fill='%235a3' d='M1 15Q4 10 7.5 10Q10 10 12 13L13 13.5L15 15.5H1Z'/><path fill='none' stroke='%23999' d='M.5 0V15.5H15.5V4.5H10.5V.5H0M10.5 .5L15.5 4.5'/></g></svg>";
+const TORN: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='1' y2='11'><stop stop-color='%23dfe9fc'/><stop offset='.25' stop-color='%23cedef9'/><stop offset='.5' stop-color='%23c8d9f5'/><stop offset='1' stop-color='%23bfd0ef'/></linearGradient><linearGradient id='h' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='0' y2='16'><stop stop-color='%23a3a3a3'/><stop offset='1' stop-color='%23868687'/></linearGradient><clipPath id='c'><path d='M0 0H11L16 4.5V8L7 16H0ZM16 11V16H10Z'/></clipPath><g clip-path='url(%23c)'><path fill='url(%23g)' d='M0 0H11V4.5H16V16H0Z'/><path fill='%23fff' d='M2 6Q2 5 3.5 4.7Q4 3 5.5 3Q7 3 7.4 4.6Q8 5 8 6Z'/><path fill='%2358ae39' d='M1 15Q4 10 7.5 10Q10 10 12 13L13 13.5L15 15.5H1Z'/><path fill='none' stroke='url(%23h)' d='M.5 0V15.5H15.5V4.5H10.5V.5H0M10.5 .5L15.5 4.5'/></g></svg>";
 #[derive(Clone)]
 pub enum K {
     Box,

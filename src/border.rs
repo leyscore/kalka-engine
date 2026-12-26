@@ -38,7 +38,7 @@ fn lum(c: &Color) -> f32 {
     let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf_(2.4) };
     0.2126 * f(s[0]) + 0.7152 * f(s[1]) + 0.0722 * f(s[2])
 }
-fn contrast(a: &Color, b: &Color) -> f32 {
+pub fn contrast(a: &Color, b: &Color) -> f32 {
     let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
     if x > y { x / y } else { y / x }
 }

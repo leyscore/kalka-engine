@@ -435,7 +435,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                 "canvastext" | "windowtext" | "menutext" | "infotext" | "captiontext" | "windowframe" | "activeborder" | "inactiveborder" | "threeddarkshadow" | "threedhighlight" | "threedlightshadow" | "threedshadow" | "buttonborder" | "buttontext" | "fieldtext" => (0, 0xffffff),
                 "linktext" | "-webkit-link" => (0x0000ee, 0x9e9eff),
                 "visitedtext" => (0x551a8b, 0xd0adf0),
-                "-webkit-focus-ring-color" => (0, 0xffffff),
+                "-webkit-focus-ring-color" => (0x101010, 0xeeeeee),
                 "activetext" | "-webkit-activelink" => (0xff0000, 0xff0000),
                 "buttonface" | "threedface" | "buttonshadow" | "buttonhighlight" => (0xefefef, 0x6b6b6b),
                 "field" => (0xffffff, 0x3b3b3b),

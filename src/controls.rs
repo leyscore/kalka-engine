@@ -11,10 +11,11 @@ use crate::stroke::*;
 use crate::style::*;
 use std::rc::Rc;
 
-fn ring(r: &Rect, rad: f32, w: f32) -> Vec<Seg> {
-    let mut p = RRect { r: *r, rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path();
-    RRect { r: r.inset([w; 4]), rad: [((rad - w).max(0.0), (rad - w).max(0.0)); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().add(&mut p);
-    p
+/// Trait d'épaisseur `w` posé juste à l'intérieur d'une boîte aux coins de rayon `rad`.
+fn rim(out: &mut Layer, m: &H, r: &Rect, rad: f32, w: f32, clip: &Clip, c: &Color) {
+    let rad = (rad - w / 2.0).max(0.0);
+    let q = RRect { r: r.inset([w / 2.0; 4]), rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit();
+    out.stroke(m, &q.path(), &Stroke::new(w), clip, &solid(c), Blend::Normal)
 }
 fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
     let f = |a: f32, b: f32| (x + a * k, y + b * k);
@@ -95,17 +96,22 @@ pub fn frame(p: &Painter, out: &mut Layer, f: &Rc<Frag>, r: &Rect, m: &H, clip: 
     let Some((k, ..)) = f.bx.as_ref().and_then(|b| b.ctl).filter(|_| matches!(f.k, FK::Box) && st.appearance && !st.themed) else { return false };
     let off = f.bx.as_ref().and_then(|b| b.node).is_some_and(|n| p.l.c.disabled(n)) || k == Ctl::Button && st.color.a < 0.5 && f.bx.as_ref().is_some_and(|b| b.of.is_some());
     let g = |v: u8| Color::rgb8(v, v, v);
-    let line = if off { g(0xd0) } else if st.dark { g(0x85) } else { g(0x76) };
+    let line = match (off, st.dark) {
+        (true, true) => g(if k == Ctl::Button { 0x36 } else { 0x62 }),
+        (true, _) => g(0xd0),
+        (_, true) => g(if k == Ctl::Button { 0x6b } else { 0x85 }),
+        _ => g(0x76),
+    };
     let z = st.zoom.max(1.0).floor();
     match k {
         Ctl::Button | Ctl::Color => {
-            let fill = if off { g(0xee) } else { st.bgc };
+            let fill = if off { g(if st.dark { 0x36 } else { 0xee }) } else { st.bgc };
             out.fill(m, &RRect { r: r.inset([z / 2.0; 4]), rad: [(2.0 * z, 2.0 * z); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false, clip, &solid(&fill), Blend::Normal);
-            out.fill(m, &ring(r, 2.5 * z, z), true, clip, &solid(&line), Blend::Normal);
+            rim(out, m, r, 2.5 * z, z, clip, &line);
             true
         }
         Ctl::Text | Ctl::Area | Ctl::Select => {
-            let fill = if k == Ctl::Select { if st.dark { g(0x3b) } else { g(0xff) } } else if off { g(0xf8) } else { st.bgc };
+            let fill = if k == Ctl::Select { if st.dark { g(0x3b) } else { g(0xff) } } else if off { g(if st.dark { 0x3b } else { 0xf8 }) } else { st.bgc };
             out.frect(m, &r.inset([z; 4]), clip, &solid(&fill), Blend::Normal);
             for q in [Rect::new(r.x + z, r.y, r.w - 2.0 * z, z), Rect::new(r.x + z, r.b() - z, r.w - 2.0 * z, z), Rect::new(r.x, r.y + z, z, r.h - 2.0 * z), Rect::new(r.r() - z, r.y + z, z, r.h - 2.0 * z)] {
                 out.frect(m, &q, clip, &solid(&line), Blend::Normal)
@@ -127,14 +133,47 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
     let at = |n: &str| b.node.and_then(|e| dom.attr(e, n));
     let off = b.node.is_some_and(|n| p.l.c.disabled(n));
     let rgb = Color::rgb8;
-    let accent = if off { rgb(203, 203, 203) } else { st.accent.unwrap_or(rgb(0, 117, 255)) };
-    let line = if off { rgb(118, 118, 118).with_alpha(0.3) } else { rgb(118, 118, 118) };
-    let half = rgb(118, 118, 118).with_alpha(if off && k == Ctl::Range { 0.3 } else { 0.5 });
-    let paper = if off { rgb(248, 248, 248) } else { rgb(255, 255, 255) };
+    let (white, ash) = (rgb(255, 255, 255), rgb(59, 59, 59));
+    // Une couleur d'accent trop proche du fond fait passer ce qui l'entoure de clair à sombre, ou l'inverse
+    let lit = !off && match k {
+        Ctl::Check | Ctl::Radio => at("checked").is_some(),
+        _ => true,
+    };
+    let night = match &st.accent {
+        Some(c) if lit => {
+            let (near, far) = if st.dark { (&ash, &white) } else { (&white, &ash) };
+            let (x, y) = (crate::border::contrast(c, near), crate::border::contrast(c, far));
+            st.dark != (x < 3.0 && y > x)
+        }
+        _ => st.dark,
+    };
+    let grey = |v: u8| rgb(v, v, v);
+    let choice = matches!(k, Ctl::Check | Ctl::Radio);
+    let accent = match (off, night) {
+        (true, false) => grey(if choice { 209 } else { 203 }),
+        (true, true) => grey(117),
+        (_, false) => st.accent.unwrap_or(rgb(0, 117, 255)),
+        _ => st.accent.unwrap_or(rgb(153, 200, 255)),
+    };
+    let line = match (off, night) {
+        (true, false) => grey(118).with_alpha(0.3),
+        (true, true) => grey(98),
+        (_, false) => grey(118),
+        _ => grey(133),
+    };
+    let half = if night { line } else { grey(118).with_alpha(if off && k == Ctl::Range { 0.3 } else { 0.5 }) };
+    let paper = if night { ash } else if off { grey(248) } else { white };
+    let tick = if night { ash } else if off { grey(237) } else { white };
+    let rail = match (off, night) {
+        (true, false) => grey(239).with_alpha(0.3),
+        (true, true) => grey(54),
+        (_, false) => grey(239),
+        _ => ash,
+    };
     let n = Blend::Normal;
     let z = st.zoom;
     let sink = std::cell::RefCell::new(out);
-    let edge = |q: &Rect, rad: f32, c: &Color| sink.borrow_mut().fill(m, &ring(q, rad, 1.0), true, clip, &solid(c), n);
+    let edge = |q: &Rect, rad: f32, c: &Color| self::rim(&mut sink.borrow_mut(), m, q, rad, 1.0, clip, c);
     let rr = |q: &Rect, rad: f32, c: &Color| {
         let v = RRect { r: *q, rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit();
         sink.borrow_mut().fill(m, &v.path(), false, clip, &solid(c), n)
@@ -149,9 +188,8 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let q = Rect::new(r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, s);
             if at("checked").is_some() {
                 rr(&q, 2.0 * z, &accent);
-                let u = s / 13.0;
-                let v = vec![Seg::M(q.x + 2.6 * u, q.y + 6.6 * u), Seg::L(q.x + 5.3 * u, q.y + 9.2 * u), Seg::L(q.x + 10.5 * u, q.y + 3.8 * u)];
-                sink.borrow_mut().stroke(m, &v, &Stroke::new(1.9 * u), clip, &solid(&rgb(255, 255, 255)), n)
+                let v = vec![Seg::M(q.x + 0.2 * s, q.y + 0.5 * s), Seg::L(q.x + 0.4 * s, q.y + 0.7 * s), Seg::L(q.x + 0.8 * s, q.y + 0.2 * s)];
+                sink.borrow_mut().stroke(m, &v, &Stroke::new(0.16 * s), clip, &solid(&tick), n)
             } else {
                 rr(&q.inset([0.5; 4]), 2.0 * z, &paper);
                 edge(&q, 2.5 * z, &line)
@@ -185,8 +223,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let knob = b.kids.is_empty();
             let v = st.wm.vertical();
             let d = 16.0 * z;
-            let rail = if off { rgb(239, 239, 239).with_alpha(0.3) } else { rgb(239, 239, 239) };
-            let rim = |q: &Rect, rad: f32| sink.borrow_mut().fill(m, &ring(q, rad, z.floor().max(1.0)), true, clip, &solid(&half), n);
+            let rim = |q: &Rect, rad: f32| self::rim(&mut sink.borrow_mut(), m, q, rad, z.floor().max(1.0), clip, &half);
             if v {
                 let c = r.x + r.w / 2.0;
                 let (l, h) = (y + f.bor[0] + f.pad[0], f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]);
@@ -232,15 +269,20 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             };
             let h = q.h;
             let (t, zone) = b.node.and_then(|n| dom.elem(n)).map_or((None, 0), |e| gauge(e, k == Ctl::Progress));
-            rr(&q, 40.0, &rgb(239, 239, 239));
+            rr(&q, 40.0, &if k == Ctl::Progress { rail } else if st.dark { ash } else { grey(239) });
             if let Some(t) = t {
-                let c = if k == Ctl::Progress { accent } else { [rgb(16, 124, 16), rgb(255, 185, 0), rgb(216, 59, 1)][zone] };
+                let c = if k == Ctl::Progress { accent } else if st.dark { [rgb(116, 179, 116), rgb(242, 200, 18), rgb(233, 143, 109)][zone] } else { [rgb(16, 124, 16), rgb(255, 185, 0), rgb(216, 59, 1)][zone] };
                 let w = r.w * t;
                 let e = if st.rtl() { Rect { x: r.r() - w, w, ..q } } else { Rect { w, ..q } };
                 let cl = clip.path(m, &RRect { r: q, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);
                 sink.borrow_mut().frect(m, &e, &cl, &solid(&c), n)
             }
-            edge(&q, h / 2.0, &if k == Ctl::Meter { rgb(203, 203, 203) } else { half })
+            // Sans valeur : une pastille d'un cinquième de la largeur, au départ de la barre
+            if k == Ctl::Progress && t.is_none() {
+                let w = r.w * 0.2;
+                rr(&Rect { x: if st.rtl() { r.r() - w } else { r.x }, w, ..q }, 40.0, &accent)
+            }
+            edge(&q, h / 2.0, &if k == Ctl::Progress { half } else if st.dark { grey(133) } else { grey(203) })
         }
         Ctl::Select => {
             // Flèche
@@ -257,15 +299,20 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             out.frect(m, &q.inset([1.0; 4]), clip, &solid(&rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)), n)
         }
         Ctl::Cal | Ctl::Clock => {
-            let (d, s) = if k == Ctl::Cal {
-                ("M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V8h16v13z", (st.font_size * 0.9).round())
+            let (d, pad) = if k == Ctl::Cal {
+                ("M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V8h16v13z", 2.0)
             } else {
-                ("M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zM12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z", (st.font_size * 1.05).round())
+                ("M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zM12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z", 3.0)
             };
-            let q = if k == Ctl::Cal { 0.5 } else { 0.0 };
-            let (cx, cy) = ((x + f.w / 2.0).floor() + q, (y + f.h / 2.0).floor());
+            // Une image de fond « contain » dans le contenu, calé sur les pixels
+            let q = Rect::new(x, y, f.w, f.h).inset([pad * z; 4]);
+            // Celle du calendrier fait 16 sur 15
+            let near = |v: f32| (v + 0.5).floor();
+            let w = near(q.r()) - near(q.x);
+            let q = Rect::new(near(q.x), near(q.y), w, if k == Ctl::Cal { (w * 0.9375 - 0.01).round() } else { q.h.round() });
+            let s = q.w.min(q.h);
             let c = if st.dark { rgb(255, 255, 255) } else { rgb(0, 0, 0) };
-            sink.borrow_mut().fill(m, &icon(d, cx - s / 2.0, cy - s / 2.0, s / 24.0), true, clip, &solid(&c), n)
+            sink.borrow_mut().fill(m, &icon(d, q.x + (q.w - s) / 2.0, q.y + (q.h - s) / 2.0, s / 24.0), true, clip, &solid(&c), n)
         }
         Ctl::Area if st.resize && st.ovy != Overflow::Clip => {
             // Poignée de redimensionnement

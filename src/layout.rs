@@ -4272,8 +4272,8 @@ impl Inks {
             }
             && a.fl.is_none()
             && b.fl.is_none()
-            && a.ctl.is_none()
-            && b.ctl.is_none()
+            && a.ctl == b.ctl
+            && a.ctl.is_none_or(|c| matches!(c.0, Ctl::Button))
             && a.wrap.is_empty()
             && b.wrap.is_empty()
             && a.shell.is_none()

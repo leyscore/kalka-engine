@@ -123,6 +123,17 @@ pub fn path_mix(a: &str, b: &str, t: f32) -> Option<String> {
     }
     Some(o)
 }
+/// Cubique écrite dans un tracé. Celle qui suit un quart de cercle est décalée d'un rien :
+/// le navigateur la garde en cubique, alors que nos propres quarts de cercle deviennent des arcs exacts.
+fn cubic(c: (f32, f32), q: (f32, f32), r: (f32, f32), e: (f32, f32)) -> Seg {
+    let k = if crate::trace::corner(c, q, r, e).is_some() {
+        let tol = 1e-4 * (1.0 + (e.0 - c.0).abs() + (e.1 - c.1).abs() + 0.01 * (c.0.abs() + c.1.abs()));
+        2.0 * tol / ((q.0 - c.0).abs() + (q.1 - c.1).abs()).max(1e-6)
+    } else {
+        0.0
+    };
+    Seg::C(q.0 + (q.0 - c.0) * k, q.1 + (q.1 - c.1) * k, r.0, r.1, e.0, e.1)
+}
 pub fn path(d: &str) -> Vec<Seg> {
     path_with(d, &mut None)
 }
@@ -191,7 +202,7 @@ fn path_with(d: &str, inner: &mut Option<Vec<usize>>) -> Vec<Seg> {
             }
             'C' => {
                 let v = [n!(), n!(), n!(), n!(), n!(), n!()];
-                o.push(Seg::C(bx + v[0], by + v[1], bx + v[2], by + v[3], bx + v[4], by + v[5]));
+                o.push(cubic((x, y), (bx + v[0], by + v[1]), (bx + v[2], by + v[3]), (bx + v[4], by + v[5])));
                 keep = Some(('C', bx + v[2], by + v[3]));
                 x = bx + v[4];
                 y = by + v[5]
@@ -199,7 +210,7 @@ fn path_with(d: &str, inner: &mut Option<Vec<usize>>) -> Vec<Seg> {
             'S' => {
                 let v = [n!(), n!(), n!(), n!()];
                 let (a, b) = if let Some(('C', p, q)) = last { (2.0 * x - p, 2.0 * y - q) } else { (x, y) };
-                o.push(Seg::C(a, b, bx + v[0], by + v[1], bx + v[2], by + v[3]));
+                o.push(cubic((x, y), (a, b), (bx + v[0], by + v[1]), (bx + v[2], by + v[3])));
                 keep = Some(('C', bx + v[0], by + v[1]));
                 x = bx + v[2];
                 y = by + v[3]
