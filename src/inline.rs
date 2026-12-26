@@ -1603,6 +1603,7 @@ impl L<'_> {
             let mut ly = y0 + y;
             let mut h = 0f32;
             let mut tries = 0;
+            let mut closer = false;
             let mut save = bfc.clone();
             // Flottants du début de ligne, posés avant que la ligne ne descende
             let mut fixed: Vec<(f32, f32, Rc<Frag>, usize)> = vec![];
@@ -1672,6 +1673,12 @@ impl L<'_> {
                             continue;
                         }
                     }
+                }
+                // Le long d'un contour, une ligne plus basse que la hauteur essayée se rapproche
+                if br.content && tall < h && !closer && bfc.fl.iter().any(|f| f.shape.is_some()) {
+                    closer = true;
+                    h = tall;
+                    continue;
                 }
                 break (br, line);
             };

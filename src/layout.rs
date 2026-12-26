@@ -3147,6 +3147,7 @@ impl<'a> L<'a> {
         let mut base = None;
         let mut bars = vec![];
         let mut thru: Vec<(usize, Vec<(f32, f32)>, Vec<(usize, usize, usize, usize)>)> = vec![];
+        let mut parts: Vec<(usize, Vec<(f32, f32)>, Vec<(usize, usize, usize, usize)>)> = vec![];
         let ns = segs.len();
         let mut s = Strut::default();
         for (si, (kids, span)) in segs.into_iter().enumerate() {
@@ -3367,30 +3368,12 @@ impl<'a> L<'a> {
                 }
                 if crate::gaps::any(st) {
                     let nr = kr + 1;
-                    let nc = if wrap || !lastr.2 { nn } else { used.saturating_sub(k * nn).max(nn) };
-                    let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
+                    let nc = if st.col_count.is_none() && st.gaps.ax[0].vis == 1 { used.min(nn) } else if wrap || !lastr.2 { nn } else { used.saturating_sub(k * nn).max(nn) };
                     // Le dernier filet va jusqu'au bas d'un bloc de hauteur connue
                     let low = if si + 1 == ns && !wrap && hdef.is_some() { row_at(y, kr).1.max(last_h) } else { last_h };
                     let rows: Vec<(f32, f32)> = (0..nr).map(|r| { let a = row_at(y, r); (a.0, if r < kr { a.1 } else { low }) }).collect();
                     let it: Vec<_> = (0..used).map(|i| (place(i).0, 1, (i / nn).min(kr), 1)).collect();
-                    let mut gs = (**st).clone();
-                    let g = Rc::make_mut(&mut gs.gaps);
-                    if g.ax[0].brk == 0 {
-                        g.ax[0].brk = 2
-                    }
-                    if g.ax[1].brk == 0 {
-                        g.ax[1].brk = 1
-                    }
-                    if g.ax[0].vis == 0 {
-                        g.ax[0].vis = 3
-                    }
-                    let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2));
-                    if gs.gaps.ax[0].brk == 1 {
-                        // Filets sans interruption : ils traversent les éléments qui couvrent toutes les colonnes
-                        l.retain(|b| b.ax == 1);
-                        thru.push((nc, rows, it))
-                    }
-                    bars.extend(l)
+                    parts.push((nc, rows, it))
                 }
                 y += seg_h
             }
@@ -3437,6 +3420,29 @@ impl<'a> L<'a> {
             }
         }
         y += s.sum();
+        // Filets de tous les espaces : autant que dans la partie qui a le plus de colonnes
+        let most = parts.iter().map(|s| s.0).max().filter(|_| st.gaps.ax[0].vis == 1);
+        for (nc, rows, it) in parts {
+            let cols: Vec<(f32, f32)> = (0..most.unwrap_or(nc)).map(|i| (i as f32 * (colw + gap), colw)).collect();
+            let mut gs = (**st).clone();
+            let g = Rc::make_mut(&mut gs.gaps);
+            if g.ax[0].brk == 0 {
+                g.ax[0].brk = 2
+            }
+            if g.ax[1].brk == 0 {
+                g.ax[1].brk = 1
+            }
+            if g.ax[0].vis == 0 {
+                g.ax[0].vis = 3
+            }
+            let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2));
+            if gs.gaps.ax[0].brk == 1 {
+                // Filets sans interruption : ils traversent les éléments qui couvrent toutes les colonnes
+                l.retain(|b| b.ax == 1);
+                thru.push((nc, rows, it))
+            }
+            bars.extend(l)
+        }
         if let Some(nc) = thru.iter().map(|t| t.0).max() {
             let cols: Vec<(f32, f32)> = (0..nc).map(|i| (i as f32 * (colw + gap), colw)).collect();
             let (mut rows, mut it) = (vec![], vec![]);
