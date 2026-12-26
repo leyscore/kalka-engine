@@ -250,6 +250,8 @@ pub struct Fl {
     pub y0: f32,
     pub y1: f32,
     pub left: bool,
+    /// Lettrine
+    pub cap: bool,
     /// Contour (shape-outside)
     pub shape: Option<Rc<crate::shapes::Contour>>,
 }
@@ -298,6 +300,13 @@ impl Bfc {
         }
         (l, r)
     }
+    fn hard_over(&self, y: f32, h: f32, x0: f32, x1: f32) -> (f32, f32) {
+        let (mut l, mut r) = (x0, x1);
+        for f in self.fl.iter().filter(|f| f.y0 < y + h && f.y1 > y) {
+            if f.left { l = l.max(f.x1) } else { r = r.min(f.x0) }
+        }
+        (l, r)
+    }
     /// Prochaine hauteur où la place change.
     pub fn next(&self, y: f32) -> Option<f32> {
         self.fl
@@ -316,7 +325,7 @@ impl Bfc {
             if r - l >= w - 0.01 || (l <= x0 && r >= x1) {
                 let x = if left { l } else { r - w };
                 self.top = y;
-                self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, shape: None });
+                self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, cap: false, shape: None });
                 return (x, y);
             }
             match self.fl.iter().map(|f| f.y1).filter(|v| *v > y).min_by(|a, b| a.partial_cmp(b).unwrap()) {
@@ -324,18 +333,29 @@ impl Bfc {
                 None => {
                     let x = if left { l } else { r - w };
                     self.top = y;
-                    self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, shape: None });
+                    self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, cap: false, shape: None });
                     return (x, y);
                 }
             }
         }
     }
+    /// Bas des lettrines, d'un côté ou des deux.
+    pub fn caps(&self, left: Option<bool>) -> Option<f32> {
+        self.fl.iter().filter(|f| f.cap && left.is_none_or(|l| l == f.left)).map(|f| f.y1).reduce(f32::max)
+    }
+    /// Une lettrine se pose à côté des flottants déjà là, sans passer dessous.
+    fn place_cap(&mut self, w: f32, h: f32, left: bool, y: f32, x0: f32, x1: f32) -> (f32, f32) {
+        let (l, r) = self.hard_over(y, h, x0, x1);
+        let x = if left { l } else { r - w };
+        self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, cap: true, shape: None });
+        (x, y)
+    }
     /// Bas des flottants à dégager : 1 gauche, 2 droite, 3 les deux.
     pub fn clear(&self, k: u8) -> Option<f32> {
-        self.fl.iter().filter(|f| k & if f.left { 1 } else { 2 } != 0).map(|f| f.y1).max_by(|a, b| a.partial_cmp(b).unwrap())
+        self.fl.iter().filter(|f| !f.cap && k & if f.left { 1 } else { 2 } != 0).map(|f| f.y1).max_by(|a, b| a.partial_cmp(b).unwrap())
     }
     pub fn bottom(&self) -> f32 {
-        self.clear(3).unwrap_or(f32::MIN)
+        self.fl.iter().map(|f| f.y1).fold(f32::MIN, f32::max)
     }
 }
 
@@ -1951,7 +1971,8 @@ impl<'a> L<'a> {
         let (mut nob, mut nob_after, mut imposed) = (false, false, false);
         let mut seq: Vec<crate::brk::Seq> = vec![];
         let fr = frag.map(|f| (f.0, f.1 + top));
-        let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
+        // x compté depuis la gauche de la ligne, qui est son début en sideways-lr aussi
+        let rtl = st.rtl();
         let mut after_clr = false;
         // Rognage transmis au premier et au dernier enfant dans le flux
         let trim = (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1);
@@ -2281,13 +2302,22 @@ impl<'a> L<'a> {
         c.shrink = true;
         let ma = self.margin(&k.st, cw);
         let ax = Ax::new(wm, Dir::Ltr);
-        let (ml, mr) = (ma[ax.is], ma[ax.ie]);
+        let (mut ml, mut mr) = (ma[ax.is], ma[ax.ie]);
+        let cap = k.letter && k.st.initial_letter.is_some();
+        if cap {
+            // Le retrait de première ligne vaut aussi pour la lettrine
+            let i = p.indent.0.get(cw);
+            if self.float_left(k.st.float, p) { ml += i } else { mr += i }
+        }
         let f = self.layout_new(k, &c);
         let (w, h) = (f.is(wm), f.bs(wm));
         let left = self.float_left(k.st.float, p);
         let mut y = y;
         if let Some(cl) = bfc.clear(self.clear_bits(k.st.clear, p)) {
             y = y.max(cl)
+        }
+        if let Some(v) = bfc.caps(if cap { None } else { Some(left) }) {
+            y = y.max(v)
         }
         let (tw, th) = ((w + ml + mr).max(0.0), (h + ma[ax.bs] + ma[ax.be]).max(0.0));
         if let Some(fr) = frag {
@@ -2302,7 +2332,7 @@ impl<'a> L<'a> {
                 }
             }
         }
-        let (x, py) = bfc.place(tw, th, left, y, x0, x0 + cw);
+        let (x, py) = if cap { bfc.place_cap(tw, th, left, y, x0, x0 + cw) } else { bfc.place(tw, th, left, y, x0, x0 + cw) };
         let mut f = f;
         if let Some(fr) = frag.filter(|_| k.st.wm.vertical() == wm.vertical()) {
             let auto = sz(&k.st, !wm.vertical()).is_auto();

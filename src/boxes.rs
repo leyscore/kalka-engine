@@ -771,7 +771,8 @@ impl<'a> Builder<'a> {
         let mut kids = kids;
         if let Some(f) = self.c.pseudo.get(&(el, "first-letter".into())) {
             if node.is_some() && matches!(st.display, Block | ListItem | InlineBlock | FlowRoot | Cell | Caption) {
-                let f = f.clone();
+                // La première lettre hérite de la première ligne
+                let f = fl.as_ref().map_or(f.clone(), |l| self.c.with_parent(el, Some("first-letter"), l));
                 self.first_letter(&mut kids, &f, 0);
             }
         }
@@ -995,6 +996,8 @@ impl<'a> Builder<'a> {
                     if b == a {
                         return true;
                     }
+                    // Les blancs gardés font partie de la première lettre
+                    let a = if matches!(k.st.ws, WsCollapse::Preserve | WsCollapse::BreakSpaces) && !t[..a].contains(&'\n') { 0 } else { a };
                     let st = if f.float != FloatK::None { f.clone() } else { f.clone() };
                     let mut s = (*st).clone();
                     if s.float != FloatK::None {
@@ -1013,6 +1016,12 @@ impl<'a> Builder<'a> {
                         let cap = pf.face.m[4] * pf.size;
                         let lf = fonts.primary(&s);
                         let high = (size - 1.0) * lh + cap;
+                        let central = ps.wm.vertical() && !matches!(ps.wm, Wm::Slr | Wm::Srl);
+                        // Une tabulation garde sa largeur dans le bloc
+                        if let Ok(n) = s.tab_size {
+                            let sp = pf.face.gid(32).map_or(0.0, |g| pf.face.adv(g) * pf.size);
+                            s.tab_size = Err(n * sp)
+                        }
                         s.font_size = high / lf.face.m[4].max(0.1);
                         s.size_adjust = None;
                         let lf = fonts.primary(&s);
@@ -1021,8 +1030,16 @@ impl<'a> Builder<'a> {
                         let push = (size - sink).max(0.0) * lh;
                         let ax = crate::layout::Ax::of(&s);
                         let m = if let Size::Len(l) = &s.margin[ax.bs] { l.raw(0.0) } else { 0.0 };
-                        s.margin[ax.bs] = Size::Len(LP::Px(m + b1 + (sink - 1.0) * lh + push - lf.asc));
-                        s.initial_letter = Some((push, sink));
+                        let own = lf.asc + lf.desc;
+                        // Au moins aussi haute que les lignes où elle s'enfonce
+                        let top = if central { (size * lh - own) / 2.0 } else { b1 + (size - 1.0) * lh - lf.asc };
+                        s.margin[ax.bs] = Size::Len(LP::Px(m + top));
+                        if size < sink {
+                            let m = if let Size::Len(l) = &s.margin[ax.be] { l.raw(0.0) } else { 0.0 };
+                            s.margin[ax.be] = Size::Len(LP::Px(m + (sink * lh - top - own).max(0.0)))
+                        }
+                        // Le retrait de la ligne s'ajoute à celui que la lettre hérite
+                        s.initial_letter = Some((push, if central { lh / 2.0 } else { b1 }));
                         s.float = FloatK::InlineStart;
                         s.clear = ClearK::None;
                         s.display = Disp::Block

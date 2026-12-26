@@ -1387,23 +1387,25 @@ impl L<'_> {
         let mut stop = None;
         let mut lines = 0;
         // Lettrine qui dépasse au-dessus de la première ligne : le texte descend
-        fn raise(b: &Bx) -> f32 {
+        fn raise(b: &Bx) -> Option<(f32, f32)> {
             for k in &b.kids {
                 if k.letter {
-                    return k.st.initial_letter.map(|l| l.0).unwrap_or(0.0);
+                    return k.st.initial_letter;
                 }
                 if matches!(k.k, K::Inline) {
                     return raise(k);
                 }
                 if !matches!(k.k, K::Text(_)) || !crate::boxes::blank(k) {
-                    return 0.0;
+                    return None;
                 }
             }
-            0.0
+            None
         }
-        let lift = raise(b);
+        let cap = raise(b);
+        // Elle passe sous les lettrines d'avant, avec sa ligne
+        let lift = cap.map_or(0.0, |c| c.0 + bfc.caps(None).map_or(0.0, |v| (v - y0 - y).max(0.0)));
         // Place laissée par les flottants, dans le sens de la ligne
-        let room = |br: &Broken| if rtl { (cw - (br.r - x0), cw - (br.l - x0)) } else { (br.l - x0, br.r - x0) };
+        let room = |br: &Broken| if st.rtl() { (cw - (br.r - x0), cw - (br.l - x0)) } else { (br.l - x0, br.r - x0) };
         loop {
             let f: &Rc<Ifc> = if first { f1.as_ref().unwrap_or(&f0) } else { &f0 };
             let lst: Rc<Style> = if first { b.fl.clone().unwrap_or(st.clone()) } else { st.clone() };
@@ -1412,6 +1414,8 @@ impl L<'_> {
                 let on = if *each { after_forced } else { first };
                 if on != *hanging { l.get(cw) } else { 0.0 }
             };
+            // Elle a déjà pris le retrait
+            let ind = if first && cap.is_some() { 0.0 } else { ind };
             let limit = pretty.iter().find(|p| p.0 == turn).map(|p| p.1).or(limit);
             turn += 1;
             let mut ly = y0 + y;
@@ -1457,7 +1461,9 @@ impl L<'_> {
             };
             let mut lh = line.h;
             if br.content || line.h > 0.0 {
-                y = ly - y0 + if first && br.content { lift } else { 0.0 }
+                // Un ruby qui dépasse prend d'abord la place au-dessus
+                let over = cap.map_or(0.0, |c| (line.asc - c.1).max(0.0));
+                y = ly - y0 + if first && br.content { (lift - over).max(0.0) } else { 0.0 }
             }
             if let Some(fr) = frag {
                 let mut lb = self.line_brk.borrow_mut();
@@ -1473,8 +1479,17 @@ impl L<'_> {
                     lb.1.push(at)
                 }
             }
+            // Une première ligne agrandie (ruby) descend la lettrine avec sa ligne de base
+            let sunk = cap.filter(|_| first && br.content).map_or(0.0, |c| (line.asc - c.1 - lift).max(0.0));
+            if sunk > 0.0 {
+                for f in bfc.fl.iter_mut().rev().filter(|f| f.cap).take(1) {
+                    f.y0 += sunk;
+                    f.y1 += sunk
+                }
+            }
             for (x, fy, fr, _) in fixed.iter().chain(&br.placed) {
-                let i = if rtl { cw - (x - x0) - fr.is(wm) } else { x - x0 };
+                let fy = fy + if fr.bx.as_ref().is_some_and(|b| b.letter) { sunk } else { 0.0 };
+                let i = if st.rtl() { cw - (x - x0) - fr.is(wm) } else { x - x0 };
                 asm.v.push((start + i, top + fy - y0, fr.clone()))
             }
             // Rognage du haut de la première ligne
@@ -1493,7 +1508,7 @@ impl L<'_> {
                     let e = if line.before && lh > 0.0 { y + lh } else { y };
                     (start, top + e)
                 } else {
-                    (start + if rtl { cw - x } else { x }, top + y - shift)
+                    (start + if st.rtl() { cw - x } else { x }, top + y - shift)
                 };
                 // Sa place statique est haute d'une ligne
                 let p = if ay > 0 { (p.0, p.1 + self.lh(&bx.st) * ay as f32 / 2.0) } else { p };
@@ -1521,7 +1536,7 @@ impl L<'_> {
             for p in &br.pend {
                 let k = &f.it[*p].bx;
                 let (x, fy, fr) = self.float(k, st, cw, hdef, bfc, x0, y0 + y, frag.map(|f| (f.0, f.1 - y0)));
-                let i = if rtl { cw - (x - x0) - fr.is(wm) } else { x - x0 };
+                let i = if st.rtl() { cw - (x - x0) - fr.is(wm) } else { x - x0 };
                 asm.v.push((start + i, top + fy - y0, fr))
             }
             if br.forced {
