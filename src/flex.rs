@@ -177,6 +177,8 @@ impl L<'_> {
                 }
             }
             if !old && !tied {
+                // Rangée repliée : la base ne change pas l'apport minimal
+                let least = (d.wrap != FlexWrap::No).then_some(c.0);
                 // La base flexible borne l'apport d'un enfant qui ne grandit pas, ou qui ne rétrécit pas
                 let basis = if ks.basis.is_auto() { s } else { &ks.basis };
                 let base = match basis {
@@ -199,6 +201,7 @@ impl L<'_> {
                         c = (c.0.max(x + m), c.1.max(x + m))
                     }
                 }
+                c.0 = least.unwrap_or(c.0);
             }
             let g = if i > 0 { gap } else { 0.0 };
             r.1 += c.1 + g;

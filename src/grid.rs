@@ -182,6 +182,11 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
     Axis { tracks: tr, names: nm, fit, sub: false, lost: vec![] }
 }
 
+/// Marge automatique en haut ou en bas : l'enfant garde la hauteur de son contenu.
+fn tall_ma(k: &Style, p: &Style) -> bool {
+    let a = Ax::of(p);
+    k.margin[a.bs].is_auto() || k.margin[a.be].is_auto()
+}
 impl L<'_> {
     fn sub_of(&self, b: &Bx) -> Option<Sub> {
         self.grid_sub.borrow().get(&(b.id & ((1 << 39) - 1))).cloned()
@@ -526,7 +531,7 @@ impl L<'_> {
         pl.items.iter().any(|g| {
             let k = &g.b;
             let al = if k.st.as_.k == Al::Auto { st.ai.k } else { k.st.as_.k };
-            self.ratio(k).is_some() && sz(&k.st, v).is_auto() && sz(&k.st, !v).is_auto() && (al == Al::Stretch || al == Al::Normal && !k.is_repl()) && fixed_area(pl, g, gap).is_none()
+            self.ratio(k).is_some() && sz(&k.st, v).is_auto() && sz(&k.st, !v).is_auto() && !tall_ma(&k.st, st) && (al == Al::Stretch || al == Al::Normal && !k.is_repl()) && fixed_area(pl, g, gap).is_none()
         })
     }
     /// Largeur d'un enfant qui la tire de sa hauteur, quand ses rangées sont de hauteur fixe.
@@ -541,7 +546,7 @@ impl L<'_> {
         let room = (h - sum(&ma, ax.bs, ax.be)).max(0.0);
         let hs = sz(ks, !v);
         let al = if ks.as_.k == Al::Auto { p.ai.k } else { ks.as_.k };
-        let fill = hs.is_auto() && (al == Al::Stretch || al == Al::Normal && !k.is_repl());
+        let fill = hs.is_auto() && !tall_ma(ks, p) && (al == Al::Stretch || al == Al::Normal && !k.is_repl());
         let bh = if fill { Some(room) } else { self.item_size(p, k, hs, false, Some(h), w, Some(h)) };
         if let Some((r, bb)) = self.ratio(k) {
             let lim = |s: &Size| self.item_size(p, k, s, false, Some(h), w, Some(h));
@@ -1073,7 +1078,7 @@ impl L<'_> {
         let kid_ma = |k: &Bx, aw: f32| self.margin(&k.st, aw);
         let v = wm.vertical();
         // Largeur imposée par l'étirement
-        let fi = |k: &B, aw: f32| -> Option<f32> {
+        let fi = |k: &B, aw: f32, ah: Option<f32>| -> Option<f32> {
             let ks = &k.st;
             let al = self_al(k, true);
             if held(k, true) || al.k == Al::Stretch && sz(ks, v).is_auto() && !ks.margin[a.is].is_auto() && !ks.margin[a.ie].is_auto() {
@@ -1083,6 +1088,11 @@ impl L<'_> {
                 let mut x = (aw - sum(&ma, a.is, a.ie)).max(0.0);
                 if held(k, true) {
                     return Some(x.max(pb));
+                }
+                // Étirement par défaut : les bornes de hauteur y passent par le rapport de forme
+                let ja = if ks.js.k == Al::Auto { st.ji.k } else { ks.js.k };
+                if ja == Al::Normal && ks.wm.vertical() == v {
+                    x = self.carried(k, x, &self.child_cs(st, ks, aw, ah, None), &bo, &pa, pb)
                 }
                 if let Some(m) = self.item_size(st, k, sz_max(ks, v), true, Some(aw), aw, Some(aw)) {
                     x = x.min(m)
@@ -1133,7 +1143,7 @@ impl L<'_> {
                         }
                         tot
                     };
-                    let f = self.lay_item(st, k, aw, ahd, fi(k, aw), None, false, false);
+                    let f = self.lay_item(st, k, aw, ahd, fi(k, aw, ahd), None, false, false);
                     let h = f.bs(wm) + m;
                     let across = self.across(k, st, aw, ahd, m);
                     let (h, hmax) = across.unwrap_or((h, h));
@@ -1225,7 +1235,7 @@ impl L<'_> {
             self.set_sub(st, &pl, g, cw, Some((&cols, &gc)), Some((&rows, &gr)), [&all[0], &all[1]]);
             let mut ma = kid_ma(k, aw);
             let (ja, aa) = (self_al(k, true), self_al(k, false));
-            let fw = fi(k, aw);
+            let fw = fi(k, aw, Some(ah));
             let fh = if held(k, false) {
                 let (bo, pa) = (self.border(k), self.padding(k, aw));
                 Some((ah - sum(&ma, a.bs, a.be)).max(sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be)))

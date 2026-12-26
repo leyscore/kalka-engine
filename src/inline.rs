@@ -2121,6 +2121,10 @@ impl L<'_> {
         if n < 2 || n > 6 || self.clamp.get().is_some_and(|c| n > c as usize) || f0.it.iter().any(|i| i.k == IK::Br) {
             return None;
         }
+        // Un mot qui dépasse déjà : rien n'est équilibré
+        if self.mm(b).0 > cw + 0.02 {
+            return None;
+        }
         let (mut lo, mut hi) = (cw / 2.0 / n as f32, cw);
         if b.st.ov_wrap != OvWrap::Normal {
             lo = lo.max(self.mm(b).0.min(cw))

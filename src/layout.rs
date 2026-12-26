@@ -948,7 +948,7 @@ impl<'a> L<'a> {
         self.clamp_is(b, w, cs, pb, m)
     }
     /// Bornes de hauteur reportées par le rapport de forme sur une largeur qui n'est pas écrite.
-    fn carried(&self, b: &Bx, w: f32, cs: &Cs, bo: &[f32; 4], pa: &[f32; 4], pb: f32) -> f32 {
+    pub fn carried(&self, b: &Bx, w: f32, cs: &Cs, bo: &[f32; 4], pa: &[f32; 4], pb: f32) -> f32 {
         let (st, v) = (&b.st, b.st.wm.vertical());
         let Some((r, bb)) = self.ratio(b).filter(|_| !b.is_repl() && !matches!(sz(st, v), Size::Len(_) | Size::Stretch | Size::CalcSize(..))) else { return w };
         let via = |s: &Size| match s {
@@ -3031,6 +3031,8 @@ impl<'a> L<'a> {
         let colw = q(((cw - gap * (n - 1) as f32) / n as f32).max(0.0));
         // La hauteur d'une case n'est qu'un minimum
         let hdef = self.bsize_def(b, cs).filter(|_| st.display != Disp::Cell).map(|h| (h - top - bot).max(0.0));
+        // Hauteur tirée du rapport de forme : les colonnes s'y tiennent aussi
+        let hdef = hdef.or_else(|| self.ratio(b).filter(|_| cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto()).map(|(r, bb)| (self.ratio_bs(b, self.isize(b, cs), r, bb, &bo, &pa) - top - bot).max(0.0)));
         let hmax = {
             let m = self.clamp_bs(b, 1e7, cs, None);
             if m < 1e6 { Some((m - top - bot).max(0.0)) } else { None }
@@ -3257,6 +3259,7 @@ impl<'a> L<'a> {
                 let bounded = row_at(y, 0).1 < 1e6;
                 let mut k = 0usize;
                 let mut solo = 0f32;
+                let late = Cell::new(0f32);
                 let mut f;
                 let mut hb;
                 if bounded {
@@ -3278,6 +3281,11 @@ impl<'a> L<'a> {
                                 let n = row_at(y, k + 1);
                                 n.1 > r.1 + 0.02 && (self.viol.get() || self.tallest(&f, wm, 0.0) > r.1 + 0.02)
                             };
+                            // Premier contenu trop haut : des colonnes du dehors plus grandes l'éviteraient
+                            if k == 0 && !r.2 && ofr.is_some() && late.get() == 0.0 {
+                                let need = self.tallest(&f, wm, 0.0) - r.1;
+                                late.set(if need > 0.02 { need } else { 0.0 })
+                            }
                             if low {
                                 k += 1;
                                 continue;
@@ -3295,7 +3303,13 @@ impl<'a> L<'a> {
                         let r0 = row_at(y, 0);
                         if !r0.2 && crate::brk::within(fr, y) > 0.0 && self.head_at(&f, wm).is_some_and(|l| l >= r0.1 - 0.02) {
                             y = r0.0 + r0.1;
-                            (k, hb, f) = fill(y)
+                            // Avec quelque chose au-dessus, ce passage est une coupure ordinaire
+                            let own = cs.frag.is_some_and(|c| crate::brk::within(c, 0.0) < 0.02);
+                            let was = late.replace(0.0);
+                            (k, hb, f) = fill(y);
+                            if own {
+                                late.set(was)
+                            }
                         }
                     }
                 } else {
@@ -3405,6 +3419,10 @@ impl<'a> L<'a> {
                     if ofr.is_some() {
                         self.tied.set(out)
                     }
+                }
+                if late.get() > 0.0 {
+                    self.short.set(self.short.get().min(late.get()));
+                    self.tied.set(true)
                 }
                 if !cutb.is_empty() {
                     eat(&f, &cutb, &mut eaten, 0)
@@ -3741,7 +3759,7 @@ impl<'a> L<'a> {
                 continue;
             }
             let b = if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
-            let p = if matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) || k.f.kids.is_empty() || k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm)) { Some(0.0) } else { self.head_at(&k.f, wm) };
+            let p = if matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) || k.f.kids.iter().all(|k| k.f.st.is_abs()) || k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm)) { Some(0.0) } else { self.head_at(&k.f, wm) };
             if let Some(p) = p {
                 // Une boîte flexible ou une grille sans hauteur tient juste au bord de la colonne
                 let p = if k.f.kids.is_empty() && k.f.bs(wm) <= 0.0 && (k.f.st.display.is_flex() || k.f.st.display.is_grid()) { p - 0.05 } else { p };

@@ -1001,6 +1001,8 @@ impl<'a> Painter<'a> {
     /// Un fragment enfant : le range dans la bonne liste.
     fn child(&self, p: &Rc<Frag>, k: &Kid, x: f32, y: f32, env: &Env, sub: &mut Sub, zs: &mut Vec<ZItem>) {
         let f = &k.f;
+        // Le haut de la boîte qui porte un texte tombe sur un pixel entier : les lignes gardent un pas régulier
+        let y = if matches!(f.k, FK::Text(_)) && !f.st.wm.vertical() { (y + 0.5).floor() } else { y };
         let (x, y) = (x + k.x, y + k.y);
         if let Some(b) = &self.probe {
             b.link(f, p)
@@ -1027,7 +1029,16 @@ impl<'a> Painter<'a> {
         let mut lone = None;
         // Insécable : peint en entier, sans découpe, dans la colonne où il commence
         let wm = p.st.wm;
-        let tall = env.cols.last().is_some_and(|(_, t)| matches!(f.k, FK::Line) && if wm.vertical() { f.w > t.w + 0.02 } else { f.h > t.h + 0.02 });
+        let tall = env.cols.last().is_some_and(|(_, t)| {
+            let (o, h, ch) = if wm.vertical() { (if wm.flipped() { t.r() - x - f.w } else { x - t.x }, f.w, t.w) } else { (y - t.y, f.h, t.h) };
+            match f.k {
+                // À cheval sur un bord (lettrine, bord rogné) : chaque colonne en montre sa part
+                FK::Line => h > ch + 0.02 || !(o < -0.02 && o + h > 0.02 || o < ch - 0.02 && o + h > ch + 0.02),
+                // Toute dans une colonne, contenu compris : son ombre et son contour en débordent librement
+                FK::Box => !f.bx.as_ref().is_some_and(|b| b.oof()) && o > -0.02 && o < ch - 0.02 && h > 0.02 && o + h <= ch + 0.02 && holds(f, wm, (-o, ch - o)),
+                _ => false,
+            }
+        });
         if !env.cols.is_empty() && (tall || !matches!(f.k, FK::Inline(..)) && f.bx.as_ref().is_some_and(|b| !b.oof() && self.l.mono(b, wm))) {
             let r = Rect::new(x, y, f.w, f.h);
             for (z, t) in env.cols.iter() {
@@ -1311,7 +1322,18 @@ impl<'a> Painter<'a> {
                 if flow { sub.bgs.push(op) } else { sub.own.push(op) }
             }
             if st.outline.width() > 0.0 || st.outline_auto {
-                sub.outl.push(Op::Outline(f.clone(), x, y, clip))
+                let r = Rect::new(x, y, f.w, f.h);
+                let p = env.piece(r);
+                if !env.cols.is_empty() && matches!(f.k, FK::Box) && p.w > 0.0 && p.h > 0.0 && (p.w < r.w - 0.02 || p.h < r.h - 0.02) {
+                    // Coupée entre deux colonnes : chaque morceau est entouré tout du long
+                    let mut g = Rc::try_unwrap(dup(f)).ok().unwrap();
+                    g.kids = Default::default();
+                    let v = st.wm.vertical();
+                    if v { g.w = p.w } else { g.h = p.h }
+                    sub.outl.push(Op::Outline(Rc::new(g), if v { p.x } else { x }, if v { y } else { p.y }, env.base.clone()))
+                } else {
+                    sub.outl.push(Op::Outline(f.clone(), x, y, clip))
+                }
             }
             if ctl.is_some() {
                 sub.inl.push(Op::Ctl(f.clone(), x, y, env.clip.clone()))
@@ -3769,6 +3791,7 @@ impl<'a> Painter<'a> {
             }
         }
         for k in &f.kids {
+            let y = if matches!(k.f.k, FK::Text(_)) && !f.st.wm.vertical() { (y + 0.5).floor() } else { y };
             self.texts(l, &k.f, x + k.x, y + k.y, m, clip)
         }
     }
@@ -4343,4 +4366,16 @@ pub fn shift(s: Seg, x: f32, y: f32) -> Seg {
         Seg::C(a, b, c, d, e, f) => Seg::C(a + x, b + y, c + x, d + y, e + x, f + y),
         Seg::Z => Seg::Z,
     }
+}
+
+/// Tout le contenu en flux d'un fragment tient-il entre ces deux bords, mesurés depuis son début ?
+fn holds(f: &Frag, wm: Wm, to: (f32, f32)) -> bool {
+    f.kids.iter().all(|k| {
+        let f2 = &k.f;
+        if f2.st.is_abs() || matches!(f2.k, FK::Text(_)) {
+            return !f2.st.is_abs();
+        }
+        let (o, h) = if wm.vertical() { (if wm.flipped() { f.w - k.x - f2.w } else { k.x }, f2.w) } else { (k.y, f2.h) };
+        (matches!(f2.k, FK::Inline(..)) || o >= to.0 - 0.02 && o + h <= to.1 + 0.02) && holds(f2, wm, (to.0 - o, to.1 - o))
+    })
 }

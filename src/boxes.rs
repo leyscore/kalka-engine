@@ -1796,6 +1796,11 @@ impl<'a> Builder<'a> {
             // Un bouton en flex ou en grille range son texte comme un enfant
             let kids = if st.display.is_flex() || st.display.is_grid() { self.item_kids(st, kids) } else { kids };
             let mut b = self.bx(Some(n), self.control_style(st), K::Box, kids);
+            if matches!(ctl, Ctl::Text) && (st.col_count.is_some() || st.col_width.is_some()) {
+                // Un champ d'une ligne n'a pas de colonnes
+                let s = Rc::make_mut(&mut b.st);
+                (s.col_count, s.col_width) = (None, None)
+            }
             b.ctl = Some((ctl, w, h));
             Some(vec![Rc::new(b)])
         };
@@ -2113,6 +2118,9 @@ impl<'a> Builder<'a> {
                         if match s.line_height { Lh::Normal => false, Lh::Num(k) => k * s.font_size < nat, Lh::Px(v) => v < nat } {
                             Rc::make_mut(&mut s).line_height = Lh::Normal
                         }
+                        // Le texte se coupe au bord du contenu, pas dans la marge intérieure
+                        let ed = Rc::make_mut(&mut s);
+                        (ed.ovx, ed.ovy) = (Overflow::Clip, Overflow::Clip);
                         let lh = lh.max(f.asc + f.desc + f.gap.round());
                         // Le champ réserve la place du caractère le plus large de la police
                         let avg = avg.max(avg.round());
