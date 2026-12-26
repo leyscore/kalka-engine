@@ -44,29 +44,29 @@ The engine built on a Windows 11 PC draws all 25,597 test images exactly like Li
 
 ## Next to other engines
 
-Measured on 26 December 2026 on Linux with this engine (commit fdc0362), its Blood version, Blitz 0.3.0-beta.8, Servo 0.9.0 and Chromium 159.
+Measured on 26 December 2026 on Linux with this engine (commit b4baefb), its Blood version, Blitz 0.3.0-beta.8, Servo 0.9.0 and Chromium 159.
 The 57 pages are the 40 official Bootstrap examples, two long web standards, 12 designs and 3 generated grids of our own.
 
 | | Kalka, Rust | Kalka, Blood | Blitz | Servo | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Pages with 0.2 % of different pixels or fewer from Chrome | 57 of 57 | 57 of 57 | 20 of 57 | 4 of 57 | the model |
-| Bootstrap page, from a cold start to a PNG | 51 ms | 76 ms | 59 ms | 247 ms | 243 ms |
-| Bootstrap page, engine already running | 18 ms | 19 ms | 23 ms | 110 ms | 20 ms |
-| One of our designs, engine already running | 11 ms | 11 ms | 34 ms | 109 ms | 23 ms |
-| Memory for a Bootstrap page | 61 MB | 45 MB | 50 MB | 262 MB | 185 MB |
+| Bootstrap page, from a cold start to a PNG | 43 ms | 76 ms | 52 ms | 240 ms | 238 ms |
+| Bootstrap page, engine already running | 16 ms | 18 ms | 22 ms | 103 ms | 19 ms |
+| One of our designs, engine already running | 10 ms | 9 ms | 34 ms | 99 ms | 22 ms |
+| Memory for a Bootstrap page | 62 MB | 45 MB | 50 MB | 262 MB | 184 MB |
 
-Where Kalka loses:
+Very large pages, where Kalka loses most often:
 
 | | Kalka, Rust | Kalka, Blood | Blitz | Chromium |
 | --- | ---: | ---: | ---: | ---: |
-| Change one colour among 51,000 elements | 32 ms | 66 ms | 30 ms | 6 ms |
-| Change one text among 51,000 elements | 64 ms | 67 ms | 81 ms | 46 ms |
-| A grid of 51,000 elements, engine already running | 757 ms | 775 ms | 1,283 ms | 595 ms |
-| The ECMAScript 2016 standard, engine already running | 1,417 ms | 1,928 ms | 1,533 ms | 1,100 ms |
-| The same standard, from a cold start to a PNG | 1,608 ms | 3,868 ms | 1,424 ms | 1,376 ms |
-| The same standard, memory | 639 MB | 1,346 MB | 435 MB | 445 MB |
+| Change one colour among 51,000 elements | 19 ms | 2 ms | 30 ms | 5 ms |
+| Change one text among 51,000 elements | 58 ms | 30 ms | 43 ms | 32 ms |
+| A grid of 51,000 elements, engine already running | 693 ms | 742 ms | 1,044 ms | 591 ms |
+| The ECMAScript 2016 standard, engine already running | 1,202 ms | 1,822 ms | 1,274 ms | 1,107 ms |
+| The same standard, from a cold start to a PNG | 1,518 ms | 2,438 ms | 1,404 ms | 1,409 ms |
+| The same standard, memory | 639 MB | 1,009 MB | 436 MB | 443 MB |
 
-On a Windows 11 PC (Intel Core Ultra 5 125H), the same day and the same versions:
+On a Windows 11 PC (Intel Core Ultra 5 125H), the same day, with slightly older versions (Rust fdc0362, Blood 85087f3):
 
 | | Kalka, Rust | Kalka, Blood | Chromium |
 | --- | ---: | ---: | ---: |
