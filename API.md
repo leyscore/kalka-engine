@@ -28,6 +28,7 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 
 - `boxes()` : ordre de peinture ; `node`, `kind` (`Element`, `Pseudo`, `Text`), `rect` avant transformation, `matrix` vers la page (3 × 3, par lignes), `clip`. Un élément sur plusieurs lignes ou colonnes donne plusieurs morceaux, un texte un morceau par ligne (`node` : le nœud texte). `visibility: hidden` n'y est pas.
 - `rects(nœud)` : les rectangles d'un élément dans la page, transformations comprises.
+- `bounds(nœud)` : le rectangle qui entoure un élément, comme `getBoundingClientRect` (colonnes, légende d'un tableau et blocs dans une boîte en ligne compris). C'est celui à prendre pour un cadre de sélection.
 - `ink()` : étendue dessinée, ombres comprises, sans le fond de page.
 - `hit(x, y)`, `hit_all(x, y)` : du plus haut au plus bas, `pointer-events: none` respecté.
 - `lines(nœud) -> Vec<Trait>` : où est chaque lettre d'un élément ou d'un nœud texte. Un `Trait` par ligne, par nœud texte et par sens d'écriture.

@@ -11,7 +11,7 @@ use crate::html::{parse_html, parse_xml};
 use crate::layout::{Ax, Frag, FK, Kept, L};
 use crate::svg::Laid;
 use crate::read::{self, Forme, Ligne, Trait};
-use crate::style::{TAlign, WsCollapse};
+use crate::style::{Disp, FloatK, TAlign, WsCollapse};
 use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Trou, Written};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
@@ -634,17 +634,41 @@ impl Page {
 
     /// Morceaux d'un élément : x, y, largeur, hauteur dans la page, transformations comprises.
     pub fn rects(&self, n: Node) -> Vec<[f32; 4]> {
-        self.placed.iter().filter(|p| p.node == n && p.kind == Kind::Element).map(|p| p.rect.map(&p.m).arr()).collect()
+        self.placed.iter().filter(|p| p.node == n && p.kind == Kind::Element).map(|p| p.part.map(&p.m).arr()).collect()
     }
-    /// Le rectangle qui entoure un élément, comme `getBoundingClientRect` : les morceaux vides ne comptent pas s'il y en a d'autres.
+    /// Le rectangle qui entoure un élément, comme `getBoundingClientRect` : les morceaux vides ne comptent pas s'il y en a
+    /// d'autres, un tableau compte sa légende, une boîte en ligne les blocs qu'elle contient.
     pub fn bounds(&self, n: Node) -> Option<[f32; 4]> {
         let v = self.rects(n);
         let mut o: Option<Rect> = None;
-        for r in v.iter().filter(|r| r[2] > 0.0 && r[3] > 0.0) {
-            let r = Rect::new(r[0], r[1], r[2], r[3]);
-            o = Some(o.map_or(r, |o| o.union(&r)))
-        }
+        let mut join = |r: &[f32; 4]| {
+            if r[2] > 0.0 && r[3] > 0.0 {
+                let r = Rect::new(r[0], r[1], r[2], r[3]);
+                o = Some(o.map_or(r, |o| o.union(&r)))
+            }
+        };
+        v.iter().for_each(&mut join);
+        self.bounds_in(n, &mut join);
         o.map(|r| r.arr()).or(v.first().copied())
+    }
+    /// Blocs posés dans une boîte en ligne, à toute profondeur, et légendes d'un tableau.
+    fn bounds_in(&self, n: Node, join: &mut impl FnMut(&[f32; 4])) {
+        let Some(d) = self.styled(n).map(|s| s.display).filter(|d| matches!(d, Disp::Inline | Disp::Table | Disp::InlineTable)) else { return };
+        for k in self.dom.nodes[n].children.iter().copied() {
+            let Some(s) = self.styled(k).filter(|s| !s.is_abs() && s.float == FloatK::None) else { continue };
+            if d != Disp::Inline && s.display == Disp::Caption || d == Disp::Inline && s.display.blockify() == s.display && s.display != Disp::None {
+                let Some(mut r) = self.bounds(k) else { continue };
+                // Un bloc dans une ligne prend toute la largeur de son conteneur
+                if d == Disp::Inline && !s.wm.vertical() {
+                    if let Some(c) = self.dom.ups(n).find(|u| self.styled(*u).is_some_and(|s| s.display != Disp::Inline && s.display != Disp::Contents)).and_then(|u| self.inner(u)) {
+                        (r[0], r[2]) = (c.x, c.w)
+                    }
+                }
+                join(&r)
+            } else if d == Disp::Inline && s.display == Disp::Inline {
+                self.bounds_in(k, join)
+            }
+        }
     }
     /// Les lignes de texte d'un élément (ou d'un nœud texte), dans l'ordre du document : un morceau par ligne,
     /// par nœud texte et par sens d'écriture. Une ligne vide donne un morceau sans caractère, à la place du curseur.
@@ -756,6 +780,12 @@ impl Page {
             }
         }
         o[from..].sort_by_key(|t| (rank.get(&t.node).copied().unwrap_or(0), t.from))
+    }
+    /// L'intérieur d'un élément : sans bordure ni marge intérieure, dans la page.
+    fn inner(&self, n: Node) -> Option<Rect> {
+        let p = self.placed.iter().find(|p| p.node == n && p.kind == Kind::Element && !p.part.empty())?;
+        let f = read::find(&self.view.as_ref()?.frag, n)?;
+        Some(p.part.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])).map(&p.m))
     }
     /// Place du curseur dans un élément sans texte.
     fn caret(&self, n: Node) -> Option<Trait> {

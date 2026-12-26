@@ -243,6 +243,8 @@ pub struct Placed {
     pub kind: Kind,
     /// Rectangle avant transformation, et matrice vers la page
     pub rect: Rect,
+    /// Ce qui en tombe dans la colonne en cours ; `rect` hors des colonnes
+    pub part: Rect,
     pub m: H,
     /// Zone de la page où il reste visible
     pub clip: Rect,
@@ -278,6 +280,8 @@ pub struct Probe {
     pub texts: RefCell<Vec<Written>>,
     /// Textes parcourus pour une colonne qui ne les montre pas
     out: RefCell<std::collections::HashSet<(usize, u32, u32)>>,
+    /// Morceaux de boîtes coupées par une colonne
+    cuts: RefCell<HashMap<(usize, u32, u32), Rect>>,
     /// Étendue dessinée, sans la marge de sécurité du texte
     pub ink: std::cell::Cell<Option<Rect>>,
     /// Bords droit et bas les plus lointains de ce qui est posé et visible
@@ -1245,6 +1249,11 @@ impl<'a> Painter<'a> {
             }
         }
         if vis && own && bits.is_empty() && let Some(clip) = env.whole(&Rect::new(x, y, f.w, f.h), st.wm.vertical()) {
+            if let Some(b) = self.probe.as_ref().filter(|_| !env.cols.is_empty()) {
+                let (r, p) = (Rect::new(x, y, f.w, f.h), env.piece(Rect::new(x, y, f.w, f.h)));
+                let p = if st.wm.vertical() { Rect::new(p.x, r.y, p.w, r.h) } else { Rect::new(r.x, p.y, r.w, p.h) };
+                b.cuts.borrow_mut().insert((Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits()), p);
+            }
             let op = Op::Deco(f.clone(), x, y, clip.clone());
             match f.k {
                 FK::Inline(..) if flow => sub.inl.push(op),
@@ -1751,7 +1760,8 @@ impl<'a> Painter<'a> {
             if !r.empty() {
                 b.far((r.r(), r.b()))
             }
-            b.placed.borrow_mut().push(Placed { node, kind, rect, m: *m, clip: k, no_hit: f.st.pointer_none })
+            let part = if text || b.cuts.borrow().is_empty() { None } else { b.cuts.borrow().get(&(Rc::as_ptr(f) as usize, x.to_bits(), y.to_bits())).copied() }.unwrap_or(rect);
+            b.placed.borrow_mut().push(Placed { node, kind, rect, part, m: *m, clip: k, no_hit: f.st.pointer_none })
         }
     }
     /// Peint un morceau seul : ombres, fond, bordure, contour, image. Ni son texte, ni ses enfants.
