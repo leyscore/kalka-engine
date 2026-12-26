@@ -174,7 +174,7 @@ impl RRect {
 /// Deux coins voisins qui se croisent s'arrêtent à leur rencontre.
 fn uncross(p: &mut Path, mark: [usize; 5]) {
     let end = |s: &Seg| match *s {
-        Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) => (x, y),
+        Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) | Seg::K(_, _, _, x, y) => (x, y),
         Seg::Z => (0.0, 0.0),
     };
     let edge = [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];

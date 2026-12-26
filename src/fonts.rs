@@ -51,6 +51,8 @@ pub enum Seg {
     L(f32, f32),
     Q(f32, f32, f32, f32),
     C(f32, f32, f32, f32, f32, f32),
+    /// Arc d'ellipse : coin où se croisent ses tangentes, poids, arrivée
+    K(f32, f32, f32, f32, f32),
     Z,
 }
 struct Pen(Vec<Seg>);
@@ -173,6 +175,7 @@ impl Face {
                 Seg::L(a, b) => Seg::L(a * k, b * k),
                 Seg::Q(a, b, c, d) => Seg::Q(a * k, b * k, c * k, d * k),
                 Seg::C(a, b, c, d, e, f) => Seg::C(a * k, b * k, c * k, d * k, e * k, f * k),
+                Seg::K(a, b, w, c, d) => Seg::K(a * k, b * k, w, c * k, d * k),
                 Seg::Z => Seg::Z,
             }
         }

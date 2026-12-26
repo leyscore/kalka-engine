@@ -91,6 +91,7 @@ impl P<'_> {
             Seg::L(x, y) => Seg::L(x * u, -y * u),
             Seg::Q(a, b, x, y) => Seg::Q(a * u, -b * u, x * u, -y * u),
             Seg::C(a, b, c, d, x, y) => Seg::C(a * u, -b * u, c * u, -d * u, x * u, -y * u),
+            Seg::K(a, b, w, x, y) => Seg::K(a * u, -b * u, w, x * u, -y * u),
             Seg::Z => Seg::Z,
         }).collect()
     }

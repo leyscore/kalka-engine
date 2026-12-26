@@ -32,6 +32,7 @@ pub fn outline(f: &SFont, id: u32) -> Path {
             Seg::L(x, y) => Seg::L(x * s - y * k, y * s),
             Seg::Q(a, b, x, y) => Seg::Q(a * s - b * k, b * s, x * s - y * k, y * s),
             Seg::C(a, b, c, d, x, y) => Seg::C(a * s - b * k, b * s, c * s - d * k, d * s, x * s - y * k, y * s),
+            Seg::K(a, b, w, x, y) => Seg::K(a * s - b * k, b * s, w, x * s - y * k, y * s),
             Seg::Z => Seg::Z,
         })
         .collect()
@@ -66,7 +67,7 @@ fn fat(p: &Path, w: f32, res: f32) -> Path {
                 parts.push(vec![])
             }
             Seg::L(x, y) => to((x, y), &mut b),
-            Seg::Q(c, d, x, y) => {
+            Seg::Q(c, d, x, y) | Seg::K(c, d, _, x, y) => {
                 to((c, d), &mut b);
                 to((x, y), &mut b)
             }
@@ -86,7 +87,7 @@ fn fat(p: &Path, w: f32, res: f32) -> Path {
     }
     for c in parts {
         let end = |g: &Seg| match *g {
-            Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) => Some((x, y)),
+            Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) | Seg::K(_, _, _, x, y) => Some((x, y)),
             Seg::Z => None,
         };
         let c: Vec<Seg> = c.into_iter().filter(|g| !matches!(g, Seg::Z)).collect();
@@ -96,6 +97,7 @@ fn fat(p: &Path, w: f32, res: f32) -> Path {
             let (x, y) = end(&c[i - 1]).unwrap();
             o.push(match c[i] {
                 Seg::Q(a, b, ..) => Seg::Q(a, b, x, y),
+                Seg::K(a, b, w, ..) => Seg::K(a, b, w, x, y),
                 Seg::C(a, b, c, d, ..) => Seg::C(c, d, a, b, x, y),
                 _ => Seg::L(x, y),
             })
@@ -169,6 +171,7 @@ impl Glyphs {
             Seg::L(x, y) => Seg::L(x - y * k, y),
             Seg::Q(a, b, x, y) => Seg::Q(a - b * k, b, x - y * k, y),
             Seg::C(a, b, c, d, x, y) => Seg::C(a - b * k, b, c - d * k, d, x - y * k, y),
+            Seg::K(a, b, w, x, y) => Seg::K(a - b * k, b, w, x - y * k, y),
             Seg::Z => Seg::Z,
         }).collect();
         let t = H::new(v[0] / z, v[3] / z, v[1] / z, v[4] / z, sx as f32 / 4.0, sy as f32 / 4.0);
@@ -356,7 +359,7 @@ pub fn crossings(f: &SFont, id: u32, x: f32, y: f32, top: f32, bot: f32, out: &m
                 v = [at, (a, b), at, at];
                 2
             }
-            Seg::Q(a, b, c, d) => {
+            Seg::Q(a, b, c, d) | Seg::K(a, b, _, c, d) => {
                 v = [at, (a, b), (c, d), at];
                 3
             }

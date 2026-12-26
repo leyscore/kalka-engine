@@ -167,6 +167,13 @@ fn flatten(m: &H, p: &Path, out: &mut Vec<[f32; 4]>) {
                     c = v
                 }
             }
+            Seg::K(a, b, w, x, y) => {
+                let e = m.at(x, y);
+                crate::trace::bow(c, m.at(a, b), w, e, 0.1, |v| {
+                    line(c, v, out);
+                    c = v
+                })
+            }
             Seg::C(a, b, a2, b2, x, y) => {
                 let (q, r, e) = (m.at(a, b), m.at(a2, b2), m.at(x, y));
                 let d = [(c.0 - 2.0 * q.0 + r.0).abs(), (c.1 - 2.0 * q.1 + r.1).abs(), (q.0 - 2.0 * r.0 + e.0).abs(), (q.1 - 2.0 * r.1 + e.1).abs()].into_iter().fold(0f32, f32::max);
@@ -216,6 +223,7 @@ pub fn polys(p: &Path, tol: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
                     cur.push((u * u * c.0 + 2.0 * u * t * a + t * t * x, u * u * c.1 + 2.0 * u * t * b + t * t * y))
                 }
             }
+            Seg::K(a, b, w, x, y) => crate::trace::bow(c, (a, b), w, (x, y), tol, |v| cur.push(v)),
             Seg::C(a, b, a2, b2, x, y) => {
                 let d = [(c.0 - 2.0 * a + a2).abs(), (c.1 - 2.0 * b + b2).abs(), (a - 2.0 * a2 + x).abs(), (b - 2.0 * b2 + y).abs()].into_iter().fold(0f32, f32::max);
                 let n = ((d * k * 0.75).sqrt().ceil() as i32).clamp(1, 300);

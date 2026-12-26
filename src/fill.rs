@@ -420,10 +420,17 @@ pub fn cover(m: &H, p: &Path, eo: bool, r: [i32; 4]) -> Option<Mask> {
                 pts.extend([q, e]);
                 c = e
             }
+            Seg::K(a, b, w, x, y) => {
+                let (u, e) = (m.at(a, b), m.at(x, y));
+                crate::trace::arc(c, u, w, e, |a, q, e| l.quad(a, q, e));
+                pts.extend([u, e]);
+                curved = true;
+                c = e
+            }
             Seg::C(a, b, a2, b2, x, y) => {
                 let (q, r, e) = (m.at(a, b), m.at(a2, b2), m.at(x, y));
                 if let Some(u) = crate::trace::corner(c, q, r, e) {
-                    crate::trace::arc(c, u, e, |a, q, e| l.quad(a, q, e));
+                    crate::trace::arc(c, u, crate::trace::W, e, |a, q, e| l.quad(a, q, e));
                     pts.extend([u, e])
                 } else {
                     l.cubic(c, q, r, e);

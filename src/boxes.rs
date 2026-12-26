@@ -1673,8 +1673,17 @@ impl<'a> Builder<'a> {
                     kids.push(Rc::new(self.bx(None, s, K::Box, k)))
                 }
                 let own = self.c.pseudo.get(&(n, "details-content".into())).cloned();
-                // Fermé, le contenu ne se voit que si la page le demande
-                if open || own.as_ref().is_some_and(|s| s.content_vis != 2) {
+                // Fermé, le contenu ne se voit que si la page le demande : reste une boîte vide, à part
+                if !open && own.as_ref().is_none_or(|s| s.content_vis == 2) {
+                    let mut s = (*own.unwrap_or(self.anon_style(st, Disp::Block))).clone();
+                    s.contain |= 23;
+                    if s.display == Disp::Contents {
+                        s.display = Disp::None
+                    }
+                    if s.display != Disp::None {
+                        kids.extend(self.wrap(None, n, Rc::new(s), vec![], None))
+                    }
+                } else {
                     let cst = own.unwrap_or(self.anon_style(st, Disp::Block));
                     let ist = self.anon_style(&cst, Disp::Inline);
                     let line = Some("details-content::first-line").filter(|k| self.c.pseudo.contains_key(&(n, (*k).into())));

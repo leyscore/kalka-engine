@@ -38,6 +38,10 @@ fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
                 let (p, q, r) = (f(a, b), f(c, d), f(e, g));
                 Seg::C(p.0, p.1, q.0, q.1, r.0, r.1)
             }
+            Seg::K(a, b, w, c, d) => {
+                let (p, q) = (f(a, b), f(c, d));
+                Seg::K(p.0, p.1, w, q.0, q.1)
+            }
             s => s,
         })
         .collect()

@@ -288,16 +288,16 @@ fn arc(o: &mut Path, x0: f32, y0: f32, rx: f32, ry: f32, rot: f32, large: bool, 
     } else if !sweep && d > 0.0 {
         d -= 2.0 * PI
     }
-    let n = (d.abs() / (PI / 2.0) - 1e-6).ceil().max(1.0) as i32;
+    // Des arcs exacts, d'un tiers de tour au plus
+    let n = (d / (2.0 * PI / 3.0)).abs().ceil().max(1.0) as i32;
     let s = d / n as f64;
-    let t = 4.0 / 3.0 * (s / 4.0).tan_();
+    let (t, w) = ((s / 2.0).tan_(), (0.5 + s.cos_() * 0.5).sqrt());
     let at = |u: f64, v: f64| ((cs * u * rx - sn * v * ry + cx) as f32, (sn * u * rx + cs * v * ry + cy) as f32);
     for i in 0..n {
         let (a, b) = (a0 + s * i as f64, a0 + s * (i + 1) as f64);
         let p = at(a.cos_() - t * a.sin_(), a.sin_() + t * a.cos_());
-        let q = at(b.cos_() + t * b.sin_(), b.sin_() - t * b.cos_());
         let e = if i + 1 == n { (x, y) } else { at(b.cos_(), b.sin_()) };
-        o.push(Seg::C(p.0, p.1, q.0, q.1, e.0, e.1))
+        o.push(Seg::K(p.0, p.1, w as f32, e.0, e.1))
     }
 }
 pub fn map(p: &Path, m: &H) -> Path {
@@ -318,6 +318,10 @@ pub fn map(p: &Path, m: &H) -> Path {
             Seg::C(a, b, c, d, x, y) => {
                 let (q, r, p) = (m.at(a, b), m.at(c, d), m.at(x, y));
                 Seg::C(q.0, q.1, r.0, r.1, p.0, p.1)
+            }
+            Seg::K(a, b, w, x, y) => {
+                let (q, p) = (m.at(a, b), m.at(x, y));
+                Seg::K(q.0, q.1, w, p.0, p.1)
             }
             Seg::Z => Seg::Z,
         })
@@ -1631,7 +1635,7 @@ impl S<'_> {
                     continue;
                 }
                 Seg::L(x, y) => vec![(x, y)],
-                Seg::Q(a, b, x, y) => vec![(a, b), (x, y)],
+                Seg::Q(a, b, x, y) | Seg::K(a, b, _, x, y) => vec![(a, b), (x, y)],
                 Seg::C(a, b, c, d, x, y) => vec![(a, b), (c, d), (x, y)],
                 Seg::Z => vec![(v[s].0, v[s].1)],
             };
@@ -2405,7 +2409,7 @@ fn backwards(p: &Path) -> Path {
     let mut o = vec![];
     for (s, v) in subs.into_iter().rev() {
         let end = |g: &Seg| match *g {
-            Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) => (x, y),
+            Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) | Seg::K(_, _, _, x, y) => (x, y),
             _ => s,
         };
         let last = v.last().map(end).unwrap_or(s);
@@ -2414,6 +2418,7 @@ fn backwards(p: &Path) -> Path {
             let (x, y) = if i > 0 { end(&v[i - 1]) } else { s };
             o.push(match v[i] {
                 Seg::Q(a, b, ..) => Seg::Q(a, b, x, y),
+                Seg::K(a, b, w, ..) => Seg::K(a, b, w, x, y),
                 Seg::C(a, b, c, d, ..) => Seg::C(c, d, a, b, x, y),
                 _ => Seg::L(x, y),
             })

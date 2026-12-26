@@ -194,7 +194,7 @@ fn frame(f: &SFont, g: u32) -> [f32; 4] {
             }
             Seg::Q(a, b, x, y) => [at.0 + (a - at.0) * 2.0 / 3.0, at.1 + (b - at.1) * 2.0 / 3.0, x + (a - x) * 2.0 / 3.0, y + (b - y) * 2.0 / 3.0, x, y],
             Seg::C(a, b, c, d, x, y) => [a, b, c, d, x, y],
-            Seg::Z => continue,
+            Seg::K(..) | Seg::Z => continue,
         };
         bend([at.0, c[0], c[2], c[4]]).into_iter().for_each(|x| put(x, c[5]));
         bend([at.1, c[1], c[3], c[5]]).into_iter().for_each(|y| put(c[4], y));
