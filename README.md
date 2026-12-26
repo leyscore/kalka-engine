@@ -44,26 +44,26 @@ Measurements were made on Linux. Fonts are looked up per system on macOS and Win
 
 ## Next to other engines
 
-Measured on 26 December 2026 with this engine (commit e9e7958), its Blood version, Blitz 0.3.0-beta.8, Servo 0.9.0 and Chromium 159.
+Measured on 26 December 2026 with this engine (commit da1a2cf), its Blood version, Blitz 0.3.0-beta.8, Servo 0.9.0 and Chromium 159.
 The 57 pages are the 40 official Bootstrap examples, two long web standards, 12 designs and 3 generated grids of our own.
 
 | | Kalka, Rust | Kalka, Blood | Blitz | Servo | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Pages with 0.2 % of different pixels or fewer from Chrome | 57 of 57 | 57 of 57 | 20 of 57 | 4 of 57 | the model |
-| Bootstrap page, from a cold start to a PNG | 45 ms | 80 ms | 54 ms | 231 ms | 228 ms |
-| Bootstrap page, engine already running | 21 ms | 31 ms | 24 ms | 108 ms | 21 ms |
-| One of our designs, engine already running | 12 ms | 10 ms | 35 ms | 101 ms | 22 ms |
-| Memory for a Bootstrap page | 64 MB | 48 MB | 50 MB | 261 MB | 184 MB |
+| Bootstrap page, from a cold start to a PNG | 40 ms | 82 ms | 50 ms | 213 ms | 217 ms |
+| Bootstrap page, engine already running | 17 ms | 30 ms | 23 ms | 103 ms | 20 ms |
+| One of our designs, engine already running | 11 ms | 10 ms | 34 ms | 98 ms | 21 ms |
+| Memory for a Bootstrap page | 60 MB | 48 MB | 50 MB | 262 MB | 184 MB |
 
 Where Kalka loses:
 
 | | Kalka, Rust | Kalka, Blood | Blitz | Chromium |
 | --- | ---: | ---: | ---: | ---: |
-| Change one colour among 51,000 elements | 43 ms | 177 ms | 30 ms | 5 ms |
-| Change one text among 51,000 elements | 63 ms | 176 ms | 52 ms | 34 ms |
-| The ECMAScript 2016 standard, engine already running | 1,489 ms | 1,948 ms | 1,321 ms | 1,105 ms |
-| The same standard, memory | 637 MB | 1,320 MB | 436 MB | 443 MB |
-| Bootstrap's "pricing" page, engine already running | 61 ms | 46 ms | 32 ms | 24 ms |
+| Change one colour among 51,000 elements | 41 ms | 170 ms | 30 ms | 5 ms |
+| Change one text among 51,000 elements | 59 ms | 169 ms | 50 ms | 32 ms |
+| The ECMAScript 2016 standard, engine already running | 1,383 ms | 1,916 ms | 1,288 ms | 971 ms |
+| The same standard, memory | 643 MB | 1,320 MB | 436 MB | 443 MB |
+| Our "Nocturne" design, engine already running | 39 ms | 49 ms | 43 ms | 33 ms |
 
 How to read these numbers:
 
