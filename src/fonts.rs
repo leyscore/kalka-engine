@@ -1339,6 +1339,7 @@ impl Fonts {
                         '\t' | '\n' | '\r' | '\u{a0}' if f.face.gid(tx[i] as u32).is_none() || tx[i] < ' ' => ' ',
                         '\u{fe0e}' | '\u{fe0f}' if !f.face.bitmap && !f.face.color => '\u{200d}',
                         '\u{ad}' => '\u{200b}',
+                        '\u{c}' if st.ws != WsCollapse::Collapse => '\u{200b}',
                         '\u{2028}' | '\u{2029}' => ' ',
                         '\u{2010}' | '\u{2011}' if f.face.gid(tx[i] as u32).is_none() => '-',
                         c => c,

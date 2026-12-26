@@ -2618,7 +2618,9 @@ impl<'a> Painter<'a> {
             }
             let shape = if bleed == 1 { rr.inset(std::array::from_fn(|i| bor[i] * if st.border[i].s == BStyle::Double { 1.0 / 6.0 } else { 0.5 })) } else { rr };
             self.strip.set(strip(f, &r));
-            self.background(out, m, clip, st, &r, bor, f.pad, Some(shape), false);
+            if !(round && st.clips() && bor == [0.0; 4] && !f.kids.is_empty() && !b_root(f) && covered(f, &Rect::new(0.0, 0.0, f.w, f.h), 4)) {
+                self.background(out, m, clip, st, &r, bor, f.pad, Some(shape), false);
+            }
             self.strip.set(None);
             self.inside.set(None)
         }
@@ -3196,6 +3198,8 @@ impl<'a> Painter<'a> {
         }
         let w = w.map(|x| x.round());
         let Some(inv) = m.inv() else { return true };
+        // Un dessin vectoriel est coupé net : son pixel de bord ne mêle pas deux morceaux
+        let crisp = matches!(&b.src, Img::Url(u) if self.res.image(u).is_some_and(|i| matches!(*i, crate::res::Image::Svg(_))));
         // Un morceau : source (x, y, l, h) vers destination, avec répétition
         let mut piece = |src: Rect, dst: Rect, rx: (Rep, f32), ry: (Rep, f32)| {
             if src.empty() || dst.empty() {
@@ -3231,7 +3235,7 @@ impl<'a> Painter<'a> {
             }
             let (kx, ky) = (tw / src.w, th / src.h);
             let Some(im) = self.src(&b.src, nw, nh, &m.mul(&H::sc(kx, ky)), st) else { return };
-            let q = Slice { src: im, inv, dst: (dst.x + x0, dst.y + y0), tw, th, sx, sy, k: (kx, ky), s: src, near: st.img_render == ImgRender::Pixelated };
+            let q = Slice { src: im, inv, dst: (dst.x + x0, dst.y + y0), tw, th, sx, sy, k: (kx, ky), s: src, near: st.img_render == ImgRender::Pixelated, crisp };
             out.frect(m, &dst, clip, &Paint::Sh(&q), Blend::Normal)
         };
         let (mw, mh) = (nw - s[1] - s[3], nh - s[0] - s[2]);
@@ -3776,6 +3780,7 @@ struct Slice {
     k: (f32, f32),
     s: Rect,
     near: bool,
+    crisp: bool,
 }
 impl Shader for Slice {
     fn at(&self, x: f32, y: f32) -> [u8; 4] {
@@ -3801,6 +3806,8 @@ impl Shader for Slice {
                 let (w, h, d) = (b.w as f32, b.h as f32, b.px());
                 // On ne lit pas les pixels des morceaux voisins
                 let (x0, x1, y0, y1) = (self.s.x * kx, (self.s.r() * kx).min(w), self.s.y * ky, (self.s.b() * ky).min(h));
+                let (x0, x1) = if self.crisp && x1.floor() > x0.ceil() { (x0.ceil(), x1.floor()) } else { (x0, x1) };
+                let (y0, y1) = if self.crisp && y1.floor() > y0.ceil() { (y0.ceil(), y1.floor()) } else { (y0, y1) };
                 let px = |i: f32, j: f32| -> [f32; 4] {
                     let i = i.clamp(x0.floor(), (x1.ceil() - 1.0).max(x0.floor())) as usize;
                     let j = j.clamp(y0.floor(), (y1.ceil() - 1.0).max(y0.floor())) as usize;
@@ -3832,6 +3839,21 @@ fn M4_of(h: &H) -> M4 {
 /// Un plan vu exactement par la tranche.
 fn edge_on(h: &H) -> bool {
     h.affine() && h.0[0] * h.0[4] - h.0[1] * h.0[3] == 0.0
+}
+fn b_root(f: &Frag) -> bool {
+    f.bx.as_ref().is_some_and(|b| b.root)
+}
+/// Un enfant au fond opaque cache-t-il tout le rectangle ? Le fond du dessous n'est alors pas peint : il dépasserait au bord d'un coin arrondi.
+fn covered(f: &Frag, r: &Rect, deep: u8) -> bool {
+    deep > 0 && f.kids.iter().any(|k| {
+        let st = &k.f.st;
+        if !matches!(k.f.k, FK::Box) || k.f.hide || st.pos != Pos::Static || st.has_transform() || flattens(st) || st.vis != Vis::Visible || st.will_sc {
+            return false;
+        }
+        let here = Rect::new(r.x - k.x, r.y - k.y, r.w, r.h);
+        here.x >= 0.0 && here.y >= 0.0 && here.r() <= k.f.w && here.b() <= k.f.h
+            && (st.bgc.a >= 1.0 && st.bg.iter().all(|l| l.clip == BoxRef::Border) && st.radius.iter().all(|c| c.0.is_zero() && c.1.is_zero()) || covered(&k.f, &here, deep - 1))
+    })
 }
 fn flattens(st: &Style) -> bool {
     st.opacity < 1.0 || !st.filter.is_empty() || st.clips() || st.blend != Blend::Normal || *st.clip_path != ClipPath::None || has_mask(st) || st.isolate == Isolation::Isolate || !st.backdrop.is_empty() || st.contain & 4 != 0

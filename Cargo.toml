@@ -33,6 +33,3 @@ opt-level = 1
 incremental = true
 debug = 0
 codegen-units = 64
-
-[dev-dependencies]
-mimalloc = "3.7.3"

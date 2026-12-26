@@ -443,9 +443,9 @@ impl Bld<'_, '_> {
             let c = t[i];
             let c = if c == '\r' { if st.ws == Collapse { ' ' } else { '\r' } } else { c };
             match st.ws {
-                Collapse | PreserveBreaks if matches!(c, ' ' | '\t' | '\n' | '\u{c}') => {
+                Collapse | PreserveBreaks if matches!(c, ' ' | '\t' | '\n') => {
                     let s = i;
-                    while i < n && matches!(t[i], ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+                    while i < n && matches!(t[i], ' ' | '\t' | '\n' | '\r') {
                         i += 1
                     }
                     let nl = t[s..i].iter().filter(|c| **c == '\n').count();
