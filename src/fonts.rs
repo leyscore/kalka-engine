@@ -1020,6 +1020,17 @@ impl Fonts {
     }
     /// Première police disponible : celle qui contient l'espace.
     pub fn primary(&self, st: &Style) -> Rc<SFont> {
+        if st.text_fit.0 == 9 {
+            // Agrandie par `text-fit` : les hauteurs d'origine, déjà arrondies, suivent sans être arrondies de nouveau
+            let mut small = st.clone();
+            small.font_size = st.text_fit.2;
+            small.text_fit = (0, 0, 0.0);
+            let (a, k) = (self.primary(&small), st.font_size / small.font_size);
+            small.font_size = st.font_size;
+            let mut f = (*self.primary(&small)).clone();
+            (f.asc, f.desc, f.gap) = (a.asc * k, a.desc * k, a.gap.round() * k);
+            return Rc::new(f);
+        }
         let l = self.list(st);
         l.iter().find(|p| p.ranges.is_empty() || p.ranges.iter().any(|r| r.0 <= 32 && 32 <= r.1)).or(l.first()).expect("aucune police trouvée").f.clone()
     }

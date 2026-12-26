@@ -1029,6 +1029,8 @@ pub struct Inh {
     pub ruby_over: u8,
     pub in_ruby: bool,
     pub text_box_edge: (u8, u8),
+    /// `text-fit` : 1 agrandir ou 2 rétrécir, 0 ensemble, 1 par ligne ou 2 par ligne dernière comprise, facteur limite
+    pub text_fit: (u8, u8, f32),
     pub autospace: bool,
     pub spacing_trim: u8,
     pub fill: SvgPaint,
@@ -1190,6 +1192,7 @@ impl Default for Style {
             ruby_over: 0,
             in_ruby: false,
             text_box_edge: (0, 0),
+            text_fit: (0, 0, 0.0),
             autospace: false,
             spacing_trim: 0,
             fill: SvgPaint::Color(Color::BLACK),
@@ -1382,7 +1385,7 @@ impl Style {
             synth_caps, size_adjust, line_height, letter, word, ws, nowrap, wrap_style, word_break, ov_wrap, line_break, hyphens, hyphen_char,
             hyph_lim, tab_size, talign, talign_last, tjustify, indent, ttransform, dir, wm, orient, combine, vis, lst, lst_in, lst_img, quotes,
             bcollapse, bspacing, caption_bottom, empty_hide, fill_color, text_stroke, emphasis, emph_under, under_pos, under_off, skip_ink,
-            img_render, dark, accent, orphans, widows, hanging, veil, ruby_under, ruby_align, ruby_over, text_box_edge, autospace, spacing_trim, zoom, pointer_none,
+            img_render, dark, accent, orphans, widows, hanging, veil, ruby_under, ruby_align, ruby_over, text_box_edge, text_fit, autospace, spacing_trim, zoom, pointer_none,
             fill, fill_op, fill_even, stroke, stroke_op, stroke_w, line_cap, line_join, miter, dash_off, clip_even, marker, paint_order, anchor,
             dom_base, cif_linear, ci_linear
             )

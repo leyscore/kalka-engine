@@ -2784,6 +2784,35 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             st.text_box_edge = e;
             Some(())
         }
+        "text-fit" => {
+            // none | [grow | shrink] [consistent | per-line | per-line-all]? <percentage>?
+            let mut v = (0u8, 0u8, 0f32);
+            let mut w = nw.iter().peekable();
+            let word = |t: Option<&&T>| if let Some(T::Ident(i)) = t { Some(i.to_ascii_lowercase()) } else { None };
+            v.0 = match &*word(w.next().as_ref())? {
+                "none" => 0,
+                "grow" => 1,
+                "shrink" => 2,
+                _ => return None,
+            };
+            if v.0 > 0 {
+                if let Some(m) = word(w.peek()).and_then(|m| ["consistent", "per-line", "per-line-all"].iter().position(|x| *x == m)) {
+                    v.1 = m as u8;
+                    w.next();
+                }
+                if let Some(T::Pct(p)) = w.peek() {
+                    if *p < 0.0 {
+                        return None;
+                    }
+                    v.2 = p / 100.0;
+                    w.next();
+                }
+            }
+            if w.next().is_some() {
+                return None;
+            }
+            set!(text_fit = v)
+        }
         "text-autospace" => set!(autospace = ids != Some("no-autospace")),
         "text-spacing-trim" => set!(spacing_trim = match ids? {
             "normal" => 0,

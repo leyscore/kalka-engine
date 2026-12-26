@@ -537,6 +537,73 @@ fn ctls(st: &Style) -> Option<(Vec<char>, Vec<char>)> {
     Some((o.to_vec(), c.to_vec()))
 }
 
+// ---------------------------------------------------------------- text-fit
+/// Facteur qui donne à la ligne la largeur `room` : seul le texte et ses espacements en pourcentage changent.
+fn fit_line(f: &Ifc, br: &Broken, w: f32, room: f32) -> Option<f32> {
+    let mut text = w;
+    for x in &br.li {
+        match x.k {
+            LK::Text(_) => {
+                let st = &f.it[x.it].st;
+                let n = f.tx[x.a..x.b].iter().filter(|c| **c != ' ').count() as f32;
+                let mut e = x.b;
+                if br.li.last().is_some_and(|l| std::ptr::eq(l, x)) {
+                    while e > x.a && f.tx[e - 1] == ' ' {
+                        e -= 1
+                    }
+                }
+                let gaps = f.tx[x.a..e].iter().filter(|c| **c == ' ').count() as f32;
+                text -= st.letter.raw(0.0) * (n + gaps) + st.word.raw(0.0) * gaps
+            }
+            _ => text -= x.w,
+        }
+    }
+    (text > 0.02).then(|| (room - (w - text)) / text).filter(|k| *k > 0.0)
+}
+fn fit_cap(k: f32, grow: u8, cap: f32) -> f32 {
+    match (grow, cap > 0.0) {
+        (1, true) => k.min(cap).max(1.0),
+        (1, _) => k.max(1.0),
+        (_, _) => k.max(cap).min(1.0),
+    }
+}
+/// `whole` : tout grandit d'un bloc, sinon (espacements fixes) la police est prise à sa nouvelle taille.
+/// La même boîte, texte de ses lignes agrandi. Les boîtes posées dans les lignes gardent leur taille.
+fn fitted(b: &Bx, k: f32, whole: bool) -> Bx {
+    let size = |s: &Rc<Style>| {
+        let mut s = (**s).clone();
+        s.text_fit = if whole { (9, 0, s.font_size) } else { (0, 0, 0.0) };
+        s.font_size *= k;
+        Rc::new(s)
+    };
+    let mut kids = Vec::with_capacity(b.kids.len());
+    for c in &b.kids {
+        kids.push(if matches!(c.k, K::Text(_) | K::Br) || matches!(c.k, K::Inline) && !c.oof() && !c.floating() { Rc::new(fitted(c, k, whole)) } else { c.clone() })
+    }
+    Bx {
+        id: b.id,
+        node: b.node,
+        anon: b.anon,
+        st: size(&b.st),
+        fl: b.fl.as_ref().map(size),
+        k: b.k.clone(),
+        kids,
+        edges: b.edges,
+        wrap: b.wrap.clone(),
+        ctl: b.ctl,
+        marker: b.marker.clone(),
+        legend: b.legend,
+        lent: b.lent,
+        letter: b.letter,
+        root: b.root,
+        of: b.of,
+        shell: b.shell,
+        mark: b.mark,
+        ifc: Default::default(),
+        src: b.src,
+    }
+}
+
 // ---------------------------------------------------------------- lignes
 #[derive(Clone)]
 enum LK {
@@ -631,7 +698,7 @@ impl L<'_> {
         match st.line_height {
             Lh::Normal => {
                 let f = self.f.primary(st);
-                f.asc + f.desc + f.gap.round()
+                f.asc + f.desc + if st.text_fit.0 == 9 { f.gap } else { f.gap.round() }
             }
             Lh::Num(n) => q(n * (st.font_size * 64.0).round() / 64.0),
             Lh::Px(v) => (v * 64.0).round() / 64.0,
@@ -640,6 +707,11 @@ impl L<'_> {
     /// Avec l'interligne.
     pub fn lead(&self, st: &Style) -> (f32, f32) {
         let (a, d) = self.fmet(st);
+        if st.text_fit.0 == 9 && st.line_height == Lh::Normal {
+            // Chromium garde l'interligne entier sous le texte, et en ajoute la moitié au-dessus
+            let g = self.lh(st) - a - d;
+            return (a + (g / 2.0).floor(), d + g);
+        }
         leading(a, d, self.lh(st))
     }
     pub fn ifc(&self, b: &Bx) -> Rc<Ifc> {
@@ -1467,6 +1539,30 @@ impl L<'_> {
         // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
         let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap { self.balance(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0) } else { None };
         let pretty = if matches!(st.wrap_style, WrapStyle::Pretty) && !st.nowrap { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first) } else { vec![] };
+        // `text-fit` : sans effet à côté d'un flottant
+        let fit = Some(st.text_fit).filter(|t| t.0 > 0 && !f0.it.iter().any(|i| i.k == IK::Float) && bfc.bounds(y0, 1.0, x0, x0 + cw) == (x0, x0 + cw));
+        let mut all = 1.0;
+        if let Some((grow, 0, _)) = fit {
+            // Un seul facteur : celui de la ligne la plus large
+            let mut widest: Option<f32> = None;
+            let (mut p, mut bfc) = (pt, bfc.clone());
+            let mut n = 0;
+            loop {
+                let f = if n == 0 && first { f1.as_ref().unwrap_or(&f0) } else { &f0 };
+                let r = self.brkline(b, f, p, 0.0, cw, hdef, &mut bfc, x0, y0, 0.0, pretty.iter().find(|p| p.0 == n).map(|p| p.1).or(limit), &[]);
+                let l = self.build(b, f, &r, st, 0.0, cw, x0, false, hdef);
+                if let Some(k) = fit_line(f, &r, l.w, cw) {
+                    widest = Some(widest.map_or(k, |w| w.min(k)))
+                }
+                n += 1;
+                match r.next {
+                    Some(x) if x != p => p = x,
+                    _ => break,
+                }
+            }
+            all = widest.map_or(1.0, |k| fit_cap(k, grow, st.text_fit.2))
+        }
+        let mut sized: Option<(f32, bool, B, Rc<Ifc>)> = None;
         let mut turn = 0;
         let mut last_trim = 0.0;
         let mut clr = f32::MIN;
@@ -1510,12 +1606,38 @@ impl L<'_> {
             let mut save = bfc.clone();
             // Flottants du début de ligne, posés avant que la ligne ne descende
             let mut fixed: Vec<(f32, f32, Rc<Frag>, usize)> = vec![];
+            let mut big: Option<Rc<Style>> = None;
             let (br, line) = loop {
                 *bfc = save.clone();
                 let old = self.line_fr.replace(frag.map(|f| (f.0, f.1 - y0)));
                 let br = self.brkline(b, f, pt, ind, cw, hdef, bfc, x0, ly, h, limit, &fixed);
                 self.line_fr.set(old);
-                let line = self.build(b, f, &br, &lst, ind, cw, x0, first && base.is_none(), hdef);
+                let mut br = br;
+                let mut line = self.build(b, f, &br, &lst, ind, cw, x0, first && base.is_none(), hdef);
+                if let Some((grow, how, cap)) = fit {
+                    let k = match how {
+                        0 => all,
+                        1 if br.forced || br.next.is_none() => 1.0,
+                        _ => fit_line(f, &br, line.w, cw).map_or(1.0, |k| fit_cap(k, grow, cap)),
+                    };
+                    if k != 1.0 {
+                        if !sized.as_ref().is_some_and(|s| s.0 == k && s.1 == first) {
+                            let b2 = Rc::new(fitted(b, k, !f0.it.iter().any(|i| i.k == IK::Text && (i.st.letter.raw(0.0) != 0.0 || i.st.word.raw(0.0) != 0.0))));
+                            let f2 = if first && b.fl.is_some() { Rc::new(self.build_ifc(&b2, true)) } else { self.ifc(&b2) };
+                            sized = Some((k, first, b2, f2))
+                        }
+                        let (_, _, b2, f2) = sized.as_ref().unwrap();
+                        for x in &mut br.li {
+                            if matches!(x.k, LK::Text(_)) && x.b > x.a {
+                                let it = &f2.it[x.it];
+                                x.w = cq(if x.a == it.a && x.b == it.b { f2.px[x.b] - f2.px[x.a] } else { self.piece(f2, it, x.a, x.b).1 })
+                            }
+                        }
+                        let root = if first { b2.fl.clone().unwrap_or(b2.st.clone()) } else { b2.st.clone() };
+                        line = self.build(b2, f2, &br, &root, ind, cw, x0, first && base.is_none(), hdef);
+                        big = Some(root)
+                    }
+                }
                 tries += 1;
                 if tries > 40 {
                     break (br, line);
@@ -1584,7 +1706,7 @@ impl L<'_> {
                 }
             }
             // Rognage du haut et du bas de cette ligne
-            let (hi, lo) = (line.asc - self.trim_edge(&lst, wm != Wm::Vlr), line.h - line.asc - self.trim_edge(st, wm == Wm::Vlr));
+            let (hi, lo) = (line.asc - self.trim_edge(big.as_ref().unwrap_or(&lst), wm != Wm::Vlr), line.h - line.asc - self.trim_edge(big.as_ref().unwrap_or(st), wm == Wm::Vlr));
             let mut cut = trim.0 && base.is_none() && lh > 0.0;
             let mut z = f32::MAX;
             if let Some(fr) = frag {
