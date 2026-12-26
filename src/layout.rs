@@ -1876,7 +1876,7 @@ impl<'a> L<'a> {
         }
         use Disp::*;
         match st.display {
-            FlowRoot | InlineBlock if st.line_clamp.is_some() && st.box_orient_v => {
+            FlowRoot | InlineBlock if st.line_clamp.is_some() && st.box_orient_v && !multicol(st) => {
                 let o = (self.clamp.replace(st.line_clamp), self.clamp_more.replace(false), self.clamp_dots.replace(false));
                 let ot = self.clamp_trim.replace(st.box_trim.1);
                 let save = bfc.clone();

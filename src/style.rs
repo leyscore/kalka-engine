@@ -1026,6 +1026,8 @@ pub struct Inh {
     pub synth_weight: bool,
     pub synth_style: bool,
     pub synth_caps: bool,
+    /// `text-rendering: geometricPrecision`
+    pub geometric: bool,
     pub size_adjust: Option<(u8, f32)>,
     pub palette: Rc<str>,
     pub hyphen_char: Option<Rc<str>>,
@@ -1195,6 +1197,7 @@ impl Default for Style {
             synth_weight: true,
             synth_style: true,
             synth_caps: true,
+            geometric: false,
             size_adjust: None,
             palette: "normal".into(),
             hyphen_char: None,
@@ -1399,7 +1402,7 @@ impl Style {
             && self.ji == o.ji
             && v!(
             color, font_size, fkw, fabs, weight, fstyle, stretch, caps, font_pos, emoji_variant, kerning, optical, synth_weight, synth_style,
-            synth_caps, size_adjust, line_height, letter, word, ws, nowrap, wrap_style, word_break, ov_wrap, line_break, hyphens, hyphen_char,
+            synth_caps, geometric, size_adjust, line_height, letter, word, ws, nowrap, wrap_style, word_break, ov_wrap, line_break, hyphens, hyphen_char,
             hyph_lim, tab_size, talign, talign_last, tjustify, indent, ttransform, dir, wm, orient, combine, vis, lst, lst_in, lst_img, quotes,
             bcollapse, bspacing, caption_bottom, empty_hide, fill_color, text_stroke, emphasis, emph_under, under_pos, under_off, skip_ink,
             img_render, dark, accent, orphans, widows, hanging, veil, ruby_under, ruby_align, ruby_over, text_box_edge, text_fit, math_depth, math_style, math_shift, autospace, spacing_trim, zoom, pointer_none,

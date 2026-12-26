@@ -691,6 +691,61 @@ struct Snap {
     /// Coupe dans la colonne de ruby qui précède : (rang, premier caractère, début de l'annotation, morceau)
     ruby: Option<(usize, usize, usize, usize)>,
 }
+/// Meilleure coupe en m lignes à partir d'un point : coût, limites
+struct Seek<'a> {
+    line: &'a dyn Fn(Pt, usize, bool, Option<f32>) -> Broken,
+    size: &'a dyn Fn(&Broken, usize, bool) -> (f32, bool),
+    cw: f32,
+    /// `text-wrap: balance` : la dernière ligne compte comme les autres
+    even: bool,
+    /// Ce que coûte un trait d'union en bout de ligne
+    dash: f32,
+    memo: Vec<((usize, usize, usize), Option<(f32, Vec<f32>)>)>,
+}
+impl Seek<'_> {
+    fn go(&mut self, p: Pt, i: usize, start: bool, m: usize, max: f32) -> Option<(f32, Vec<f32>)> {
+        if m == 1 {
+            let r = (self.line)(p, i, start, None);
+            let room = r.r - r.l;
+            let (w, one) = (self.size)(&r, i, start);
+            return ((r.forced || r.next.is_none()) && w <= room + 0.02).then(|| (if self.even { (room - w).max(0.0).powi(2) } else { 0.0 } + if one { ALONE } else { 0.0 }, vec![]));
+        }
+        let key = (p.it, p.off, m);
+        if let Some(x) = self.memo.iter().find(|x| x.0 == key) {
+            return x.1.clone();
+        }
+        let mut best: Option<(f32, Vec<f32>)> = None;
+        let mut lim = None;
+        loop {
+            let r = (self.line)(p, i, start, lim);
+            let (w, _) = (self.size)(&r, i, start);
+            // Un flottant à côté rétrécit la ligne, pas la limite, qui se compte sur le bloc
+            let room = r.r - r.l;
+            let side = self.cw - room;
+            let d = (room - w).max(0.0).powi(2) + if hyphened(&r) { self.dash } else { 0.0 };
+            if lim.is_some_and(|l| w + side > l + 0.02) || d - self.dash >= max || w <= 0.0 {
+                break;
+            }
+            if let (Some(n), false) = (r.next, r.forced) {
+                if let Some((c, mut v)) = self.go(n, i + 1, false, m - 1, max) {
+                    if best.as_ref().is_none_or(|b| c + d < b.0 + if self.even { 0.0 } else { -0.01 }) {
+                        v.insert(0, w + side + 0.03);
+                        best = Some((c + d, v))
+                    }
+                }
+            }
+            lim = Some(w + side - 0.05)
+        }
+        self.memo.push((key, best.clone()));
+        best
+    }
+}
+/// La ligne finit-elle par un mot coupé ?
+fn hyphened(r: &Broken) -> bool {
+    r.li.iter().rev().find_map(|x| if let LK::Text(h) = x.k { Some(h) } else { None }) == Some(true)
+}
+/// Ce que coûte un mot seul sur la dernière ligne.
+const ALONE: f32 = 50000.0;
 struct Broken {
     li: Vec<Li>,
     next: Option<Pt>,
@@ -1762,8 +1817,11 @@ impl L<'_> {
         let mut floats: Vec<(usize, Vec<(usize, bool)>)> = vec![];
         let v0 = asm.v.len();
         // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
-        let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap { self.balance(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0) } else { None };
-        let pretty = if matches!(st.wrap_style, WrapStyle::Pretty) && !st.nowrap { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first) } else { vec![] };
+        let balanced = matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap;
+        let limit = if balanced { self.balance(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0) } else { None };
+        let even = if balanced { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first, true) } else { vec![] };
+        let limit = limit.filter(|_| even.is_empty());
+        let pretty = if !even.is_empty() { even } else if matches!(st.wrap_style, WrapStyle::Pretty) && !st.nowrap { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first, false) } else { vec![] };
         // `text-fit` : sans effet à côté d'un flottant
         let fit = Some(st.text_fit).filter(|t| t.0 > 0 && !f0.it.iter().any(|i| i.k == IK::Float) && bfc.bounds(y0, 1.0, x0, x0 + cw) == (x0, x0 + cw));
         let mut all = 1.0;
@@ -2297,21 +2355,39 @@ impl L<'_> {
     /// `text-wrap: pretty` : pas de mot seul sur une courte dernière ligne. Les quatre dernières lignes du paragraphe
     /// se coupent là où le blanc, au carré, est le plus petit ; un mot seul coûte 50 000. Rend (ligne, largeur à ne pas dépasser).
     #[allow(clippy::too_many_arguments)]
-    fn pretty(&self, b: &Bx, f0: &Rc<Ifc>, f1: Option<&Rc<Ifc>>, cw: f32, hdef: Option<f32>, bfc: &Bfc, x0: f32, y0: f32, fresh: bool) -> Vec<(usize, f32)> {
-        const ALONE: f32 = 50000.0;
+    fn pretty(&self, b: &Bx, f0: &Rc<Ifc>, f1: Option<&Rc<Ifc>>, cw: f32, hdef: Option<f32>, bfc: &Bfc, x0: f32, y0: f32, fresh: bool, even: bool) -> Vec<(usize, f32)> {
         let mut out = vec![];
-        if f0.it.iter().any(|i| i.k == IK::Float) || !bfc.fl.is_empty() && bfc.bounds(y0, 1e6, x0, x0 + cw) != (x0, x0 + cw) {
+        let floats = f0.it.iter().filter(|i| i.k == IK::Float).count();
+        let lead = even && f0.it.iter().take_while(|i| i.k == IK::Float || i.k == IK::Text && f0.tx[i.a..i.b].iter().all(|c| soft(&i.st, *c))).filter(|i| i.k == IK::Float).count() == floats;
+        if floats > 0 && !lead || !bfc.fl.is_empty() && bfc.bounds(y0, 1e6, x0, x0 + cw) != (x0, x0 + cw) {
             return out;
         }
         let (l, hanging, each) = &b.st.indent;
         // Ligne : départ, début de paragraphe
         let ind = |i: usize, start: bool| if (if *each { start } else { i == 0 && fresh }) != *hanging { l.get(cw) } else { 0.0 };
         let of = |i: usize| if i == 0 && fresh { f1.unwrap_or(f0) } else { f0 };
-        let line = |p: Pt, i: usize, start: bool, w: Option<f32>| self.brkline(b, of(i), p, ind(i, start), cw, hdef, &mut bfc.clone(), x0, y0, 0.0, w, &[]);
+        let lh = self.lh(&b.st);
+        let mut beside = bfc.clone();
+        if floats > 0 {
+            self.brkline(b, of(0), Pt { it: 0, off: 0, rt: 0 }, ind(0, true), cw, hdef, &mut beside, x0, y0, lh, None, &[]);
+        }
+        let line = |p: Pt, i: usize, start: bool, w: Option<f32>| {
+            if floats == 0 {
+                return self.brkline(b, of(i), p, ind(i, start), cw, hdef, &mut bfc.clone(), x0, y0, 0.0, w, &[]);
+            }
+            // Flottants placés avec la première ligne ; les suivantes passent à côté ou dessous
+            let mut own = if i == 0 { bfc.clone() } else { beside.clone() };
+            self.brkline(b, of(i), p, ind(i, start), cw, hdef, &mut own, x0, y0 + i as f32 * lh, lh, w, &[])
+        };
         // Largeur sans les espaces de fin, et s'il n'y a qu'un mot
         let size = |r: &Broken, i: usize, start: bool| -> (f32, bool) {
             let f = of(i);
-            let mut w = ind(i, start) + r.li.iter().map(|x| x.w).sum::<f32>();
+            // Un bord fermé juste avant la coupure ne compte pas
+            let tail: f32 = if even && r.next.is_some() { r.li.iter().rev().take_while(|x| matches!(x.k, LK::Close | LK::Oof)).map(|x| x.w).sum() } else { 0.0 };
+            let mut w = ind(i, start) + r.li.iter().map(|x| x.w).sum::<f32>() - tail;
+            if hyphened(r) {
+                w += r.li.iter().rev().find(|x| matches!(x.k, LK::Text(_))).map_or(0.0, |x| self.hyphen(&f.it[x.it].st).2)
+            }
             if let Some(x) = r.li.iter().rev().find(|x| !matches!(x.k, LK::Close | LK::Oof | LK::Br)) {
                 if matches!(x.k, LK::Text(_)) {
                     if x.b < f.it[x.it].b && f.bk(x.b) == 0 {
@@ -2347,8 +2423,47 @@ impl L<'_> {
             }
             (w, one)
         };
+        // Pénalités de Minikin : trait d'union, et ligne de plus
+        let just = matches!(b.st.talign, TAlign::Justify);
+        let dash = 2.0 * b.st.font_size * cw * if just { 0.25 } else { 1.0 };
+        if even {
+            let more = if just { 0.0 } else { dash * 2.0 };
+            // Trop peu de coupes possibles, ou `::first-line` : Chromium cherche plutôt la largeur la plus petite
+            let own = |p: &usize| f0.it.iter().any(|t| *p >= t.a && *p < t.b && !matches!(t.k, IK::Oof | IK::Float));
+            if f1.is_some() || (1..f0.tx.len()).filter(|p| f0.bk(*p) > 0 && own(p)).count() < 3 {
+                return out;
+            }
+            // Seulement jusqu'au premier retour forcé
+            let first = Pt { it: 0, off: 0, rt: 0 };
+            let (mut p, mut n) = (first, 0);
+            loop {
+                let r = line(p, n, n == 0, None);
+                n += 1;
+                match r.next {
+                    _ if r.forced => break,
+                    Some(x) if x != p && n < 7 => p = x,
+                    _ => break,
+                }
+            }
+            if (2..=6).contains(&n) && !self.clamp.get().is_some_and(|c| n > c as usize) {
+                let mut k = Seek { line: &line, size: &size, cw, even: true, dash, memo: vec![] };
+                let mut best: Option<(f32, Vec<f32>)> = None;
+                for m in n..=n + 1 {
+                    if let Some((c, v)) = k.go(first, 0, true, m, f32::MAX) {
+                        let c = c + more * m as f32;
+                        if best.as_ref().is_none_or(|b| c < b.0) {
+                            best = Some((c, v))
+                        }
+                    }
+                }
+                if let Some((_, v)) = best {
+                    out.extend(v.into_iter().enumerate())
+                }
+            }
+            return out;
+        }
         // Lignes telles qu'elles viennent
-        let mut all: Vec<(Pt, bool, f32)> = vec![];
+        let mut all: Vec<(Pt, bool, f32, bool)> = vec![];
         let mut p = Pt { it: 0, off: 0, rt: 0 };
         let mut start = true;
         let mut para = 0;
@@ -2356,55 +2471,14 @@ impl L<'_> {
             let i = all.len();
             let r = line(p, i, start, None);
             let (w, one) = size(&r, i, start);
-            all.push((p, start, w));
+            all.push((p, start, w, hyphened(&r)));
             start = r.forced;
             let end = r.forced || r.next.is_none();
-            if end && i > para && one && w < cw / 3.0 {
+            if end && i > para && (one || all[i - 1].3) && w < cw / 3.0 {
                 let n = (i + 1 - para).min(4);
                 let s = i + 1 - n;
-                let worst = all[s..i].iter().map(|x| (cw - x.2).powi(2)).sum::<f32>() + ALONE;
-                // Meilleure coupe en m lignes à partir d'un point : coût, limites
-                struct Seek<'a> {
-                    line: &'a dyn Fn(Pt, usize, bool, Option<f32>) -> Broken,
-                    size: &'a dyn Fn(&Broken, usize, bool) -> (f32, bool),
-                    cw: f32,
-                    memo: Vec<((usize, usize, usize), Option<(f32, Vec<f32>)>)>,
-                }
-                impl Seek<'_> {
-                    fn go(&mut self, p: Pt, i: usize, start: bool, m: usize, max: f32) -> Option<(f32, Vec<f32>)> {
-                        if m == 1 {
-                            let r = (self.line)(p, i, start, None);
-                            let (w, one) = (self.size)(&r, i, start);
-                            return ((r.forced || r.next.is_none()) && w <= self.cw + 0.02).then(|| (if one { ALONE } else { 0.0 }, vec![]));
-                        }
-                        let key = (p.it, p.off, m);
-                        if let Some(x) = self.memo.iter().find(|x| x.0 == key) {
-                            return x.1.clone();
-                        }
-                        let mut best: Option<(f32, Vec<f32>)> = None;
-                        let mut lim = None;
-                        loop {
-                            let r = (self.line)(p, i, start, lim);
-                            let (w, _) = (self.size)(&r, i, start);
-                            let d = (self.cw - w).max(0.0).powi(2);
-                            if lim.is_some_and(|l| w > l + 0.02) || d >= max || w <= 0.0 {
-                                break;
-                            }
-                            if let (Some(n), false) = (r.next, r.forced) {
-                                if let Some((c, mut v)) = self.go(n, i + 1, false, m - 1, max) {
-                                    if best.as_ref().is_none_or(|b| c + d < b.0 - 0.01) {
-                                        v.insert(0, w + 0.03);
-                                        best = Some((c + d, v))
-                                    }
-                                }
-                            }
-                            lim = Some(w - 0.05)
-                        }
-                        self.memo.push((key, best.clone()));
-                        best
-                    }
-                }
-                let mut k = Seek { line: &line, size: &size, cw, memo: vec![] };
+                let worst = all[s..i].iter().map(|x| (cw - x.2).powi(2) + if x.3 { dash } else { 0.0 }).sum::<f32>() + ALONE;
+                let mut k = Seek { line: &line, size: &size, cw, even: false, dash, memo: vec![] };
                 if let Some((c, v)) = k.go(all[s].0, s, all[s].1, n, worst + 1.0) {
                     if c < worst - 0.01 {
                         out.extend(v.into_iter().enumerate().map(|(j, w)| (s + j, w)))

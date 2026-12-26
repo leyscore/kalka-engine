@@ -2529,6 +2529,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "font-optical-sizing" => set!(optical = ids? != "none"),
         "font-synthesis-weight" => set!(synth_weight = ids? != "none"),
         "font-synthesis-style" => set!(synth_style = ids? != "none"),
+        "text-rendering" => set!(geometric = ids? == "geometricprecision"),
         "font-synthesis-small-caps" => set!(synth_caps = ids? != "none"),
         "font-synthesis" => {
             st.synth_weight = nw.iter().any(|x| x.is("weight"));
@@ -4783,7 +4784,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             Some(())
         }
         // Reconnues mais sans effet sur une image fixe
-        "cursor" | "user-select" | "-webkit-user-select" | "scroll-behavior" | "touch-action" | "-webkit-font-smoothing" | "text-rendering" | "caret-color"
+        "cursor" | "user-select" | "-webkit-user-select" | "scroll-behavior" | "touch-action" | "-webkit-font-smoothing" | "caret-color"
         | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "timeline-scope"
         | "interpolate-size" | "animation-timeline" | "color-adjust" | "speak" | "size" | "page"
