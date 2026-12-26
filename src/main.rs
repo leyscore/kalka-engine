@@ -1,19 +1,19 @@
-//! Ligne de commande : une image par page.
+//! Command line: one image per page.
 fn shot(g: &kalka_engine::Tools, src: &str, out: &str, w: u32, h: u32) -> Result<(), String> {
     let url = if src.contains("://") {
         src.to_string()
     } else {
-        let p = std::fs::canonicalize(src.split(['#', '?']).next().unwrap()).map_err(|e| format!("{src} : {e}"))?;
+        let p = std::fs::canonicalize(src.split(['#', '?']).next().unwrap()).map_err(|e| format!("{src}: {e}"))?;
         let to = src.find('#').map_or("", |i| &src[i..]);
         let p = p.display().to_string();
-        // Windows : le chemin commence par deux barres et un point d’interrogation, on garde /C:/dossier/page.html
+        // Windows: the path starts with two bars and a question mark, keep /C:/folder/page.html
         #[cfg(windows)]
         let p = format!("/{}", p.trim_start_matches(r"\\?\").replace('\\', "/"));
         format!("file://{}{to}", p.replace('%', "%25"))
     };
-    let l = kalka_engine::shot(g, &url, w, h).ok_or(format!("{src} : page illisible"))?;
-    // Sans perte et rapide : le banc relit aussitôt l'image
-    let f = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| format!("{out} : {e}"))?);
+    let l = kalka_engine::shot(g, &url, w, h).ok_or(format!("{src}: cannot read this page"))?;
+    // Lossless and fast: the test bench reads the image straight away
+    let f = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| format!("{out}: {e}"))?);
     let e = image::codecs::png::PngEncoder::new_with_quality(f, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Sub);
     use image::ImageEncoder;
     let px: Vec<u8> = l.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -24,7 +24,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let opt = |n: &str| a.iter().position(|x| x == n).and_then(|i| a.get(i + 1));
     let num = |n: &str, d: u32| opt(n).and_then(|v| v.parse().ok()).unwrap_or(d);
-    // Les pages très imbriquées demandent beaucoup de pile
+    // Deeply nested pages need a lot of stack
     let run = std::thread::Builder::new().stack_size(1 << 30);
     let ok = run
         .spawn({
@@ -36,7 +36,7 @@ fn main() {
                 }
                 (Some("lot"), Some(s)) => {
                     let Ok(t) = std::fs::read_to_string(&s) else {
-                        eprintln!("{s} : illisible");
+                        eprintln!("{s}: cannot read");
                         return false;
                     };
                     std::panic::set_hook(Box::new(|_| {}));
@@ -66,7 +66,7 @@ fn main() {
                     ok
                 }
                 _ => {
-                    eprintln!("kalka-engine shot page.html -o image.png --width 1280 --height 800\nkalka-engine lot liste.tsv");
+                    eprintln!("kalka-engine shot page.html -o image.png --width 1280 --height 800\nkalka-engine lot list.tsv");
                     false
                 }
             }

@@ -528,6 +528,8 @@ pub struct Track {
     pub min: Ts,
     pub max: Ts,
     pub fit: Option<LP>,
+    /// Pistes nées d'une même répétition : elles s'arrondissent ensemble. 0 = piste seule
+    pub grp: u32,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tl {

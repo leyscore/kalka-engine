@@ -90,7 +90,7 @@ enum Mode {
     /// Rangées d'une grille sans hauteur connue
     Rows,
 }
-const AUTO: Track = Track { min: Ts::Auto, max: Ts::Auto, fit: None };
+const AUTO: Track = Track { min: Ts::Auto, max: Ts::Auto, fit: None, grp: 0 };
 
 fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Option<usize>) -> Axis {
     let mut tr = vec![];
@@ -105,6 +105,12 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
             _ => 0.0,
         }
     };
+    fn group(tr: &mut [Track], l: &[Tl], s: usize) {
+        let n = l.iter().filter(|x| matches!(x, Tl::Track(_))).count().max(1);
+        for (i, t) in tr.iter_mut().enumerate() {
+            t.grp = ((s as u32 + 1) << 12) + (i % n) as u32
+        }
+    }
     fn flat(l: &[Tl], tr: &mut Vec<Track>, nm: &mut Names) {
         for x in l {
             match x {
@@ -114,9 +120,11 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
                     nm.push(vec![])
                 }
                 Tl::Repeat(n, l) => {
+                    let s = tr.len();
                     for _ in 0..(*n).max(1).min(10000) {
                         flat(l, tr, nm)
                     }
+                    group(&mut tr[s..], l, s)
                 }
             }
         }
@@ -172,6 +180,7 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
                 for _ in 0..n {
                     flat(l, &mut tr, &mut nm)
                 }
+                group(&mut tr[s..], l, s);
                 if *k == -1 {
                     fit = Some((s, tr.len()))
                 }
@@ -224,7 +233,8 @@ impl L<'_> {
         for i in 0..2 {
             if an[i] > expl0[i] && !ax[i].sub {
                 for k in expl0[i]..an[i] {
-                    let t = if autos[i].is_empty() { AUTO } else { autos[i][(k - expl0[i]) % autos[i].len()].clone() };
+                    let m = (k - expl0[i]) % autos[i].len().max(1);
+                    let t = autos[i].get(m).map_or(AUTO, |t| Track { grp: (1 << 31) + m as u32, ..t.clone() });
                     ax[i].tracks.push(t);
                     ax[i].names.push(vec![])
                 }
@@ -1632,7 +1642,7 @@ impl L<'_> {
 }
 /// Pistes reçues, déjà mesurées.
 fn given(v: &[f32]) -> Vec<Track> {
-    v.iter().map(|x| Track { min: Ts::Len(LP::Px(*x)), max: Ts::Len(LP::Px(*x)), fit: None }).collect()
+    v.iter().map(|x| Track { min: Ts::Len(LP::Px(*x)), max: Ts::Len(LP::Px(*x)), fit: None, grp: 0 }).collect()
 }
 /// Noms des lignes de la zone d'une sous-grille, dans son sens de lecture.
 fn names_for(pl: &Placed, g: &Gi, i: usize, back: bool) -> Names {
@@ -1966,25 +1976,35 @@ Mode::Max => c.min.min(if (s..e).all(|i| kmax[i] == K::Fix) { ((s..e).map(|i| li
             cut[c.s.min(n)] = true;
             cut[(c.s + c.n).min(n)] = true
         }
-        let mut left = 0f64;
-        let mut i = 0;
-        while i < n {
-            let mut e = i + 1;
-            while e < n && !cut[e] && fr[e] == fr[i] && base[e] == base[i] {
-                e += 1
+        // Tout en simple précision, comme Chromium : ses rares 64e perdus tombent aux mêmes largeurs
+        let raw = f as f32 * 64.0;
+        let mut left = 0f32;
+        let mut done = vec![false; n];
+        for i in 0..n {
+            if done[i] || fr[i] <= 0.0 {
+                continue;
             }
-            if fr[i] > 0.0 {
-                // Produit en simple précision, comme Chromium : ses rares 64e perdus tombent aux mêmes largeurs
-                let part = (f as f32 * (fr[i] * (e - i) as f32)) as f64 * 64.0 + left;
-                let whole = (part + f64::EPSILON).floor();
-                if whole / 64.0 > (base[i] * (e - i) as f32) as f64 {
-                    let each = (whole / (e - i) as f64).floor();
-                    base[i..e].fill((each / 64.0) as f32);
-                    base[e - 1] = ((whole - each * (e - i - 1) as f64) / 64.0) as f32;
-                    left = part.fract()
+            let mut set = vec![i];
+            for j in i + 1..n {
+                if cut[j] || t[j].grp >> 12 != t[i].grp >> 12 || t[i].grp == 0 {
+                    break;
+                }
+                if t[j].grp == t[i].grp && base[j] == base[i] {
+                    set.push(j);
+                    done[j] = true
                 }
             }
-            i = e
+            let k = set.len();
+            let part = raw * (fr[i] * k as f32) + left;
+            let whole = part.floor();
+            if whole >= base[i] * k as f32 * 64.0 {
+                let each = (whole / k as f32).floor();
+                for j in &set {
+                    base[*j] = each / 64.0
+                }
+                base[set[k - 1]] = (whole - each * (k - 1) as f32) / 64.0;
+                left = part - whole
+            }
         }
     }
     // Étirer les pistes auto

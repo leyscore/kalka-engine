@@ -62,7 +62,7 @@ std::thread::Builder::new().stack_size(kalka_engine::STACK).spawn(|| {
 });
 ```
 
-The full guide is in [API.md](API.md) (in French for now), with programs in `examples/`.
+The full guide is in [API.md](API.md), with programs in `examples/`.
 
 From the command line:
 

@@ -1,5 +1,5 @@
 html,body,div,p,h1,h2,h3,h4,h5,h6,ul,ol,dl,dt,dd,menu,dir,address,article,aside,blockquote,center,dialog,figure,figcaption,footer,form,header,hgroup,main,nav,pre,search,section,summary,details,fieldset,hr,listing,plaintext,xmp,legend,optgroup,option,frameset,frame{display:block}
-head,link,meta,script,style,title,base,template,noframes,param,datalist,area,rp,source,track,noembed,noscript{display:none}
+head,link,meta,script,style,title,base,template,noframes,param,datalist,area,rp,source,track,noembed{display:none}noscript{display:none!important}
 [hidden]{display:none}
 [hidden=until-found i]{display:block;content-visibility:hidden}
 input[type=hidden i]{display:none!important}

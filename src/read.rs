@@ -15,23 +15,23 @@ use crate::style::*;
 use crate::svg::{Laid, Run};
 use std::rc::Rc;
 
-/// Un morceau de texte sur une ligne.
+/// A piece of text on one line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trait {
-    /// Nœud texte ; sur une ligne vide, le `<br>` ou l'élément sans texte
+    /// Text node; on an empty line, the `<br>` or the element without text
     pub node: usize,
-    /// Caractères du nœud, comptés comme dans le document
+    /// Characters of the node, counted as in the document
     pub from: u32,
     pub to: u32,
-    /// Place avant transformation : x, y, largeur, hauteur
+    /// Place before transforms: x, y, width, height
     pub rect: [f32; 4],
-    /// Du repère de `rect` vers la page
+    /// From the space of `rect` to the page
     pub matrix: [f32; 9],
-    /// Bord avant chaque caractère, puis bord final, depuis le début de `rect`
+    /// Edge before each character, then the final edge, from the start of `rect`
     pub xs: Vec<f32>,
-    /// De droite à gauche : `xs` décroît
+    /// Right to left: `xs` decreases
     pub rtl: bool,
-    /// Écriture verticale : `xs` se compte vers le bas
+    /// Vertical writing: `xs` counts downwards
     pub vertical: bool,
 }
 
@@ -776,57 +776,57 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
 }
 
 // ---------------------------------------------------------------- textes à exporter
-/// Un texte affiché : une ligne, un style.
+/// A displayed text: one line, one style.
 #[derive(Clone, Debug)]
 pub struct Ligne {
-    /// Nœud texte du document, ou élément qui porte une puce, un champ, un `::before`
+    /// Text node of the document, or the element that carries a marker, a field or a `::before`
     pub node: usize,
-    /// Nombre de boîtes de `boxes()` peintes avant ce texte : il passe juste devant la boîte `after - 1`
+    /// Number of boxes of `boxes()` painted before this text: it goes just in front of box `after - 1`
     pub after: usize,
-    /// Texte tel qu'il s'affiche
+    /// Text as displayed
     pub text: String,
-    /// Place avant transformation : x, y, largeur, hauteur
+    /// Place before transforms: x, y, width, height
     pub rect: [f32; 4],
-    /// Hauteur (ou abscisse, en écriture verticale) de la ligne de base
+    /// Height (or abscissa, in vertical writing) of the baseline
     pub baseline: f32,
     pub matrix: [f32; 9],
-    /// Zone de la page où il reste visible
+    /// Area of the page where it stays visible
     pub clip: [f32; 4],
-    /// Famille réellement utilisée par la première lettre
+    /// Family really used by the first letter
     pub family: String,
     pub size: f32,
     pub weight: f32,
     pub italic: bool,
-    /// Rouge, vert, bleu, opacité, de 0 à 1, en sRGB
+    /// Red, green, blue, opacity, from 0 to 1, in sRGB
     pub color: [f32; 4],
     pub letter_spacing: f32,
-    /// Couleur de chaque trait présent
+    /// Colour of each line that is present
     pub underline: Option<[f32; 4]>,
     pub overline: Option<[f32; 4]>,
     pub strike: Option<[f32; 4]>,
     pub letters: Vec<Lettre>,
-    /// Puce dessinée (rond, carré, triangle) : son contour, au même repère que `rect`
+    /// Drawn marker (disc, square, triangle): its outline, in the same space as `rect`
     pub shape: Vec<Seg>,
 }
 #[derive(Clone, Debug)]
 pub struct Lettre {
     pub font: u32,
     pub glyph: u32,
-    /// Origine sur la ligne de base, au même repère que `rect`
+    /// Origin on the baseline, in the same space as `rect`
     pub x: f32,
     pub y: f32,
-    /// Axes du glyphe : (a, b, c, d), soit (1, 0, 0, 1) sauf en écriture verticale
+    /// Axes of the glyph: (a, b, c, d), that is (1, 0, 0, 1) except in vertical writing
     pub axes: [f32; 4],
     pub advance: f32,
-    /// Ce que la lettre représente ; vide pour les morceaux suivants d'un même groupe
+    /// What the letter stands for; empty for the following pieces of the same cluster
     pub text: String,
 }
-/// Dessin d'un glyphe, en millièmes de la taille du texte, y vers le bas.
+/// Shape of a glyph, in thousandths of the text size, y pointing down.
 #[derive(Clone, Debug)]
 pub enum Forme {
-    /// Contour à remplir (règle non nulle), penché s'il le faut. `bold` : trait à ajouter autour, pour un faux gras.
+    /// Outline to fill (non-zero rule), slanted if needed. `bold`: stroke to add around it, for synthetic bold.
     Contour { path: Vec<Seg>, bold: f32 },
-    /// Lettre en couleur : image PNG, x, y, largeur, hauteur
+    /// Colour letter: PNG image, x, y, width, height
     Image { png: Vec<u8>, rect: [f32; 4] },
 }
 fn map(p: &[Seg], f: &dyn Fn(f32, f32) -> (f32, f32)) -> Vec<Seg> {

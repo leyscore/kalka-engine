@@ -8,34 +8,34 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
-/// Contenu d'une adresse. Un `Vec<u8>` ou un `Arc<[u8]>` y entre sans copie.
+/// Content of an address. A `Vec<u8>` or an `Arc<[u8]>` goes in without a copy.
 #[derive(Clone)]
 pub struct Data(Kept);
 #[derive(Clone)]
 enum Kept {
     Bytes(Arc<dyn AsRef<[u8]> + Send + Sync>),
-    /// Chemin, longueur et date
+    /// Path, length and date
     Disk(Arc<(PathBuf, u64, Option<std::time::SystemTime>)>),
-    /// Nom, longueur, et de quoi lire au moins les `n` premiers octets
+    /// Name, length, and a way to read at least the first `n` bytes
     Asked(Arc<(String, u64, Reader)>),
 }
 type Reader = Box<dyn Fn(usize) -> Option<Vec<u8>> + Send + Sync>;
 impl Data {
-    /// N'importe quels octets déjà en mémoire.
+    /// Any bytes already in memory.
     pub fn new(d: impl AsRef<[u8]> + Send + Sync + 'static) -> Data {
         Data(Kept::Bytes(Arc::new(d)))
     }
-    /// Un fichier du disque, relu à chaque décodage au lieu de rester en mémoire. Rien si on ne peut pas l'ouvrir.
-    /// S'il change, donner de nouveau son contenu avec `Engine::provide`.
+    /// A file on disk, read again at each decoding instead of staying in memory. Nothing if it cannot be opened.
+    /// If it changes, give its content again with `Engine::provide`.
     pub fn file(p: impl Into<PathBuf>) -> Option<Data> {
         let p = p.into();
         let m = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
         std::fs::File::open(&p).ok()?;
         Some(Data(Kept::Disk(Arc::new((p, m.len(), m.modified().ok())))))
     }
-    /// Un contenu lu à la demande à chaque décodage, comme une entrée d'archive. `name` le désigne dans tout le programme :
-    /// deux contenus de même nom et de même longueur sont tenus pour identiques, il doit donc dire l'archive, sa version
-    /// et l'entrée. `read(n)` rend les `n` premiers octets, ou davantage ; `usize::MAX` les demande tous.
+    /// A content read on demand at each decoding, like an archive entry. `name` identifies it in the whole program:
+    /// two contents with the same name and length are taken as identical, so it must tell the archive, its version
+    /// and the entry. `read(n)` returns the first `n` bytes, or more; `usize::MAX` asks for all of them.
     pub fn lazy(name: impl Into<String>, len: u64, read: impl Fn(usize) -> Option<Vec<u8>> + Send + Sync + 'static) -> Data {
         Data(Kept::Asked(Arc::new((name.into(), len, Box::new(read)))))
     }
@@ -291,13 +291,13 @@ const LARGE: usize = 512 << 10;
 /// Un niveau de cette taille est gardé dès qu'une photo est décodée
 const SMALL: usize = 64 << 10;
 
-/// Octets de photos décodées gardés au plus par tout le programme (256 Mo au départ).
-/// Un dessin en cours garde toujours les siens.
+/// Bytes of decoded photos kept at most by the whole program (256 MB at first).
+/// A drawing in progress always keeps its own.
 pub fn set_photo_budget(n: usize) {
     BUDGET.store(n, Relaxed);
     with(|c| c.trim())
 }
-/// Octets de photos décodées gardés en ce moment.
+/// Bytes of decoded photos kept right now.
 pub fn photo_bytes() -> usize {
     with(|c| c.bytes)
 }

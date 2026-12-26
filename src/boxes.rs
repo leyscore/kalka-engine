@@ -1474,7 +1474,7 @@ impl<'a> Builder<'a> {
             if ok(&k) {
                 flush(&mut run, &mut o);
                 o.push(k)
-            } else if matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))) && (run.is_empty() || !blank(&k)) {
+            } else if matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))) {
                 // Du blanc entre les parties d'un tableau ne fait jamais de cellule
             } else if run.is_empty() && k.oof() {
                 o.push(k)
@@ -1509,6 +1509,13 @@ impl<'a> Builder<'a> {
     // ------------------------------------------------------------ éléments HTML particuliers
     /// Image qui n'a pas pu être lue : une vignette et le texte de remplacement.
     fn missing(&self, n: NodeId, st: &Rc<Style>, alt: &str, src: bool, quirks: bool) -> Option<Vec<B>> {
+        // Sans doctype, un seul côté donné vaut pour les deux
+        let mut st = st.clone();
+        if quirks && st.width.is_auto() != st.height.is_auto() && st.aspect.is_none() {
+            let s = Rc::make_mut(&mut st);
+            if s.width.is_auto() { s.width = s.height.clone() } else { s.height = s.width.clone() }
+        }
+        let st = &st;
         let z = st.zoom;
         let hollow = |w: f32, h: f32| K::Repl(Rc::new(Repl { k: RK::Empty, w: Some(w), h: Some(h), ratio: None, view: None, over: None }));
         let nothing = || Some(vec![Rc::new(self.bx(Some(n), st.clone(), hollow(0.0, 0.0), vec![]))]);
@@ -1864,8 +1871,8 @@ impl<'a> Builder<'a> {
         let ch = self.c.fonts.metrics(st)[1];
         let lh = match st.line_height {
             Lh::Normal => f.asc + f.desc + f.gap.round(),
-            Lh::Num(k) => k * st.font_size,
-            Lh::Px(v) => v,
+            Lh::Num(k) => q(k * (st.font_size * 64.0).round() / 64.0),
+            Lh::Px(v) => (v * 64.0).round() / 64.0,
         };
         // Largeur moyenne d'un caractère, comme dans la table OS/2
         let avg = f.face.avg.map(|a| a * f.size).unwrap_or(ch);
@@ -2225,7 +2232,8 @@ impl<'a> Builder<'a> {
                         // Le texte se coupe au bord du contenu, pas dans la marge intérieure
                         let ed = Rc::make_mut(&mut s);
                         (ed.ovx, ed.ovy) = (Overflow::Clip, Overflow::Clip);
-                        let lh = lh.max(f.asc + f.desc + f.gap.round());
+                        // Une hauteur en pourcentage ou en mot-clé ramène l'interligne à celui de la police
+                        let lh = if matches!(st.height, Size::Auto | Size::Stretch) { lh.max(nat) } else { f.asc + f.desc + f.gap.round() };
                         // Le champ réserve la place du caractère le plus large de la police
                         let avg = avg.max(avg.round());
                         let mx = f.face.xmax.filter(|_| f.face.avg.is_some()).map(|a| (a * f.size).round()).unwrap_or(0.0);

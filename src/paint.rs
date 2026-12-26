@@ -184,23 +184,23 @@ pub struct Before {
     pub looks: Vec<Look>,
     pub recs: Vec<Rec>,
 }
-/// Un trou ouvert dans la page : ce qui se dessine derrière elle s'y voit.
+/// A hole opened in the page: what is drawn behind the page shows through it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trou {
     pub node: usize,
-    /// x, y, largeur, hauteur avant transformation, en pixels CSS
+    /// x, y, width, height before transforms, in CSS pixels
     pub rect: [f32; 4],
-    /// Matrice vers la page, par lignes
+    /// Matrix to the page, by rows
     pub matrix: [f32; 9],
-    /// Rayons horizontal et vertical : haut gauche, haut droite, bas droite, bas gauche
+    /// Horizontal and vertical radii: top left, top right, bottom right, bottom left
     pub radii: [[f32; 2]; 4],
-    /// Zone de la page où le trou reste visible
+    /// Area of the page where the hole stays visible
     pub clip: [f32; 4],
-    /// Parent arrondi qui le découpe aussi
+    /// Rounded parent that clips it too
     pub round: Option<Arrondi>,
 }
 impl Trou {
-    /// Rectangle de la page qui contient sa partie visible.
+    /// Rectangle of the page that contains its visible part.
     pub fn seen(&self) -> [f32; 4] {
         let r = |a: [f32; 4]| Rect::new(a[0], a[1], a[2], a[3]);
         r(self.rect).map(&H(self.matrix)).inter(&r(self.clip)).arr()
@@ -1403,7 +1403,7 @@ impl<'a> Painter<'a> {
             }
             FK::Text(t) => {
                 if vis {
-                    let w = *t.pos.last().unwrap_or(&0.0);
+                    let w = crate::inline::cq(*t.pos.last().unwrap_or(&0.0));
                     let a = along(st, f, x, y);
                     for r in env.decos.iter().filter_map(|d| d.run.as_ref()) {
                         let mut r = r.borrow_mut();
@@ -4023,10 +4023,10 @@ impl<'a> Painter<'a> {
                     // Un bout négatif prolonge le premier morceau, un bout positif en traverse plusieurs
                     let p = along(st, f, x, y);
                     let (mut b, mut c) = (p, p + tw);
-                    if b <= l.1 + 0.01 {
+                    if b <= l.1 + 0.02 {
                         b += s.min(0.0)
                     }
-                    if c >= l.2 - 0.01 {
+                    if c >= l.2 - 0.02 {
                         c -= e.min(0.0)
                     }
                     b = b.max(l.1 + s);

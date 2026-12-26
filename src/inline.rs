@@ -50,7 +50,7 @@ pub struct Ifc {
     /// Limites de graphèmes
     gb: Vec<bool>,
     /// Avances cumulées
-    px: Vec<f32>,
+    px: Vec<f64>,
     uns: Vec<bool>,
     /// Niveau de base par paragraphe : (fin, niveau)
     paras: Vec<(usize, u8)>,
@@ -761,6 +761,12 @@ struct Broken {
     /// Colonnes sans ouverture ou sans fermeture sur cette ligne : premier et dernier morceaux
     rcol: Vec<(usize, usize, usize)>,
 }
+impl Ifc {
+    /// Largeur du texte entre deux caractères.
+    fn wd(&self, a: usize, b: usize) -> f32 {
+        (self.px[b] - self.px[a]) as f32
+    }
+}
 struct Node {
     bx: Option<B>,
     st: Rc<Style>,
@@ -975,7 +981,7 @@ impl L<'_> {
         f.px.push(0.0);
         for a in adv {
             s += a as f64;
-            f.px.push(s as f32)
+            f.px.push(s)
         }
     }
     /// Petit blanc entre un idéogramme et une lettre ou un chiffre, même d'un élément à l'autre.
@@ -1301,7 +1307,7 @@ impl L<'_> {
             return (Rc::default(), 0.0);
         }
         if a == it.a && b == it.b {
-            return (it.gl.clone(), f.px[b] - f.px[a]);
+            return (it.gl.clone(), f.wd(a, b));
         }
         let safe = (a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b]);
         let mut g: Vec<Glyph> = if safe {
@@ -1603,7 +1609,7 @@ impl L<'_> {
                         while e > f.it[*t].a && soft(&f.it[*t].st, f.tx[e - 1]) {
                             e -= 1
                         }
-                        sp = f.px[*z] - f.px[e]
+                        sp = f.wd(e, *z)
                     }
                     if o.pend.is_empty() && (empty || w - sp + fw <= lim(&o)) {
                         let (x, fy, fr) = self.float(k, &b.st, cw, hdef, bfc, x0, y, self.line_fr.get());
@@ -1714,7 +1720,7 @@ impl L<'_> {
                             }
                             // Fin d'élément : l'espace pend seulement si la ligne peut couper après
                         }
-                        let tw = cq(f.px[te] - f.px[a] - if te < it.b { f.asp.iter().find(|s| s.0 == te).map_or(0.0, |s| s.1) } else { 0.0 });
+                        let tw = cq(f.wd(a, te) - if te < it.b { f.asp.iter().find(|s| s.0 == te).map_or(0.0, |s| s.1) } else { 0.0 });
                         let av = lim(&o);
                         if w + tw > av && !over && (te > cur || !hang) {
                             if let Some(s) = best.take() {
@@ -1737,7 +1743,7 @@ impl L<'_> {
                                     if !f.gb[p] {
                                         continue;
                                     }
-                                    let pw = if f.uns[p] { self.piece_w(f, it, a, p) } else { f.px[p] - f.px[a] };
+                                    let pw = if f.uns[p] { self.piece_w(f, it, a, p) } else { f.wd(a, p) };
                                     if w + cq(pw) > av {
                                         break;
                                     }
@@ -1770,7 +1776,7 @@ impl L<'_> {
                             }
                             continue;
                         }
-                        let sw = w + cq(f.px[e] - f.px[a]);
+                        let sw = w + cq(f.wd(a, e));
                         if !hy || sw + self.hyphen(st).2 <= av || best.is_none() {
                             best = Some(Snap { cut: Some((i, a, e)), w: sw, hy, pt: Pt { it: i, off: e, rt: 0 }, ..snap!(start) })
                         }
@@ -1778,7 +1784,7 @@ impl L<'_> {
                             return done(o, best.unwrap(), bfc, self);
                         }
                     }
-                    let tw = cq(if a == it.a { f.px[it.b] - f.px[a] } else { self.piece_w(f, it, a, it.b) });
+                    let tw = cq(if a == it.a { f.wd(a, it.b) } else { self.piece_w(f, it, a, it.b) });
                     o.li.push(Li { it: i, a, b: it.b, w: tw, k: LK::Text(false) });
                     w += tw;
                     o.content = true;
@@ -1914,7 +1920,7 @@ impl L<'_> {
                         for x in &mut br.li {
                             if matches!(x.k, LK::Text(_)) && x.b > x.a {
                                 let it = &f2.it[x.it];
-                                x.w = cq(if x.a == it.a && x.b == it.b { f2.px[x.b] - f2.px[x.a] } else { self.piece_w(f2, it, x.a, x.b) })
+                                x.w = cq(if x.a == it.a && x.b == it.b { f2.wd(x.a, x.b) } else { self.piece_w(f2, it, x.a, x.b) })
                             }
                         }
                         let root = if first { b2.fl.clone().unwrap_or(b2.st.clone()) } else { b2.st.clone() };
@@ -2399,7 +2405,7 @@ impl L<'_> {
                         e -= 1
                     }
                     // Même mesure que pour couper la ligne, avant tout crénage refait au bord
-                    w += (f.px[e] - f.px[x.a]).max(x.w - (f.px[x.b] - f.px[e])) - x.w
+                    w += (f.wd(x.a, e)).max(x.w - (f.wd(e, x.b))) - x.w
                 }
             }
             let mut some = false;
@@ -2600,7 +2606,7 @@ impl L<'_> {
                                 let mut p = f.it[n].a;
                                 let mut seg = 0f32;
                                 for e in c.2.iter().copied().chain([it.a]) {
-                                    seg = seg.max(cq(f.px[(p..e).rev().find(|x| f.tx[*x] != ' ').map_or(p, |x| x + 1)] - f.px[p]));
+                                    seg = seg.max(cq(f.wd(p, (p..e).rev().find(|x| f.tx[*x] != ' ').map_or(p, |x| x + 1))));
                                     p = e
                                 }
                                 // L'annotation déborde alors autour de ce morceau
@@ -2730,22 +2736,22 @@ impl L<'_> {
                         while t > c && f.tx[t - 1] == ' ' && !matches!(st.ws, WsCollapse::BreakSpaces) && !(st.nowrap && !soft(st, ' ')) {
                             t -= 1
                         }
-                        let full = f.px[e] - f.px[c];
+                        let full = f.wd(c, e);
                         // Coupée là, la dernière lettre garde son crénage avec l'espace ; en fin de texte elle le perd
                         let last = st.ws == WsCollapse::Collapse && e == it.b && (e >= f.tx.len() || f.tx[e] == '\n');
                         let sp = if t > c && t < e && (f.uns[t] && last || f.uns[c]) {
                             let g = self.piece(&f, it, c, if last { t } else { e }).0;
                             full - g.iter().filter(|g| (g.cl as usize) < t).map(|g| g.adv).sum::<f32>()
                         } else {
-                            f.px[e] - f.px[t]
+                            f.wd(t, e)
                         };
                         // Un mot va d'une place arrondie à l'autre dans son texte
-                        cur += cq(f.px[e] - f.px[a]) - cq(f.px[c] - f.px[a]);
+                        cur += cq(f.wd(a, e)) - cq(f.wd(a, c));
                         // Ce qui pend s'ôte d'une largeur déjà arrondie : le reste s'arrondit donc à part
                         let hang = |w: f32| cq(w) - cq(w - sp);
-                        let sp = hang(f.px[e] - f.px[a]);
+                        let sp = hang(f.wd(a, e));
                         if t > c { tc = sp } else { tc += sp }
-                        line = l0 + cq(f.px[e] - f.px[a]);
+                        line = l0 + cq(f.wd(a, e));
                         if t > c { tl = 0.0 }
                         if soft(st, ' ') { tl += sp } else { tl = 0.0 }
                         if e < it.b {
@@ -2844,7 +2850,7 @@ impl L<'_> {
     }
     /// Largeur d'une base de ruby à partir du caractère `p`, dans le morceau `i`.
     fn base_w(&self, f: &Ifc, c: &(usize, usize, Vec<usize>), p: usize, i: usize) -> f32 {
-        f.it[i..=c.1].iter().map(|t| if t.k == IK::Text { cq(f.px[t.b] - f.px[p.max(t.a)]) } else { self.edge(t, 0.0) }).sum()
+        f.it[i..=c.1].iter().map(|t| if t.k == IK::Text { cq(f.wd(p.max(t.a), t.b)) } else { self.edge(t, 0.0) }).sum()
     }
     /// Largeur d'un morceau d'annotation.
     fn part_w(&self, rt: &B, part: Option<(usize, usize, usize)>) -> f32 {
@@ -2857,7 +2863,7 @@ impl L<'_> {
         while e > a && f.tx[e - 1] == ' ' {
             e -= 1
         }
-        cq(f.px[e] - f.px[a])
+        cq(f.wd(a, e))
     }
     /// Une base trop large passe à la ligne avec son annotation : la place se partage selon leurs largeurs.
     /// `must` : rien d'autre ne peut passer à la ligne. Rend vrai si la ligne finit là.
@@ -2882,7 +2888,7 @@ impl L<'_> {
             }
             e
         };
-        let wid = |e: usize| -> f32 { f.it[i..c.1].iter().take_while(|t| t.a < e).map(|t| if t.k == IK::Text { cq(f.px[trim(f, p.max(t.a), e.min(t.b))] - f.px[p.max(t.a)]) } else { self.edge(t, 0.0) }).sum() };
+        let wid = |e: usize| -> f32 { f.it[i..c.1].iter().take_while(|t| t.a < e).map(|t| if t.k == IK::Text { cq(f.wd(p.max(t.a), trim(f, p.max(t.a), e.min(t.b)))) } else { self.edge(t, 0.0) }).sum() };
         let lb = room * bw / total + 0.0158;
         let cuts: Vec<usize> = c.2.iter().copied().filter(|e| *e > p).collect();
         let Some(&least) = cuts.first() else { return false };
@@ -2926,7 +2932,7 @@ impl L<'_> {
                 IK::Text if t.a < cut => {
                     let a = p.max(t.a);
                     let e = trim(f, a, cut.min(t.b));
-                    let w = if a == t.a && e == t.b { f.px[e] - f.px[a] } else { self.piece_w(f, t, a, e) };
+                    let w = if a == t.a && e == t.b { f.wd(a, e) } else { self.piece_w(f, t, a, e) };
                     o.li.push(Li { it: k, a, b: e, w: cq(w), k: LK::Text(false) });
                     if t.b > cut {
                         break;
@@ -2959,9 +2965,9 @@ impl L<'_> {
         for x in li {
             match x.k {
                 LK::Text(_) if x.b > x.a => {
-                    w.get_or_insert(f.px[x.b] - f.px[x.a]);
+                    w.get_or_insert(f.wd(x.a, x.b));
                     let n = if before { (x.a..x.b).rev().take_while(|c| blank(f.tx[*c])).count() } else { (x.a..x.b).take_while(|c| blank(f.tx[*c])).count() };
-                    s += if before { f.px[x.b] - f.px[x.b - n] } else { f.px[x.a + n] - f.px[x.a] };
+                    s += if before { f.wd(x.b - n, x.b) } else { f.wd(x.a, x.a + n) };
                     if n < x.b - x.a {
                         break;
                     }
@@ -2991,7 +2997,7 @@ impl L<'_> {
             };
             let a = if n == i { off.max(t.a) } else { t.a };
             let w = match t.k {
-                IK::Text => f.px[t.b] - f.px[a],
+                IK::Text => f.wd(a, t.b),
                 IK::Tab => self.tab(&t.st, &b.st, x + v.iter().map(|l: &Li| l.w).sum::<f32>()),
                 _ => 0.0,
             };
@@ -3136,9 +3142,9 @@ impl L<'_> {
                     while e > x.a && (f.tx[e - 1] == ' ' || matches!(f.tx[e - 1], '\u{1680}' | '\u{3000}')) {
                         e -= 1
                     }
-                    hang += f.px[x.b] - f.px[e];
+                    hang += f.wd(e, x.b);
                     if !keep {
-                        always += f.px[x.b] - f.px[e]
+                        always += f.wd(e, x.b)
                     }
                     if e > x.a {
                         break;

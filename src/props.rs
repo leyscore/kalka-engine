@@ -890,7 +890,9 @@ impl<'a> Cx<'a> {
                     x if x.is("any") => Size::Len(LP::ZERO),
                     x => self.size(st, x, true)?,
                 };
-                return Some(Size::CalcSize(Box::new(b), Rc::new(p.get(1)?.to_vec())));
+                let e = trim(p.get(1)?);
+                // « size » seul : le mot-clé tel quel
+                return Some(if !self.quirks && matches!(e, [x] if x.is("size")) && !matches!(b, Size::Len(_)) { b } else { Size::CalcSize(Box::new(b), Rc::new(e.to_vec())) });
             }
         }
         if let T::Num(v, _) = t {
@@ -998,16 +1000,16 @@ impl<'a> Cx<'a> {
                 if matches!(min, Ts::Fr(_)) {
                     return None;
                 }
-                return Some(Track { min, max: self.track_breadth(st, p[1].first()?)?, fit: None });
+                return Some(Track { min, max: self.track_breadth(st, p[1].first()?)?, fit: None, grp: 0 });
             }
             if &**n == "fit-content" {
-                return Some(Track { min: Ts::Auto, max: Ts::Max, fit: Some(self.len_(st, trim(a).first()?, true)?) });
+                return Some(Track { min: Ts::Auto, max: Ts::Max, fit: Some(self.len_(st, trim(a).first()?, true)?), grp: 0 });
             }
         }
         let b = self.track_breadth(st, t)?;
         Some(match b {
-            Ts::Fr(_) => Track { min: Ts::Auto, max: b, fit: None },
-            _ => Track { min: b.clone(), max: b, fit: None },
+            Ts::Fr(_) => Track { min: Ts::Auto, max: b, fit: None, grp: 0 },
+            _ => Track { min: b.clone(), max: b, fit: None, grp: 0 },
         })
     }
     fn track_list(&self, st: &Style, t: &[T], sub: bool) -> Option<Vec<Tl>> {
@@ -3591,7 +3593,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                                         rows.push(Tl::Track(tr));
                                         k += 1
                                     }
-                                    None => rows.push(Tl::Track(Track { min: Ts::Auto, max: Ts::Auto, fit: None })),
+                                    None => rows.push(Tl::Track(Track { min: Ts::Auto, max: Ts::Auto, fit: None, grp: 0 })),
                                 }
                             }
                             _ => return None,

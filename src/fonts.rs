@@ -597,7 +597,7 @@ type Table = HashMap<String, Vec<Entry>>;
 static BUILTIN: Mutex<Vec<&'static [u8]>> = Mutex::new(vec![]);
 static SYSTEM: OnceLock<Table> = OnceLock::new();
 
-/// Ajoute une police livrée avec le programme. À appeler avant la première page ; faux si c'est trop tard.
+/// Adds a font shipped with the program. Call it before the first page opens; false if it is too late.
 pub fn builtin(d: &'static [u8]) -> bool {
     BUILTIN.lock().unwrap().push(d);
     SYSTEM.get().is_none()
@@ -1514,7 +1514,7 @@ impl Fonts {
             let mut sf = ShaperFont::new(&f.face.font).with_scale((f.fine * one).round() as i32);
             let k = f.size / f.face.upem;
             // Les avances passent par une échelle à virgule fixe (16.16, en 64es de pixel) : à 16 px, une police de 1 000 unités avance d'un cheveu de plus
-            let ka = (((k as f64 * 64.0 * 65536.0).round() / 65536.0 / 64.0) as f32).max(k);
+            let ka = (((k as f64 * 64.0 * 65536.0).round() / 65536.0 / 64.0) as f32);
             // La largeur d'une lettre suit la taille coupée au 64e et tombe d'abord sur une unité entière de la police, pas son crénage
             let whole = Whole { font: ShaperFont::new(&f.face.font), k: ka * one };
             if !f.face.bitmap {
