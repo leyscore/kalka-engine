@@ -32,6 +32,7 @@ mod inline;
 mod brk;
 mod layout;
 mod page;
+mod jpeg;
 mod photos;
 mod paint;
 mod props;

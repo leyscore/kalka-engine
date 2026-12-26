@@ -21,6 +21,8 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 
 - Une photo n'est décodée qu'à la taille où elle est vue. Les pixels sont communs à tous les `Engine` du programme et limités à 256 Mo : au-delà, les grands les plus anciens partent d'abord, puis les petits niveaux. `moteur::set_photo_budget(octets)` change la limite, `moteur::photo_bytes()` dit où on en est.
 - `Engine::with(|url| -> Option<moteur::Data>)` remplace `Engine::new` quand les contenus ne sont pas des `Vec<u8>` : `Data::file(chemin)` laisse la photo sur le disque et la relit au décodage (le plus léger), `Data::from(Arc<[u8]>)` partage des octets sans copie, `Data::new(x)` prend tout `AsRef<[u8]> + Send + Sync`. `provide` accepte aussi tout cela.
+- `Data::lazy(nom, longueur, |n| …)` : une photo rangée dans une archive, lue à chaque décodage. `nom` doit désigner l'archive, sa version et l'entrée (deux contenus de même nom et de même longueur sont tenus pour identiques) ; la fonction rend les `n` premiers octets ou davantage, tous pour `usize::MAX`, et peut être appelée de n'importe quel fil.
+- Quand toutes les photos ouvertes dépasseraient la moitié de la limite, un JPEG vu en petit est décodé directement à la moitié, au quart ou au huitième, sans passer par l'image entière.
 - Un fichier donné par `Data::file` puis modifié : rappeler `provide` avec un nouveau `Data::file`.
 - La même photo reçue par plusieurs moteurs n'est gardée et décodée qu'une fois, même si chacun apporte sa copie.
 

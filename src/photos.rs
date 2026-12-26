@@ -15,7 +15,10 @@ enum Kept {
     Bytes(Arc<dyn AsRef<[u8]> + Send + Sync>),
     /// Chemin, longueur et date
     Disk(Arc<(PathBuf, u64, Option<std::time::SystemTime>)>),
+    /// Nom, longueur, et de quoi lire au moins les `n` premiers octets
+    Asked(Arc<(String, u64, Reader)>),
 }
+type Reader = Box<dyn Fn(usize) -> Option<Vec<u8>> + Send + Sync>;
 impl Data {
     /// N'importe quels octets déjà en mémoire.
     pub fn new(d: impl AsRef<[u8]> + Send + Sync + 'static) -> Data {
@@ -29,11 +32,18 @@ impl Data {
         std::fs::File::open(&p).ok()?;
         Some(Data(Kept::Disk(Arc::new((p, m.len(), m.modified().ok())))))
     }
+    /// Un contenu lu à la demande à chaque décodage, comme une entrée d'archive. `name` le désigne dans tout le programme :
+    /// deux contenus de même nom et de même longueur sont tenus pour identiques, il doit donc dire l'archive, sa version
+    /// et l'entrée. `read(n)` rend les `n` premiers octets, ou davantage ; `usize::MAX` les demande tous.
+    pub fn lazy(name: impl Into<String>, len: u64, read: impl Fn(usize) -> Option<Vec<u8>> + Send + Sync + 'static) -> Data {
+        Data(Kept::Asked(Arc::new((name.into(), len, Box::new(read)))))
+    }
     /// Tous les octets ; vide si le fichier a disparu entre-temps.
     pub fn bytes(&self) -> Cow<'_, [u8]> {
         match &self.0 {
             Kept::Bytes(b) => Cow::Borrowed((**b).as_ref()),
             Kept::Disk(f) => Cow::Owned(std::fs::read(&f.0).unwrap_or_default()),
+            Kept::Asked(f) => Cow::Owned(f.2(usize::MAX).unwrap_or_default()),
         }
     }
     /// Le début, qui suffit à connaître la nature et souvent la taille d'une image.
@@ -51,12 +61,18 @@ impl Data {
                 }
                 Cow::Owned(v)
             }
+            Kept::Asked(f) => {
+                let mut v = f.2(n).unwrap_or_default();
+                v.truncate(n);
+                Cow::Owned(v)
+            }
         }
     }
     pub fn len(&self) -> usize {
         match &self.0 {
             Kept::Bytes(b) => (**b).as_ref().len(),
             Kept::Disk(f) => f.1 as usize,
+            Kept::Asked(f) => f.1 as usize,
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -73,6 +89,7 @@ impl Data {
                 (0..64).for_each(|i| h.write(&b[(b.len() / 64 * i).min(b.len())..][..64.min(b.len() - b.len() / 64 * i)]))
             }
             Kept::Disk(f) => f.hash(&mut h),
+            Kept::Asked(f) => (&f.0, f.1).hash(&mut h),
         }
         h.finish()
     }
@@ -83,6 +100,7 @@ impl Data {
                 std::ptr::eq(a, b) || a == b
             }
             (Kept::Disk(a), Kept::Disk(b)) => a == b,
+            (Kept::Asked(a), Kept::Asked(b)) => (&a.0, a.1) == (&b.0, b.1),
             _ => false,
         }
     }
@@ -215,17 +233,22 @@ pub fn level(w: u32, h: u32, sx: f32, sy: f32) -> usize {
 fn top(w: u32, h: u32) -> usize {
     (32 - w.max(h).leading_zeros() as usize).min(15)
 }
+/// Moitiés à prendre avant d'arriver au niveau `l`, qui garde plus de détails que lui quand la division ne tombe pas juste.
+fn halves(w: u32, h: u32, l: usize) -> usize {
+    let s = (at(w, l) as f32 / w as f32 * (at(h, l) as f32 / h as f32)).sqrt();
+    (-s.log2()).floor().max(0.0) as usize
+}
 /// Les niveaux `from` et au-delà d'une image entière.
 pub fn levels(full: &Arc<Pixels>, from: usize) -> Vec<(usize, Arc<Pixels>)> {
-    let (fw, fh) = (full.w, full.h);
-    // Moitié courante et son rang
-    let (mut m, mut k) = (full.clone(), 0);
+    levels_of(full, 0, (full.w, full.h), from)
+}
+/// Les mêmes d'une image `fw` × `fh` déjà réduite `k` fois de moitié.
+fn levels_of(m: &Arc<Pixels>, mut k: usize, (fw, fh): (u32, u32), from: usize) -> Vec<(usize, Arc<Pixels>)> {
+    let mut m = m.clone();
     let mut o = vec![];
     for l in from..=top(fw, fh) {
         let (w, h) = (at(fw, l), at(fh, l));
-        // Le niveau de départ garde plus de détails que l'arrivée quand la division ne tombe pas juste
-        let s = (w as f32 / fw as f32 * (h as f32 / fh as f32)).sqrt();
-        let n = (-s.log2()).floor().max(0.0) as usize;
+        let n = halves(fw, fh, l);
         while k < n {
             if (m.w, m.h) != (1, 1) {
                 m = Arc::new(m.half())
@@ -258,6 +281,8 @@ struct Cache {
 }
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 static BUDGET: AtomicUsize = AtomicUsize::new(256 << 20);
+/// Ce que pèseraient toutes les photos ouvertes, entières
+static TOTAL: AtomicU64 = AtomicU64::new(0);
 static CLOCK: AtomicU64 = AtomicU64::new(1);
 /// Au-delà de cette taille, des pixels partent avant tous les petits
 const LARGE: usize = 512 << 10;
@@ -346,6 +371,7 @@ impl Photo {
         if let Some(p) = known.into_iter().find(|p| (p.w, p.h) == (w, h) && p.file.same(&file)) {
             return p;
         }
+        TOTAL.fetch_add(w as u64 * h as u64 * 4, Relaxed);
         let p = Arc::new(Photo { w, h, id: ID.fetch_add(1, Relaxed), key, file, busy: Mutex::new(()) });
         OPEN.lock().unwrap().get_or_insert_default().entry(key).or_default().push(Arc::downgrade(&p));
         p
@@ -362,7 +388,29 @@ impl Photo {
         if let Some(p) = with(|c| c.get((self.id, l))) {
             return p;
         }
+        // Les autres petits niveaux ne coûtent presque rien : s'éloigner, ou s'approcher un peu, ne redécodera pas
+        let first = (1..l).find(|&l| at(self.w, l) as usize * at(self.h, l) as usize * 4 <= SMALL).unwrap_or(l);
+        let now = CLOCK.fetch_add(1, Relaxed);
         let full = with(|c| c.get((self.id, 0)));
+        // Trop de photos pour les garder entières : celle-ci se décode directement en petit, si elle s'y prête
+        let half = halves(self.w, self.h, first).min(3).min(self.w.trailing_zeros().min(self.h.trailing_zeros()) as usize);
+        if full.is_none() && half > 0 && TOTAL.load(Relaxed) > BUDGET.load(Relaxed) as u64 / 2 && self.file.head(3)[..] == [0xff, 0xd8, 0xff] {
+            let p = {
+                let _pass = enter();
+                crate::res::reduced(&self.file.bytes(), half as u32).filter(|p| (p.w, p.h) == (self.w >> half, self.h >> half))
+            };
+            if let Some(p) = p {
+                let v = levels_of(&Arc::new(p), half, (self.w, self.h), first);
+                let r = v[l - first].1.clone();
+                with(|c| {
+                    for (i, (_, p)) in v.into_iter().enumerate() {
+                        c.put((self.id, first + i), p, now)
+                    }
+                    c.trim()
+                });
+                return r;
+            }
+        }
         let (full, new) = match full {
             Some(p) => (p, false),
             None => {
@@ -371,7 +419,6 @@ impl Photo {
                 (Arc::new(p.unwrap_or_else(|| Pixels::new(self.w, self.h, vec![0; self.w as usize * self.h as usize * 4]))), true)
             }
         };
-        let now = CLOCK.fetch_add(1, Relaxed);
         if l == 0 {
             with(|c| {
                 c.put((self.id, 0), full.clone(), now);
@@ -379,8 +426,6 @@ impl Photo {
             });
             return full;
         }
-        // Les autres petits niveaux ne coûtent presque rien : s'éloigner, ou s'approcher un peu, ne redécodera pas
-        let first = (1..l).find(|&l| at(self.w, l) as usize * at(self.h, l) as usize * 4 <= SMALL).unwrap_or(l);
         let v = levels(&full, first);
         let r = v[l - first].1.clone();
         with(|c| {
@@ -413,6 +458,7 @@ impl Photo {
 }
 impl Drop for Photo {
     fn drop(&mut self) {
+        TOTAL.fetch_sub(self.w as u64 * self.h as u64 * 4, Relaxed);
         with(|c| {
             for l in 0..16 {
                 if let Some(s) = c.map.remove(&(self.id, l)) {
@@ -439,6 +485,36 @@ mod tests {
         let mut o = std::io::Cursor::new(vec![]);
         image::write_buffer_with_format(&mut o, &px, w, h, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
         o.into_inner()
+    }
+    /// Les photos du dossier `MOTEUR_JPEG`, réduites d'un coup ou décodées entières puis réduites : les mêmes à un rien près.
+    #[test]
+    fn reduced_photos_match_the_full_ones() {
+        let mut o = vec![];
+        let px: Vec<u8> = (0..320u32 * 240).flat_map(|i| { let (x, y) = ((i % 320) as f32, (i / 320) as f32); [((x / 9.0).sin() * 90.0 + 128.0) as u8, (y * 0.9) as u8, ((x + y) / 7.0).cos().mul_add(60.0, 120.0) as u8] }).collect();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut o, 90).encode(&px, 320, 240, image::ExtendedColorType::Rgb8).unwrap();
+        let mut v = vec![("dégradé".to_string(), o)];
+        if let Ok(d) = std::env::var("MOTEUR_JPEG") {
+            v.extend(std::fs::read_dir(d).unwrap().map(|f| f.unwrap().path()).map(|p| (p.display().to_string(), std::fs::read(p).unwrap())))
+        }
+        for (n, d) in v {
+            let full = crate::res::decode(&d).unwrap();
+            let mut m = full.half();
+            for s in 1..=3 {
+                let Some(p) = crate::res::reduced(&d, s) else {
+                    println!("{n} {s} : décodeur entier");
+                    assert!(n != "dégradé");
+                    break
+                };
+                assert_eq!((p.w, p.h), (m.w, m.h), "{n}");
+                let gap = p.px.iter().zip(&m.px).map(|(a, b)| a.abs_diff(*b) as u64);
+                let (sum, top) = gap.fold((0, 0), |(s, t), g| (s + g, g.max(t)));
+                let mean = sum as f64 / p.px.len() as f64;
+                let bias = p.px.iter().zip(&m.px).map(|(a, b)| *a as i64 - *b as i64).sum::<i64>() as f64 / p.px.len() as f64;
+                println!("{n} {s} : écart moyen {mean:.3}, biais {bias:.3}, au plus {top}");
+                assert!(mean < 1.0, "{n} {s} {mean}");
+                m = m.half()
+            }
+        }
     }
     /// Un seul essai : le budget est commun à tout le programme.
     #[test]

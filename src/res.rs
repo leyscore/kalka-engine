@@ -255,6 +255,31 @@ fn photo(d: &[u8]) -> Option<Pixels> {
     }
     Some(Pixels::solid(w as u32, h as u32, px))
 }
+/// Un JPEG décodé directement avec ses côtés divisés par 2^`s`.
+pub fn reduced(d: &[u8], s: u32) -> Option<Pixels> {
+    let (w, h, mut px, icc) = crate::jpeg::small(d, s)?;
+    if let Some(p) = icc {
+        crate::icc::apply(&p, &mut px)
+    }
+    let turn = exif(d, Some(ImageFormat::Jpeg));
+    if turn <= 1 {
+        return Some(Pixels::solid(w, h, px));
+    }
+    let i = turned(image::RgbaImage::from_raw(w, h, px)?.into(), turn).into_rgba8();
+    Some(Pixels::solid(i.width(), i.height(), i.into_raw()))
+}
+fn turned(i: image::DynamicImage, turn: u8) -> image::DynamicImage {
+    match turn {
+        2 => i.fliph(),
+        3 => i.rotate180(),
+        4 => i.flipv(),
+        5 => i.rotate90().fliph(),
+        6 => i.rotate90(),
+        7 => i.rotate270().fliph(),
+        8 => i.rotate270(),
+        _ => i,
+    }
+}
 pub fn decode(d: &[u8]) -> Option<Pixels> {
     if crate::avif::is_avif(d) {
         return crate::avif::decode(d);
@@ -267,18 +292,7 @@ pub fn decode(d: &[u8]) -> Option<Pixels> {
     let mut r = r.into_decoder().ok()?;
     let icc = r.icc_profile().ok().flatten();
     let mut i = image::DynamicImage::from_decoder(r).ok()?;
-    if turn > 1 {
-        i = match turn {
-            2 => i.fliph(),
-            3 => i.rotate180(),
-            4 => i.flipv(),
-            5 => i.rotate90().fliph(),
-            6 => i.rotate90(),
-            7 => i.rotate270().fliph(),
-            8 => i.rotate270(),
-            _ => i,
-        }
-    }
+    i = turned(i, turn);
     let i = i.into_rgba8();
     let (w, h) = i.dimensions();
     let mut px = i.into_raw();
