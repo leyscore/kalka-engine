@@ -2703,7 +2703,7 @@ impl L<'_> {
                         let ortho = bx.st.wm.vertical() != wm.vertical();
                         match fr.base {
                             Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && bx.ctl.is_none()) && bx.st.contain & 2 == 0 => {
-                                let v = if matches!(bx.st.display, Disp::InlineBlock | Disp::InlineListItem) { z.1 } else { z.0 };
+                                let v = if matches!(bx.st.display, Disp::InlineBlock | Disp::InlineRootListItem) { z.1 } else { z.0 };
                                 // Une boîte défilante garde la sienne dans ses bords
                                 let v = if bx.st.scrolls() { v.clamp(0.0, h) } else { v };
                                 if wm == Wm::Vlr { h - v } else { v }

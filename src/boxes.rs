@@ -129,6 +129,10 @@ pub struct Builder<'a> {
     lvl: std::cell::Cell<u32>,
     quote: RefCell<i32>,
     path: RefCell<Vec<usize>>,
+    /// Styles de première ligne : les éléments dont ils viennent
+    firsts: RefCell<HashMap<*const Style, (Rc<Style>, Vec<NodeId>)>>,
+    /// Puces faites avant le contenu, qui peut changer les compteurs
+    early: RefCell<HashMap<NodeId, Option<B>>>,
     /// Styles des boîtes anonymes, par style du parent
     anons: RefCell<Anons>,
     pub depth: u32,
@@ -159,7 +163,7 @@ impl<'a> Builder<'a> {
         let st = |n: usize| c.styles.get(n).and_then(|s| s.as_ref());
         let root = c.dom.root().filter(|r| c.dom.is_html(*r, "html") && st(*r).is_some_and(|s| s.ovx == Overflow::Visible && s.ovy == Overflow::Visible && s.contain == 0));
         let lent = root.and_then(|r| c.dom.nodes[r].children.iter().copied().find(|k| c.dom.is_html(*k, "body"))).filter(|b| st(*b).is_some_and(|s| s.scrolls() && s.contain == 0));
-        Builder { lent, c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), anons: RefCell::default(), depth, keep: None, used: Default::default() }
+        Builder { lent, c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), firsts: RefCell::default(), early: RefCell::default(), anons: RefCell::default(), depth, keep: None, used: Default::default() }
     }
     /// Reprend les boîtes d'une version précédente, sauf celles des éléments de `dirty`.
     pub fn resume(&mut self, mut o: Carry, dirty: Vec<bool>) {
@@ -533,6 +537,9 @@ impl<'a> Builder<'a> {
     fn children(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Vec<B> {
         let mut o = vec![];
         let tst = OnceCell::new();
+        // Seul un bloc que rien ne précède partage la première ligne de son parent
+        let mut fl = fl;
+        let mut inl = false;
         for c in self.c.flat_children(n) {
             match &self.c.dom.nodes[c].kind {
                 Kind::Text(t) if !t.is_empty() => {
@@ -544,9 +551,20 @@ impl<'a> Builder<'a> {
                     let mut b = self.bx(None, s.clone(), K::Text(Rc::new(t.chars().collect())), vec![]);
                     b.fl = fl.as_ref().map(|f| self.anon_style(f, Disp::Inline));
                     b.src = (c as u32, 0);
+                    inl |= fl.is_some() && !t.chars().all(|c| c.is_ascii_whitespace());
                     o.push(Rc::new(b))
                 }
-                Kind::Element(_) => o.extend(self.elem(c, fl)),
+                Kind::Element(_) => {
+                    let mut block = false;
+                    if let Some(s) = self.c.styles[c].as_ref().filter(|s| fl.is_some() && s.display != Disp::None && s.float == FloatK::None && !s.is_abs()) {
+                        block = !s.display.inline_level() && s.display != Disp::Contents;
+                        inl |= !block
+                    }
+                    o.extend(self.elem(c, if block && inl { &None } else { fl }));
+                    if block {
+                        fl = &None
+                    }
+                }
                 _ => {}
             }
         }
@@ -604,7 +622,7 @@ impl<'a> Builder<'a> {
         let owner = *self.path.borrow().last().unwrap();
         let isolated = st.contain & 16 != 0;
         let mut implicit = None;
-        if st.display == Disp::ListItem || st.display == Disp::InlineListItem {
+        if st.display.list_item() {
             implicit = Some((1, false))
         }
         let mut pre = None;
@@ -723,6 +741,10 @@ impl<'a> Builder<'a> {
             }
         }
         let fls = self.first_line(n, &st, fl);
+        if st.display.list_item() {
+            let m = self.marker(Some(n), n, &st);
+            self.early.borrow_mut().insert(n, m);
+        }
         let mut kids = self.pseudo(n, "before", &fls);
         kids.extend(self.children(n, &st, &fls));
         kids.extend(self.pseudo(n, "after", &fls));
@@ -744,20 +766,25 @@ impl<'a> Builder<'a> {
     }
     /// Style de première ligne vu par les enfants d'un élément.
     fn first_line(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Option<Rc<Style>> {
-        let block = matches!(st.display, Disp::Block | Disp::ListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption);
-        let inh = match fl {
-            Some(f) if matches!(st.display, Disp::Inline | Disp::Ruby | Disp::RubyText) || (block && st.display != Disp::InlineBlock && st.float == FloatK::None && !st.is_abs()) => Some(self.c.with_parent(n, None, f)),
-            _ => None,
-        };
-        if block {
-            if let Some(p) = self.c.pseudo.get(&(n, "first-line".into())) {
-                return Some(match &inh {
-                    Some(i) => self.c.with_parent(n, Some("first-line"), i),
-                    None => p.clone(),
-                });
-            }
+        let root = matches!(st.display, Disp::InlineBlock | Disp::InlineRootListItem);
+        let block = root || matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot | Disp::Cell | Disp::Caption);
+        let of = fl.as_ref().filter(|_| !root && st.float == FloatK::None && !st.is_abs());
+        if !block {
+            return of.filter(|_| matches!(st.display, Disp::Inline | Disp::InlineListItem | Disp::Ruby | Disp::RubyText)).map(|f| self.c.with_parent(n, None, f));
         }
-        inh
+        // La première ligne d'un bloc est aussi celle des blocs qui commencent par lui : leurs styles
+        // s'appliquent au plus près du texte, le plus lointain d'abord
+        let k: Rc<str> = "first-line".into();
+        let mut by = of.and_then(|f| self.firsts.borrow().get(&Rc::as_ptr(f)).map(|x| x.1.clone())).unwrap_or_default();
+        if self.c.pseudo.contains_key(&(n, k.clone())) {
+            by.push(n)
+        }
+        if by.is_empty() {
+            return of.map(|f| self.c.with_parent(n, None, f));
+        }
+        let s = by.iter().fold(st.clone(), |s, b| self.c.with_parent(*b, Some(&k), &s));
+        self.firsts.borrow_mut().insert(Rc::as_ptr(&s), (s.clone(), by));
+        Some(s)
     }
     /// Crée la boîte d'un élément autour de ses enfants.
     fn wrap(&self, node: Option<NodeId>, el: NodeId, st: Rc<Style>, kids: Vec<B>, fl: Option<Rc<Style>>) -> Vec<B> {
@@ -775,17 +802,27 @@ impl<'a> Builder<'a> {
             return vec![Rc::new(b)];
         }
         let mut kids = kids;
+        if st.display == InlineListItem {
+            if let Some(m) = self.puce(node, el, &st) {
+                let mut m = clone(&m);
+                m.mark = true;
+                kids.insert(0, Rc::new(m))
+            }
+            let mut s = (*st).clone();
+            s.display = Inline;
+            return self.inline_box(node, Rc::new(s), kids, fl);
+        }
         if let Some(f) = self.c.pseudo.get(&(el, "first-letter".into())) {
-            if node.is_some() && matches!(st.display, Block | ListItem | InlineBlock | FlowRoot | Cell | Caption) {
+            if node.is_some() && matches!(st.display, Block | ListItem | InlineBlock | InlineRootListItem | FlowRoot | Cell | Caption) {
                 // La première lettre hérite de la première ligne
                 let f = fl.as_ref().map_or(f.clone(), |l| self.c.with_parent(el, Some("first-letter"), l));
                 self.first_letter(&mut kids, &f, 0);
             }
         }
         let mut marker: Option<B> = Option::None;
-        if matches!(st.display, ListItem | InlineListItem) {
-            if let Some(m) = self.marker(node, el, &st) {
-                if st.lst_in || st.display == InlineListItem {
+        if matches!(st.display, ListItem | InlineRootListItem) {
+            if let Some(m) = self.puce(node, el, &st) {
+                if st.lst_in {
                     let mut m = clone(&m);
                     m.mark = true;
                     kids.insert(0, Rc::new(m))
@@ -923,6 +960,12 @@ impl<'a> Builder<'a> {
         piece(&mut cur, &mut first, true, &mut o);
         o
     }
+    fn puce(&self, node: Option<NodeId>, el: NodeId, st: &Rc<Style>) -> Option<B> {
+        match node.and_then(|n| self.early.borrow_mut().remove(&n)) {
+            Some(m) => m,
+            None => self.marker(node, el, st),
+        }
+    }
     fn marker(&self, node: Option<NodeId>, el: NodeId, st: &Rc<Style>) -> Option<B> {
         let ms = match node.and_then(|_| self.c.pseudo.get(&(el, "marker".into()))) {
             Some(m) => {
@@ -946,7 +989,7 @@ impl<'a> Builder<'a> {
         ms.indent = (LP::ZERO, false, false);
         ms.talign = TAlign::Start;
         ms.talign_last = TAlign::Auto;
-        let inside = st.lst_in || st.display == Disp::InlineListItem;
+        let inside = st.lst_in || matches!(st.display, Disp::InlineListItem | Disp::Inline);
         if inside {
             ms.display = Disp::Inline;
             ms.orig_inline = true
@@ -963,7 +1006,7 @@ impl<'a> Builder<'a> {
         if matches!(&*ms.content, ContentV::None) {
             return None;
         }
-        let inside = st.lst_in || st.display == Disp::InlineListItem;
+        let inside = st.lst_in || matches!(st.display, Disp::InlineListItem | Disp::Inline);
         self.uses("list-item");
         let v = self.counters.borrow().get("list-item").and_then(|l| l.last()).map(|i| i.val).unwrap_or(0);
         let fs = ms.font_size;
@@ -1025,21 +1068,40 @@ impl<'a> Builder<'a> {
                     let Some(a) = t.iter().position(|&c| !ws(c)) else { continue };
                     let punct = |c: char| {
                         use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
-                        matches!(c.general_category(), G::OpenPunctuation | G::ClosePunctuation | G::InitialPunctuation | G::FinalPunctuation | G::OtherPunctuation)
+                        matches!(c.general_category(), G::OpenPunctuation | G::ClosePunctuation | G::InitialPunctuation | G::FinalPunctuation | G::OtherPunctuation | G::ConnectorPunctuation | G::DashPunctuation)
                     };
+                    // Après la lettre : ni ouvrante ni tiret, un blanc typographique seulement devant une ponctuation
+                    let after = |c: char| {
+                        use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
+                        punct(c) && !matches!(c.general_category(), G::OpenPunctuation | G::DashPunctuation)
+                    };
+                    let thin = |c: char| matches!(c as u32, 0x1680 | 0x2000..=0x200A | 0x202F | 0x205F);
+                    let gap = |i: usize, ok: &dyn Fn(char) -> bool| {
+                        let n = t[i..].iter().take_while(|c| ok(**c)).count();
+                        n > 0 && t.get(i + n).is_some_and(|c| after(*c))
+                    };
+                    // La première ligne est vide : elle n'a pas de première lettre
+                    if t[..a].contains(&'\n') && matches!(k.st.ws, WsCollapse::Preserve | WsCollapse::PreserveBreaks | WsCollapse::BreakSpaces) {
+                        return true;
+                    }
                     let mut b = a;
                     let mark = |c: char| unicode_normalization::char::is_combining_mark(c) || matches!(c as u32, 0xFE00..=0xFE0F | 0x200D);
-                    while b < t.len() && (punct(t[b]) || b > a && mark(t[b])) {
+                    while b < t.len() && (punct(t[b]) || b > a && (mark(t[b]) || thin(t[b]) || t[b] == '\u{a0}')) {
                         b += 1
                     }
                     if b < t.len() && !ws(t[b]) {
                         // Un drapeau est fait de deux lettres régionales
                         let flag = |i: usize| t.get(i).is_some_and(|c| matches!(*c as u32, 0x1F1E6..=0x1F1FF));
                         b += 1 + (flag(b) && flag(b + 1)) as usize;
-                        while b < t.len() && (unicode_normalization::char::is_combining_mark(t[b]) || matches!(t[b] as u32, 0xFE00..=0xFE0F | 0x200D)) {
+                        while b < t.len() {
+                            // Un virama lie la consonne suivante (écritures de l'Inde)
+                            let bound = matches!(t[b - 1] as u32, 0x94D | 0x9CD | 0xACD | 0xB4D | 0xC4D | 0xD4D) && t[b].is_alphabetic();
+                            if !bound && !mark(t[b]) {
+                                break;
+                            }
                             b += 1
                         }
-                        while b < t.len() && (punct(t[b]) || mark(t[b])) {
+                        while b < t.len() && (after(t[b]) || mark(t[b]) || gap(b, &thin)) {
                             b += 1
                         }
                     }
@@ -1130,14 +1192,14 @@ impl<'a> Builder<'a> {
                     }
                 }
                 K::Box => {
-                    if !matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) || k.ctl.is_some() {
-                        return true;
+                    // Un bloc, même vide, garde pour lui la première ligne
+                    if matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none() {
+                        let mut x = clone(&k);
+                        if self.first_letter(&mut x.kids, f, depth + 1) {
+                            kids[i] = Rc::new(x)
+                        }
                     }
-                    let mut x = clone(&k);
-                    if self.first_letter(&mut x.kids, f, depth + 1) {
-                        kids[i] = Rc::new(x);
-                        return true;
-                    }
+                    return true;
                 }
             }
         }
@@ -1562,7 +1624,14 @@ impl<'a> Builder<'a> {
         };
         // Largeur moyenne d'un caractère, comme dans la table OS/2
         let avg = f.face.avg.map(|a| a * f.size).unwrap_or(ch);
-        let ph = || self.c.pseudo.get(&(n, "placeholder".into())).cloned();
+        // Le sens d'écriture reste celui du champ
+        let ph = || self.c.pseudo.get(&(n, "placeholder".into())).map(|p| {
+            let mut s = (**p).clone();
+            s.wm = st.wm;
+            s.dir = st.dir;
+            s.orient = st.orient;
+            Rc::new(s)
+        });
         let block = |st: &Rc<Style>, pre: bool, wrap: bool| {
             let mut s = Style::child_of(st, &self.c.init);
             s.display = Disp::Block;
@@ -1682,16 +1751,7 @@ impl<'a> Builder<'a> {
                     }
                     "file" => {
                         let s = block(st, true, false);
-                        let mut bs = Style::child_of(st, &self.c.init);
-                        bs.display = Disp::InlineBlock;
-                        bs.appearance = true;
-                        for b in bs.border.iter_mut() {
-                            *b = Border { w: 2.0, s: BStyle::Outset, c: Some(crate::color::Color::BLACK) }
-                        }
-                        bs.bgc = crate::color::Color::rgb8(239, 239, 239);
-                        bs.padding = [LP::Px(1.0), LP::Px(6.0), LP::Px(1.0), LP::Px(6.0)];
-                        bs.margin[1] = Size::Len(LP::Px(4.0));
-                        let bs = Rc::new(bs);
+                        let bs = self.c.pseudo.get(&(n, "file-selector-button".into())).cloned().unwrap_or_else(|| self.anon_style(st, Disp::InlineBlock));
                         let ist = self.anon_style(&bs, Disp::Inline);
                         let mut b = self.bx(None, bs, K::Box, vec![self.text(&ist, "Choose File")]);
                         b.ctl = Some((Ctl::Button, 0.0, None));

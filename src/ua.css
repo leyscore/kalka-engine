@@ -94,6 +94,7 @@ input:is([type=radio i],[type=checkbox i],[type=range i]):disabled{background-co
 option{font-weight:normal;padding:0 2px 1px;white-space:nowrap;min-height:1.2em}
 optgroup{font-weight:bolder}
 optgroup::before{content:attr(label);display:block;padding:0 2px 1px;min-height:1.2em}optgroup option{padding-inline-start:20px}
+::file-selector-button{appearance:auto;display:inline-block;text-align:center;white-space:pre;padding-block:1px;padding-inline:6px;margin-inline-end:4px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText}
 ::placeholder{color:light-dark(#757575,#757575);white-space:pre}
 textarea::placeholder{white-space:pre-wrap;overflow-wrap:break-word}
 progress{appearance:auto;box-sizing:border-box;display:inline-block;height:1em;width:10em;vertical-align:-.2em}

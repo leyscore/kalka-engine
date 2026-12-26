@@ -242,6 +242,8 @@ struct Entry {
     web: bool,
     /// Nom donné par @font-face
     fam: Arc<str>,
+    /// Graisse laissée à l'axe de la police : jamais épaissie
+    free: bool,
     /// Régions demandées par @font-face
     vars: Arc<Vec<([u8; 4], f32)>>,
     feats: Arc<Vec<([u8; 4], u32)>>,
@@ -415,6 +417,7 @@ fn describe(data: &'static [u8], index: u32) -> Option<(Vec<String>, Entry)> {
             size_adj: 1.0,
             web: false,
             fam: "".into(),
+            free: false,
             vars: Arc::default(),
             feats: Arc::default(),
         },
@@ -641,6 +644,7 @@ impl Fonts {
         let Some((_, mut e)) = describe(data, index) else { return };
         e.web = true;
         e.fam = name.as_str().into();
+        e.free = find("font-weight").is_none_or(|v| no_ws(v).iter().any(|t| t.is("auto")));
         // « auto » : ce que la police variable sait faire
         let axes = FontRef::from_index(data, index).ok().map(|f| f.axes().iter().map(|x| (x.tag(), x.min_value(), x.max_value())).collect::<Vec<_>>()).unwrap_or_default();
         let auto = |t: &[u8; 4], d: f32| axes.iter().find(|x| x.0 == Tag::new(t)).map_or((d, d), |x| (x.1, x.2));
@@ -797,7 +801,7 @@ impl Fonts {
                 _ => 0.25,
             }
         }
-        let bold = st.weight >= 600.0 && e.weight.1 < 600.0 && st.synth_weight && !(e.web && has(b"wght").is_none() && fr.attributes().weight.value() >= 600.0);
+        let bold = st.weight >= 600.0 && e.weight.1 < 600.0 && st.synth_weight && !(e.free && has(b"wght").is_some()) && !(e.web && has(b"wght").is_none() && fr.attributes().weight.value() >= 600.0);
         let pal = if &*st.palette == "normal" {
             None
         } else {
