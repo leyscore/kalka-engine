@@ -11,8 +11,12 @@ type Names = Vec<Vec<Rc<str>>>;
 #[derive(Clone, Default)]
 pub struct Sub {
     pub ax: [Option<(Vec<f32>, f32, Names)>; 2],
+    /// Lignes de base partagées avec la grille du dessus, dans les pistes d'ici
+    base: [Vec<Joint>; 2],
     pub ver: u32,
 }
+/// Ligne de base partagée : (piste, côté, distance au bord de ce côté).
+type Joint = (i32, bool, f32);
 struct Axis {
     tracks: Vec<Track>,
     names: Names,
@@ -40,6 +44,33 @@ struct C {
     min: f32,
     minc: f32,
     maxc: f32,
+    j: Option<Joint>,
+    /// Vient d'une sous-grille
+    deep: bool,
+}
+/// Agrandit les enfants poussés par une ligne de base partagée.
+fn level(c: &mut [C]) {
+    if c.iter().any(|x| x.j.is_some()) {
+        let v: Vec<_> = c.iter().map(|x| x.j).collect();
+        for (x, s) in c.iter_mut().zip(crate::flex::shims(&v)) {
+            x.min += s;
+            x.minc += s;
+            x.maxc += s
+        }
+    }
+}
+/// Axe de `k` posé le long de l'axe `i` de son parent.
+fn along(k: &Style, p: &Style, i: usize) -> usize {
+    if k.wm.vertical() == p.wm.vertical() { i } else { 1 - i }
+}
+/// L'enfant reprend-il les pistes de son parent le long de l'axe `i` du parent ?
+fn takes(k: &Style, p: &Style, i: usize) -> bool {
+    k.display.is_grid() && [&k.trows, &k.tcols][along(k, p, i)].subgrid
+}
+/// Cet axe est-il parcouru à contresens du parent ?
+fn against(k: &Style, p: &Style, i: usize) -> bool {
+    let (ka, a) = (Ax::of(k), Ax::of(p));
+    [ka.bs, ka.is][along(k, p, i)] == [a.be, a.ie][i]
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -450,21 +481,14 @@ impl L<'_> {
     /// `gap` : écart entre colonnes, et ce que chaque côté intérieur prend déjà sur l'écart de la grille de départ.
     #[allow(clippy::too_many_arguments)]
     fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize, gap: (f32, f32), rg: f32) {
-        let mut joints = vec![];
         for g in &pl.items {
             let k = &g.b;
             let (s, n) = (g.s[1] as usize, g.n[1] as usize);
             let (es, ee) = (if s == 0 { edge.0 } else { -gap.1 }, if s + n == cnt { edge.1 } else { -gap.1 });
             let e = es + ee;
             let ks = &k.st;
-            if ks.display.is_grid() && ks.tcols.subgrid && ks.wm.vertical() == p.wm.vertical() {
-                let a = Ax::of(ks);
-                let (bo, pa, ma) = (self.border(k), self.padding(k, w), self.margin(ks, w));
-                let (x, y) = (bo[a.is] + pa[a.is] + ma[a.is], bo[a.ie] + pa[a.ie] + ma[a.ie]);
-                let sp = self.grid_place(k, [None, None], [0.0; 2], [false; 2], [ks.trows.subgrid.then_some(g.n[0] as usize), Some(n)], [None, None]);
-                let own = if ks.gap.1.is_some() { self.gaps(ks, w, None)[1] } else { gap.0 };
-                self.col_contrib(ks, &sp, w, out, base + s, (x + es, y + ee), n, (own, gap.1 + (gap.0 - own) / 2.0), self.gaps(ks, w, None)[0]);
-                out.push(C { s: base + s, n, min: x + y + e, minc: x + y + e, maxc: x + y + e });
+            if takes(ks, p, 1) {
+                self.descend(p, pl, g, 1, w, fixed_area(pl, g, rg), out, base, (es, ee), gap);
                 continue;
             }
             let c = self.mm_outer(k, p);
@@ -482,24 +506,152 @@ impl L<'_> {
             } else {
                 c.0
             };
-            joints.push((out.len(), self.grid_joint(g, p, true, None, w)));
-            out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e })
+            let j = self.grid_joint(g, p, true, None, w).map(|j| (j.0 + base as i32, j.1, j.2 + if j.1 { ee } else { es }));
+            out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e, j, deep: false })
         }
-        if joints.iter().any(|j| j.1.is_some()) {
-            let v: Vec<_> = joints.iter().map(|j| j.1).collect();
-            for (j, x) in joints.iter().zip(crate::flex::shims(&v)) {
-                let c = &mut out[j.0];
-                c.min += x;
-                c.minc += x;
-                c.maxc += x
+    }
+    /// Contributions des enfants d'une sous-grille le long de l'axe `i` de son parent. `aw` : sa zone sur l'autre axe si `i` = 1, sinon sur l'axe en ligne.
+    #[allow(clippy::too_many_arguments)]
+    fn descend(&self, p: &Style, pl: &Placed, g: &Gi, i: usize, w: f32, aw: Option<f32>, out: &mut Vec<C>, base: usize, edge: (f32, f32), gap: (f32, f32)) {
+        let k = &g.b;
+        let ks = &k.st;
+        let a = Ax::of(p);
+        let (bo, pa, ma) = (self.border(k), self.padding(k, w), self.margin(ks, w));
+        let mbp = |x: usize| bo[x] + pa[x] + ma[x];
+        let (i0, i1) = if i == 1 { (a.is, a.ie) } else { (a.bs, a.be) };
+        let (x, y) = (mbp(i0), mbp(i1));
+        let (s, n) = (g.s[i] as usize, g.n[i] as usize);
+        let back = against(ks, p, i);
+        let e = if back { (y + edge.1, x + edge.0) } else { (x + edge.0, y + edge.1) };
+        let ci = along(ks, p, i);
+        let ka = Ax::of(ks);
+        let iw = aw.map(|v| (v - mbp(ka.is) - mbp(ka.ie)).max(0.0));
+        let kg = self.gaps(ks, if ci == 1 { w } else { iw.unwrap_or(0.0) }, None);
+        let own = if [&ks.gap.0, &ks.gap.1][ci].is_some() { kg[ci] } else { gap.0 };
+        let mut sp = [None; 2];
+        let mut nm: [Option<Names>; 2] = [None, None];
+        for q in 0..2 {
+            if takes(ks, p, q) {
+                let c = along(ks, p, q);
+                sp[c] = Some(g.n[q] as usize);
+                nm[c] = Some(names_for(pl, g, q, against(ks, p, q)))
             }
+        }
+        let kp = self.grid_place(k, [None, if ci == 0 { iw } else { None }], if ci == 0 { kg } else { [0.0; 2] }, [false; 2], sp, [nm[0].as_ref(), nm[1].as_ref()]);
+        let ngap = (own, gap.1 + (gap.0 - own) / 2.0);
+        let mut c = vec![];
+        if ci == 1 {
+            self.col_contrib(ks, &kp, w, &mut c, 0, e, n, ngap, kg[0])
+        } else {
+            // Ses colonnes : celles du parent, ou les siennes
+            let (cols, cg) = match self.sub_of(k).filter(|_| i == 0).and_then(|s| s.ax[1].clone()) {
+                Some(x) => (x.0, x.1),
+                None => {
+                    let mut c = vec![];
+                    self.col_contrib(ks, &kp, iw.unwrap_or(0.0), &mut c, 0, (0.0, 0.0), kp.cnt[1] as usize, (kg[1], 0.0), kg[0]);
+                    level(&mut c);
+                    let g = vec![kg[1]; kp.ax[1].tracks.len()];
+                    (tracks(&kp.ax[1].tracks, &c, iw.map_or(Mode::Max, Mode::Def), &g, iw.is_some(), 0.0, &[]), kg[1])
+                }
+            };
+            self.row_contrib(k, &kp, iw.unwrap_or(0.0), &cols, cg, &mut c, e, n, ngap)
+        }
+        let t = x + y + edge.0 + edge.1;
+        out.push(C { s: base + s, n, min: t, minc: t, maxc: t, j: None, deep: true });
+        for mut x in c {
+            if back {
+                x.s = n.saturating_sub(x.s + x.n);
+                x.j = x.j.map(|j| (n as i32 - 1 - j.0, !j.1, j.2))
+            }
+            x.s += base + s;
+            x.j = x.j.map(|j| (j.0 + (base + s) as i32, j.1, j.2));
+            x.deep = true;
+            out.push(x)
+        }
+    }
+    /// Contributions en hauteur des enfants de la sous-grille `b`, aux largeurs `cols`.
+    #[allow(clippy::too_many_arguments)]
+    fn row_contrib(&self, b: &B, pl: &Placed, w: f32, cols: &[f32], cg: f32, out: &mut Vec<C>, edge: (f32, f32), cnt: usize, gap: (f32, f32)) {
+        let st = &b.st;
+        let a = Ax::of(st);
+        for g in &pl.items {
+            let k = &g.b;
+            let (s, m) = (g.s[1] as usize, g.n[1] as usize);
+            let aw = cols.iter().skip(s).take(m).sum::<f32>() + cg * (m as f32 - 1.0);
+            let (rs, rn) = (g.s[0] as usize, g.n[0] as usize);
+            let (es, ee) = (if rs == 0 { edge.0 } else { -gap.1 }, if rs + rn == cnt { edge.1 } else { -gap.1 });
+            self.set_sub(st, pl, g, w, (cols, &vec![cg; cols.len()]), None, [&[], &[]]);
+            if takes(&k.st, st, 0) {
+                self.descend(st, pl, g, 0, w, Some(aw), out, 0, (es, ee), gap);
+                continue;
+            }
+            let im = self.margin(&k.st, aw);
+            let fill = takes(&k.st, st, 1) || sz(&k.st, st.wm.vertical()).is_auto() && !k.is_repl();
+            let f = self.lay_item(st, k, aw, None, fill.then(|| (aw - sum(&im, a.is, a.ie)).max(0.0)), None, false, false);
+            let h = f.bs(st.wm) + sum(&im, a.bs, a.be) + es + ee;
+            let j = self.grid_joint(g, st, false, Some(&f), aw).map(|j| (j.0, j.1, j.2 + if j.1 { ee } else { es }));
+            out.push(C { s: rs, n: rn, min: h, minc: h, maxc: h, j, deep: false })
+        }
+    }
+    /// Donne à une sous-grille les pistes de son parent : colonnes, et rangées quand elles sont connues.
+    #[allow(clippy::too_many_arguments)]
+    fn set_sub(&self, st: &Style, pl: &Placed, g: &Gi, cw: f32, cols: (&[f32], &[f32]), rows: Option<(&[f32], &[f32])>, base: [&[Joint]; 2]) {
+        let ks = &g.b.st;
+        if !takes(ks, st, 0) && !takes(ks, st, 1) {
+            return;
+        }
+        let a = Ax::of(st);
+        let kg = self.gaps(ks, cw, None);
+        let (kb, kp, km) = (self.border(&g.b), self.padding(&g.b, cw), self.margin(ks, cw));
+        let mut m = self.grid_sub.borrow_mut();
+        let e = m.entry(g.b.id).or_default();
+        e.ver += 1;
+        for i in 0..2 {
+            let c = along(ks, st, i);
+            e.ax[c] = None;
+            e.base[c].clear();
+            let Some((sizes, gaps)) = (if i == 1 { Some(cols) } else { rows }).filter(|_| takes(ks, st, i)) else { continue };
+            let (i0, i1) = if i == 1 { (a.is, a.ie) } else { (a.bs, a.be) };
+            let (e0, e1) = (kb[i0] + kp[i0] + km[i0], kb[i1] + kp[i1] + km[i1]);
+            let (s, n) = (g.s[i] as usize, g.n[i] as usize);
+            let mut v: Vec<f32> = sizes[s.min(sizes.len())..(s + n).min(sizes.len())].to_vec();
+            let pg = gaps.get(s).copied().unwrap_or(0.0);
+            let own = if [&ks.gap.0, &ks.gap.1][c].is_some() { kg[c] } else { pg };
+            // La différence d'écart se prend sur les pistes voisines
+            let d = (pg - own) / 2.0;
+            let m = v.len();
+            for (k, x) in v.iter_mut().enumerate() {
+                if k > 0 {
+                    *x += d
+                }
+                if k + 1 < m {
+                    *x += d
+                }
+            }
+            if let Some(x) = v.first_mut() {
+                *x = (*x - e0).max(0.0)
+            }
+            if let Some(x) = v.last_mut() {
+                *x = (*x - e1).max(0.0)
+            }
+            let back = against(ks, st, i);
+            if back {
+                v.reverse()
+            }
+            let (s, n) = (s as i32, n as i32);
+            e.base[c].extend(base[i].iter().filter(|j| j.0 >= s && j.0 < s + n).map(|j| {
+                let t = j.0 - s;
+                let x = j.2 - if j.1 { if t == n - 1 { e1 } else { -d } } else if t == 0 { e0 } else { -d };
+                if back { (n - 1 - t, !j.1, x) } else { (t, j.1, x) }
+            }));
+            e.ax[c] = Some((v, own, names_for(pl, g, i, back)))
         }
     }
     /// Ligne de base partagée d'un enfant sur l'un des axes : (piste, côté, distance au bord de ce côté).
     fn grid_joint(&self, g: &Gi, p: &Style, inline: bool, f: Option<&Frag>, aw: f32) -> Option<(i32, bool, f32)> {
         let (k, a, i) = (&g.b, Ax::of(p), inline as usize);
         let ks = &k.st;
-        if ks.display.is_grid() && (if (ks.wm.vertical() == p.wm.vertical()) == inline { &ks.tcols } else { &ks.trows }).subgrid {
+        if takes(ks, p, i) {
             return None;
         }
         let al = match (if inline { ks.js.k } else { ks.as_.k }, inline) {
@@ -535,6 +687,7 @@ impl L<'_> {
         let pl = self.grid_place(b, [None, None], g, [false; 2], [None, None], [None, None]);
         let mut c = vec![];
         self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (g[1], 0.0), g[0]);
+        level(&mut c);
         let tr = &pl.ax[1].tracks;
         let f = |m| {
             let mut gp = vec![g[1]; tr.len()];
@@ -575,6 +728,15 @@ impl L<'_> {
         let mut gc = vec![gap[1]; nc];
         let mut gr = vec![gap[0]; nr];
         let str_ = |x: Align| matches!(x.k, Al::Normal | Al::Stretch);
+        // Lignes de base partagées : toutes, et celles venues des sous-grilles
+        let (mut all, mut deep) = ([vec![], vec![]], [vec![], vec![]]);
+        for i in 0..2 {
+            if sub.ax[i].is_some() {
+                all[i] = sub.base[i].clone();
+                deep[i] = sub.base[i].clone()
+            }
+        }
+        let gather = |c: &[C]| -> (Vec<Joint>, Vec<Joint>) { (c.iter().filter_map(|c| c.j).collect(), c.iter().filter(|c| c.deep).filter_map(|c| c.j).collect()) };
         let cols = match &sub.ax[1] {
             Some(x) => {
                 gc = vec![x.1; nc];
@@ -583,6 +745,8 @@ impl L<'_> {
             None => {
                 let mut c = vec![];
                 self.col_contrib(st, &pl, cw, &mut c, 0, (0.0, 0.0), nc, (gap[1], 0.0), gap[0]);
+                (all[1], deep[1]) = gather(&c);
+                level(&mut c);
                 let fit = collapse(&pl, 1, &mut gc);
                 tracks(&pl.ax[1].tracks, &c, Mode::Def(cw), &gc, str_(st.jc), 0.0, &fit)
             }
@@ -628,8 +792,7 @@ impl L<'_> {
         // Rangées
         // Une sous-grille remplit toujours sa zone le long des pistes qu'elle reçoit
         let held = |k: &Bx, inline: bool| {
-            let ks = &k.st;
-            ks.display.is_grid() && (if (ks.wm.vertical() == wm.vertical()) == inline { &ks.tcols } else { &ks.trows }).subgrid
+            takes(&k.st, st, inline as usize)
         };
         let self_al = |k: &Bx, inline: bool| -> Align {
             let ks = &k.st;
@@ -670,53 +833,6 @@ impl L<'_> {
             }
             None
         };
-        let set_sub = |g: &Gi, rows: Option<(&[f32], &[f32])>| {
-            let ks = &g.b.st;
-            if !ks.display.is_grid() || !(ks.tcols.subgrid || ks.trows.subgrid) {
-                return;
-            }
-            let ka = Ax::of(ks);
-            let kg = self.gaps(ks, cw, None);
-            let (kb, kp, km) = (self.border(&g.b), self.padding(&g.b, cw), self.margin(ks, cw));
-            let mk = |i: usize, sizes: &[f32], gaps: &[f32], e0: f32, e1: f32| -> (Vec<f32>, f32, Names) {
-                let (s, n) = (g.s[i] as usize, g.n[i] as usize);
-                let mut v: Vec<f32> = sizes[s.min(sizes.len())..(s + n).min(sizes.len())].to_vec();
-                let pg = gaps.get(s).copied().unwrap_or(0.0);
-                let own = if (if i == 0 { &ks.gap.0 } else { &ks.gap.1 }).is_some() { kg[i] } else { pg };
-                // La différence d'écart se prend sur les pistes voisines
-                let d = (pg - own) / 2.0;
-                let m = v.len();
-                for (k, x) in v.iter_mut().enumerate() {
-                    if k > 0 {
-                        *x += d
-                    }
-                    if k + 1 < m {
-                        *x += d
-                    }
-                }
-                if let Some(x) = v.first_mut() {
-                    *x = (*x - e0).max(0.0)
-                }
-                if let Some(x) = v.last_mut() {
-                    *x = (*x - e1).max(0.0)
-                }
-                let mut nm = pl.ax[i].names[s.min(pl.ax[i].names.len())..(s + n + 1).min(pl.ax[i].names.len())].to_vec();
-                // Axe parcouru à contresens du parent
-                if [ka.bs, ka.is][i] == [a.be, a.ie][i] {
-                    v.reverse();
-                    nm.reverse()
-                }
-                (v, own, nm)
-            };
-            let mut m = self.grid_sub.borrow_mut();
-            let e = m.entry(g.b.id).or_default();
-            e.ver += 1;
-            e.ax[1] = ks.tcols.subgrid.then(|| mk(1, &cols, &gc, kb[a.is] + kp[a.is] + km[a.is], kb[a.ie] + kp[a.ie] + km[a.ie]));
-            e.ax[0] = match rows {
-                Some((r, gr)) if ks.trows.subgrid => Some(mk(0, r, gr, kb[a.bs] + kp[a.bs] + km[a.bs], kb[a.be] + kp[a.be] + km[a.be])),
-                _ => None,
-            };
-        };
         let mut rows: Vec<f32>;
                 let mut ih;
         match &sub.ax[0] {
@@ -724,24 +840,22 @@ impl L<'_> {
                 gr = vec![x.1; nr];
                 rows = x.0.clone();
                 for g in &pl.items {
-                    set_sub(g, None)
+                    self.set_sub(st, &pl, g, cw, (&cols, &gc), None, [&all[0], &all[1]])
                 }
                 ih = rows.iter().sum::<f32>() + total_gap(&gr, nr)
             }
             None => {
                 // Hauteurs des enfants à la largeur de leur zone
                 let mut c: Vec<C> = vec![];
-                let mut bases = vec![];
                 let fit = collapse(&pl, 0, &mut gr);
                 for g in &pl.items {
-                    set_sub(g, None);
+                    self.set_sub(st, &pl, g, cw, (&cols, &gc), None, [&[], &all[1]]);
                     let (s, n) = (g.s[0] as usize, g.n[0] as usize);
                     let aw = area(&cp, g.s[1] as usize, g.n[1] as usize).1;
                     let k = &g.b;
                     let ks = &k.st;
-                    if ks.display.is_grid() && ks.trows.subgrid {
-                        self.sub_rows(k, g, aw, st, gap[0], &mut c);
-                        bases.push(None);
+                    if takes(ks, st, 0) {
+                        self.descend(st, &pl, g, 0, cw, Some(aw), &mut c, 0, (0.0, 0.0), (gap[0], 0.0));
                         continue;
                     }
                     let ma = kid_ma(k, aw);
@@ -771,17 +885,12 @@ impl L<'_> {
                     } else {
                         h
                     };
-                    bases.push(self.grid_joint(g, st, false, Some(&f), aw));
-                    c.push(C { s, n, min, minc: h, maxc: h })
+                    let j = self.grid_joint(g, st, false, Some(&f), aw);
+                    c.push(C { s, n, min, minc: h, maxc: h, j, deep: false })
                 }
                 // Lignes de base partagées
-                if c.len() == bases.len() && bases.iter().any(|b| b.is_some()) {
-                    for (x, s) in c.iter_mut().zip(crate::flex::shims(&bases)) {
-                        x.min += s;
-                        x.minc += s;
-                        x.maxc += s
-                    }
-                }
+                (all[0], deep[0]) = gather(&c);
+                level(&mut c);
                 let t = &pl.ax[0].tracks;
                 match hdef {
                     Some(h) => {
@@ -834,7 +943,7 @@ impl L<'_> {
             let ks = &k.st;
             let (ax, aw) = area(&cp, g.s[1] as usize, g.n[1] as usize);
             let (ay, ah) = area(&rp, g.s[0] as usize, g.n[0] as usize);
-            set_sub(g, Some((&rows, &gr)));
+            self.set_sub(st, &pl, g, cw, (&cols, &gc), Some((&rows, &gr)), [&all[0], &all[1]]);
             let mut ma = kid_ma(k, aw);
             let (ja, aa) = (self_al(k, true), self_al(k, false));
             let fw = fi(k, aw);
@@ -890,7 +999,7 @@ impl L<'_> {
         }
         // Lignes de base partagées
         for (i, v) in joints.iter().enumerate().filter(|(_, v)| v.iter().any(|j| j.is_some())) {
-            let s = crate::flex::shims(&v.iter().map(|j| j.map(|j| j.0)).collect::<Vec<_>>());
+            let s = crate::flex::shims(&v.iter().map(|j| j.map(|j| j.0)).chain(deep[i].iter().map(|j| Some(*j))).collect::<Vec<_>>());
             for ((r, j), s) in raw.iter_mut().zip(v).zip(s) {
                 if let Some((j, room)) = j {
                     let e = if j.1 { room - s } else { s };
@@ -1099,39 +1208,6 @@ impl L<'_> {
         }
         f
     }
-    /// Hauteurs venues des enfants d'une sous-grille.
-    fn sub_rows(&self, k: &B, g: &Gi, aw: f32, p: &Style, gap: f32, out: &mut Vec<C>) {
-        let ks = &k.st;
-        let a = Ax::of(ks);
-        let (bo, pa, ma) = (self.border(k), self.padding(k, aw), self.margin(ks, aw));
-        let (e0, e1) = (bo[a.bs] + pa[a.bs] + ma[a.bs], bo[a.be] + pa[a.be] + ma[a.be]);
-        let sub = self.sub_of(k).unwrap_or_default();
-        let n = g.n[0] as usize;
-        let iw = aw - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie) - sum(&ma, a.is, a.ie);
-        let gp = self.gaps(ks, iw, None);
-        let pl = self.grid_place(k, [None, Some(iw)], gp, [false; 2], [Some(n), sub.ax[1].as_ref().map(|x| x.0.len())], [None, None]);
-        let (cols, cg) = match &sub.ax[1] {
-            Some(x) => (x.0.clone(), x.1),
-            None => {
-                let mut c = vec![];
-                self.col_contrib(ks, &pl, iw, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (gp[1], 0.0), gp[0]);
-                let g = vec![gp[1]; pl.ax[1].tracks.len()];
-                (tracks(&pl.ax[1].tracks, &c, Mode::Def(iw), &g, true, 0.0, &[]), gp[1])
-            }
-        };
-        // Un écart plus petit que celui du parent laisse plus de place aux rangées
-        let d = if ks.gap.0.is_some() { (gap - gp[0]) / 2.0 } else { 0.0 };
-        out.push(C { s: g.s[0] as usize, n, min: e0 + e1, minc: e0 + e1, maxc: e0 + e1 });
-        for i in &pl.items {
-            let (s, m) = (i.s[1] as usize, i.n[1] as usize);
-            let w = cols.iter().skip(s).take(m).sum::<f32>() + cg * (m as f32 - 1.0);
-            let im = self.margin(&i.b.st, w);
-            let f = self.lay_item(ks, &i.b, w, None, if sz(&i.b.st, ks.wm.vertical()).is_auto() && !i.b.is_repl() { Some((w - sum(&im, a.is, a.ie)).max(0.0)) } else { None }, None, false, false);
-            let (rs, rn) = (i.s[0] as usize, i.n[0] as usize);
-            let h = f.bs(p.wm) + sum(&im, a.bs, a.be) + if rs == 0 { e0 } else { -d } + if rs + rn == n { e1 } else { -d };
-            out.push(C { s: g.s[0] as usize + rs, n: rn, min: h, minc: h, maxc: h })
-        }
-    }
     /// Colonnes en maçonnerie : chaque enfant va dans la colonne la plus courte.
     #[allow(clippy::too_many_arguments)]
     fn lanes(&self, b: &Bx, cs: &Cs, pl: &Placed, cp: &[(f32, f32)], w: f32, top: f32, bot: f32, start: f32, gap: f32) -> Frag {
@@ -1173,6 +1249,15 @@ impl L<'_> {
         let h = self.bsize(b, cs, w, c + top + bot);
         self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, x)))
     }
+}
+/// Noms des lignes de la zone d'une sous-grille, dans son sens de lecture.
+fn names_for(pl: &Placed, g: &Gi, i: usize, back: bool) -> Names {
+    let (s, n, l) = (g.s[i] as usize, g.n[i] as usize, pl.ax[i].names.len());
+    let mut v = pl.ax[i].names[s.min(l)..(s + n + 1).min(l)].to_vec();
+    if back {
+        v.reverse()
+    }
+    v
 }
 /// Vrai si un enfant couvre plusieurs pistes dont une flexible : son contenu ne fixe pas leur minimum.
 fn loose(pl: &Placed, ax: usize, s: usize, n: usize) -> bool {
