@@ -27,6 +27,7 @@ mod gaps;
 mod grid;
 mod hints;
 mod hash;
+mod hyph;
 mod html;
 mod icc;
 mod inline;

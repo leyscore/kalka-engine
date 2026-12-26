@@ -41,6 +41,8 @@ pub struct Ifc {
     pub brk: Vec<u8>,
     /// Places où une espace avalée laisse passer à la ligne
     opens: Vec<usize>,
+    /// Début du dernier mot du paragraphe : la césure automatique ne le coupe qu'en début de ligne
+    last: usize,
     pub loose: std::cell::Cell<bool>,
     pub phrase: bool,
     /// Limites de graphèmes
@@ -154,7 +156,7 @@ fn cursive(c: char) -> bool {
     c >= '\u{600}' && matches!(c.script(), S::Arabic | S::Syriac | S::Mandaic | S::Mongolian | S::Nko | S::Phags_Pa | S::Hanifi_Rohingya | S::Adlam | S::Manichaean | S::Psalter_Pahlavi | S::Sogdian | S::Chorasmian)
 }
 /// Caractère qui ne se sépare pas du précédent.
-fn joins(c: char) -> bool {
+pub(crate) fn joins(c: char) -> bool {
     use unicode_properties::{GeneralCategoryGroup as G, UnicodeGeneralCategory};
     matches!(c.general_category_group(), G::Mark) || matches!(c, '\u{200d}' | '\u{e33}' | '\u{eb3}')
 }
@@ -768,7 +770,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], opens: vec![], loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, rcut: vec![], fl, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], opens: vec![], last: usize::MAX, loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, rcut: vec![], fl, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -1147,30 +1149,32 @@ impl L<'_> {
         // Césure automatique
         let mut i = if f.it.iter().any(|t| t.st.hyphens == Hyphens::Auto) { 0 } else { n };
         while i < n {
-            if !f.tx[i].is_alphabetic() || ci[i] == NO {
-                i += 1;
-                continue;
+            // Un mot : entre deux coupes ordinaires, sans la ponctuation autour
+            let mut e = i + 1;
+            while e < n && f.brk[e] != 1 && !matches!(f.tx[e], ' ' | '\n') {
+                e += 1
             }
-            let mut z = i + 1;
-            while z < n && (f.tx[z].is_alphabetic() || joins(f.tx[z])) {
-                z += 1
+            let (mut a, mut z) = (i, e);
+            while a < z && !f.tx[a].is_alphanumeric() {
+                a += 1
             }
-            let st = &f.it[ci[i]].st;
-            if st.hyphens == Hyphens::Auto && !st.nowrap && z - i >= st.hyph_lim[0] as usize {
-                let b = st.lang.as_bytes();
-                let lang = if b.len() >= 2 && b.get(2).is_none_or(|c| *c == b'-') { hypher::Lang::from_iso([b[0].to_ascii_lowercase(), b[1].to_ascii_lowercase()]) } else { None };
-                if let Some(l) = lang {
-                    let w: String = f.tx[i..z].iter().flat_map(|c| c.to_lowercase().take(1)).collect();
-                    let mut at = i;
-                    for s in hypher::hyphenate_bounded(&w, l, st.hyph_lim[1] as usize, st.hyph_lim[2] as usize) {
-                        at += s.chars().count();
-                        if at < z && f.brk[at] == 0 {
-                            f.brk[at] = 2
+            while z > a && !(f.tx[z - 1].is_alphanumeric() || joins(f.tx[z - 1])) {
+                z -= 1
+            }
+            if a < z && ci[a] != NO {
+                let st = &f.it[ci[a]].st;
+                if st.hyphens == Hyphens::Auto && !st.nowrap && z - a >= st.hyph_lim[0] as usize {
+                    for c in crate::hyph::cuts(&f.tx[a..z], &st.lang, (st.hyph_lim[1] as usize, st.hyph_lim[2] as usize)) {
+                        if f.brk[a + c] == 0 {
+                            f.brk[a + c] = 2
                         }
+                    }
+                    if f.tx[e..].iter().all(|c| matches!(c, ' ' | '\n')) {
+                        f.last = i
                     }
                 }
             }
-            i = z
+            i = e
         }
         for i in std::mem::take(&mut f.opens) {
             if i < n && f.brk[i] == 0 {
@@ -1657,6 +1661,12 @@ impl L<'_> {
                             break;
                         }
                         let hy = f.bk(e) == 2;
+                        if hy && e > f.last && a < f.last && f.tx[e - 1] != '\u{ad}' {
+                            if over && best.is_some() {
+                                return done(o, best.unwrap(), bfc, self);
+                            }
+                            continue;
+                        }
                         let sw = w + cq(f.px[e] - f.px[a]);
                         if !hy || sw + self.hyphen(st).2 <= av || best.is_none() {
                             best = Some(Snap { cut: Some((i, a, e)), w: sw, hy, pt: Pt { it: i, off: e, rt: 0 }, ..snap!(start) })
