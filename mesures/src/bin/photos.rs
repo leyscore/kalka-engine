@@ -33,8 +33,8 @@ fn main() {
         for t in 0..n {
             std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(s, move || {
                 let read = move |u: &str| u.strip_prefix("file:///pages/../").or(u.strip_prefix("file:///")).map(|u| format!("{dir}/{u}"));
-                let e = if disk { moteur::Engine::with(move |u| moteur::Data::file(read(u)?)) } else { moteur::Engine::new(move |u| std::fs::read(read(u)?).ok()) };
-                let p: Vec<_> = all.iter().skip(t).step_by(n).map(|h| moteur::Page::open(&e, h, "file:///pages/big.html", 1200.0, 860.0)).collect();
+                let e = if disk { kalka_engine::Engine::with(move |u| kalka_engine::Data::file(read(u)?)) } else { kalka_engine::Engine::new(move |u| std::fs::read(read(u)?).ok()) };
+                let p: Vec<_> = all.iter().skip(t).step_by(n).map(|h| kalka_engine::Page::open(&e, h, "file:///pages/big.html", 1200.0, 860.0)).collect();
                 gate.wait();
                 for (z, every, _) in steps {
                     gate.wait();

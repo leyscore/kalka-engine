@@ -17,7 +17,7 @@ fn spy(l: usize) {
     if SPY.load(Relaxed) == l as isize && SEEN.fetch_add(1, Relaxed) % 700 == 699 {
         SPY.store(-1, Relaxed);
         let b = std::backtrace::Backtrace::force_capture().to_string();
-        let v: Vec<&str> = b.lines().filter(|x| x.contains("moteur::")).take(6).collect();
+        let v: Vec<&str> = b.lines().filter(|x| x.contains("kalka_engine::")).take(6).collect();
         println!("{}\n", v.join("\n"));
         SPY.store(l as isize, Relaxed)
     }
@@ -36,14 +36,14 @@ unsafe impl GlobalAlloc for Count {
 #[global_allocator]
 static A: Count = Count;
 fn main() {
-    std::thread::Builder::new().stack_size(moteur::STACK).spawn(run).unwrap().join().unwrap()
+    std::thread::Builder::new().stack_size(kalka_engine::STACK).spawn(run).unwrap().join().unwrap()
 }
 fn run() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let html = std::fs::read_to_string(&a[0]).unwrap();
-    let e = moteur::Engine::new(|_| None);
+    let e = kalka_engine::Engine::new(|_| None);
     // Une première page charge les polices et les règles communes
-    let first = moteur::Page::open(&e, &html, "a:", 1280.0, 800.0);
+    let first = kalka_engine::Page::open(&e, &html, "a:", 1280.0, 800.0);
     drop(first);
     let k0: Vec<isize> = BY.iter().map(|b| b.load(Relaxed)).collect();
     let m0 = LIVE.load(Relaxed);
@@ -52,7 +52,7 @@ fn run() {
         SPY.store(n, Relaxed)
     }
     let t = std::time::Instant::now();
-    let mut p = moteur::Page::open(&e, &html, "a:", 1280.0, 800.0);
+    let mut p = kalka_engine::Page::open(&e, &html, "a:", 1280.0, 800.0);
     let ms = t.elapsed().as_secs_f64() * 1e3;
     let n = p.query_all("*").len().max(1) as f64;
     let show = |s: &str| println!("{s} : {:.0} Ko, {:.0} octets par élément", (LIVE.load(Relaxed) - m0) as f64 / 1e3, (LIVE.load(Relaxed) - m0) as f64 / n);

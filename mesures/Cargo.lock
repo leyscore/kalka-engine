@@ -391,6 +391,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kalka-engine"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "encoding_rs",
+ "harfrust",
+ "hypher",
+ "icu_locale_core",
+ "icu_segmenter",
+ "image",
+ "memmap2",
+ "rav1d",
+ "read-fonts",
+ "skrifa",
+ "unicode-bidi",
+ "unicode-normalization",
+ "unicode-properties",
+ "unicode-script",
+ "wuff",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -447,8 +471,8 @@ name = "mesures"
 version = "0.1.0"
 dependencies = [
  "image",
+ "kalka-engine",
  "mimalloc",
- "moteur",
 ]
 
 [[package]]
@@ -479,30 +503,6 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
-]
-
-[[package]]
-name = "moteur"
-version = "0.1.0"
-dependencies = [
- "base64",
- "encoding_rs",
- "harfrust",
- "hypher",
- "icu_locale_core",
- "icu_segmenter",
- "image",
- "memmap2",
- "rav1d",
- "read-fonts",
- "skrifa",
- "unicode-bidi",
- "unicode-normalization",
- "unicode-properties",
- "unicode-script",
- "wuff",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]

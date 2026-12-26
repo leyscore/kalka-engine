@@ -15,10 +15,10 @@ fn main() {
             let (i, _, u) = (p.next()?, p.next()?, p.next()?);
             Some((u.split('#').next().unwrap().to_string(), format!("{d}/{i}.bin")))
         }).collect();
-        let e = moteur::Engine::new(move |u| std::fs::read(files.get(u.split('#').next().unwrap())?).ok());
+        let e = kalka_engine::Engine::new(move |u| std::fs::read(files.get(u.split('#').next().unwrap())?).ok());
         let t = std::time::Instant::now();
         let (w, h): (u32, u32) = (1440, a[1].parse().unwrap());
-        let p = moteur::Page::open(&e, &String::from_utf8_lossy(&read("page.html")), &base, w as f32, 900.0);
+        let p = kalka_engine::Page::open(&e, &String::from_utf8_lossy(&read("page.html")), &base, w as f32, 900.0);
         let open = t.elapsed();
         let mut px = vec![0; (w * h * 4) as usize];
         p.paint(0, 0, w, h, 1.0, &mut px);

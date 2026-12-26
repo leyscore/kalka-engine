@@ -5,8 +5,8 @@ fn main() {
     std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
         let a: Vec<String> = std::env::args().skip(1).collect();
         let html = std::fs::read_to_string(&a[0]).unwrap();
-        let e = moteur::Engine::new(|_| None);
-        let p = moteur::Page::open(&e, &html, "file:///p.html", 1440.0, 900.0);
+        let e = kalka_engine::Engine::new(|_| None);
+        let p = kalka_engine::Page::open(&e, &html, "file:///p.html", 1440.0, 900.0);
         let z: f32 = a[1].parse().unwrap();
         let k = (4000.0 * z).min(1024.0) as u32;
         let mut px = vec![0; (k * k * 4) as usize];

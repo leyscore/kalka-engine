@@ -7,9 +7,9 @@ fn main() {
         let names: Vec<String> = std::fs::read_to_string(format!("{}/noms.txt", a[2])).unwrap().split_whitespace().map(String::from).collect();
         let names: Vec<&str> = names.iter().map(|s| &**s).collect();
         for page in &a[3..] {
-            let load = moteur::disk();
-            let e = moteur::Engine::new(move |u| load(u));
-            let p = moteur::Page::open(&e, &moteur::decode_text(std::fs::read(page).unwrap()), &format!("file://{page}"), w, h);
+            let load = kalka_engine::disk();
+            let e = kalka_engine::Engine::new(move |u| load(u));
+            let p = kalka_engine::Page::open(&e, &kalka_engine::decode_text(std::fs::read(page).unwrap()), &format!("file://{page}"), w, h);
             let mut o = String::new();
             for n in p.query_all("*") {
                 let _ = write!(o, "E\t{}", p.name(n));

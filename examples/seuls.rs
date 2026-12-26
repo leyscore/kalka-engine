@@ -1,7 +1,7 @@
 //! `seuls page.html…` : dessiner seule la racine doit donner la page entière, et dessiner un élément ne doit rien changer à la page.
-use moteur::{Engine, Page};
+use kalka_engine::{Engine, Page};
 fn main() {
-    std::thread::Builder::new().stack_size(moteur::STACK).spawn(run).unwrap().join().unwrap()
+    std::thread::Builder::new().stack_size(kalka_engine::STACK).spawn(run).unwrap().join().unwrap()
 }
 fn run() {
     let e = Engine::new(|u| std::fs::read(u.strip_prefix("file://")?).ok());

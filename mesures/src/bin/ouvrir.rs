@@ -6,13 +6,13 @@ fn main() {
         let a: Vec<String> = std::env::args().skip(1).collect();
         let n: usize = a.get(1).and_then(|v| v.parse().ok()).unwrap_or(10);
         let html = std::fs::read_to_string(&a[0]).unwrap();
-        let load = moteur::disk();
-        let e = moteur::Engine::new(move |u| load(u));
+        let load = kalka_engine::disk();
+        let e = kalka_engine::Engine::new(move |u| load(u));
         let mut v = [const { vec![] }; 5];
         let mut size = 0;
         for _ in 0..n {
             let t = std::time::Instant::now();
-            let p = moteur::Page::open(&e, &html, "file:///p.html", 1440.0, 900.0);
+            let p = kalka_engine::Page::open(&e, &html, "file:///p.html", 1440.0, 900.0);
             v[0].push(t.elapsed().as_secs_f64() * 1e3);
             size = p.boxes().len();
             let mut px = vec![0; 1440 * 900 * 4];

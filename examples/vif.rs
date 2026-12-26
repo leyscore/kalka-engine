@@ -13,18 +13,18 @@ fn main() {
 }
 fn run() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let load = moteur::disk();
-    let e = moteur::Engine::new(move |u| load(u));
+    let load = kalka_engine::disk();
+    let e = kalka_engine::Engine::new(move |u| load(u));
     if a[0] == "--cadres" {
         let n: usize = a[1].parse().unwrap();
         let s = std::fs::read_to_string(&a[2]).unwrap();
         let u = url(&a[2]);
         let t = Instant::now();
-        let first = moteur::Page::open(&e, &s, &u, 400.0, 300.0);
+        let first = kalka_engine::Page::open(&e, &s, &u, 400.0, 300.0);
         println!("première page {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
         let m = mem();
         let t = Instant::now();
-        let v: Vec<moteur::Page> = (0..n).map(|_| moteur::Page::open(&e, &s, &u, 400.0, 300.0)).collect();
+        let v: Vec<kalka_engine::Page> = (0..n).map(|_| kalka_engine::Page::open(&e, &s, &u, 400.0, 300.0)).collect();
         let d = t.elapsed().as_secs_f64() * 1e3;
         println!("{n} pages : {d:.0} ms, soit {:.3} ms et {:.1} Ko chacune, {} morceaux", d / n as f64, (mem() - m) * 1e3 / n as f64, first.boxes().len());
         let mut px = vec![0u8; 512 * 512 * 4];
@@ -46,10 +46,10 @@ fn run() {
         }
         let u = url(v[0].split(['#', '?']).next().unwrap());
         let (w, h): (u32, u32) = (v[2].trim().parse().unwrap(), v[3].trim().parse().unwrap());
-        let Some(src) = moteur::disk()(&u) else { continue };
-        let src = moteur::decode_text(src);
+        let Some(src) = kalka_engine::disk()(&u) else { continue };
+        let src = kalka_engine::decode_text(src);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let p = moteur::Page::open(&e, &src, &url(v[0]), w as f32, h as f32);
+            let p = kalka_engine::Page::open(&e, &src, &url(v[0]), w as f32, h as f32);
             let (sw, sh) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);
             let mut one = vec![0u8; sw * sh * 4];
             p.paint(0, 0, sw as u32, sh as u32, scale, &mut one);
@@ -74,8 +74,8 @@ fn run() {
             }
             let mut f = 0;
             if scale == 1.0 {
-                let t = moteur::Tools::new(moteur::disk());
-                if let Some(l) = moteur::shot(&t, &url(v[0]), w, h) {
+                let t = kalka_engine::Tools::new(kalka_engine::disk());
+                if let Some(l) = kalka_engine::shot(&t, &url(v[0]), w, h) {
                     f = l.px.chunks_exact(4).zip(one.chunks_exact(4)).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff((b[i] as u32 + 255 - b[3] as u32).min(255) as u8) > 4)).count()
                 }
             }

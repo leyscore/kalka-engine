@@ -27,7 +27,7 @@ const STYLES: [(&str, &str); 26] = [
 ];
 const HTML: [&str; 6] = ["<b>gras</b> et suite", "<div style='width:40px;height:20px;background:orange'></div>", "<p class=x>Un paragraphe</p>", "<ul><li>un<li>deux</ul>", "mots", "<span style='position:absolute;left:5px;top:6px'>posé</span>"];
 const MASKS: [(&str, &str); 6] = [("-kalka-mask", "none"), ("-kalka-mask", "alpha"), ("-kalka-mask", "luminance"), ("-kalka-mask", "outline"), ("left", "25px"), ("transform", "rotate(30deg)")];
-fn edit(p: &mut moteur::Page, r: &mut Rng) -> String {
+fn edit(p: &mut kalka_engine::Page, r: &mut Rng) -> String {
     let all: Vec<usize> = p.query_all("body *, body");
     if all.is_empty() {
         return "rien".into();
@@ -93,17 +93,17 @@ fn edit(p: &mut moteur::Page, r: &mut Rng) -> String {
 }
 fn run() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let load = moteur::disk();
-    let e = moteur::Engine::new(move |u| load(u));
+    let load = kalka_engine::disk();
+    let e = kalka_engine::Engine::new(move |u| load(u));
     if a[0] == "--temps" {
         let s = std::fs::read_to_string(&a[1]).unwrap();
-        let mut p = moteur::Page::open(&e, &s, &url(&a[1]), 1200.0, 800.0);
+        let mut p = kalka_engine::Page::open(&e, &s, &url(&a[1]), 1200.0, 800.0);
         let t = Instant::now();
         p.keep(true);
         println!("préparer {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
         let all = p.query_all("body *");
         let texts: Vec<usize> = all.iter().flat_map(|&n| p.children(n).to_vec()).filter(|&c| p.name(c).is_empty() && p.text(c).trim().len() > 3).collect();
-        let mut lap = |p: &mut moteur::Page, name: &str, f: &dyn Fn(&mut moteur::Page, usize)| {
+        let mut lap = |p: &mut kalka_engine::Page, name: &str, f: &dyn Fn(&mut kalka_engine::Page, usize)| {
             let mut v = vec![];
             let mut z = vec![];
             for i in 0..15 {
@@ -134,18 +134,18 @@ fn run() {
         let v: Vec<&str> = l.split('\t').collect();
         let u = url(v[0].split(['#', '?']).next().unwrap());
         let (w, h): (u32, u32) = (v[2].trim().parse().unwrap(), v[3].trim().parse().unwrap());
-        let Some(src) = moteur::disk()(&u) else { continue };
-        let src = moteur::decode_text(src);
+        let Some(src) = kalka_engine::disk()(&u) else { continue };
+        let src = kalka_engine::decode_text(src);
         // Une suite propre à chaque page : un échec se rejoue seul
         let mut r = Rng(v[0].bytes().fold(seed, |h, c| h.wrapping_mul(31).wrapping_add(c as u64)) | 1);
         let mut log = vec![];
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let shot = |p: &moteur::Page| {
+            let shot = |p: &kalka_engine::Page| {
                 let mut b = vec![0u8; (w * h * 4) as usize];
                 p.paint(0, 0, w, h, 1.0, &mut b);
                 b
             };
-            let mut p = moteur::Page::open(&e, &src, &url(v[0]), w as f32, h as f32);
+            let mut p = kalka_engine::Page::open(&e, &src, &url(v[0]), w as f32, h as f32);
             p.set_ground([255; 4]);
             p.keep(true);
             let mut was = shot(&p);
@@ -171,7 +171,7 @@ fn run() {
                     })
                     .count();
                 // Morceaux et textes : même ordre, mêmes places que relus de zéro (les numéros de nœuds sont gardés)
-                let list = |p: &moteur::Page| -> Vec<String> {
+                let list = |p: &kalka_engine::Page| -> Vec<String> {
                     let b = p.boxes().map(|b| format!("{b:?}"));
                     b.chain(p.text_runs().iter().map(|t| format!("{} {:?} {} {:?}", t.node, t.rect, t.after, t.clip))).collect()
                 };

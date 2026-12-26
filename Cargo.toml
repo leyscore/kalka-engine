@@ -1,7 +1,13 @@
 [package]
-name = "moteur"
+name = "kalka-engine"
 version = "0.1.0"
 edition = "2024"
+description = "HTML and CSS display engine in Rust, without a browser"
+license = "MIT"
+publish = false
+
+[lib]
+name = "kalka_engine"
 
 [dependencies]
 base64 = "0.23.1"

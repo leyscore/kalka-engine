@@ -1,5 +1,5 @@
 //! `svg page.html largeur hauteur sortie.svg` : les textes d'une page en SVG, à partir de `text_runs` et `letter`.
-use moteur::{Forme, Seg};
+use kalka_engine::{Forme, Seg};
 use std::fmt::Write;
 fn path(p: &[Seg]) -> String {
     let mut o = String::new();
@@ -17,10 +17,10 @@ fn path(p: &[Seg]) -> String {
 fn main() {
     std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
         let a: Vec<String> = std::env::args().skip(1).collect();
-        let load = moteur::disk();
-        let e = moteur::Engine::new(move |u| load(u));
+        let load = kalka_engine::disk();
+        let e = kalka_engine::Engine::new(move |u| load(u));
         let (w, h): (f32, f32) = (a[1].parse().unwrap(), a[2].parse().unwrap());
-        let p = moteur::Page::open(&e, &moteur::decode_text(std::fs::read(&a[0]).unwrap()), &format!("file://{}", a[0]), w, h);
+        let p = kalka_engine::Page::open(&e, &kalka_engine::decode_text(std::fs::read(&a[0]).unwrap()), &format!("file://{}", a[0]), w, h);
         let mut o = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><style>path{{stroke-linejoin:round}}</style>");
         for r in p.text_runs() {
             let m = r.matrix;

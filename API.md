@@ -1,26 +1,26 @@
-# Bibliothèque `moteur`
+# Kalka Engine : mode d’emploi de la bibliothèque
 
-`git clone /mnt/project-files/moteur-rust/moteur.bundle` ; exemples dans `examples/` : `une.rs` (une page), `vif.rs` et `edits.rs` (modifications), `lire.rs` (styles et lettres), `svg.rs` (export du texte), `seul.rs` (un seul élément).
+Exemples dans `examples/` : `hello.rs` (la plus simple), `une.rs` (une page), `vif.rs` et `edits.rs` (modifications), `lire.rs` (styles et lettres), `svg.rs` (export du texte), `seul.rs` (un seul élément).
 
 ```rust
-// Dans un fil avec une grande pile : std::thread::Builder::new().stack_size(moteur::STACK)
-let e = moteur::Engine::new(|url| documents.get(url).cloned()); // Option<Vec<u8>>
-let mut p = moteur::Page::open(&e, html, "kalka://cadre/12", 390.0, 844.0);
+// Dans un fil avec une grande pile : std::thread::Builder::new().stack_size(kalka_engine::STACK)
+let e = kalka_engine::Engine::new(|url| documents.get(url).cloned()); // Option<Vec<u8>>
+let mut p = kalka_engine::Page::open(&e, html, "kalka://cadre/12", 390.0, 844.0);
 p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie ; RGBA prémultiplié, transparent hors du dessin
 ```
 
 ## Moteur et page
 
 - `Engine` : un par fil, avec ses pages. Les fichiers de police du système et les polices de page décodées sont partagés entre tous les fils.
-  - `moteur::builtin(octets)` ajoute une police livrée avec l'app, avant la première page.
+  - `kalka_engine::builtin(octets)` ajoute une police livrée avec l'app, avant la première page.
   - `e.provide(url, octets)` : ressource arrivée après coup. `e.sweep()` : oublie images et polices inutilisées.
 - Lecture : `root`, `children`, `parent`, `name`, `attr`, `text`, `query`, `query_all`, `html`, `missing` (adresses sans réponse), `content_size`.
 - `set_ground(rgba)` : couleur sous la page, utile aux verres dépolis et aux fusions. `resize(w, h)`.
 
 ## Photos
 
-- Une photo n'est décodée qu'à la taille où elle est vue. Les pixels sont communs à tous les `Engine` du programme et limités à 256 Mo : au-delà, les grands les plus anciens partent d'abord, puis les petits niveaux. `moteur::set_photo_budget(octets)` change la limite, `moteur::photo_bytes()` dit où on en est.
-- `Engine::with(|url| -> Option<moteur::Data>)` remplace `Engine::new` quand les contenus ne sont pas des `Vec<u8>` : `Data::file(chemin)` laisse la photo sur le disque et la relit au décodage (le plus léger), `Data::from(Arc<[u8]>)` partage des octets sans copie, `Data::new(x)` prend tout `AsRef<[u8]> + Send + Sync`. `provide` accepte aussi tout cela.
+- Une photo n'est décodée qu'à la taille où elle est vue. Les pixels sont communs à tous les `Engine` du programme et limités à 256 Mo : au-delà, les grands les plus anciens partent d'abord, puis les petits niveaux. `kalka_engine::set_photo_budget(octets)` change la limite, `kalka_engine::photo_bytes()` dit où on en est.
+- `Engine::with(|url| -> Option<kalka_engine::Data>)` remplace `Engine::new` quand les contenus ne sont pas des `Vec<u8>` : `Data::file(chemin)` laisse la photo sur le disque et la relit au décodage (le plus léger), `Data::from(Arc<[u8]>)` partage des octets sans copie, `Data::new(x)` prend tout `AsRef<[u8]> + Send + Sync`. `provide` accepte aussi tout cela.
 - `Data::lazy(nom, longueur, |n| …)` : une photo rangée dans une archive, lue à chaque décodage. `nom` doit désigner l'archive, sa version et l'entrée (deux contenus de même nom et de même longueur sont tenus pour identiques) ; la fonction rend les `n` premiers octets ou davantage, tous pour `usize::MAX`, et peut être appelée de n'importe quel fil.
 - Quand toutes les photos ouvertes dépasseraient la moitié de la limite, un JPEG vu en petit est décodé directement à la moitié, au quart ou au huitième, sans passer par l'image entière.
 - Un fichier donné par `Data::file` puis modifié : rappeler `provide` avec un nouveau `Data::file`.

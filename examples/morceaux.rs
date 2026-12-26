@@ -1,7 +1,7 @@
 //! `morceaux page.html dossier` : chaque morceau de la page, ses styles et son dessin seul.
-use moteur::{Engine, Page};
+use kalka_engine::{Engine, Page};
 fn main() {
-    std::thread::Builder::new().stack_size(moteur::STACK).spawn(run).unwrap().join().unwrap()
+    std::thread::Builder::new().stack_size(kalka_engine::STACK).spawn(run).unwrap().join().unwrap()
 }
 fn run() {
     let a: Vec<String> = std::env::args().skip(1).collect();

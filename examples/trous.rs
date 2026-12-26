@@ -1,5 +1,5 @@
 //! Vérifie les trous de la page : pixels effacés, trous refusés, dessin arrêté avant un élément, modifications.
-use moteur::*;
+use kalka_engine::*;
 fn main() {
     std::thread::Builder::new().stack_size(STACK).spawn(run).unwrap().join().unwrap()
 }
