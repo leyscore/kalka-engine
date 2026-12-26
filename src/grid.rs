@@ -46,6 +46,8 @@ enum Mode {
     Def(f32),
     Min,
     Max,
+    /// Rangées d'une grille sans hauteur connue
+    Rows,
 }
 const AUTO: Track = Track { min: Ts::Auto, max: Ts::Auto, fit: None };
 
@@ -704,12 +706,14 @@ impl L<'_> {
                         ih = h
                     }
                     None => {
-                        rows = tracks(t, &c, Mode::Max, &gr, false, hmin, &fit);
+                        rows = tracks(t, &c, Mode::Rows, &gr, false, hmin, &fit);
                         let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
                         let h = (self.bsize(b, cs, w, tot + top + bot) - top - bot).max(0.0);
                         ih = h;
                         let pct = t.iter().any(|t| [&t.min, &t.max].iter().any(|x| matches!(x, Ts::Len(l) if l.has_pct())));
-                        if pct || h > tot + 0.01 {
+                        // Des parts dont la somme ne fait pas 1 se reprennent sur la hauteur trouvée
+                        let parts: f32 = t.iter().map(|t| if let Ts::Fr(f) = t.max { f } else { 0.0 }).sum();
+                        if pct || h > tot + 0.01 || (parts > 0.0 && parts < 1.0) {
                             rows = tracks(t, &c, Mode::Def(h), &gr, str_(st.ac), 0.0, &fit)
                         }
                     }
@@ -1173,7 +1177,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
                 }
                 let want = match step {
                     0 => match mode {
-                        Mode::Def(_) => {
+                        Mode::Def(_) | Mode::Rows => {
                             // Le minimum automatique ne dépasse pas des pistes à limite fixe
                             let mut m = c.min;
                             if (s..e).all(|i| kmax[i] == K::Fix) {
@@ -1271,7 +1275,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
     let gt = total_gap(gaps, n);
     // Agrandir jusqu'aux limites
     match mode {
-        Mode::Max => {
+        Mode::Max | Mode::Rows => {
             for i in 0..n {
                 if kmax[i] != K::Fr {
                     base[i] = lim[i].max(base[i])
@@ -1321,7 +1325,7 @@ fn tracks(t: &[Track], items: &[C], mode: Mode, gaps: &[f32], stretch: bool, min
         let f = match mode {
             Mode::Def(w) => find(0, n, w - gt, &base),
             Mode::Min => 0.0,
-            Mode::Max => {
+            Mode::Max | Mode::Rows => {
                 let mut f = 0f64;
                 for i in 0..n {
                     if fr[i] > 0.0 {
