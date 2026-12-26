@@ -185,6 +185,13 @@ impl Face {
     pub fn vadv(&self, g: u32) -> Option<f32> {
         Some(self.fref.vmtx().ok()?.advance(GlyphId::new(g))? as f32 / self.upem)
     }
+    /// Hauteur de l'origine verticale d'un glyphe debout, en pixels, à la taille donnée.
+    fn vtop(&self, g: u32, size: f32) -> Option<f32> {
+        let g = GlyphId::new(g);
+        let tsb = self.fref.vmtx().ok()?.side_bearing(g)? as f32 / self.upem;
+        let top = self.fref.glyph_metrics(FSize::unscaled(), LocationRef::new(&self.coords)).bounds(g).map_or(0.0, |b| b.y_max) / self.upem;
+        Some(tsb * size + (top * size).ceil())
+    }
     pub fn has_feature(&self, t: &[u8; 4]) -> bool {
         self.smcp
             .get_or_init(|| {
@@ -1301,12 +1308,14 @@ impl Fonts {
             let k = f.size / f.face.upem;
             let plain = (r.up && f.face.fref.vmtx().is_err()).then(|| f.upright());
             for (g, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
+                // Debout, Chromium place le haut du dessin sur un pixel entier et suit la table des hauteurs
+                let lift = if r.up && plain.is_none() { f.face.vtop(g.glyph_id, f.size).map_or(0.0, |t| t - sf.glyph_v_origin(GlyphId::new(g.glyph_id)).1 as f32 * k) } else { 0.0 };
                 out.push(Glyph {
                     id: g.glyph_id,
                     font: f.clone(),
                     adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else { p.x_advance as f32 * k },
                     xo: p.x_offset as f32 * k,
-                    yo: -p.y_offset as f32 * k,
+                    yo: -p.y_offset as f32 * k + lift,
                     cl: g.cluster,
                     unsafe_: g.unsafe_to_break(),
                     up: r.up,
