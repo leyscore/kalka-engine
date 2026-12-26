@@ -59,6 +59,8 @@ struct Search<'a, 'b> {
     room: Rect,
     /// (boîte, rang dans l'arbre, rectangle, visible)
     hit: Option<(usize, usize, Rect, bool)>,
+    /// Colonne visitée : seul ce qui y tombe compte
+    slab: Option<Rect>,
 }
 impl Search<'_, '_> {
     fn scope(&self, n: Option<usize>, name: &str) -> Option<usize> {
@@ -99,6 +101,17 @@ impl Search<'_, '_> {
                 let all = Rect::new(0.0, 0.0, f.w, f.h);
                 let all = if b.id == me { all } else if b.st.wm.vertical() { Rect { y: self.room.y, h: self.room.h, ..all } } else { Rect { x: self.room.x, w: self.room.w, ..all } };
                 let r = crate::svg::map_rect(&all, &m);
+                let r = match self.slab {
+                    Some(s) => {
+                        let i = Rect { w: (r.r().min(s.r()) - r.x.max(s.x)).max(0.0), h: (r.b().min(s.b()) - r.y.max(s.y)).max(0.0), x: r.x.max(s.x), y: r.y.max(s.y) };
+                        // Rien de cette boîte dans cette colonne
+                        if r.w > 0.0 && i.w < 0.01 || r.h > 0.0 && i.h < 0.01 || i.x > s.r() - 0.01 || i.y > s.b() - 0.01 || r.r() < s.x || r.b() < s.y {
+                            continue;
+                        }
+                        i
+                    }
+                    None => r,
+                };
                 let vis = clip.is_none_or(|c| {
                     let i = r.inter(&c);
                     i.w > 0.0 && i.h > 0.0 || (r.w == 0.0 || r.h == 0.0)
@@ -116,11 +129,22 @@ impl Search<'_, '_> {
                 clip = Some(clip.map(|c| c.inter(&r)).unwrap_or(r))
             }
         }
+        let was = self.slab;
+        if let FK::Col(_, first, _) = f.k {
+            let r = match (st.wm.vertical(), st.wm.flipped()) {
+                (false, _) => Rect::new(-1e6, if first { -1e6 } else { 0.0 }, 2e6, f.h + if first { 1e6 } else { 0.0 }),
+                (_, false) => Rect::new(if first { -1e6 } else { 0.0 }, -1e6, f.w + if first { 1e6 } else { 0.0 }, 2e6),
+                _ => Rect::new(0.0, -1e6, f.w + if first { 1e6 } else { 0.0 }, 2e6),
+            };
+            let r = crate::svg::map_rect(&r, &m);
+            self.slab = Some(was.map_or(r, |s| s.inter(&r)))
+        }
         for k in &f.kids {
             let e = [0, 1, 2, 3].map(|i| f.bor[i] + f.pad[i]);
             self.room = Rect::new(0.0, 0.0, f.w, f.h).inset(e).off(-k.x, -k.y);
             self.go(&k.f, k.x, k.y, &m, clip, false)
         }
+        self.slab = was
     }
 }
 /// Côté demandé à une ancre.
@@ -166,7 +190,7 @@ struct Env<'a, 'b> {
 }
 impl Env<'_, '_> {
     fn find(&self, key: Key) -> Option<(Rect, bool)> {
-        let mut s = Search { l: self.l, key, from: self.b.node.or(self.b.of), skip: self.b.id, room: self.room, hit: None };
+        let mut s = Search { l: self.l, key, from: self.b.node.or(self.b.of), skip: self.b.id, room: self.room, hit: None, slab: None };
         for (x, y, f) in (self.seen)() {
             s.room = self.room.off(-x, -y);
             s.go(&f, x, y, &H::ID, None, false)
@@ -247,7 +271,7 @@ impl Env<'_, '_> {
         let d = self.default(&st);
         let mut p = Place { anchor: d.map(|d| d.0), area: None, limit: self.limit(cb), on: true };
         let mut nb = cb;
-        if let (Some((x, y)), Some((a, _))) = (st.pos_area, d) {
+        if let (Some((x, y)), Some((a, _))) = (st.pos_area.map(|p| (p.0 & 7, p.1 & 7)), d) {
             let cut = |k: u8, c0: f32, c1: f32, a0: f32, a1: f32| {
                 let e = [c0.min(a0), a0, a1, c1.max(a1)];
                 let lo = k.trailing_zeros() as usize;
@@ -342,6 +366,37 @@ fn flip(st: &Style, how: &str, cv: bool) -> Style {
     s
 }
 
+/// position-area en côtés physiques : bits début, centre, fin sur x puis sur y (128 : déjà fait).
+fn area(p: (u8, u8), own: (Wm, Dir), cb: (Wm, Dir)) -> (u8, u8) {
+    if p.0 & 128 != 0 {
+        return (p.0 & 7, p.1 & 7);
+    }
+    let v = cb.0.vertical();
+    let kind = |p: u8| p >> 3 & 7;
+    // 0 : axe x, 1 : axe y
+    let axis = |p: u8| match kind(p) {
+        1 | 5 => Some(0),
+        2 | 6 => Some(1),
+        3 => Some(v as u8),
+        4 => Some(!v as u8),
+        _ => None,
+    };
+    let (ax, ay) = (axis(p.0), axis(p.1));
+    // Sans axe : bloc puis ligne
+    let first = ax.unwrap_or(ay.map_or(!v as u8, |a| 1 - a));
+    let one = |p: u8, ax: u8| -> u8 {
+        let b = p & 7;
+        if matches!(kind(p), 1 | 2) || b & 5 == 5 || b & 5 == 0 {
+            return b;
+        }
+        let w = if p & 64 != 0 { own } else { cb };
+        let a = Ax::new(w.0, w.1);
+        let far = if ax == 0 { a.is == 1 || a.bs == 1 } else { a.is == 2 || a.bs == 2 };
+        if far { b & 2 | (b & 1) << 2 | (b & 4) >> 2 } else { b }
+    };
+    let (f, s) = (one(p.0, first), one(p.1, 1 - first));
+    if first == 0 { (f, s) } else { (s, f) }
+}
 /// Place un élément concerné par les ancres. None : il ne doit pas se voir.
 pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f32, f32, Rc<Frag>)> {
     let base = &o.bx;
@@ -355,16 +410,30 @@ pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f3
         x.id |= (k + 1) << 43;
         Rc::new(x)
     };
-    let mut opts: Vec<Rc<Style>> = vec![base.st.clone()];
+    let flat = |s: &mut Style| s.pos_area = s.pos_area.map(|p| {
+        let r = area(p, (s.wm, s.dir), (cst.wm, cst.dir));
+        (r.0 | 128, r.1)
+    });
+    let raw = base.st.clone();
+    let mut first = raw.clone();
+    if raw.pos_area.is_some() {
+        flat(Rc::make_mut(&mut first))
+    }
+    let mut opts: Vec<Rc<Style>> = vec![first];
     for t in base.st.pos_try.0.iter() {
         let mut s = (*base.st).clone();
         for x in t.iter() {
             match &**x {
                 n if n.starts_with("--") => l.c.fallback(&mut s, n, base.node.or(base.of)),
-                n if n.starts_with("flip-") => s = flip(&s, n, cv),
+                n if n.starts_with("flip-") => {
+                    flat(&mut s);
+                    s = flip(&s, n, cv);
+                    s.pos_area = s.pos_area.map(|p| (p.0 | 128, p.1))
+                }
                 n => l.c.set(&mut s, "position-area", &n.split(' ').flat_map(|w| [T::Ident(w.into()), T::Ws]).collect::<Vec<_>>()),
             }
         }
+        flat(&mut s);
         opts.push(Rc::new(s))
     }
     let mut r = vec![];

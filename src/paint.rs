@@ -1306,8 +1306,16 @@ impl<'a> Painter<'a> {
                     if last {
                         r.h = 1e6 - r.y
                     }
-                } else if first && last {
-                    r = Rect::new(-1e6, -1e6, 2e6, 2e6)
+                } else {
+                    // Le début est à droite quand les lignes vont vers la gauche
+                    let (lo, hi) = if st.wm.flipped() { (last, first) } else { (first, last) };
+                    if lo {
+                        r.w += r.x + 1e6;
+                        r.x = -1e6
+                    }
+                    if hi {
+                        r.w = 1e6 - r.x
+                    }
                 }
                 env.clip = self.clip_rect(&env.clip, &r);
                 let t = if v { Rect::new(x, -1e6, f.w, 2e6) } else { Rect::new(-1e6, y, 2e6, f.h) };

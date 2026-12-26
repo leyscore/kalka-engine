@@ -522,6 +522,8 @@ pub struct L<'a> {
     pub tied: std::cell::Cell<bool>,
     /// Orphelines et veuves permises, pour garder ensemble deux boîtes
     pub loose: std::cell::Cell<bool>,
+    /// On mesure le contenu de colonnes à équilibrer : celles d'en dedans s'équilibrent aussi
+    pub probe: std::cell::Cell<bool>,
     /// Bande de colonnes de la boîte qui pose ses positionnés
     oof_frag: std::cell::Cell<Option<(f32, f32)>>,
     /// Boîtes de l'arbre par numéro
@@ -617,6 +619,7 @@ impl<'a> L<'a> {
             viol: Default::default(),
             tied: Default::default(),
             loose: Default::default(),
+            probe: Default::default(),
             oof_frag: Default::default(),
             known: Default::default(),
             root_b: Default::default(),
@@ -1679,7 +1682,7 @@ impl<'a> L<'a> {
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
-        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9 | (cs.incell as u32) << 10 | ((self.loose.get() && cs.frag.is_some()) as u32) << 11;
+        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9 | (cs.incell as u32) << 10 | ((self.loose.get() && cs.frag.is_some()) as u32) << 11 | ((self.probe.get() && cs.frag.is_none()) as u32) << 12;
         let key: BKey = [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }];
         if let Some(f) = self.cache.borrow().get(&b.id).and_then(|l| l.iter().find(|x| x.0 == key)) {
             return reuse(&f.1);
@@ -3077,9 +3080,10 @@ impl<'a> L<'a> {
                     let c = crate::brk::col_at((h, 0.0), (e - 0.03).max(0.0));
                     c.0 + 1
                 };
-                let balance = !st.col_fill_auto || limit.is_none() && rowh.is_none() && ofr.is_none() || (si + 1 < ns);
+                let balance = !st.col_fill_auto || self.probe.get() && cs.frag.is_none() && limit.is_none() && rowh.is_none() || (si + 1 < ns);
                 let bounded = row_at(y, 0).1 < 1e6;
                 let mut k = 0usize;
+                let mut solo = 0f32;
                 let mut f;
                 let mut hb;
                 if bounded {
@@ -3123,7 +3127,14 @@ impl<'a> L<'a> {
                     }
                 } else {
                     f = run(None);
-                    hb = 0.0
+                    hb = 0.0;
+                    if !balance {
+                        // Rien ne limite la hauteur : tout tient dans une colonne, sauf coupure imposée
+                        let v = self.fills(&run(Some(crate::brk::band(&[1e6]))), wm, crate::brk::band(&[1e6]));
+                        solo = v.into_iter().fold(0.02, f32::max);
+                        hb = crate::brk::band(&[solo]);
+                        f = run(Some(hb))
+                    }
                 }
                 let bands = |k: usize, h: f32| -> f32 {
                     let mut v = vec![];
@@ -3135,13 +3146,15 @@ impl<'a> L<'a> {
                 };
                 let lastr = row_at(y, k);
                 let avail = bounded.then_some(lastr.1);
-                let mut h = lastr.1;
+                let mut h = if solo > 0.0 { solo } else { lastr.1 };
                 if balance {
                     let done = if k > 0 { crate::brk::col_n(hb, k * nn).0 } else { 0.0 };
                     let (tot, tall) = if k > 0 {
                         ((self.extent(&f, wm, true, Some(hb)) - done).max(0.0), self.tallest(&f, wm, done))
                     } else {
+                        let was = self.probe.replace(true);
                         let whole = run(None);
+                        self.probe.set(was);
                         let t = self.extent(&whole, wm, true, None);
                         (t, self.tallest(&whole, wm, 0.0).min(t))
                     };
@@ -3173,7 +3186,9 @@ impl<'a> L<'a> {
                     self.tied.set(false);
                     f = run(Some(hb));
                     let mut tries = 0;
-                    while (self.tied.replace(false) || count(&f, hb, true) > most) && avail.is_none_or(|m| h < m) && tries < 400 {
+                    while (self.tied.replace(false) || count(&f, hb, true) > most
+                        // Rien ne permet de couper avant le tout premier contenu
+                        || k == 0 && self.head_at(&f, wm).is_some_and(|l| l >= h - 0.02)) && avail.is_none_or(|m| h < m) && tries < 400 {
                         let top = self.short_top.replace(f32::MAX);
                         let step = self.shortage(&f, wm, hb, k * nn).map_or(f32::MAX, |s| s.min(top)).min(self.short.replace(f32::MAX));
                         let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
@@ -3423,6 +3438,13 @@ impl<'a> L<'a> {
     /// Plus haut morceau insécable.
     fn tallest(&self, f: &Frag, wm: Wm, from: f32) -> f32 {
         let mut m = 0f32;
+        // Les premières lignes et les dernières d'un texte restent ensemble
+        let lines: Vec<(f32, f32)> = f.kids.iter().filter(|k| matches!(k.f.k, FK::Line)).map(|k| (if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y }, k.f.bs(wm))).collect();
+        if let (Some(l), true) = (lines.last(), lines.first().is_some_and(|l| from - l.0 <= 0.02)) {
+            let n = lines.len();
+            let (o, w) = ((f.st.orphans as usize).clamp(1, n), (f.st.widows as usize).clamp(1, n));
+            m = m.max(lines[o - 1].0 + lines[o - 1].1 - lines[0].0).max(l.0 + l.1 - lines[n - w].0)
+        }
         // Suite d'insécables que rien ne permet de séparer
         let (mut run, mut tied) = (0f32, false);
         for k in &f.kids {
@@ -3492,7 +3514,7 @@ impl<'a> L<'a> {
                 continue;
             }
             let b = if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
-            let p = if matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) || k.f.kids.is_empty() { Some(0.0) } else { self.head_at(&k.f, wm) };
+            let p = if matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) || k.f.kids.is_empty() || k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm)) { Some(0.0) } else { self.head_at(&k.f, wm) };
             if let Some(p) = p {
                 best = Some(best.unwrap_or(f32::MAX).min(b + p))
             }
@@ -3675,15 +3697,31 @@ impl<'a> L<'a> {
         if let Some(fr) = frag.filter(|_| o.bx.st.wm.vertical() == wm.vertical()) {
             // Dans des colonnes : le positionné se coupe aussi
             let p = if !wm.vertical() { y } else if wm.flipped() { fw - x - k.w } else { x };
-            let st = &o.bx.st;
+            // Placé par une ancre : le style résolu, pas celui d'origine
+            let bx = match k.bx.as_ref().filter(|_| crate::anchor::concerned(&o.bx)) {
+                Some(b) => {
+                    let mut b = crate::boxes::clone(b);
+                    b.id = o.bx.id | 63 << 43;
+                    self.cache.borrow_mut().remove(&b.id);
+                    Rc::new(b)
+                }
+                None => o.bx.clone(),
+            };
+            let st = &bx.st;
             let v = wm.vertical();
             let h = k.bs(wm);
             let auto = sz(st, !v).is_auto() && !(if v { !st.inset[1].is_auto() && !st.inset[3].is_auto() } else { !st.inset[0].is_auto() && !st.inset[2].is_auto() });
             let old = k.clone();
-            let (p2, n) = self.lay_brk(&o.bx, wm, fr, p, h, auto, false, &old, &|b, at| {
+            let (p2, n) = self.lay_brk(&bx, wm, fr, p, h, auto, false, &old, &|b, at| {
                 let (cw, ch) = if v { (cb.h, cb.w) } else { (cb.w, cb.h) };
                 let cs = Cs { fw: Some(old.is(wm)), fh: b, frag: at, ..Cs::new(cw, Some(ch)) };
-                self.layout_new(&o.bx, &cs)
+                let f = self.layout_new(&bx, &cs);
+                if bx.id == o.bx.id {
+                    return f;
+                }
+                let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
+                f.bx = old.bx.clone();
+                Rc::new(f)
             });
             if !v { y += p2 - p } else if wm.flipped() { x -= p2 - p + n.w - k.w } else { x += p2 - p }
             k = n

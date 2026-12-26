@@ -4116,47 +4116,45 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if ids == Some("none") {
                 return set!(pos_area = None);
             }
-            // Bits : 1 début, 2 centre, 4 fin
-            let f = |x: &str| -> Option<(u8, u8)> {
-                Some(match x {
-                    "left" | "x-start" => (1, 1),
-                    "right" | "x-end" => (1, 4),
-                    "top" | "y-start" => (2, 1),
-                    "bottom" | "y-end" => (2, 4),
-                    "span-left" | "span-x-start" => (1, 3),
-                    "span-right" | "span-x-end" => (1, 6),
-                    "span-top" | "span-y-start" => (2, 3),
-                    "span-bottom" | "span-y-end" => (2, 6),
-                    "inline-start" | "self-inline-start" => (1, if s.rtl() { 4 } else { 1 }),
-                    "inline-end" | "self-inline-end" => (1, if s.rtl() { 1 } else { 4 }),
-                    "block-start" | "self-block-start" => (2, 1),
-                    "block-end" | "self-block-end" => (2, 4),
-                    "span-inline-start" => (1, 3),
-                    "span-inline-end" => (1, 6),
-                    "span-block-start" => (2, 3),
-                    "span-block-end" => (2, 6),
-                    "center" => (0, 2),
-                    "span-all" => (0, 7),
-                    "start" => (0, 1),
-                    "end" => (0, 4),
-                    "span-start" => (0, 3),
-                    "span-end" => (0, 6),
+            // Bits : 1 début, 2 centre, 4 fin ; puis l'axe (0 au choix, 1 x, 2 y, 3 en ligne, 4 bloc, 5 et 6
+            // x et y dans le sens de l'écriture) ; 64 : écriture de l'élément lui-même. Résolu au placement.
+            let f = |x: &str| -> Option<u8> {
+                let (span, r) = x.strip_prefix("span-").map_or((false, x), |r| (true, r));
+                if r == "all" && span {
+                    return Some(7);
+                }
+                let (own, r) = r.strip_prefix("self-").map_or((0, r), |r| (64, r));
+                let (own, ax, end) = match r {
+                    "left" => (0, 1, false),
+                    "right" => (0, 1, true),
+                    "top" => (0, 2, false),
+                    "bottom" => (0, 2, true),
+                    "x-start" => (0, 5, false),
+                    "x-end" => (0, 5, true),
+                    "y-start" => (0, 6, false),
+                    "y-end" => (0, 6, true),
+                    // L'ancien ordre des mots place « self » après l'axe
+                    "x-self-start" => (64, 5, false),
+                    "x-self-end" => (64, 5, true),
+                    "y-self-start" => (64, 6, false),
+                    "y-self-end" => (64, 6, true),
+                    "inline-start" => (own, 3, false),
+                    "inline-end" => (own, 3, true),
+                    "block-start" => (own, 4, false),
+                    "block-end" => (own, 4, true),
+                    "start" => (own, 0, false),
+                    "end" => (own, 0, true),
+                    "center" if !span && own == 0 => return Some(2),
                     _ => return None,
-                })
+                };
+                Some(own | ax << 3 | if end { 4 } else { 1 } | if span { 2 } else { 0 })
             };
             let a = f(nw.first()?.ident()?)?;
             let b = match nw.get(1) {
                 Some(t) => f(t.ident()?)?,
-                None => (0, if a.0 == 0 { a.1 } else { 7 }),
+                None => if a >> 3 & 7 == 0 { a } else { 7 },
             };
-            // L'ordre sans axe est bloc puis ligne
-            let (x, y) = match (a.0, b.0) {
-                (1, _) => (a.1, b.1),
-                (2, _) => (b.1, a.1),
-                (0, 1) => (b.1, a.1),
-                (0, 2) => (a.1, b.1),
-                _ => (b.1, a.1),
-            };
+            let (x, y) = (a, b);
             set!(pos_area = Some((x, y)))
         }
         "-webkit-box-orient" => set!(box_orient_v = matches!(ids?, "vertical" | "block-axis")),

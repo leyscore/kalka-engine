@@ -24,7 +24,7 @@ impl<T: Clone> Rep<T> {
         if i < b {
             self.pre[i].clone()
         } else if n - i <= a {
-            self.post[a - (n - i)].clone()
+            self.post[(a - (n - i)).min(i - b)].clone()
         } else {
             self.auto[(i - b) % self.auto.len()].clone()
         }
