@@ -1907,7 +1907,13 @@ impl<'a> L<'a> {
             let clamp0 = self.clamp.get();
             let ks = &k.st;
             let kax = Ax::of(st);
-            let mut kcs = self.child_cs(st, ks, cw, hdef, cs.ah.map(|h| (h - top).max(0.0)));
+            let mut kcs = self.child_cs(st, ks, cw, hdef, None);
+            if !root && let Some(h) = kcs.ah.filter(|_| wm.vertical() == ks.wm.vertical()) {
+                // `stretch` ignore les marges qui touchent un bord ouvert du parent
+                let m = self.margin(ks, cw);
+                let open = |i: usize| if self.no_edge(b, cs.mp, i) { m[i] } else { 0.0 };
+                kcs.ah = Some(h + open(a.bs) + open(a.be))
+            }
             // Dans une telle cellule, une boîte défilante haute de x % compte pour rien tant que la cellule n'a pas sa hauteur
             if hdef.is_none() && st.display == Disp::Cell && ks.scrolls() && matches!(sz(ks, !wm.vertical()), Size::Len(l) if l.has_pct()) && self.tight.borrow().contains(&b.id) {
                 kcs.ph = Some(0.0)
