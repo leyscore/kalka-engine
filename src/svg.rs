@@ -560,8 +560,8 @@ impl Doc {
                 out.frect(&m, &Rect::new(0.0, 0.0, r.w, r.h), &k, &crate::raster::solid(&st.bgc), Blend::Normal)
             }
             let syn = match (self.size.0, self.size.1) {
-                (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some([0.0, 0.0, w, h]),
-                _ => None,
+                (None, None) | (Some(0.0), _) | (_, Some(0.0)) => None,
+                (w, h) => Some([0.0, 0.0, w.unwrap_or(r.w), h.unwrap_or(r.h)]),
             };
             if st.filter.is_empty() && st.opacity >= 1.0 {
                 s.root(out, n, &st, r.w, r.h, &m, &k, &view, syn, host)
@@ -884,7 +884,9 @@ impl S<'_> {
             return;
         }
         let t = match (vb, syn) {
-            (Some(b), _) | (None, Some(b)) => par(pa, b, w, h),
+            (Some(b), _) => par(pa, b, w, h),
+            // Une image sans viewBox s'étire librement
+            (None, Some(b)) => par(Some("none"), b, w, h),
             _ => H::ID,
         };
         let mut e = Env::new(w, h);
