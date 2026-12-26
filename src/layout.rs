@@ -563,7 +563,7 @@ fn ctrim_of(cs: &Cs, st: &Style) -> (bool, bool) {
     (if t.0 { c } else { cs.ctrim.0 }, if t.1 { c } else { cs.ctrim.1 })
 }
 /// Ligne vide autour d'un bloc posé dans une boîte en ligne.
-fn hollow(b: &Bx) -> bool {
+pub fn hollow(b: &Bx) -> bool {
     b.kids.iter().all(|k| crate::boxes::blank(k) || matches!(k.k, K::Inline) && k.shell.is_some() && hollow(k))
 }
 /// Place réservée à la barre de défilement de chaque côté, demandée par « scrollbar-gutter ».
@@ -2267,7 +2267,7 @@ impl<'a> L<'a> {
         r > 0.02 && r + h > c.2 + 0.02 || h > c.2 + 0.02 && crate::brk::grows(f, y)
     }
     /// Note ce qui manquait à la colonne pour garder ce morceau, marge du haut comprise.
-    fn lacks(&self, f: (f32, f32), y: f32, h: f32) {
+    pub fn lacks(&self, f: (f32, f32), y: f32, h: f32) {
         let c = crate::brk::col_at(f, y);
         let need = f.1 + y - c.1 + h - c.2;
         if need > 0.0 {

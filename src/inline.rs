@@ -1763,8 +1763,10 @@ impl L<'_> {
                 // L'annotation prend d'abord la place laissée au-dessus, puis la ligne descend
                 if let (Some(fr), true) = (frag, line.ann.is_some() || line.dots.is_some()) {
                     let s = line.sink(bfc, y0 + y);
-                    if s > 0.0 && Self::crosses((fr.0, fr.1), y, s + lh) {
-                        y = Self::push(fr, y, s + lh);
+                    let all = s + lh.max(line.ann.map_or(0.0, |a| a.1));
+                    if (s > 0.0 || all > lh) && crate::brk::within(fr, y) > 0.0 && Self::crosses((fr.0, fr.1), y, all) {
+                        self.short.set(self.short.get().min((y + all - Self::next_col(fr, y)).max(0.02)));
+                        y = Self::next_col(fr, y);
                         bfc.ann = (y0 + y, None);
                         bfc.low = y0 + y
                     }
@@ -1796,7 +1798,9 @@ impl L<'_> {
                     let n = lb.1.len();
                     let must = lb.0.contains(&n) && crate::brk::within(fr, y) > 0.0;
                     let y1 = y;
-                    let push = lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh);
+                    // Descendue sous ses annotations tout en haut d'une colonne, elle y reste
+                    let held = low > 0.0 && line.ann.is_some() && crate::brk::within(fr, y - low) == 0.0;
+                    let push = lh > 0.0 && !held && Self::crosses((fr.0, fr.1), y, lh);
                     if push || must {
                         if push {
                             let need = y + lh - Self::next_col(fr, y);

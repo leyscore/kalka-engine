@@ -21,9 +21,9 @@ Measured on 26 December 2026 against Chromium 159, on the display tests of the [
 
 | | Passed | Share |
 | --- | --- | --- |
-| The test's own rule **and** at most 1 % of pixels away from Chromium | 17,255 of 17,431 | 99.0 % |
-| The test's own rule alone | 17,281 of 17,431 | 99.1 % |
-| At most 1 % of pixels away from Chromium | 17,355 of 17,431 | 99.6 % |
+| The test's own rule **and** at most 1 % of pixels away from Chromium | 17,264 of 17,431 | 99.0 % |
+| The test's own rule alone | 17,290 of 17,431 | 99.2 % |
+| At most 1 % of pixels away from Chromium | 17,362 of 17,431 | 99.6 % |
 
 These tests are not in the total:
 

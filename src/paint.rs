@@ -1041,7 +1041,7 @@ impl<'a> Painter<'a> {
                 _ => false,
             }
         });
-        if !env.cols.is_empty() && (tall || !matches!(f.k, FK::Inline(..)) && f.bx.as_ref().is_some_and(|b| !b.oof() && self.l.mono(b, wm))) {
+        if !env.cols.is_empty() && (tall || !matches!(f.k, FK::Inline(..)) && f.bx.as_ref().is_some_and(|b| self.l.mono(b, wm))) {
             let r = Rect::new(x, y, f.w, f.h);
             for (z, t) in env.cols.iter() {
                 let (a, ch) = if wm.vertical() { (if wm.flipped() { t.r() - r.r() } else { r.x - t.x }, t.w) } else { (r.y - t.y, t.h) };

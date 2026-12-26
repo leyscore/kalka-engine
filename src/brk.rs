@@ -296,8 +296,12 @@ impl L<'_> {
     /// Une boîte ne se coupe pas avant son premier enfant : elle part avec lui.
     /// `prev` : un frère la précède, une coupure est donc permise ici.
     pub fn stuck(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32, prev: bool) -> bool {
+        !f.st.is_abs() && self.gone(f, wm, fr, y, prev)
+    }
+    /// Son premier contenu est parti dans la colonne suivante.
+    fn gone(&self, f: &Frag, wm: Wm, fr: (f32, f32), y: f32, prev: bool) -> bool {
         let r = within(fr, y);
-        if r == 0.0 || f.st.is_abs() {
+        if r == 0.0 {
             return false;
         }
         let room = col_at(fr, y).2 - r;
@@ -335,8 +339,34 @@ impl L<'_> {
             edge += f.bor[a.bs] + f.pad[a.bs];
             let pos = |k: &Kid| if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
             let flow = |k: &&Kid| !k.f.st.is_abs() && !matches!(k.f.k, FK::Text(_)) && k.f.bx.as_ref().is_none_or(|b| !b.floating());
-            let Some(k) = f.kids.iter().filter(flow).min_by(|a, b| pos(a).total_cmp(&pos(b))) else { return false };
+            let blank = |k: &&Kid| k.f.bs(wm) == 0.0 && k.f.bx.as_ref().is_some_and(|b| b.anon && crate::layout::hollow(b));
+            let real = f.kids.iter().filter(flow).any(|k| !blank(&k));
+            let Some(k) = f.kids.iter().filter(flow).filter(|k| !real || !blank(k)).min_by(|a, b| pos(a).total_cmp(&pos(b))) else { return false };
             o += pos(k);
+            // Une légende ne se coupe pas
+            if k.f.bx.as_ref().is_some_and(|b| b.legend) && o + k.f.bs(wm) > room + 0.02 {
+                return true;
+            }
+            // Descendu sous un flottant : l'espace laissé au-dessus permet la coupure
+            if let Some(b) = k.f.bx.as_ref().filter(|b| b.st.clear != ClearK::None || bfc_root(b)) {
+                let side = |x: &Kid| if wm.vertical() { (x.y, x.y + x.f.h) } else { (x.x, x.x + x.f.w) };
+                let (s, top) = (side(k), o - pos(k));
+                let over = f.kids.iter().take_while(|x| !std::ptr::eq(*x, k)).any(|x| {
+                    let fl = x.f.bx.as_ref().is_some_and(|b| b.floating());
+                    let (z, p) = (side(x), pos(x));
+                    fl && x.f.bs(wm) > 0.02 && top + p + x.f.bs(wm) <= room + 0.02 && (b.st.clear != ClearK::None || z.0 < s.1 && s.0 < z.1)
+                });
+                if over {
+                    return false;
+                }
+            }
+            if matches!(k.f.k, FK::Line) {
+                // Une ligne descendue sous un flottant aussi large que son bloc
+                let (wide, top) = (f.is(wm), o - pos(k));
+                if f.kids.iter().any(|x| x.f.bx.as_ref().is_some_and(|b| b.floating()) && x.f.is(wm) > wide - 0.5 && x.f.bs(wm) > 0.02 && top + pos(x) + x.f.bs(wm) <= room + 0.02) {
+                    return false;
+                }
+            }
             // Posé après une rangée vide : la grille a déjà commencé
             if f.st.display.is_grid() && !matches!(k.f.st.gline[0].n, 0 | 1) && !k.f.st.gline[0].span {
                 return false;
@@ -365,6 +395,12 @@ impl L<'_> {
         let mut y = y;
         if self.solid(k) || k.st.wm.vertical() != wm.vertical() {
             if Self::crosses(fr, y, h) {
+                if k.oof() {
+                    // Un positionné insécable déborde de la colonne où il commence
+                    self.lacks(fr, y, h);
+                    self.tied.set(true);
+                    return (y, dup(old));
+                }
                 y = Self::push(fr, y, h)
             }
             return (y, dup(old));
@@ -374,6 +410,11 @@ impl L<'_> {
         if self.stuck(&nat, wm, fr, y, false) {
             y = Self::next_col(fr, y);
             nat = lay(if auto { None } else { Some(h) }, at(y))
+        } else if k.oof() && !self.loose.get() && self.gone(&nat, wm, fr, y, false) {
+            // Un positionné ne change pas de colonne : ses premières lignes y restent, même trop seules
+            self.loose.set(true);
+            nat = lay(if auto { None } else { Some(h) }, at(y));
+            self.loose.set(false)
         }
         if auto && fix {
             let g = nat.bs(wm).max(h);
