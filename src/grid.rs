@@ -520,6 +520,15 @@ impl L<'_> {
     fn gaps(&self, st: &Style, w: f32, h: Option<f32>) -> [f32; 2] {
         [st.gap.0.as_ref().map(|g| g.get(h.unwrap_or(0.0))).unwrap_or(0.0), st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(0.0)]
     }
+    /// Un enfant tire-t-il sa largeur d'une rangée pas encore connue ?
+    fn by_rows(&self, b: &Bx, pl: &Placed, gap: f32) -> bool {
+        let (st, v) = (&b.st, b.st.wm.vertical());
+        pl.items.iter().any(|g| {
+            let k = &g.b;
+            let al = if k.st.as_.k == Al::Auto { st.ai.k } else { k.st.as_.k };
+            self.ratio(k).is_some() && sz(&k.st, v).is_auto() && sz(&k.st, !v).is_auto() && (al == Al::Stretch || al == Al::Normal && !k.is_repl()) && fixed_area(pl, g, gap).is_none()
+        })
+    }
     /// Largeur d'un enfant qui la tire de sa hauteur, quand ses rangées sont de hauteur fixe.
     fn by_height(&self, k: &B, p: &Style, w: f32, area: Option<f32>) -> Option<(f32, f32)> {
         let (h, ks, v) = (area?, &k.st, p.wm.vertical());
@@ -527,12 +536,12 @@ impl L<'_> {
             return None;
         }
         let ax = Ax::of(p);
-        let (bo, pa, ma) = (self.border(k), self.padding(k, w), self.margin(ks, w));
+        let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
         let m = sum(&ma, ax.is, ax.ie);
         let room = (h - sum(&ma, ax.bs, ax.be)).max(0.0);
         let hs = sz(ks, !v);
         let al = if ks.as_.k == Al::Auto { p.ai.k } else { ks.as_.k };
-        let fill = hs.is_auto() && (al == Al::Stretch || al == Al::Normal && !k.is_repl() && self.ratio(k).is_none());
+        let fill = hs.is_auto() && (al == Al::Stretch || al == Al::Normal && !k.is_repl());
         let bh = if fill { Some(room) } else { self.item_size(p, k, hs, false, Some(h), w, Some(h)) };
         if let Some((r, bb)) = self.ratio(k) {
             let lim = |s: &Size| self.item_size(p, k, s, false, Some(h), w, Some(h));
@@ -875,13 +884,33 @@ impl L<'_> {
         self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (g[1], 0.0), g[0]);
         level(&mut c);
         let tr = &pl.ax[1].tracks;
-        let f = |m| {
+        let f = |m, c: &[C]| {
             let mut gp = vec![g[1]; tr.len()];
             let fit = collapse(&pl, 1, &mut gp);
-            let r = tracks(tr, &c, m, &gp, false, 0.0, &fit);
+            let r = tracks(tr, c, m, &gp, false, 0.0, &fit);
             r.iter().sum::<f32>() + total_gap(&gp, r.len())
         };
-        (f(Mode::Min), f(Mode::Max))
+        let (x, y) = (f(Mode::Min, &c), f(Mode::Max, &c));
+        if sub.is_none() && self.by_rows(b, &pl, g[0]) {
+            // Même second passage que la mise en page : les rangées trouvées à cette largeur redonnent les colonnes
+            let (a, bo, pa) = (Ax::of(st), self.border(b), self.padding(b, 0.0));
+            let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
+            let again = |w: f32, m: Mode| {
+                self.grid(b, &Cs { fw: Some(w + pb), ..Cs::new(w + pb, None) });
+                let rows = given(&std::mem::take(&mut *self.rows1.borrow_mut()));
+                if rows.len() != pl.ax[0].tracks.len() {
+                    return w;
+                }
+                let mut pl = self.grid_place(b, [None, most.or(least)], g, [false, most.is_none()], [None, None], [None, None]);
+                pl.ax[0].tracks = rows;
+                let mut c = vec![];
+                self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (g[1], 0.0), g[0]);
+                level(&mut c);
+                f(m, &c)
+            };
+            return (again(x, Mode::Min), again(y, Mode::Max));
+        }
+        (x, y)
     }
     pub fn grid(&self, b: &Bx, cs: &Cs) -> Frag {
         let st = &b.st;
@@ -931,6 +960,7 @@ impl L<'_> {
             }
         }
         let gather = |c: &[C]| -> (Vec<Joint>, Vec<Joint>) { (c.iter().filter_map(|c| c.j).collect(), c.iter().filter(|c| c.deep).filter_map(|c| c.j).collect()) };
+        let mut second = None;
         let cols = match &sub.ax[1] {
             Some(x) => {
                 gc = vec![x.1; nc];
@@ -939,6 +969,11 @@ impl L<'_> {
             None => {
                 let mut c = vec![];
                 let mut all_rows = self.known_rows(b, &pl, gap[0], hdef).filter(|_| sub.ax[0].is_none() && hdef.is_some());
+                let seen = self.guess.borrow_mut().take_if(|x| x.0 == b.id);
+                second = seen.as_ref().map(|x| x.2);
+                if let Some(x) = seen.filter(|_| all_rows.is_none()) {
+                    all_rows = Some(given(&x.1))
+                }
                 if let Some(t) = &mut all_rows {
                     std::mem::swap(&mut pl.ax[0].tracks, t)
                 }
@@ -1019,6 +1054,12 @@ impl L<'_> {
                 if inline && ratio && other == Al::Stretch && sz(ks, !wm.vertical()).is_auto() && row() {
                     // Étiré en hauteur seulement, dans une rangée fixe : la largeur suit
                     return al(Al::Start);
+                }
+                if !inline && ratio && !k.is_repl() && sz(ks, wm.vertical()).is_auto() && sz(ks, !wm.vertical()).is_auto() {
+                    // La largeur n'est pas étirée : c'est la hauteur qui l'est
+                    let j = if ks.js.k == Al::Auto { st.ji.k } else { ks.js.k };
+                    x.k = if matches!(j, Al::Normal | Al::Auto | Al::Stretch) { Al::Start } else { Al::Stretch };
+                    return x;
                 }
                 x.k = if k.is_repl() || ratio && {
                     let v = wm.vertical();
@@ -1136,10 +1177,19 @@ impl L<'_> {
                 }
             }
         }
+        if second.is_none() && hdef.is_none() && sub.ax[0].is_none() && sub.ax[1].is_none() {
+            // Un enfant étiré par sa rangée peut en tirer une autre largeur : les colonnes se refont avec ces rangées
+            if self.by_rows(b, &pl, gap[0]) {
+                self.rows1.borrow_mut().clone_from(&rows);
+                *self.guess.borrow_mut() = Some((b.id, rows.clone(), ih));
+                return self.grid(b, cs);
+            }
+        }
         if cs.fh.is_none() && sub.ax[0].is_none() {
             // Hauteur finale du conteneur
             let tot = rows.iter().sum::<f32>() + total_gap(&gr, nr);
-            ih = hdef.unwrap_or(ih.max(0.0));
+            // La hauteur de la grille reste celle du premier passage
+            ih = hdef.or(second).unwrap_or(ih.max(0.0));
             let _ = tot;
         }
         let h = match cs.fh {

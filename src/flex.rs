@@ -729,17 +729,19 @@ impl L<'_> {
                 if t.al.k == Al::Baseline && first_b.is_none() && d.row {
                     first_b = Some(abl)
                 }
-                if any_b.is_none() {
+                // Sens inversé : le premier enfant à l'écran est le dernier posé
+                if any_b.is_none() || d.rev {
                     any_b = Some(abl)
                 }
-                last_b = Some(top + bb + self.item_base(&f, &t.b, st, true, true));
+                if last_b.is_none() || !d.rev {
+                    last_b = Some(top + bb + self.item_base(&f, &t.b, st, true, true))
+                }
                 put.push((li, l.start + ti, bb));
                 asm.v.push((start + i, top + bb, crate::layout::reuse(&f)))
             }
             // Lignes empilées à l'envers : la dernière donne la première ligne de base
             let one = first_b.or(any_b);
             let end = if d.row { one } else { last_b };
-            let (one, end) = if !d.row && d.rev { (end, one) } else { (one, end) };
             if rev_c {
                 base = one.or(base);
                 lastb = lastb.or(end)

@@ -521,6 +521,9 @@ pub struct L<'a> {
     pub short: std::cell::Cell<f32>,
     /// Pareil pour une première ligne qui ne tenait pas sous les marges et bords de ses boîtes
     pub short_top: std::cell::Cell<f32>,
+    /// Rangées trouvées au premier passage d'une grille dont des enfants tirent leur largeur de leur hauteur
+    pub rows1: RefCell<Vec<f32>>,
+    pub guess: RefCell<Option<(usize, Vec<f32>, f32)>>,
     /// Colonnes de la ligne en cours, pour les flottants qu'elle contient
     pub line_fr: std::cell::Cell<Option<(f32, f32)>>,
     /// Une ligne orpheline est restée faute de place avant elle
@@ -626,6 +629,8 @@ impl<'a> L<'a> {
             line_brk: Default::default(),
             short: std::cell::Cell::new(f32::MAX),
             short_top: std::cell::Cell::new(f32::MAX),
+            guess: RefCell::new(None),
+            rows1: Default::default(),
             line_fr: Default::default(),
             viol: Default::default(),
             tied: Default::default(),
@@ -3377,7 +3382,7 @@ impl<'a> L<'a> {
                     self.short.set(f32::MAX);
                     self.short_top.set(f32::MAX);
                     hb = bands(k, h);
-                    self.tied.set(false);
+                    let out = self.tied.replace(false);
                     f = run(Some(hb));
                     let mut tries = 0;
                     while tot > 0.0 && (self.tied.replace(false) || count(&f, hb, true) > most
@@ -3393,6 +3398,10 @@ impl<'a> L<'a> {
                         hb = bands(k, h);
                         f = run(Some(hb));
                         tries += 1
+                    }
+                    // Des lignes trop seules ici n'agrandissent pas les colonnes du dehors
+                    if ofr.is_some() {
+                        self.tied.set(out)
                     }
                 }
                 if !cutb.is_empty() {
@@ -3643,13 +3652,22 @@ impl<'a> L<'a> {
     }
     /// Plus haut morceau insécable.
     fn tallest(&self, f: &Frag, wm: Wm, from: f32) -> f32 {
+        self.tallest_in(f, wm, from, false)
+    }
+    /// `inner` : dans des colonnes à l'intérieur de colonnes, chaque ligne compte seule.
+    fn tallest_in(&self, f: &Frag, wm: Wm, from: f32, inner: bool) -> f32 {
         let mut m = 0f32;
         // Les premières lignes et les dernières d'un texte restent ensemble
         let lines: Vec<(f32, f32)> = f.kids.iter().filter(|k| matches!(k.f.k, FK::Line)).map(|k| (if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y }, k.f.bs(wm))).collect();
-        if let (Some(l), true) = (lines.last(), lines.first().is_some_and(|l| from - l.0 <= 0.02)) {
+        if let (Some(l), true) = (lines.last().filter(|_| !inner), lines.first().is_some_and(|l| from - l.0 <= 0.02)) {
             let n = lines.len();
-            let (o, w) = ((f.st.orphans as usize).clamp(1, n), (f.st.widows as usize).clamp(1, n));
-            m = m.max(lines[o - 1].0 + lines[o - 1].1 - lines[0].0).max(l.0 + l.1 - lines[n - w].0)
+            let (o, w) = ((f.st.orphans as usize).clamp(1, n), (f.st.widows as usize).min(n));
+            // Trop peu de lignes pour les deux règles : celles du début passent d'abord
+            let w = if n <= w { n } else { w.min(n - o) };
+            m = m.max(lines[o - 1].0 + lines[o - 1].1 - lines[0].0);
+            if w > 0 {
+                m = m.max(l.0 + l.1 - lines[n - w].0)
+            }
         }
         // Suite d'insécables que rien ne permet de séparer
         let (mut run, mut tied) = (0f32, false);
@@ -3673,7 +3691,7 @@ impl<'a> L<'a> {
                 m = m.max(run)
             } else if !k.f.st.is_abs() {
                 (run, tied) = (0.0, false);
-                m = m.max(self.tallest(&k.f, wm, at))
+                m = m.max(self.tallest_in(&k.f, wm, at, inner || matches!(k.f.k, FK::Col(..))))
             }
         }
         m
@@ -4104,6 +4122,12 @@ impl<'a> L<'a> {
                             let mut k = e(ali.k);
                             if ali.safe && free < 0.0 {
                                 k = 0
+                            }
+                            if free < 0.0 && matches!(k, 1 | 2) && !ali.hard && !pl.on {
+                                // Trop grand pour ses bords : il reste dans son conteneur, sinon il part du début
+                                let (l0, l1, tw) = (a.min(0.0), (size - z).max(size), w + m0 + m1);
+                                let p = a + if k == 1 { free / 2.0 } else if cb_end_first { 0.0 } else { free };
+                                return m0 + if tw <= l1 - l0 { p.min(l1 - tw).max(l0) } else if start_first { l0 } else { l1 - tw };
                             }
                             match k {
                                 1 => a + m0 + free / 2.0,

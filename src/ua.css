@@ -79,7 +79,7 @@ input[type=radio i]{margin:3px 3px 0 5px}
 input:is([type=button i],[type=submit i],[type=reset i]),button{appearance:auto;align-items:flex-start;text-align:center;cursor:default;padding-block:1px;padding-inline:6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText}
 input[type=image i]{white-space:normal}
 input:is([type=button i],[type=submit i],[type=reset i]){white-space:pre}
-input[type=range i]{overflow:visible!important;margin:2px;padding:0;border:initial;background-color:initial;color:light-dark(#101010,#fff);box-sizing:border-box}
+input[type=range i]{overflow:visible!important;margin:2px;padding:0;border:initial;background-color:initial;color:light-dark(#101010,#fff)}
 input[type=color i]{width:50px;height:27px;box-sizing:border-box;background-color:ButtonFace;border:1px solid ButtonBorder;padding:1px 2px}
 input[type=file i]{padding:initial;background-color:initial;border:initial;cursor:default;text-align:start}
 input[type=image i]{padding:initial;background-color:initial;border:initial;cursor:pointer}
