@@ -1009,7 +1009,11 @@ impl<'a> L<'a> {
                     let min = if matches!(sz(st, st.wm.vertical()), Size::Len(l) if l.has_pct()) { 0.0 } else { w };
                     return (min, w);
                 }
-                Ctl::Select => return (w, w),
+                Ctl::Select | Ctl::Check | Ctl::Radio => return (w, w),
+                Ctl::Range => {
+                    let min = if matches!(sz(st, st.wm.vertical()), Size::Len(l) if l.has_pct()) { 0.0 } else { w };
+                    return (min, w);
+                }
                 _ => {}
             }
         }
@@ -1147,7 +1151,17 @@ impl<'a> L<'a> {
                         }
                     }
                     let c = self.mm(k);
-                    let c = via.unwrap_or((c.0 + pb, c.1 + pb));
+                    let mut c = via.unwrap_or((c.0 + pb, c.1 + pb));
+                    if let (None, Some((r, bb)), false) = (via, self.ratio(k), k.is_repl()) {
+                        // Hauteurs min et max écrites, reportées sur la largeur
+                        let tied = |s: &Size| matches!(s, Size::Len(l) if !l.has_pct()).then(|| self.bs_of(k, s, &Cs::new(0.0, None), None)).flatten().map(|h| self.ratio_is(k, h, r, bb, &bo, &pa));
+                        if let Some(w) = tied(sz_max(st, !pv)) {
+                            c = (c.0.min(w), c.1.min(w))
+                        }
+                        if let Some(w) = tied(sz_min(st, !pv)) {
+                            c = (c.0.max(w), c.1.max(w))
+                        }
+                    }
                     match s {
                         Size::Min => (c.0, c.0),
                         Size::Max | Size::Content => (c.1, c.1),

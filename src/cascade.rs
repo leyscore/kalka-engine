@@ -1689,8 +1689,17 @@ impl<'a> Cascade<'a> {
             if pass == 1 {
                 // Un interligne en em attend la taille de police définitive
                 if let Some((_, d)) = list(m).filter(|x| matches!(&*x.1.name, "font" | "line-height" | "all")).last() {
-                    if &*d.name == "line-height" && !d.value.iter().any(|t| matches!(t, T::Ident(_))) {
-                        self.one(&mut st, d, pass, &cx, parent, el, &|_| None)
+                    let slash = d.value.iter().position(|t| matches!(t, T::Delim('/')));
+                    let late = match &*d.name {
+                        "line-height" => Some(d.clone()),
+                        "font" => slash.map(|i| {
+                            let value: Vec<T> = d.value[i + 1..].iter().skip_while(|t| matches!(t, T::Ws)).take(1).cloned().collect();
+                            Decl { name: "line-height".into(), has_var: false, value: value.into(), important: false }
+                        }),
+                        _ => None,
+                    };
+                    if let Some(d) = late.filter(|d| !d.value.iter().any(|t| matches!(t, T::Ident(_)))) {
+                        self.one(&mut st, &d, pass, &cx, parent, el, &|_| None)
                     }
                 }
             }

@@ -1515,9 +1515,17 @@ impl<'a> Builder<'a> {
                 let t = input_type(e);
                 let v = e.attr("value").unwrap_or("");
                 match t.as_str() {
-                    "checkbox" => make(Ctl::Check, 0.0, None, vec![]),
-                    "radio" => make(Ctl::Radio, 0.0, None, vec![]),
-                    "range" => make(Ctl::Range, 0.0, None, vec![]),
+                    "checkbox" | "radio" => {
+                        // 13 px marges intérieures et bordures comprises, rien sans l'apparence du système
+                        let c = if st.appearance { 13.0 * z } else { 0.0 };
+                        let pad = |i: usize| st.padding[i].get(0.0) + st.border[i].width();
+                        let (mut w, mut h) = ((c - pad(1) - pad(3)).max(0.0), (c - pad(0) - pad(2)).max(0.0));
+                        if st.wm.vertical() {
+                            std::mem::swap(&mut w, &mut h)
+                        }
+                        make(if t == "radio" { Ctl::Radio } else { Ctl::Check }, w, Some(h), vec![])
+                    }
+                    "range" => make(Ctl::Range, 129.0 * z, Some(16.0 * z), vec![]),
                     "color" => make(Ctl::Color, 0.0, None, vec![]),
                     "submit" | "reset" | "button" => {
                         let d = match t.as_str() {

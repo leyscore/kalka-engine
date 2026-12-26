@@ -163,9 +163,9 @@ impl L<'_> {
             let mut tied = false;
             if let (Some(h), Some((r, bb)), true) = (cross, self.ratio(k), s.is_auto() && sz(ks, !pv).is_auto()) {
                 let al = if ks.as_.k == Al::Auto { d.ai.k } else { ks.as_.k };
-                if matches!(al, Al::Stretch | Al::Normal) && !ks.margin[ax.bs].is_auto() && !ks.margin[ax.be].is_auto() && ks.wm.vertical() == pv {
+                if matches!(al, Al::Stretch | Al::Normal) && !ks.margin[ax.bs].is_auto() && !ks.margin[ax.be].is_auto() {
                     let h = self.clamp_bs(k, (h - sum(&ma, ax.bs, ax.be)).max(0.0), &Cs { ph: None, ..Cs::new(0.0, None) }, None);
-                    let w = self.ratio_is(k, h, r, bb, &bo, &pa);
+                    let w = if ks.wm.vertical() == pv { self.ratio_is(k, h, r, bb, &bo, &pa) } else { self.ratio_bs(k, h, r, bb, &bo, &pa) };
                     let lim = |s: &Size| self.item_size(st, k, s, true, None, 0.0, None);
                     let w = lim(mx).map_or(w, |x| w.min(x));
                     let w = lim(mn).map_or(w, |x| w.max(x));
@@ -505,13 +505,13 @@ impl L<'_> {
                 self.lay_item(st, k, if cz.is_auto() { cw1 } else { cw }, hd, None, Some(t.main), col_def || t.known, str_)
             };
             t.cross = if d.row { f.bs(wm) } else { f.is(wm) };
-            t.asc = if d.row { self.item_base(&f, k, st, true, false) } else if st.rtl() { t.cross } else { 0.0 };
+            t.asc = if d.row { self.item_base(&f, k, st, true, false) } else { left_base(st, &k.st, t.cross) };
             t.f = Some(f)
         }
         // Hauteur de chaque ligne
         let mut lc: Vec<f32> = vec![];
         for l in &lines {
-            let (mut c, mut up, mut dn) = (0f32, 0f32, 0f32);
+            let (mut c, mut up, mut dn) = (0f32, f32::MIN, f32::MIN);
             for t in &items[l.clone()] {
                 let o = t.cross + t.m[2] + t.m[3];
                 if t.al.k == Al::Baseline && d.row && !t.auto[2] && !t.auto[3] {
@@ -523,7 +523,7 @@ impl L<'_> {
                     c = c.max(o)
                 }
             }
-            lc.push(c.max(up + dn).max(0.0))
+            lc.push(if up > f32::MIN { c.max(up + dn) } else { c }.max(0.0))
         }
         let single = d.wrap == FlexWrap::No;
         if single && lines.len() == 1 {
@@ -632,8 +632,13 @@ impl L<'_> {
                 jc.k = Al::Start
             }
             let (mut x, gx) = spread(jc, free, its.len(), d.rev, true);
-            let up = its.iter().filter(|t| t.al.k == Al::Baseline).map(|t| t.asc + t.m[2]).fold(0f32, f32::max);
-            let dn = its.iter().filter(|t| t.al.k == Al::Baseline).map(|t| t.cross + t.m[3] - t.asc).fold(f32::MIN, f32::max);
+            // Dans une colonne, les enfants dont les lignes avancent à contresens forment un second groupe, calé sur l'autre bord
+            let other = |k: &Style| !d.row && against(st, k);
+            let group = |o: bool| {
+                let g = || its.iter().filter(|t| t.al.k == Al::Baseline && other(&t.b.st) == o);
+                (g().map(|t| t.asc + t.m[2]).fold(f32::MIN, f32::max), g().map(|t| t.cross + t.m[3] - t.asc).fold(f32::MIN, f32::max))
+            };
+            let groups = [group(false), group(true)];
             let dnl = its.iter().filter(|t| t.al.k == Al::LastBaseline).map(|t| t.cross + t.m[3] - self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true)).fold(0f32, f32::max);
             let mut first_b: Option<f32> = None;
             let mut any_b: Option<f32> = None;
@@ -665,16 +670,17 @@ impl L<'_> {
                             let s0 = if ka.is == e[2] || ka.bs == e[2] { 0.0 } else { room };
                             if k == Al::SelfStart { s0 } else { room - s0 }
                         }
-                        Al::Baseline if d.row || !rev_c && st.rtl() => {
+                        Al::Baseline => {
                             // Début et fin échangés : le groupe se cale sur l'autre bord
-                            up - t.asc - t.m[2] + if rev_c { c - up - dn } else { 0.0 }
+                            let o = other(ks);
+                            let (up, dn) = groups[o as usize];
+                            up - t.asc - t.m[2] + if rev_c != o { c - up - dn } else { 0.0 }
                         }
                         Al::LastBaseline if d.row => {
                             let bl = self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true);
                             c - dnl - bl - t.m[2]
                         }
                         Al::LastBaseline => room,
-                        Al::Baseline => if rev_c { room } else { 0.0 },
                         _ => 0.0,
                     }
                 };
@@ -909,6 +915,23 @@ impl L<'_> {
             Some(b) => if last { b.1 } else { b.0 },
             None => h,
         }
+    }
+}
+/// Place de la ligne de base partagée d'une colonne, depuis le bord de début de l'axe en ligne.
+fn left_base(p: &Style, k: &Style, cross: f32) -> f32 {
+    let far = match p.wm {
+        Wm::Vlr | Wm::Vrl => return cross / 2.0,
+        Wm::Slr | Wm::Srl => !p.rtl(),
+        Wm::Htb => p.rtl() != (k.wm == Wm::Slr),
+    };
+    if far { cross } else { 0.0 }
+}
+/// Vrai si un enfant de colonne se cale sur le bord de fin.
+fn against(p: &Style, k: &Style) -> bool {
+    match p.wm {
+        Wm::Htb if p.rtl() => matches!(k.wm, Wm::Vlr | Wm::Slr),
+        Wm::Htb => matches!(k.wm, Wm::Vrl | Wm::Srl),
+        _ => p.rtl(),
     }
 }
 fn its_h(up: f32, t: &It) -> f32 {
