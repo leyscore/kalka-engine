@@ -1093,7 +1093,14 @@ impl Fonts {
             return Rc::new(f);
         }
         let l = self.list(st);
-        l.iter().find(|p| p.ranges.is_empty() || p.ranges.iter().any(|r| r.0 <= 32 && 32 <= r.1)).or(l.first()).expect("aucune police trouvée").f.clone()
+        let f = l.iter().find(|p| p.ranges.is_empty() || p.ranges.iter().any(|r| r.0 <= 32 && 32 <= r.1)).or(l.first()).expect("aucune police trouvée").f.clone();
+        // Sous Linux, une descente arrondie vers le bas reprend un pixel à la montée
+        if st.geometric && cfg!(any(feature = "linux-fonts", not(any(target_os = "macos", windows)))) && f.desc < f.face.m[1] * f.fine && f.asc >= 1.0 {
+            let mut g = (*f).clone();
+            (g.asc, g.desc) = (g.asc - 1.0, g.desc + 1.0);
+            return Rc::new(g);
+        }
+        f
     }
     pub fn metrics(&self, st: &Style) -> [f32; 5] {
         let f = self.primary(st);
@@ -1105,6 +1112,13 @@ impl Fonts {
         [f.xh(), zero, f.face.m[4] * f.size, ic.unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
     }
     fn fallback(&self, c: u32, st: &Style, emoji: bool) -> Option<Rc<SFont>> {
+        if st.size_adjust.is_some() {
+            // Une police de secours prend la taille trouvée pour la première police
+            let mut s = st.clone();
+            s.size_adjust = None;
+            s.font_size = self.primary(st).fine + 1e-4;
+            return self.fallback(c, &s, emoji);
+        }
         // Les polices qui savent écrire la langue du texte passent d'abord
         use unicode_script::{Script as Us, UnicodeScript};
         let page = self.lang.borrow().clone();
