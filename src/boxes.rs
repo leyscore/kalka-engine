@@ -648,7 +648,8 @@ impl<'a> Builder<'a> {
                 } else {
                     (start.unwrap_or(1) - 1, false)
                 });
-                if st.c_reset.iter().any(|x| &*x.0 != "list-item") && !st.c_reset.iter().any(|x| &*x.0 == "list-item") {
+                let own = st.c_reset.iter().find(|x| &*x.0 == "list-item");
+                if own.map_or(!st.c_reset.is_empty(), |x| x.1 != 0 || x.2) {
                     pre = None
                 }
             }
@@ -764,7 +765,10 @@ impl<'a> Builder<'a> {
             self.early.borrow_mut().insert(n, m);
         }
         let mut kids = self.pseudo(n, "before", &fls);
-        kids.extend(self.children(n, &st, &fls));
+        match e.attr("label").filter(|l| html && nm == "option" && !l.is_empty()) {
+            Some(l) => kids.push(self.text(&self.anon_style(&st, Disp::Inline), l)),
+            None => kids.extend(self.children(n, &st, &fls)),
+        }
         kids.extend(self.pseudo(n, "after", &fls));
         if st.content_vis == 2 && st.contain & 1 != 0 && st.display != Disp::Inline {
             kids.clear()
@@ -875,6 +879,14 @@ impl<'a> Builder<'a> {
             kids.into_iter().filter(|k| k.st.display == Column).collect()
         } else {
             let mut kids = self.block_kids(&st, kids);
+            if let (Some(f), Some(k)) = (&fl, kids.iter_mut().find(|k| !k.oof() && !k.floating())) {
+                // La première ligne du bloc est celle du bloc anonyme qui la contient
+                if k.anon && k.fl.is_none() && matches!(k.k, K::Box) {
+                    let mut b = clone(k);
+                    b.fl = Some(f.clone());
+                    *k = Rc::new(b)
+                }
+            }
             if st.mtrim != [false; 4] {
                 let a = crate::layout::Ax::of(&st);
                 if st.mtrim[0] {
@@ -1686,6 +1698,8 @@ impl<'a> Builder<'a> {
             Rc::new(s)
         };
         let make = |ctl: Ctl, w: f32, h: Option<f32>, kids: Vec<B>| {
+            // Un bouton en flex ou en grille range son texte comme un enfant
+            let kids = if st.display.is_flex() || st.display.is_grid() { self.item_kids(st, kids) } else { kids };
             let mut b = self.bx(Some(n), self.control_style(st), K::Box, kids);
             b.ctl = Some((ctl, w, h));
             Some(vec![Rc::new(b)])
@@ -1780,6 +1794,12 @@ impl<'a> Builder<'a> {
                 let t = input_type(e);
                 let v = e.attr("value").unwrap_or("");
                 match t.as_str() {
+                    "checkbox" | "radio" if !st.appearance => {
+                        // Sans l'apparence du système, une simple boîte
+                        let mut k = self.pseudo(n, "before", &None);
+                        k.extend(self.pseudo(n, "after", &None));
+                        Some(self.wrap(Some(n), n, self.control_style(st), k, None))
+                    }
                     "checkbox" | "radio" => {
                         // 13 px marges intérieures et bordures comprises, rien sans l'apparence du système
                         let c = if st.appearance { 13.0 * z } else { 0.0 };

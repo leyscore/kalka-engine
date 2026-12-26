@@ -977,6 +977,15 @@ impl L<'_> {
         let mut f = self.make(b, FK::Bare, w, grid_h + caph, wa, cs, base.map(|x| (x + cap_h[0], x + cap_h[0])));
         f.bor = [0.0; 4];
         f.pad = [0.0; 4];
+        if Self::abs_cb(st, &FK::Box, false) {
+            // Le tableau sert aussi de repère à ce que contiennent ses légendes
+            let (mine, rest): (Vec<_>, Vec<_>) = f.oof.take().into_vec().into_iter().partition(|o| o.bx.st.pos != Pos::Fixed || Self::fixed_cb(st));
+            f.oof.borrow_mut().extend(rest);
+            if !mine.is_empty() {
+                let cb = Rect::new(0.0, 0.0, f.w, f.h);
+                self.put_all(&mut f, mine, |_| cb, st, cs.frag)
+            }
+        }
         f
     }
     /// Bordures fusionnées, segment par segment.

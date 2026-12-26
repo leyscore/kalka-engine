@@ -226,7 +226,7 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
             col(&mut o, "bordercolor", "border-color");
             bgi(&mut o);
             if let Some(b) = a("border") {
-                let w = if b.trim().is_empty() { 1 } else { int(b).unwrap_or(1) };
+                let w = if b.trim().is_empty() { 1 } else { int(b).filter(|v| *v >= 0).unwrap_or(1) };
                 if w > 0 {
                     d(&mut o, "border-width", &format!("{w}px"));
                     d(&mut o, "border-style", if a("bordercolor").is_some() { "solid" } else { "outset" })
@@ -274,7 +274,7 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
                     if let Some(p) = dom.attr(t, "cellpadding").and_then(dim) {
                         d(&mut o, "padding", &p)
                     }
-                    let b = dom.attr(t, "border").map(|b| if b.trim().is_empty() { 1 } else { int(b).unwrap_or(1) }).unwrap_or(0);
+                    let b = dom.attr(t, "border").map(|b| if b.trim().is_empty() { 1 } else { int(b).filter(|v| *v >= 0).unwrap_or(1) }).unwrap_or(0);
                     let s = match r {
                         Some("all") => "solid",
                         Some("cols") => "none solid",
@@ -301,7 +301,7 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
             if nm != "tr" && a("width").and_then(dim).is_some_and(|w| w != "0px" && w != "0%") {
                 dimh(&mut o, "width", "width")
             }
-            if a("height").and_then(dim).is_some_and(|w| w != "0px" && w != "0%") {
+            if nm == "tr" || a("height").and_then(dim).is_some_and(|w| w != "0px" && w != "0%") {
                 dimh(&mut o, "height", "height")
             }
             col(&mut o, "bgcolor", "background-color");

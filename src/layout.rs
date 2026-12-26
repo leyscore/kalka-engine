@@ -382,6 +382,29 @@ pub struct Asm {
     pub v: Vec<(f32, f32, Rc<Frag>)>,
     pub oof: Vec<(f32, f32, Oof)>,
 }
+/// Décalage d'une boîte en position relative.
+pub fn rel_offset(st: &Style, w: f32, h: Option<f32>, wm: Wm, dir: Dir) -> (f32, f32) {
+    if st.pos != Pos::Relative {
+        return (0.0, 0.0);
+    }
+    let g = |s: &Size, b: Option<f32>| match s {
+        Size::Len(l) => l.opt(b),
+        _ => None,
+    };
+    let (l, r) = (g(&st.inset[3], Some(w)), g(&st.inset[1], Some(w)));
+    let (t, b) = (g(&st.inset[0], h), g(&st.inset[2], h));
+    let x = match (l, r) {
+        (Some(l), Some(r)) => if if wm.vertical() { matches!(wm, Wm::Vrl | Wm::Srl) } else { dir == Dir::Rtl } { -r } else { l },
+        (Some(l), _) => l,
+        (_, Some(r)) => -r,
+        _ => 0.0,
+    };
+    let y = match (t, b) {
+        (Some(t), Some(b)) => if wm.vertical() && (dir == Dir::Rtl) != (wm == Wm::Slr) { -b } else { t },
+        _ => t.or(b.map(|b| -b)).unwrap_or(0.0),
+    };
+    (x, y)
+}
 impl Asm {
     pub fn new(st: &Style) -> Asm {
         Asm { wm: st.wm, dir: st.dir, v: vec![], oof: vec![] }
@@ -401,7 +424,9 @@ impl Asm {
                 for w in f.bx.iter().flat_map(|b| &b.wrap).filter(|w| L::abs_cb(&w.st, &FK::Inline(true, true), false)) {
                     o.inl.insert(0, (w.id, !w.st.filter.is_empty()))
                 }
-                oof.push(Oof { x: o.x + x, y: o.y + y, area: o.area.map(|a| a.off(x, y)), ..o })
+                // Un fixe garde sa place dans la page : le décalage relatif de ses parents compte
+                let d = if o.bx.st.pos == Pos::Fixed && f.st.pos == Pos::Relative { rel_offset(&f.st, if self.wm.vertical() { bs } else { is }, None, self.wm, self.dir) } else { (0.0, 0.0) };
+                oof.push(Oof { x: o.x + x + d.0, y: o.y + y + d.1, area: o.area.map(|a| a.off(x, y)), ..o })
             }
             kids.push(Kid { x, y, f })
         }
@@ -2388,7 +2413,7 @@ impl<'a> L<'a> {
             let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && k.ctl.is_none() && k.st.wm.vertical() == wm.vertical()).then(|| f.bs(wm) + ma[kax.be]);
             // Un enfant qui s'écrit dans l'autre sens n'en donne pas
             let along = k.st.wm.vertical() == wm.vertical();
-            if let Some(bl) = f.base.filter(|_| along).or(low.filter(|_| st.display == Disp::Cell).map(|l| (l, l))) {
+            if let Some(bl) = f.base.filter(|_| along).or(low.filter(|_| matches!(st.display, Disp::Cell | Disp::InlineBlock | Disp::InlineRootListItem)).map(|l| (l, l))) {
                 let o = top + pos;
                 base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + low.unwrap_or(bl.1)))
             }
@@ -3480,7 +3505,7 @@ impl<'a> L<'a> {
     }
     /// Pose des positionnés dans l'ordre de la page : ceux que contient un premier passent avant le suivant,
     /// qui peut s'y ancrer.
-    fn put_all(&self, f: &mut Frag, l: Vec<Oof>, cb: impl Fn(&Oof) -> Rect, st: &Style, frag: Option<(f32, f32)>) {
+    pub fn put_all(&self, f: &mut Frag, l: Vec<Oof>, cb: impl Fn(&Oof) -> Rect, st: &Style, frag: Option<(f32, f32)>) {
         let mut l: std::collections::VecDeque<Oof> = l.into();
         let kept: Vec<Oof> = f.oof.take().into_vec();
         let mut wait = kept;

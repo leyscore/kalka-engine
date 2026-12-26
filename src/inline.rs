@@ -1867,28 +1867,8 @@ impl L<'_> {
         let rel = self.rel_offset(&st, if wm.vertical() { hdef.unwrap_or(0.0) } else { cw }, if wm.vertical() { Some(cw) } else { hdef }, wm, dir);
         Some((r, st, rel))
     }
-    /// Décalage d'une boîte en position relative.
     pub fn rel_offset(&self, st: &Style, w: f32, h: Option<f32>, wm: Wm, dir: Dir) -> (f32, f32) {
-        if st.pos != Pos::Relative {
-            return (0.0, 0.0);
-        }
-        let g = |s: &Size, b: Option<f32>| match s {
-            Size::Len(l) => l.opt(b),
-            _ => None,
-        };
-        let (l, r) = (g(&st.inset[3], Some(w)), g(&st.inset[1], Some(w)));
-        let (t, b) = (g(&st.inset[0], h), g(&st.inset[2], h));
-        let x = match (l, r) {
-            (Some(l), Some(r)) => if if wm.vertical() { matches!(wm, Wm::Vrl | Wm::Srl) } else { dir == Dir::Rtl } { -r } else { l },
-            (Some(l), _) => l,
-            (_, Some(r)) => -r,
-            _ => 0.0,
-        };
-        let y = match (t, b) {
-            (Some(t), Some(b)) => if wm.vertical() && (dir == Dir::Rtl) != (wm == Wm::Slr) { -b } else { t },
-            _ => t.or(b.map(|b| -b)).unwrap_or(0.0),
-        };
-        (x, y)
+        crate::layout::rel_offset(st, w, h, wm, dir)
     }
     #[allow(clippy::too_many_arguments)]
     fn balance(&self, b: &Bx, f0: &Rc<Ifc>, f1: Option<&Rc<Ifc>>, cw: f32, hdef: Option<f32>, bfc: &Bfc, x0: f32, y0: f32) -> Option<f32> {
