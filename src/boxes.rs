@@ -207,7 +207,7 @@ impl<'a> Builder<'a> {
     }
     /// Le style d'un champ : un bloc en ligne au moins.
     fn control_style(&self, st: &Rc<Style>) -> Rc<Style> {
-        if st.display != Disp::Inline && !(st.in_ruby && (st.display.table_part() || st.display == Disp::InlineTable)) {
+        if st.display != Disp::Inline && !st.display.table_part() && !(st.in_ruby && st.display == Disp::InlineTable) {
             return st.clone();
         }
         let make = || {
@@ -453,7 +453,7 @@ impl<'a> Builder<'a> {
         }
         let ContentV::List(l) = &*st.content else { return vec![] };
         let owner = *self.path.borrow().last().unwrap();
-        let li = st.display == Disp::ListItem;
+        let li = matches!(st.display, Disp::ListItem | Disp::RootListItem);
         self.enter(&st, owner, li.then_some((1, false)), None);
         let me = usize::MAX - 1 - n * 2 - (name == "after") as usize;
         self.path.borrow_mut().push(me);
@@ -643,7 +643,7 @@ impl<'a> Builder<'a> {
                 let rev = e.attr("reversed").is_some();
                 let start = e.attr("start").and_then(crate::hints::int);
                 pre = Some(if rev {
-                    let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| s.display == Disp::ListItem)).count() as i32;
+                    let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| matches!(s.display, Disp::ListItem | Disp::RootListItem))).count() as i32;
                     (start.unwrap_or(k) + 1, true)
                 } else {
                     (start.unwrap_or(1) - 1, false)
@@ -656,7 +656,7 @@ impl<'a> Builder<'a> {
         // Compteur inversé posé en CSS : part du nombre d'éléments
         let st = if st.c_reset.iter().any(|x| x.2 && x.1 == i32::MIN) {
             let mut s = (*st).clone();
-            let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| s.display == Disp::ListItem)).count() as i32;
+            let k = dom.nodes[n].children.iter().filter(|&&c| self.c.styles[c].as_ref().is_some_and(|s| matches!(s.display, Disp::ListItem | Disp::RootListItem))).count() as i32;
             s.c_reset = Rc::new(s.c_reset.iter().map(|x| if x.2 && x.1 == i32::MIN { (x.0.clone(), k + 1, true) } else { x.clone() }).collect());
             Rc::new(s)
         } else {
@@ -748,6 +748,16 @@ impl<'a> Builder<'a> {
                 return r;
             }
         }
+        // Un groupe de champs en ligne est un bloc en ligne, en morceau de tableau un bloc
+        let st = match html && nm == "fieldset" {
+            true if st.display.table_part() => {
+                let mut s = (*st).clone();
+                s.display = Disp::Block;
+                Rc::new(s)
+            }
+            true => self.control_style(&st),
+            _ => st,
+        };
         let fls = self.first_line(n, &st, fl);
         if st.display.list_item() {
             let m = self.marker(Some(n), n, &st);
@@ -775,7 +785,7 @@ impl<'a> Builder<'a> {
     /// Style de première ligne vu par les enfants d'un élément.
     fn first_line(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Option<Rc<Style>> {
         let root = matches!(st.display, Disp::InlineBlock | Disp::InlineRootListItem);
-        let block = root || matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot | Disp::Cell | Disp::Caption);
+        let block = root || matches!(st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot | Disp::Cell | Disp::Caption);
         let of = fl.as_ref().filter(|_| !root && st.float == FloatK::None && !st.is_abs());
         if !block {
             return of.filter(|_| matches!(st.display, Disp::Inline | Disp::InlineListItem | Disp::Ruby | Disp::RubyText)).map(|f| self.c.with_parent(n, None, f));
@@ -821,14 +831,14 @@ impl<'a> Builder<'a> {
             return self.inline_box(node, Rc::new(s), kids, fl);
         }
         if let Some(f) = self.c.pseudo.get(&(el, "first-letter".into())) {
-            if node.is_some() && matches!(st.display, Block | ListItem | InlineBlock | InlineRootListItem | FlowRoot | Cell | Caption) {
+            if node.is_some() && matches!(st.display, Block | ListItem | RootListItem | InlineBlock | InlineRootListItem | FlowRoot | Cell | Caption) {
                 // La première lettre hérite de la première ligne
                 let f = fl.as_ref().map_or(f.clone(), |l| self.c.with_parent(el, Some("first-letter"), l));
                 self.first_letter(&mut kids, &f, el, Option::None);
             }
         }
         let mut marker: Option<B> = Option::None;
-        if matches!(st.display, ListItem | InlineRootListItem) {
+        if matches!(st.display, ListItem | RootListItem | InlineRootListItem) {
             if let Some(m) = self.puce(node, el, &st) {
                 if st.lst_in {
                     let mut m = clone(&m);
@@ -1207,7 +1217,7 @@ impl<'a> Builder<'a> {
                 }
                 K::Box => {
                     // Un bloc, même vide, garde pour lui la première ligne
-                    if matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none() {
+                    if matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && k.ctl.is_none() {
                         let mut x = clone(&k);
                         if self.first_letter(&mut x.kids, f, el, Some(&k.st)) {
                             kids[i] = Rc::new(x)

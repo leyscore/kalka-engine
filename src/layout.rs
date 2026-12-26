@@ -545,7 +545,7 @@ pub fn is_fieldset(b: &Bx) -> bool {
     b.kids.first().is_some_and(|k| k.legend)
 }
 pub fn multicol(s: &Style) -> bool {
-    (s.col_count.is_some() || s.col_width.is_some() || s.col_height.is_some()) && matches!(s.display, Disp::Block | Disp::ListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption)
+    (s.col_count.is_some() || s.col_width.is_some() || s.col_height.is_some()) && matches!(s.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption)
 }
 pub fn sum(a: &[f32; 4], i: usize, j: usize) -> f32 {
     a[i] + a[j]
@@ -1765,7 +1765,7 @@ impl<'a> L<'a> {
             let (r, bb) = self.ratio(b)?;
             Some((self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
         });
-        let hpct = hpct.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
+        let hpct = hpct.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
         let root = cs.root || bfc_root(b);
         let mut asm = Asm::new(st);
         // Bord gauche de ligne du contenu dans le contexte
@@ -1996,15 +1996,30 @@ impl<'a> L<'a> {
             (a, a + d)
         };
         let y = match base {
-            Some(p) => p.0 - asc,
+            Some(p) => {
+                // Une puce plus haute que le contenu le pousse vers le bas
+                let tall = if matches!(m.k, K::Sym(_)) { line_h.0 } else { asc };
+                let head = asm.v.iter().find(|k| !k.2.st.is_abs() && k.2.st.float == FloatK::None).map_or(top, |k| k.1);
+                let d = q(tall - (p.0 - head));
+                if d > 0.02 && cs.frag.is_none() && !st.box_trim.0 && !cs.ctrim.0 {
+                    asm.v.iter_mut().for_each(|x| x.1 += d);
+                    asm.oof.iter_mut().for_each(|x| x.1 += d);
+                    *p = (p.0 + d, p.1 + d);
+                    if cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() {
+                        *h += d
+                    }
+                }
+                p.0 - asc
+            }
             None => {
                 // Sans ligne, la puce donne sa hauteur à l'élément
-                let y = top + line_h.0 - if m.is_repl() { asc } else { self.fmet(&m.st).0.max(asc) } + 0.0;
-                *base = Some((top + line_h.0, top + line_h.0));
+                let tall = if m.is_repl() { asc.max(line_h.0) } else { line_h.0 };
+                let y = top + tall - if m.is_repl() { asc } else { self.fmet(&m.st).0.max(asc) };
+                *base = Some((top + tall, top + tall));
                 if cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() {
                     let a = Ax::of(st);
                     let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
-                    *h = h.max(top + line_h.1.max(f.bs(st.wm)) + bo[a.be] + pa[a.be])
+                    *h = h.max(top + (line_h.1 + tall - line_h.0).max(f.bs(st.wm)) + bo[a.be] + pa[a.be])
                 }
                 y
             }
@@ -2127,7 +2142,7 @@ impl<'a> L<'a> {
             if hdef.is_none() && st.display == Disp::Cell && ks.scrolls() && matches!(sz(ks, !wm.vertical()), Size::Len(l) if l.has_pct()) && self.tight.borrow().contains(&b.id) {
                 kcs.ph = Some(0.0)
             }
-            if !k.is_repl() && matches!(ks.display, Disp::Block | Disp::FlowRoot | Disp::ListItem) {
+            if !k.is_repl() && matches!(ks.display, Disp::Block | Disp::FlowRoot | Disp::ListItem | Disp::RootListItem) {
                 kcs.ctrim = ctrim_of(cs, st);
                 let e = |s: usize| ks.border[s].width() == 0.0 && ks.padding[s].get(cw) == 0.0;
                 kcs.trim = (trim.0 && tf == Some(k.id) && e(a.bs), trim.1 && tl == Some(k.id) && e(a.be))
@@ -2294,7 +2309,7 @@ impl<'a> L<'a> {
                         let (ins, ine) = if rtl { (ir, il) } else { (il, ir) };
                         // La marge de début compte depuis le bord du conteneur
                         let ms = if ine > 0.0 && !mis.is_auto() { ma[kax.is].max(ins) } else { ins };
-                        if w > cw - ms - ine + 0.02 && (w > 0.0) || none {
+                        if w > cw - ms - ine + 0.02 && (w > 0.0 || l2 > r2 + 0.02) || none {
                             // Plus haute que prévu : une place plus étroite au même niveau
                             let can = soft || matches!(sz(ks, wm.vertical()), Size::Auto | Size::Stretch) && !k.is_repl();
                             if can && !none && f.bs(wm) > hh && (l2, r2) != (l, r) && tries < 6 {
@@ -2363,7 +2378,7 @@ impl<'a> L<'a> {
                 h = crate::brk::taken(fr, pos, h)
             }
             // La dernière ligne de base d'un bloc défilant est le bas de sa marge
-            let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none() && k.st.wm.vertical() == wm.vertical()).then(|| f.bs(wm) + ma[kax.be]);
+            let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && k.ctl.is_none() && k.st.wm.vertical() == wm.vertical()).then(|| f.bs(wm) + ma[kax.be]);
             // Un enfant qui s'écrit dans l'autre sens n'en donne pas
             let along = k.st.wm.vertical() == wm.vertical();
             if let Some(bl) = f.base.filter(|_| along).or(low.filter(|_| st.display == Disp::Cell).map(|l| (l, l))) {
@@ -2559,7 +2574,7 @@ impl<'a> L<'a> {
     fn cloned(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Option<Frag> {
         let st = &b.st;
         let (a, wm) = (Ax::of(st), st.wm);
-        if self.solid(b) || !(matches!(st.display, Disp::Block | Disp::FlowRoot | Disp::ListItem) || st.display.is_flex() || st.display.is_grid()) {
+        if self.solid(b) || !(matches!(st.display, Disp::Block | Disp::FlowRoot | Disp::ListItem | Disp::RootListItem) || st.display.is_flex() || st.display.is_grid()) {
             return None;
         }
         let (bo, pa) = (self.border(b), self.padding(b, cs.mp));

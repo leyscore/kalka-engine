@@ -2164,7 +2164,7 @@ impl<'a> Cascade<'a> {
                 {
                     let tag = &*self.dom.elem(n).unwrap().name;
                     let idle = match &**k {
-                        "marker" => !matches!(st.display, Disp::ListItem | Disp::InlineListItem | Disp::InlineRootListItem) && tag != "summary",
+                        "marker" => !matches!(st.display, Disp::ListItem | Disp::RootListItem | Disp::InlineListItem | Disp::InlineRootListItem) && tag != "summary",
                         "placeholder" => !matches!(tag, "input" | "textarea"),
                         "file-selector-button" => tag != "input",
                         "details-content" => tag != "details",

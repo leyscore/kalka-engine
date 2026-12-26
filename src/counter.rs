@@ -515,6 +515,11 @@ fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
             }
         } else {
             match builtin(&b, n) {
+                // Une plage donnée remplace celle d'origine
+                Some(None) if given == Some(true) && b.ends_with("-roman") && n > 3999 => {
+                    let l: Vec<(i32, String)> = ROMAN.iter().map(|x| (x.0, x.1.to_string())).collect();
+                    additive(n, &l).map(|s| (if b == "upper-roman" { s.to_uppercase() } else { s }, false))
+                }
                 Some(r) => r.map(|s| (s, false)),
                 None => Some((n.to_string(), false)),
             }

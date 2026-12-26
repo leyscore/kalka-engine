@@ -2819,7 +2819,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                         return None;
                     }
                     if h("list-item") {
-                        if inl && h("flow-root") { Disp::InlineRootListItem } else if inl { Disp::InlineListItem } else { Disp::ListItem }
+                        if inl && h("flow-root") { Disp::InlineRootListItem } else if inl { Disp::InlineListItem } else if h("flow-root") { Disp::RootListItem } else { Disp::ListItem }
                     } else if h("flex") {
                         if inl { Disp::InlineFlex } else { Disp::Flex }
                     } else if h("grid") {

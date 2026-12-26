@@ -224,10 +224,10 @@ macro_rules! kw {
         }
     };
 }
-kw!(Disp { None="none", Contents="contents", Block="block", Inline="inline", InlineBlock="inline-block"|"inline flow-root", ListItem="list-item", Flex="flex"|"-webkit-flex", InlineFlex="inline-flex"|"-webkit-inline-flex", Grid="grid", InlineGrid="inline-grid", GridLanes="grid-lanes", InlineGridLanes="inline-grid-lanes", Table="table", InlineTable="inline-table", RowGroup="table-row-group", HeaderGroup="table-header-group", FooterGroup="table-footer-group", Row="table-row", Cell="table-cell", Column="table-column", ColumnGroup="table-column-group", Caption="table-caption", FlowRoot="flow-root", Ruby="ruby", BlockRuby="block-ruby", RubyText="ruby-text", WebkitBox="-webkit-box", WebkitInlineBox="-webkit-inline-box", InlineListItem="inline list-item", InlineRootListItem="inline flow-root list-item", Math="math", BlockMath="block-math" });
+kw!(Disp { None="none", Contents="contents", Block="block", Inline="inline", InlineBlock="inline-block"|"inline flow-root", ListItem="list-item", Flex="flex"|"-webkit-flex", InlineFlex="inline-flex"|"-webkit-inline-flex", Grid="grid", InlineGrid="inline-grid", GridLanes="grid-lanes", InlineGridLanes="inline-grid-lanes", Table="table", InlineTable="inline-table", RowGroup="table-row-group", HeaderGroup="table-header-group", FooterGroup="table-footer-group", Row="table-row", Cell="table-cell", Column="table-column", ColumnGroup="table-column-group", Caption="table-caption", FlowRoot="flow-root", Ruby="ruby", BlockRuby="block-ruby", RubyText="ruby-text", WebkitBox="-webkit-box", WebkitInlineBox="-webkit-inline-box", InlineListItem="inline list-item", InlineRootListItem="inline flow-root list-item", RootListItem="flow-root list-item", Math="math", BlockMath="block-math" });
 impl Disp {
     pub fn list_item(self) -> bool {
-        matches!(self, Disp::ListItem | Disp::InlineListItem | Disp::InlineRootListItem)
+        matches!(self, Disp::ListItem | Disp::RootListItem | Disp::InlineListItem | Disp::InlineRootListItem)
     }
     pub fn inline_level(self) -> bool {
         use Disp::*;
@@ -237,7 +237,7 @@ impl Disp {
         use Disp::*;
         match self {
             Block | FlowRoot => InlineBlock,
-            ListItem => InlineRootListItem,
+            ListItem | RootListItem => InlineRootListItem,
             Flex => InlineFlex,
             Grid => InlineGrid,
             Table => InlineTable,
