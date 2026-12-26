@@ -509,11 +509,27 @@ fn ctrim_of(cs: &Cs, st: &Style) -> (bool, bool) {
 fn hollow(b: &Bx) -> bool {
     b.kids.iter().all(|k| crate::boxes::blank(k) || matches!(k.k, K::Inline) && k.shell.is_some() && hollow(k))
 }
+/// Place réservée à la barre de défilement de chaque côté, demandée par « scrollbar-gutter ».
+pub fn gutter(st: &Style) -> [f32; 4] {
+    if st.gutter == 0 || st.sb_width == 2 {
+        return [0.0; 4];
+    }
+    let (v, two) = (st.wm.vertical(), st.gutter > 1);
+    let one = |on: bool| if on || two { if st.sb_width == 1 { 11.0 } else { 15.0 } } else { 0.0 };
+    if v { [one(false), 0.0, one(true), 0.0] } else { [0.0, one(!st.rtl()), 0.0, one(st.rtl())] }
+}
+/// La même boîte sans enfant ni confinement de taille.
+fn hollowed(b: &B) -> Bx {
+    let mut e = crate::boxes::clone(b);
+    e.kids = vec![];
+    Rc::make_mut(&mut e.st).contain &= !(1 | 8);
+    e
+}
 pub fn bfc_root(b: &Bx) -> bool {
     use Disp::*;
     let s = &b.st;
     b.root || s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() && !b.lent || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || s.col_height.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
-        || s.col_span || s.line_clamp.is_some() || is_fieldset(b) || s.ctype != 0
+        || s.col_span || is_fieldset(b) || s.ctype != 0
 }
 pub fn is_fieldset(b: &Bx) -> bool {
     b.kids.first().is_some_and(|k| k.legend)
@@ -1126,9 +1142,8 @@ impl<'a> L<'a> {
             if let Some(Some(w)) = if st.wm.vertical() { st.ci_size.1 } else { st.ci_size.0 } {
                 return (w, w);
             }
-            if !(st.display.is_grid() || multicol(st)) {
-                return (0.0, 0.0);
-            }
+            // Grille et colonnes gardent leurs pistes, comme sans enfant
+            return if st.display.is_grid() || multicol(st) { self.mm_calc(&hollowed(&self.rc(b))) } else { (0.0, 0.0) };
         }
         self.mm_raw(b)
     }
@@ -1608,6 +1623,11 @@ impl<'a> L<'a> {
         if st.box_deco_clone && cs.frag.is_some() && let Some(f) = self.cloned(b, cs, bfc, bx, by) {
             return f;
         }
+        // Taille confinée : mesurée comme sans enfant, puis remplie
+        if st.contain & 1 != 0 && cs.fh.is_none() && (st.display.is_grid() || multicol(st) || is_fieldset(b)) && (if st.wm.vertical() { st.ci_size.0 } else { st.ci_size.1 }).flatten().is_none() {
+            let e = self.layout(&hollowed(&self.rc(b)), cs, &mut Bfc::default(), 0.0, 0.0);
+            return self.layout(b, &Cs { fh: Some(e.bs(st.wm)), ..*cs }, bfc, bx, by);
+        }
         use Disp::*;
         match st.display {
             FlowRoot | InlineBlock if st.line_clamp.is_some() && st.box_orient_v => {
@@ -1650,7 +1670,7 @@ impl<'a> L<'a> {
             kids,
             bor: self.border(b),
             pad: self.padding(b, cs.mp),
-            base,
+            base: base.filter(|_| st.contain & 2 == 0),
             oof: RefCell::new(oof.into()),
             rules: Default::default(), bars: Default::default(),
             cborders: Default::default(),
@@ -1811,7 +1831,8 @@ impl<'a> L<'a> {
             content = content.max(fb - y0)
         }
         if st.contain & 1 != 0 && !matches!(b.ctl, Some((Ctl::Select | Ctl::List, ..))) {
-            content = (if v { st.ci_size.0 } else { st.ci_size.1 }).flatten().unwrap_or(0.0)
+            content = (if v { st.ci_size.0 } else { st.ci_size.1 }).flatten().unwrap_or(0.0);
+            end = Strut::default()
         }
         if self.quirks && b.kids.is_empty() && b.node.is_some_and(|n| self.c.dom.is_html(n, "li")) && false {
             content = 0.0
@@ -1852,7 +1873,7 @@ impl<'a> L<'a> {
             let e = Self::next_col((f.0, f.1), 0.0);
             top + content > e + 0.02 || h > e + 0.02
         });
-        if k != Al::Start && !cut && (free > 0.0 || (st.ac.k != Al::Normal && !safe && matches!(st.ac.k, Al::Center | Al::End | Al::FlexEnd))) {
+        if k != Al::Start && !cut && (free > 0.0 || matches!(b.ctl, Some((Ctl::Text, ..))) || (st.ac.k != Al::Normal && !safe && matches!(st.ac.k, Al::Center | Al::End | Al::FlexEnd))) {
             let d = if k == Al::Center { q(free / 2.0) } else { free };
             for x in asm.v.iter_mut() {
                 x.1 += d
@@ -3300,7 +3321,9 @@ impl<'a> L<'a> {
         let cs = Cs { fw: Some(iw), fh: Some(ih), ..Cs::new(iw, Some(ih)) };
         let f = self.layout_new(&b, &cs);
         let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
-        let cb = Rect::new(0.0, 0.0, self.vw, self.vh);
+        // La gouttière de la page réduit aussi la zone des éléments fixés
+        let g = gutter(&r.st);
+        let cb = Rect::new(0.0, 0.0, self.vw, self.vh).inset([0, 1, 2, 3].map(|i| g[i]));
         for _ in 0..50 {
             let l: Vec<Oof> = f.oof.take().into_vec();
             if l.is_empty() {
@@ -3345,7 +3368,8 @@ impl<'a> L<'a> {
             if mine.is_empty() {
                 return;
             }
-            let cb = Rect::new(f.bor[3], f.bor[0], f.w - f.bor[1] - f.bor[3], f.h - f.bor[0] - f.bor[2]);
+            let g = if st.scrolls() { gutter(&st) } else { [0.0; 4] };
+            let cb = Rect::new(f.bor[3], f.bor[0], f.w - f.bor[1] - f.bor[3], f.h - f.bor[0] - f.bor[2]).inset(g);
             for o in mine {
                 let cb = o.area.filter(|_| st.display.is_grid() && o.inl.is_empty()).unwrap_or(cb);
                 self.oof_frag.set(frag);

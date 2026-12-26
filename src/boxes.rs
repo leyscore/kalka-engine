@@ -726,6 +726,9 @@ impl<'a> Builder<'a> {
         let mut kids = self.pseudo(n, "before", &fls);
         kids.extend(self.children(n, &st, &fls));
         kids.extend(self.pseudo(n, "after", &fls));
+        if st.content_vis == 2 && st.contain & 1 != 0 && st.display != Disp::Inline {
+            kids.clear()
+        }
         if html && nm == "fieldset" {
             let i = kids.iter().position(|k| k.node.is_some_and(|x| dom.is_html(x, "legend")) && !k.oof() && !k.floating());
             if let Some(i) = i {
@@ -1577,7 +1580,12 @@ impl<'a> Builder<'a> {
         let line = |s: &Rc<Style>, t: &str| {
             let ist = self.anon_style(s, Disp::Inline);
             let k = vec![self.text(&ist, if t.is_empty() { "\u{200b}" } else { t })];
-            Rc::new(self.bx(None, s.clone(), K::Box, k))
+            let mut s = s.clone();
+            // Un champ actif montre son texte sans points de suspension
+            if st.text_overflow.is_some() && e.attr("autofocus").is_none() {
+                Rc::make_mut(&mut s).text_overflow = st.text_overflow.clone()
+            }
+            Rc::new(self.bx(None, s, K::Box, k))
         };
         match nm {
             "button" => {

@@ -110,7 +110,7 @@ impl L<'_> {
                 row: !st.box_orient_v,
                 rev: st.box_reverse,
                 wrap: FlexWrap::No,
-                jc: al([Al::Start, Al::Center, Al::End, Al::Between][st.box_pack as usize & 3]),
+                jc: al([Al::Start, Al::Start, Al::Center, Al::End, Al::Between][st.box_pack.min(4) as usize]),
                 lines: None,
                 ai: al([Al::Stretch, Al::Start, Al::Center, Al::End, Al::Baseline][st.box_align.min(4) as usize]),
             };

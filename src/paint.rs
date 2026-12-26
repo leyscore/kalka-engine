@@ -1260,7 +1260,7 @@ impl<'a> Painter<'a> {
             }
             let paint_c = st.contain & 4 != 0;
             let (cx, cy) = (st.ovx != Overflow::Visible, st.ovy != Overflow::Visible);
-            if (cx || cy || paint_c || ctl.is_some_and(|c| matches!(c.0, Ctl::Text | Ctl::Area | Ctl::Select | Ctl::List | Ctl::File))) && !self.view.contains(&id) && !(st.display.table_part() && st.display != Disp::Cell) {
+            if (cx || cy || paint_c || ctl.is_some_and(|c| matches!(c.0, Ctl::Text | Ctl::Area | Ctl::Select | Ctl::List | Ctl::File))) && !self.view.contains(&id) && !(st.display.table_part() && !matches!(st.display, Disp::Cell | Disp::Caption)) {
                 let (rf, mg) = if (st.ovx == Overflow::Clip || !cx) && (st.ovy == Overflow::Clip || !cy) { st.ov_clip_margin } else { (BoxRef::Padding, 0.0) };
                 // Une marge plus petite que le retrait le réduit, et l'arrondi suit
                 let e = inset_of(f, rf);

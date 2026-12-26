@@ -2446,7 +2446,7 @@ impl<'a> Cascade<'a> {
             keys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mut names: Vec<Rc<str>> = vec![];
             for d in keys.iter().flat_map(|k| k.1) {
-                if !names.contains(&d.name) && !d.important && !d.name.starts_with("animation") {
+                if !names.contains(&d.name) && !d.important && !d.name.starts_with("animation") && !matches!(&*d.name, "contain" | "container-type" | "container-name" | "container" | "direction" | "writing-mode" | "text-orientation" | "unicode-bidi" | "will-change") {
                     names.push(d.name.clone())
                 }
             }
@@ -2671,6 +2671,23 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
                 Overflow::Visible => *o = Overflow::Auto,
                 Overflow::Clip => *o = Overflow::Hidden,
                 _ => {}
+            }
+        }
+    }
+    if st.gutter > 0 && (is_root || sc(st.ovx)) {
+        let g = crate::layout::gutter(st);
+        for (i, g) in g.into_iter().enumerate().filter(|g| g.1 > 0.0) {
+            if is_root {
+                if let Size::Len(LP::Px(v)) = &mut st.margin[i] {
+                    *v += g
+                }
+            } else if let LP::Px(v) = &mut st.padding[i] {
+                *v += g;
+                // La gouttière se prend sur la taille écrite
+                let s = if i % 2 == 1 { &mut st.width } else { &mut st.height };
+                if let (Size::Len(LP::Px(w)), false) = (s, st.border_box) {
+                    *w = (*w - g).max(0.0)
+                }
             }
         }
     }

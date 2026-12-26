@@ -126,7 +126,7 @@ pub fn edge(k: &Bx, before: bool) -> (bool, bool) {
     for _ in 0..60 {
         let b = if before { k.st.br_before } else { k.st.br_after };
         r = (r.0 || forced(b), r.1 || avoid(b));
-        if k.is_repl() || k.st.scrolls() || k.st.contain & 1 != 0 || k.inline_level() || k.ctl.is_some() || k.has_lines() {
+        if k.is_repl() || k.st.scrolls() || k.st.contain & (1 | 2) != 0 || k.inline_level() || k.ctl.is_some() || k.has_lines() {
             break;
         }
         let flow = |k: &&B| !k.oof() && !k.floating();
