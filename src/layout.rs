@@ -3186,7 +3186,8 @@ impl<'a> L<'a> {
                         let t = self.extent(&whole, wm, true, None);
                         (t, self.tallest(&whole, wm, 0.0).min(t))
                     };
-                    let mut lo = (tot / n as f32).max(tall).ceil().max(1.0);
+                    let up = |x: f32| ((x * 64.0 - 0.01).ceil() / 64.0).max(1.0 / 64.0);
+                    let mut lo = up((tot / n as f32).max(tall));
                     let mut most = (k + 1) * nn;
                     if inner.kids.iter().any(|k| has_forced(k, 0)) {
                         // Coupures imposées : chaque suite a sa hauteur, les coupures libres vont aux plus hautes
@@ -3201,7 +3202,7 @@ impl<'a> L<'a> {
                                 let i = (0..v.len()).max_by(|a, b| (v[*a] / c[*a]).total_cmp(&(v[*b] / c[*b])).then(b.cmp(a))).unwrap();
                                 c[i] += 1.0
                             }
-                            lo = v.iter().zip(&c).map(|(v, c)| v / c).fold(tall, f32::max).ceil().max(1.0)
+                            lo = v.iter().zip(&c).map(|(v, c)| v / c).fold(tall, f32::max).max(1.0 / 64.0)
                         }
                     }
                     if let Some(m) = avail {
@@ -3220,7 +3221,7 @@ impl<'a> L<'a> {
                         let top = self.short_top.replace(f32::MAX);
                         let step = self.shortage(&f, wm, hb, k * nn).map_or(f32::MAX, |s| s.min(top)).min(self.short.replace(f32::MAX));
                         let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
-                        let mut next = (h + step).ceil();
+                        let mut next = (h + step - 0.03).ceil();
                         if let Some(m) = avail {
                             next = next.min(m.max(1.0))
                         }
