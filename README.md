@@ -44,26 +44,37 @@ The engine built on a Windows 11 PC draws all 25,597 test images exactly like Li
 
 ## Next to other engines
 
-Measured on 26 December 2026 with this engine (commit da1a2cf), its Blood version, Blitz 0.3.0-beta.8, Servo 0.9.0 and Chromium 159.
+Measured on 26 December 2026 on Linux with this engine (commit fdc0362), its Blood version, Blitz 0.3.0-beta.8, Servo 0.9.0 and Chromium 159.
 The 57 pages are the 40 official Bootstrap examples, two long web standards, 12 designs and 3 generated grids of our own.
 
 | | Kalka, Rust | Kalka, Blood | Blitz | Servo | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Pages with 0.2 % of different pixels or fewer from Chrome | 57 of 57 | 57 of 57 | 20 of 57 | 4 of 57 | the model |
-| Bootstrap page, from a cold start to a PNG | 40 ms | 82 ms | 50 ms | 213 ms | 217 ms |
-| Bootstrap page, engine already running | 17 ms | 30 ms | 23 ms | 103 ms | 20 ms |
-| One of our designs, engine already running | 11 ms | 10 ms | 34 ms | 98 ms | 21 ms |
-| Memory for a Bootstrap page | 60 MB | 48 MB | 50 MB | 262 MB | 184 MB |
+| Bootstrap page, from a cold start to a PNG | 51 ms | 76 ms | 59 ms | 247 ms | 243 ms |
+| Bootstrap page, engine already running | 18 ms | 19 ms | 23 ms | 110 ms | 20 ms |
+| One of our designs, engine already running | 11 ms | 11 ms | 34 ms | 109 ms | 23 ms |
+| Memory for a Bootstrap page | 61 MB | 45 MB | 50 MB | 262 MB | 185 MB |
 
 Where Kalka loses:
 
 | | Kalka, Rust | Kalka, Blood | Blitz | Chromium |
 | --- | ---: | ---: | ---: | ---: |
-| Change one colour among 51,000 elements | 41 ms | 170 ms | 30 ms | 5 ms |
-| Change one text among 51,000 elements | 59 ms | 169 ms | 50 ms | 32 ms |
-| The ECMAScript 2016 standard, engine already running | 1,383 ms | 1,916 ms | 1,288 ms | 971 ms |
-| The same standard, memory | 643 MB | 1,320 MB | 436 MB | 443 MB |
-| Our "Nocturne" design, engine already running | 39 ms | 49 ms | 43 ms | 33 ms |
+| Change one colour among 51,000 elements | 32 ms | 66 ms | 30 ms | 6 ms |
+| Change one text among 51,000 elements | 64 ms | 67 ms | 81 ms | 46 ms |
+| A grid of 51,000 elements, engine already running | 757 ms | 775 ms | 1,283 ms | 595 ms |
+| The ECMAScript 2016 standard, engine already running | 1,417 ms | 1,928 ms | 1,533 ms | 1,100 ms |
+| The same standard, from a cold start to a PNG | 1,608 ms | 3,868 ms | 1,424 ms | 1,376 ms |
+| The same standard, memory | 639 MB | 1,346 MB | 435 MB | 445 MB |
+
+On a Windows 11 PC (Intel Core Ultra 5 125H), the same day and the same versions:
+
+| | Kalka, Rust | Kalka, Blood | Chromium |
+| --- | ---: | ---: | ---: |
+| Bootstrap page, from a cold start to a PNG | 60 ms | 87 ms | 370 ms |
+| Bootstrap page, engine already running | 15 ms | 20 ms | 16 ms |
+| One of our designs, engine already running | 12 ms | 9 ms | 17 ms |
+| A grid of 51,000 elements, engine already running | 650 ms | 625 ms | 403 ms |
+| Change one colour among 51,000 elements | 18 ms | 45 ms | 3 ms |
 
 How to read these numbers:
 
@@ -72,7 +83,9 @@ How to read these numbers:
 - Kalka was built to match Chromium. Blitz and Servo were not, which favours Kalka on the first line.
 - Kalka keeps decoded fonts and pictures between pages and Blitz does not, which favours Kalka on our designs.
 - Chromium's memory is read at rest, over all its processes; the others at their peak.
-- One Linux machine with 4 cores and no graphics card. Servo is made for one. macOS and Windows are not measured.
+- The Linux machine has 4 cores and no graphics card. Servo is made for one.
+- Windows Defender's real-time protection was off on the Windows PC. Cold starts may take longer with it.
+- Speed on macOS is not measured.
 
 ## Use it
 
