@@ -139,6 +139,36 @@ impl Bitmap {
             b.and_then(|b| b.raw.into_inner()).unwrap_or_else(|| (vec![0; self.w as usize * self.h as usize * 4], false))
         })
     }
+    /// Le fichier qui attend encore d'être décodé.
+    fn waiting(&self) -> Option<&[u8]> {
+        self.file.as_deref().filter(|_| self.raw.get().is_none())
+    }
+    /// Décode plusieurs images à la fois, une par cœur.
+    pub fn warm(v: &[Rc<Bitmap>]) {
+        let files: Vec<&[u8]> = v.iter().filter_map(|b| b.waiting()).collect();
+        let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len()).min(8);
+        if n < 2 {
+            return;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let done = std::sync::Mutex::new(vec![]);
+        std::thread::scope(|s| {
+            for _ in 0..n {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(f) = files.get(i) else { break };
+                    let r = decode(f).and_then(|b| Some((b.w, b.h, b.raw.into_inner()?)));
+                    done.lock().unwrap().push((f.as_ptr() as usize, r))
+                });
+            }
+        });
+        for (at, r) in done.into_inner().unwrap() {
+            let Some((w, h, raw)) = r else { continue };
+            if let Some(b) = v.iter().find(|b| b.waiting().is_some_and(|f| f.as_ptr() as usize == at) && b.w == w && b.h == h) {
+                let _ = b.raw.set(raw);
+            }
+        }
+    }
     pub fn px(&self) -> &[u8] {
         &self.all().0
     }
@@ -389,6 +419,10 @@ impl Res {
                 None
             }
         }
+    }
+    /// Reste-t-il au moins deux images à décoder ?
+    pub fn cold(&self) -> bool {
+        self.images.borrow().values().filter(|i| matches!(i.as_deref(), Some(Image::Bitmap(b)) if b.waiting().is_some())).nth(1).is_some()
     }
     pub fn image(&self, url: &str) -> Option<Rc<Image>> {
         if self.shut.get() && !url.starts_with("data:") {

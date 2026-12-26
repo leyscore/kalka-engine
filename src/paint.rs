@@ -884,6 +884,35 @@ impl<'a> Painter<'a> {
         }
         self.page2(out, f, x, y, m, clip)
     }
+    /// Décode d'avance, sur plusieurs cœurs, les images que la zone va montrer.
+    pub fn warm(&self, f: &Rc<Frag>) {
+        let Some(z) = self.zone.get().filter(|_| self.res.cold()) else { return };
+        let mut v: Vec<Rc<crate::res::Bitmap>> = vec![];
+        let mut add = |i: &Image| {
+            if let Image::Bitmap(b) = i {
+                if !v.iter().any(|o| Rc::ptr_eq(o, b)) {
+                    v.push(b.clone())
+                }
+            }
+        };
+        let mut todo = vec![f];
+        while let Some(f) = todo.pop() {
+            if let Some(K::Repl(r)) = f.bx.as_ref().map(|b| &b.k) {
+                if let RK::Img(i) = &r.k {
+                    add(i)
+                }
+            }
+            for l in f.st.bg.iter().chain(f.st.mask.iter()) {
+                if let Img::Url(u) = &l.image {
+                    if let Some(i) = self.res.images.borrow().get(&**u).and_then(|i| i.as_ref()) {
+                        add(i)
+                    }
+                }
+            }
+            todo.extend(f.kids.iter().map(|k| &k.f).filter(|k| k.ink.get().meets(&z)))
+        }
+        crate::res::Bitmap::warm(&v)
+    }
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);

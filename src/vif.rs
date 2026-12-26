@@ -1074,6 +1074,7 @@ impl Page {
         p.stop_at(until);
         let k = 1.0 / scale;
         p.zone.set(Some(Rect::new(r[0] as f32 * k, r[1] as f32 * k, (r[2] - r[0]) as f32 * k, (r[3] - r[1]) as f32 * k)));
+        p.warm(&v.frag);
         p.page(&mut l, &v.frag, 0.0, 0.0, &H::sc(scale, scale), &Clip { r, m: None });
         p.zone.set(None);
         p.stop_at(None);
