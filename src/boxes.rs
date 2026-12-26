@@ -171,6 +171,8 @@ impl<'a> Builder<'a> {
     /// Reprend les boîtes d'une version précédente, sauf celles des éléments de `dirty`.
     pub fn resume(&mut self, mut o: Carry, dirty: Vec<bool>) {
         o.made.resize_with(dirty.len(), || None);
+        // Une boîte modifiée pendant que son parent est caché ne resservira pas non plus
+        o.made.iter_mut().zip(&dirty).filter(|(_, d)| **d).for_each(|(m, _)| *m = None);
         self.next = RefCell::new(o.next);
         self.anons = RefCell::new(o.anons);
         self.keep = Some((RefCell::new(o.made), dirty))

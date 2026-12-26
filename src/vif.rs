@@ -420,6 +420,16 @@ impl Page {
             *count.entry(l.sig).or_default() -= 1
         }
         let mut sizes: HashMap<(Node, u64), Rect> = HashMap::default();
+        // Devenir positionné, ou cesser de l'être, change l'ordre de peinture de tout le contenu
+        let mut placed: HashMap<Node, (bool, Rect)> = HashMap::default();
+        for l in was.iter().filter(|l| count[&l.sig] != 0) {
+            placed.insert(l.node, (l.placed, l.all));
+        }
+        for l in now.iter().filter(|l| count[&l.sig] != 0) {
+            if let Some((_, r)) = placed.get(&l.node).filter(|o| o.0 != l.placed) {
+                z.add(r.union(&l.all))
+            }
+        }
         let seen: std::collections::HashSet<Node> = e.seen.iter().copied().collect();
         for (new, l) in was.iter().map(|l| (false, *l)).chain(now.iter().map(|l| (true, *l))) {
             if seen.contains(&l.node) {

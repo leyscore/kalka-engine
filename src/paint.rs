@@ -280,6 +280,8 @@ pub struct Look {
     pub all: Rect,
     /// 1 : agit sur ses descendants (effet, découpe, ordre) ; 2 : relit ou étale ce qu'il y a dessous
     pub deep: u8,
+    /// Positionné : il se peint après ses voisins, avec ses descendants
+    pub placed: bool,
     /// Fragment dont l'étendue reste à lire à la fin du parcours
     from: *const Frag,
 }
@@ -398,7 +400,7 @@ impl Probe {
         r.arr().iter().chain(&m.0).for_each(|v| v.to_bits().hash(&mut h));
         let reads = !f.st.backdrop.is_empty() || !f.st.filter.is_empty() || has_mask(&f.st);
         let node = f.bx.as_ref().and_then(|b| b.node.or(b.of)).unwrap_or(usize::MAX);
-        l.borrow_mut().push(Look { sig: h.finish(), skin: None, node, own: Rect::NONE, all: Rect::NONE, deep: 1 | (reads as u8) << 1, from: Rc::as_ptr(f) })
+        l.borrow_mut().push(Look { sig: h.finish(), skin: None, node, own: Rect::NONE, all: Rect::NONE, deep: 1 | (reads as u8) << 1, placed: false, from: Rc::as_ptr(f) })
     }
     fn look(&self, o: &Op, f: &Rc<Frag>, r: &Rect, m: &H, c: &Clip, own: Rect) {
         let Some(l) = &self.looks else { return };
@@ -444,7 +446,7 @@ impl Probe {
         let reads = !st.backdrop.is_empty() || !st.filter.is_empty() || !st.mask.is_empty() && has_mask(st);
         let deep = reads || is_ctx(st, false, true) || st.z != ZIndex::Auto || st.clips() || st.order != 0 || st.khole || *st.clip_path != ClipPath::None;
         let node = f.bx.as_ref().and_then(|b| b.node.or(b.of)).unwrap_or(usize::MAX);
-        l.borrow_mut().push(Look { sig: h.finish(), skin, node, own, all: own, deep: deep as u8 | (reads as u8) << 1, from: Rc::as_ptr(f) })
+        l.borrow_mut().push(Look { sig: h.finish(), skin, node, own, all: own, deep: deep as u8 | (reads as u8) << 1, placed: st.pos != Pos::Static, from: Rc::as_ptr(f) })
     }
     fn link(&self, f: &Rc<Frag>, p: &Rc<Frag>) {
         if self.still {
@@ -1421,7 +1423,8 @@ impl<'a> Painter<'a> {
                 }
                 Op::Ctl(f, x, y, c) => (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h), 24.0),
                 Op::Outline(f, x, y, c) => {
-                    let w = if f.st.outline_auto { 3.0 } else { (f.st.outline_off + f.st.outline.width()).max(0.0) };
+                    let off = f.st.outline_off.max(-f.w.min(f.h) / 2.0);
+                    let w = (off + if f.st.outline_auto { 3.0 } else { f.st.outline.width() }).max(0.0);
                     (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h).grow(w), 2.0)
                 }
             };
