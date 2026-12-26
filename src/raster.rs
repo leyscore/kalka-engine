@@ -1040,6 +1040,9 @@ fn rows<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, h: usi
 /// Au-delà, un flou ne change plus rien de visible.
 pub const BLUR_MAX: f32 = 500.0;
 pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
+    if sx < 2.0 && sx == sy {
+        return blur_small(m, &bell_small(sx));
+    }
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32 + 1, (sy * 3.0).ceil() as i32 + 1);
     let (w, h) = ((m.w + 2 * rx) as usize, (m.h + 2 * ry) as usize);
@@ -1051,6 +1054,63 @@ pub fn blur_mask(m: &Mask, sx: f32, sy: f32) -> Mask {
     }
     blur_f(&mut p, w, h, sx, sy);
     Mask { x: m.x - rx, y: m.y - ry, w: w as i32, h: h as i32, a: p.iter().map(|v| (v[0] + 0.5) as u8).collect() }
+}
+/// Poids d'un petit flou (moins de 2 pixels) : gaussienne discrète, du centre vers le bord, arrêtée sous 1 %.
+pub fn bell_small(s: f32) -> Vec<f32> {
+    let v = (s as f64).powi(2);
+    // Fonction de Bessel modifiée d'ordre n, par sa série
+    let term = |n: i32| {
+        let mut t = (1..=n).fold(1.0, |t, i| t * v / 2.0 / i as f64);
+        let mut sum = t;
+        let mut k = 1.0;
+        while t > 1e-9 {
+            t *= v * v / 4.0 / (k * (k + n as f64));
+            sum += t;
+            k += 1.0
+        }
+        sum / v.exp()
+    };
+    let mut g = vec![term(0)];
+    for n in 1..8 {
+        let t = term(n);
+        if t <= 0.01 {
+            break;
+        }
+        g.push(t)
+    }
+    let sum = g[0] + 2.0 * g[1..].iter().sum::<f64>();
+    g.iter().map(|t| (t / sum) as f32).collect()
+}
+fn blur_small(m: &Mask, g: &[f32]) -> Mask {
+    let r = g.len() - 1;
+    let (iw, ih) = (m.w as usize, m.h as usize);
+    let (w, h) = (iw + 2 * r, ih + 2 * r);
+    let mut o = Mask { x: m.x - r as i32, y: m.y - r as i32, w: w as i32, h: h as i32, a: vec![0; w * h] };
+    if iw == 0 || ih == 0 {
+        return o;
+    }
+    let mut mid = vec![0u8; w * ih];
+    let mut row = vec![0f32; w + 2 * r];
+    for y in 0..ih {
+        row.fill(0.0);
+        row[2 * r..2 * r + iw].iter_mut().zip(&m.a[y * iw..]).for_each(|(d, s)| *d = *s as f32);
+        for (x, d) in mid[y * w..(y + 1) * w].iter_mut().enumerate() {
+            let c = x + r;
+            *d = ((1..=r).fold(row[c] * g[0], |t, i| t + (row[c - i] + row[c + i]) * g[i]) + 0.5) as u8
+        }
+    }
+    let mut sum = vec![0f32; w];
+    for y in 0..h {
+        sum.fill(0.5);
+        for i in 0..=2 * r {
+            // La ligne source `y - 2r + i` pèse selon sa distance au centre
+            let Some(z) = (y + i).checked_sub(2 * r).filter(|z| *z < ih) else { continue };
+            let k = g[i.abs_diff(r)];
+            sum.iter_mut().zip(&mid[z * w..]).for_each(|(d, s)| *d += *s as f32 * k)
+        }
+        o.a[y * w..(y + 1) * w].iter_mut().zip(&sum).for_each(|(d, s)| *d = *s as u8)
+    }
+    o
 }
 pub fn blur_layer(l: &Layer, sx: f32, sy: f32) -> Layer {
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
@@ -1076,11 +1136,6 @@ pub fn blur_layer(l: &Layer, sx: f32, sy: f32) -> Layer {
         }
     }
     o
-}
-fn erf(x: f32) -> f32 {
-    let t = 1.0 / (1.0 + 0.3275911 * x.abs());
-    let y = 1.0 - (((((1.061405427 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * (-x * x).exp();
-    if x < 0.0 { -y } else { y }
 }
 /// Masque dont le milieu ne change pas : on le garde réduit, puis on l'étire à la taille voulue.
 /// `cut` : colonne et ligne répétées ; `more` : combien de fois en plus.
@@ -1113,24 +1168,66 @@ pub fn stretch(m: &Mask, cut: (i32, i32), more: (i32, i32), at: (i32, i32), b: [
     }
     Mask { x: c[0], y: c[1], w: w as i32, h: h as i32, a }
 }
-/// Ombre floue d'un rectangle droit.
-pub fn rect_shadow(r: &Rect, sg: f32, b: [i32; 4]) -> Mask {
-    let e = (sg * 3.0).ceil() + 1.0;
-    let g = r.grow(e);
-    let c = [(g.x.floor() as i32).max(b[0]), (g.y.floor() as i32).max(b[1]), (g.r().ceil() as i32).min(b[2]), (g.b().ceil() as i32).min(b[3])];
-    if c[0] >= c[2] || c[1] >= c[3] {
-        return Mask { x: b[0], y: b[1], ..Mask::default() };
+/// Part d'une cloche lissée (trois moyennes égales de suite) située au-delà de `x`.
+fn bell(x: f32) -> f32 {
+    let (x2, x3) = (x * x, x * x * x);
+    match x {
+        _ if x > 1.5 => 0.0,
+        _ if x < -1.5 => 1.0,
+        _ if x > 0.5 => 0.5625 - (x3 / 6.0 - 3.0 * x2 * 0.25 + 1.125 * x),
+        _ if x > -0.5 => 0.5 - (0.75 * x - x3 / 3.0),
+        _ => 0.4375 + (-x3 / 6.0 - 3.0 * x2 * 0.25 - 1.125 * x),
     }
-    let k = 1.0 / (sg * std::f32::consts::SQRT_2);
-    let one = |lo: i32, hi: i32, a: f32, z: f32| -> Vec<f32> { (lo..hi).map(|i| (erf((i as f32 + 0.5 - a) * k) - erf((i as f32 + 0.5 - z) * k)) / 2.0).collect() };
-    let (xs, ys) = (one(c[0], c[2], r.x, r.r()), one(c[1], c[3], r.y, r.b()));
+}
+/// Ombre floue d'un rectangle droit, posée sur la grille des pixels.
+/// `None` si le rectangle est trop petit pour son flou : il faut alors flouter sa forme.
+pub fn rect_shadow(r: &Rect, sg: f32, b: [i32; 4]) -> Option<Mask> {
+    let n = (6.0 * sg).ceil();
+    let pad = (n / 2.0).floor();
+    let near = |v: f32| (v + 0.5).floor() as i32;
+    let d = [near(r.x - pad), near(r.y - pad), near(r.r() + pad), near(r.b() + pad)];
+    let (sw, sh) = (r.r().ceil() as i32 - r.x.floor() as i32, r.b().ceil() as i32 - r.y.floor() as i32);
+    // Trois pixels de plus que le flou, de chaque côté
+    let short = |all: i32, out: i32| out < all - out + 3;
+    if short(d[2] - d[0], sw) || short(d[3] - d[1], sh) {
+        return None;
+    }
+    let c = [d[0].max(b[0]), d[1].max(b[1]), d[2].min(b[2]), d[3].min(b[3])];
+    if c[0] >= c[2] || c[1] >= c[3] {
+        return Some(Mask { x: b[0], y: b[1], ..Mask::default() });
+    }
+    let (n, mid) = (n as i32, (n as i32 >> 1) as f32);
+    let edge: Vec<u8> = (0..n).map(|i| if i == 0 { 255 } else { 255 - (255.0 * bell((mid - i as f32 - 0.5) / (2.0 * sg))) as u8 }).collect();
+    // Le bord se calcule sur un petit rectangle, dont la colonne du milieu est ensuite répétée ; `true` : au milieu
+    let line = |lo: i32, hi: i32, out: i32, from: i32, to: i32| -> Vec<(u32, bool)> {
+        let (all, keep) = (hi - lo, hi - lo - out + 2);
+        let w = all - (out - keep - 1);
+        let sw = w - n;
+        let inner = sw - ((n & !1) - 1);
+        let at = |i: i32| {
+            if n <= sw {
+                return edge[((((2 * i + 1 - w).abs() - inner) >> 1).max(0) as usize).min(edge.len() - 1)] as u32;
+            }
+            let g = 1.5 - (i as f32 + 0.5) / (2.0 * sg);
+            (255.0 * (bell(g) - bell(g + sw as f32 / (2.0 * sg)))) as u8 as u32
+        };
+        let small: Vec<u32> = (0..w).map(at).collect();
+        (from - lo..to - lo)
+            .map(|i| {
+                let j = if i < keep { i } else { (i - (all - w)).max(keep) };
+                (small[j as usize], j == keep)
+            })
+            .collect()
+    };
+    let (xs, ys) = (line(d[0], d[2], sw, c[0], c[2]), line(d[1], d[3], sh, c[1], c[3]));
     let mut a = Vec::with_capacity(xs.len() * ys.len());
-    for y in &ys {
-        for x in &xs {
-            a.push((x * y * 255.0 + 0.5) as u8)
+    for (y, v) in &ys {
+        for (x, h) in &xs {
+            let p = x * y + 128;
+            a.push(if *v && *h { 255 } else { ((p + (p >> 8)) >> 8) as u8 })
         }
     }
-    Mask { x: c[0], y: c[1], w: c[2] - c[0], h: c[3] - c[1], a }
+    Some(Mask { x: c[0], y: c[1], w: c[2] - c[0], h: c[3] - c[1], a })
 }
 
 /// Image posée dans un repère : de l'écran vers les pixels de l'image.

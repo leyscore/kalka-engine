@@ -2543,7 +2543,7 @@ impl<'a> Painter<'a> {
         if matches!(st.display, Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup) {
             // Les ombres des rangées se voient, pas leurs bordures
             for h in st.bshadow.iter().rev().filter(|h| !h.inset && !f.hide) {
-                self.shadow(out, m, clip, &RRect::rect(snap(&r)), h, &st.color)
+                self.shadow(out, m, clip, &RRect::rect(snap(&r)), h, st.bgc.srgb()[3] >= 1.0)
             }
             return;
         }
@@ -2599,7 +2599,7 @@ impl<'a> Painter<'a> {
         // Ombres portées
         if !st.bshadow.is_empty() {
             for h in st.bshadow.iter().rev().filter(|h| !h.inset) {
-                self.shadow(out, m, clip, &rr, h, &st.color)
+                self.shadow(out, m, clip, &rr, h, !is_canvas && st.bgc.srgb()[3] >= 1.0)
             }
         }
         let vis_b = |i: usize| bor[i] > 0.0 && !matches!(st.border[i].s, BStyle::None | BStyle::Hidden);
@@ -2679,13 +2679,55 @@ impl<'a> Painter<'a> {
             if i.r.empty() {
                 continue;
             }
-            let c = if i.square() { clip.rect(m, &i.r) } else { clip.path(m, &i.path(), false) }.cut(out.bounds());
+            let c = if i.square() && m.axis() {
+                // Une boîte droite coupe net, sur la grille des pixels
+                let z = i.r.map(m);
+                let (x, y) = (z.x.round(), z.y.round());
+                clip.rect(&H::ID, &Rect::new(x, y, z.r().round() - x, z.b().round() - y))
+            } else if i.square() && m.affine() {
+                // Tournée, elle coupe sans lissage
+                let z = clip.cut(out.bounds());
+                if z.empty() {
+                    continue;
+                }
+                let mut k = cover(m, &i.path(), false, z.r);
+                k.a.iter_mut().for_each(|a| *a = if *a >= 128 { 255 } else { 0 });
+                z.with(Rc::new(k))
+            } else {
+                clip.path(m, &i.path(), false)
+            }
+            .cut(out.bounds());
             if c.empty() {
                 continue;
             }
             let mut q = i;
             q.r = q.r.off(h.x, h.y);
             let q = if h.spread >= 0.0 { q.inset([h.spread; 4]) } else { q.outset(-h.spread) };
+            if h.blur <= 0.0 {
+                // Le trou s'arrête au bord de la boîte
+                if !q.square() && !q.r.empty() {
+                    let mut k = cover(m, &i.path(), false, c.r);
+                    let z = cover(m, &q.path(), false, c.r);
+                    for y in 0..z.h {
+                        for x in 0..z.w {
+                            let (u, v) = (x + z.x - k.x, y + z.y - k.y);
+                            if (0..k.w).contains(&u) && (0..k.h).contains(&v) {
+                                let a = &mut k.a[(v * k.w + u) as usize];
+                                *a = a.saturating_sub(z.a[(y * z.w + x) as usize])
+                            }
+                        }
+                    }
+                    out.mask(&k, &clip.cut(c.r), &solid(&h.color), Blend::Normal);
+                    continue;
+                }
+                let mut p = i.path();
+                let hole = q.r.inter(&i.r);
+                if !hole.empty() {
+                    p.extend(rect_path(&hole))
+                }
+                out.fill(m, &p, true, &c, &solid(&h.color), Blend::Normal);
+                continue;
+            }
             let sg = h.blur / 2.0 * m.scale_of();
             let e = (sg * 3.0).ceil() as i32 + 2;
             let b = [c.r[0] - e, c.r[1] - e, c.r[2] + e, c.r[3] + e];
@@ -2701,11 +2743,10 @@ impl<'a> Painter<'a> {
                     z.a[((y + k.y - z.y) * z.w + x + k.x - z.x) as usize] = 255 - k.a[(y * k.w + x) as usize]
                 }
             }
-            let z = if sg > 0.0 { blur_mask(&z, sg, sg) } else { z };
-            out.mask(&z, &c, &solid(&h.color), Blend::Normal)
+            out.mask(&blur_mask(&z, sg, sg), &c, &solid(&h.color), Blend::Normal)
         }
     }
-    fn shadow(&self, out: &mut Layer, m: &H, clip: &Clip, rr: &RRect, h: &Shadow, _c: &Color) {
+    fn shadow(&self, out: &mut Layer, m: &H, clip: &Clip, rr: &RRect, h: &Shadow, full: bool) {
         if h.color.is_clear() {
             return;
         }
@@ -2714,10 +2755,24 @@ impl<'a> Painter<'a> {
         if q.r.empty() {
             return;
         }
-        // La boîte elle-même reste vide
+        // La boîte elle-même reste vide ; opaque, elle recouvre un pixel de son ombre
+        let hole = if full { rr.inset([1.0; 4]) } else { rr.clone() };
+        let rr = &hole;
+        if rr.r.empty() {
+            return self.shade(out, m, &clip.cut(out.bounds()), h, &q);
+        }
         let far = q.r.grow(h.blur * 2.0 + 10.0).union(&rr.r.grow(10.0));
-        let c = if rr.square() || !m.affine() {
+        let c = if rr.square() && m.axis() || !m.affine() {
             let mut p = rect_path(&far);
+            if m.axis() {
+                // Un trou droit tombe net sur la grille
+                let z = rr.r.map(m);
+                let (x, y) = (z.x.round(), z.y.round());
+                let z = Rect::new(x, y, z.r().round() - x, z.b().round() - y);
+                p = rect_path(&far.map(m));
+                p.extend(rect_path(&z));
+                return self.shade(out, m, &clip.path(&H::ID, &p, true).cut(out.bounds()), h, &q);
+            }
             rr.add(&mut p);
             clip.path(m, &p, true).cut(out.bounds())
         } else {
@@ -2727,27 +2782,44 @@ impl<'a> Painter<'a> {
             if c.empty() {
                 return;
             }
-            c.with(Rc::new(crate::bshape::except(&cover(m, &rr.path(), false, c.r), c.r)))
+            let mut k = cover(m, &rr.path(), false, c.r);
+            if rr.square() {
+                // Un trou droit se découpe sans lissage, même tourné
+                k.a.iter_mut().for_each(|a| *a = if *a >= 128 { 255 } else { 0 })
+            }
+            c.with(Rc::new(crate::bshape::except(&k, c.r)))
         };
+        self.shade(out, m, &c, h, &q)
+    }
+    /// Ombre de la boîte `q`, dans la zone `c`.
+    fn shade(&self, out: &mut Layer, m: &H, c: &Clip, h: &Shadow, q: &RRect) {
         if c.empty() {
             return;
         }
         let sg = h.blur / 2.0 * m.scale_of();
         if sg <= 0.0 {
-            return out.fill(m, &q.path(), false, &c, &solid(&h.color), Blend::Normal);
+            return out.fill(m, &q.path(), false, c, &solid(&h.color), Blend::Normal);
         }
         if q.square() && m.axis() {
             let (a, b) = (m.at(q.r.x, q.r.y), m.at(q.r.r(), q.r.b()));
             let d = Rect::new(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs());
-            let k = rect_shadow(&d, sg, c.r);
-            return out.mask(&k, &c, &solid(&h.color), Blend::Normal);
+            if let Some(k) = rect_shadow(&d, sg, c.r) {
+                return out.mask(&k, c, &solid(&h.color), Blend::Normal);
+            }
         }
         let e = (sg * 3.0).ceil() as i32 + 2;
         if m.0[1] == 0.0 && m.0[3] == 0.0 && m.affine() && m.0[0] > 0.0 && m.0[4] > 0.0 && sg < 100.0 {
             // Le milieu de l'ombre est uni : on floute une petite boîte, gardée pour les suivantes
             let (kx, ky) = (m.0[0], m.0[4]);
-            let (a, b) = (m.at(q.r.x, q.r.y), m.at(q.r.r(), q.r.b()));
+            let (mut a, mut b) = (m.at(q.r.x, q.r.y), m.at(q.r.r(), q.r.b()));
             let rad = q.rad.map(|r| (r.0 * kx, r.1 * ky));
+            // Une boîte arrondie assez grande pour son flou se pose sur la grille des pixels, élargie s'il le faut
+            let win = (sg * 1.8799712 + 0.5).floor() as i32;
+            let gap = if sg < 2.0 { crate::raster::bell_small(sg).len() as i32 - 1 } else if win % 2 == 1 { 3 * (win / 2) } else { 3 * (win / 2) - 1 };
+            let most = |v: [f32; 4]| v[0].max(v[1]).ceil() + v[2].max(v[3]).ceil() + 2.0 * gap as f32 + 1.0;
+            if q.shape == [2.0; 4] && most([rad[0].0, rad[3].0, rad[1].0, rad[2].0]) < b.0 - a.0 && most([rad[0].1, rad[1].1, rad[2].1, rad[3].1]) < b.1 - a.1 {
+                (a, b) = ((a.0.floor(), a.1.floor()), (b.0.ceil(), b.1.ceil()))
+            }
             let cut: [(f32, f32); 4] = std::array::from_fn(|i| if i % 2 == 0 { (q.cut[i].0 * kx, q.cut[i].1 * ky) } else { (q.cut[i].0 * ky, q.cut[i].1 * kx) });
             let far = cut.iter().fold(0f32, |a, b| a.max(b.0.abs()).max(b.1.abs()));
             let side = |v: [f32; 4]| (v.iter().fold(0f32, |a, b| a.max(*b)) + far).ceil() as i32 + e;
@@ -2775,11 +2847,11 @@ impl<'a> Painter<'a> {
             });
             let cut = (nx + 1 - k.x, ny + 1 - k.y);
             let k = stretch(&k, cut, more, (x as i32, y as i32), c.r);
-            return out.mask(&k, &c, &solid(&h.color), Blend::Normal);
+            return out.mask(&k, c, &solid(&h.color), Blend::Normal);
         }
         let k = cover(m, &q.path(), false, [c.r[0] - e, c.r[1] - e, c.r[2] + e, c.r[3] + e]);
         let k = blur_mask(&k, sg, sg);
-        out.mask(&k, &c, &solid(&h.color), Blend::Normal)
+        out.mask(&k, c, &solid(&h.color), Blend::Normal)
     }
     pub fn bc(&self, st: &Style, i: usize) -> Color {
         // Une bordure en relief sans couleur à elle est grise, quelle que soit la couleur du texte
