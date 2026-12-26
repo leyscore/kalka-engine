@@ -4,7 +4,7 @@
 
 <!-- film -->
 <p align="center">
-  <a href="https://github.com/leyscore/kalka-engine/blob/main/assets/readme/film.mp4"><img src="assets/readme/film.webp" width="100%" alt="Watch the film with sound, 50 seconds: Kalka Engine, written in Rust"></a>
+  <a href="https://cdn.jsdelivr.net/gh/leyscore/kalka-engine@1de3e9390552a364729042f229e2d3ba76930d7d/assets/readme/film.mp4"><img src="assets/readme/film.webp" width="100%" alt="Watch the film with sound, 50 seconds: Kalka Engine, written in Rust"></a>
 </p>
 <!-- /film -->
 
