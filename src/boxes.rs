@@ -2145,7 +2145,8 @@ impl<'a> Builder<'a> {
                         let row = Rc::new(row);
                         let mut s = (*block(&row, true, false)).clone();
                         s.width = Size::Len(LP::Px(w.ceil()));
-                        s.shrink = 0.0;
+                        // L'icône reste au bout du champ
+                        (s.grow, s.shrink) = (1.0, 0.0);
                         s.padding = [LP::Px(z), LP::ZERO, LP::Px(z), LP::ZERO];
                         let s = Rc::new(s);
                         let mut k = vec![];

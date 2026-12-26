@@ -2656,15 +2656,25 @@ impl<'a> Painter<'a> {
                 }
             } else {
                 let s = strip(f, r);
-                let cut = s.map(|_| RRect::rect(match m.clip {
-                    BoxRef::Padding => r.inset(f.bor),
-                    BoxRef::Content => r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])),
-                    _ => *r,
-                }));
+                let cut = if s.is_some() {
+                    Some(RRect::rect(match m.clip {
+                        BoxRef::Padding => r.inset(f.bor),
+                        BoxRef::Content => r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])),
+                        _ => *r,
+                    }))
+                } else {
+                    // Rogné sur des pixels entiers, coins arrondis compris
+                    match m.clip {
+                        BoxRef::Padding => Some(rrect(st, &snap(r)).inset(f.bor)),
+                        BoxRef::Content => Some(RRect { r: snap(&r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]))), ..rrect(st, &snap(r)).inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])) }),
+                        BoxRef::Border => Some(rrect(st, &snap(r))),
+                        _ => None,
+                    }
+                };
                 let s = s.unwrap_or(*r);
                 match everywhere(h, l).filter(|_| m.clip == BoxRef::NoClip) {
                     Some(a) => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, None, &a, Blend::Normal),
-                    None => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, cut, &cut.map_or(*r, |c| c.r), Blend::Normal),
+                    None => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, cut, &cut.map_or(snap(r), |c| c.r), Blend::Normal),
                 }
             }
             mask_with(&mut acc, k, m.comp, lum)
