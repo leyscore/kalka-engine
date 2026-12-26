@@ -43,8 +43,9 @@ impl Engine {
     }
     /// Oublie les images et les polices que plus aucune page n'utilise.
     pub fn sweep(&self) {
-        self.0.res.sweep();
-        self.0.store.sweep()
+        // Les polices ouvertes tiennent leurs octets : elles partent avant eux
+        self.0.store.sweep();
+        self.0.res.sweep()
     }
 }
 

@@ -282,6 +282,8 @@ pub type Loader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
 pub struct Res {
     pub images: RefCell<HashMap<String, Option<Rc<Image>>>>,
     load: Loader,
+    /// Polices déjà ouvertes, par adresse
+    fonts: RefCell<HashMap<String, std::sync::Arc<Vec<u8>>>>,
     /// Contenus reçus après coup
     given: RefCell<HashMap<String, Rc<Vec<u8>>>>,
     /// Adresses demandées sans réponse
@@ -291,11 +293,12 @@ pub struct Res {
 }
 impl Res {
     pub fn new(load: Loader) -> Res {
-        Res { images: RefCell::default(), load, given: RefCell::default(), missing: RefCell::default(), version: Default::default() }
+        Res { images: RefCell::default(), load, fonts: RefCell::default(), given: RefCell::default(), missing: RefCell::default(), version: Default::default() }
     }
     pub fn give(&self, url: &str, d: Vec<u8>) {
         let same = |u: &str| u.split('#').next() == url.split('#').next();
         self.images.borrow_mut().retain(|u, _| !same(u));
+        self.fonts.borrow_mut().retain(|u, _| !same(u));
         self.version.set(self.version.get() + 1);
         self.given.borrow_mut().insert(url.split('#').next().unwrap().into(), Rc::new(d));
     }
@@ -308,9 +311,19 @@ impl Res {
             m.push(u.into())
         }
     }
-    /// Oublie les images que plus aucune page n'utilise.
+    /// Oublie les images et les polices que plus aucune page n'utilise.
     pub fn sweep(&self) {
-        self.images.borrow_mut().retain(|_, i| i.as_ref().is_some_and(|i| Rc::strong_count(i) > 1))
+        self.images.borrow_mut().retain(|_, i| i.as_ref().is_some_and(|i| Rc::strong_count(i) > 1));
+        self.fonts.borrow_mut().retain(|_, f| std::sync::Arc::strong_count(f) > 1)
+    }
+    /// Police prête à lire, ouverte une seule fois par adresse.
+    pub fn font(&self, url: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+        if let Some(f) = self.fonts.borrow().get(url) {
+            return Some(f.clone());
+        }
+        let f = crate::fonts::unpack(self.fetch(url)?.0)?;
+        self.fonts.borrow_mut().insert(url.into(), f.clone());
+        Some(f)
     }
     pub fn fetch(&self, url: &str) -> Option<(Vec<u8>, String)> {
         if let Some(r) = url.strip_prefix("data:") {

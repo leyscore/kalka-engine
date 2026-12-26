@@ -627,7 +627,7 @@ impl<'a> Cascade<'a> {
             let t = Self::install(items, 2, &mut order);
             self.trees.insert(r, t);
         }
-        let get = |u: &str| self.res.fetch(u).map(|x| x.0);
+        let get = |u: &str| self.res.font(u);
         for f in &faces {
             self.fonts.add_face(f, &get)
         }

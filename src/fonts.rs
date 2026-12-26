@@ -421,7 +421,7 @@ pub fn upright(c: u32) -> bool {
 }
 
 /// Police prête à lire ; la même police reçue deux fois n'est décodée qu'une fois.
-fn unpack(d: Vec<u8>) -> Option<Arc<Vec<u8>>> {
+pub fn unpack(d: Vec<u8>) -> Option<Arc<Vec<u8>>> {
     use std::hash::{Hash, Hasher};
     type Key = (u64, u64, usize);
     static OPEN: OnceLock<Mutex<HashMap<Key, Weak<Vec<u8>>>>> = OnceLock::new();
@@ -513,8 +513,8 @@ impl Fonts {
             self.palettes.borrow_mut().insert((name.into(), f.to_lowercase()), (base, over.clone()));
         }
     }
-    /// Ajoute une police déclarée par @font-face. `get` lit une adresse.
-    pub fn add_face(&self, d: &[crate::css::Decl], get: &dyn Fn(&str) -> Option<Vec<u8>>) {
+    /// Ajoute une police déclarée par @font-face. `get` ouvre la police d'une adresse.
+    pub fn add_face(&self, d: &[crate::css::Decl], get: &dyn Fn(&str) -> Option<Arc<Vec<u8>>>) {
         use crate::css::*;
         let find = |n: &str| d.iter().rev().find(|x| &*x.name == n).map(|x| trim(&x.value));
         let name = match find("font-family").and_then(|v| crate::props::parse_family(v)).and_then(|v| v.into_iter().next()) {
@@ -539,7 +539,7 @@ impl Fonts {
                     if bad {
                         continue;
                     }
-                    if let Some(b) = get(u).and_then(unpack) {
+                    if let Some(b) = get(u) {
                         // Les octets ne bougent plus et `own` les garde aussi longtemps que tout ce qui les lit
                         let s: &'static [u8] = unsafe { std::slice::from_raw_parts(b.as_ptr(), b.len()) };
                         if FontRef::from_index(s, 0).is_ok_and(|f| f.head().is_ok() && f.cmap().is_ok()) {

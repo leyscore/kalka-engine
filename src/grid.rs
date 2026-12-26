@@ -80,6 +80,33 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
             }
         }
     }
+    if t.subgrid {
+        // Noms de lignes seulement ; la répétition automatique prend ce qui reste
+        let mut v: Names = vec![];
+        let mut auto = None;
+        for x in &t.list {
+            match x {
+                Tl::Names(n) => v.push(n.clone()),
+                Tl::Repeat(k, l) => {
+                    let one: Vec<_> = l.iter().filter_map(|y| if let Tl::Names(n) = y { Some(n.clone()) } else { None }).collect();
+                    if *k <= 0 {
+                        auto = Some((v.len(), one))
+                    } else {
+                        for _ in 0..(*k).min(10000) {
+                            v.extend(one.iter().cloned())
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((at, one)) = auto {
+            let n = (count.map_or(0, |c| c + 1)).saturating_sub(v.len()) / one.len().max(1);
+            v.splice(at..at, (0..n).flat_map(|_| one.clone()));
+        }
+        v.push(vec![]);
+        return Axis { tracks: tr, names: v, fit, sub: true };
+    }
     for x in &t.list {
         match x {
             Tl::Repeat(k, l) if *k <= 0 => {
@@ -90,11 +117,7 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
                 let used: f32 = a.iter().map(|t| sz(t) + gap).sum();
                 let (mut a, mut b) = (vec![], vec![vec![]]);
                 flat(l, &mut a, &mut b);
-                let n = if t.subgrid {
-                    let c = count.unwrap_or(0) + 1;
-                    let fixed: usize = rest.len();
-                    (c.saturating_sub(fixed)) / l.len().max(1)
-                } else {
+                let n = {
                     let one: f32 = a.iter().map(|t| sz(t).max(1.0 * (sz(t) == 0.0) as u8 as f32) + gap).sum();
                     match avail {
                         Some(w) if one > 0.0 => {
@@ -106,33 +129,16 @@ fn expand(t: &Template, avail: Option<f32>, gap: f32, at_least: bool, count: Opt
                 };
                 let s = tr.len();
                 for _ in 0..n {
-                    flat(l, &mut tr, &mut nm);
-                    if t.subgrid {
-                        nm.push(vec![])
-                    }
+                    flat(l, &mut tr, &mut nm)
                 }
                 if *k == -1 {
                     fit = Some((s, tr.len()))
                 }
             }
-            Tl::Names(n) if t.subgrid => {
-                nm.last_mut().unwrap().extend(n.iter().cloned());
-                nm.push(vec![])
-            }
-            Tl::Repeat(k, l) if t.subgrid => {
-                for _ in 0..*k {
-                    for y in l {
-                        if let Tl::Names(n) = y {
-                            nm.last_mut().unwrap().extend(n.iter().cloned());
-                            nm.push(vec![])
-                        }
-                    }
-                }
-            }
             x => flat(std::slice::from_ref(x), &mut tr, &mut nm),
         }
     }
-    Axis { tracks: tr, names: nm, fit, sub: t.subgrid }
+    Axis { tracks: tr, names: nm, fit, sub: false }
 }
 
 impl L<'_> {
@@ -493,6 +499,9 @@ impl L<'_> {
     fn grid_joint(&self, g: &Gi, p: &Style, inline: bool, f: Option<&Frag>, aw: f32) -> Option<(i32, bool, f32)> {
         let (k, a, i) = (&g.b, Ax::of(p), inline as usize);
         let ks = &k.st;
+        if ks.display.is_grid() && (if (ks.wm.vertical() == p.wm.vertical()) == inline { &ks.tcols } else { &ks.trows }).subgrid {
+            return None;
+        }
         let al = match (if inline { ks.js.k } else { ks.as_.k }, inline) {
             (Al::Auto, true) => p.ji.k,
             (Al::Auto, false) => p.ai.k,
@@ -617,8 +626,16 @@ impl L<'_> {
             return self.lanes(b, cs, &pl, &cp, w, top, bot, start, gap[0]);
         }
         // Rangées
+        // Une sous-grille remplit toujours sa zone le long des pistes qu'elle reçoit
+        let held = |k: &Bx, inline: bool| {
+            let ks = &k.st;
+            ks.display.is_grid() && (if (ks.wm.vertical() == wm.vertical()) == inline { &ks.tcols } else { &ks.trows }).subgrid
+        };
         let self_al = |k: &Bx, inline: bool| -> Align {
             let ks = &k.st;
+            if held(k, inline) {
+                return al(Al::Stretch);
+            }
             let mut x = if inline { if ks.js.k == Al::Auto { st.ji } else { ks.js } } else if ks.as_.k == Al::Auto { st.ai } else { ks.as_ };
             if matches!(x.k, Al::Normal | Al::Auto) {
                 let ratio = self.ratio(k).is_some();
@@ -635,11 +652,14 @@ impl L<'_> {
         let fi = |k: &B, aw: f32| -> Option<f32> {
             let ks = &k.st;
             let al = self_al(k, true);
-            if al.k == Al::Stretch && sz(ks, v).is_auto() && !ks.margin[a.is].is_auto() && !ks.margin[a.ie].is_auto() {
+            if held(k, true) || al.k == Al::Stretch && sz(ks, v).is_auto() && !ks.margin[a.is].is_auto() && !ks.margin[a.ie].is_auto() {
                 let ma = kid_ma(k, aw);
                 let (bo, pa) = (self.border(k), self.padding(k, aw));
                 let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
                 let mut x = (aw - sum(&ma, a.is, a.ie)).max(0.0);
+                if held(k, true) {
+                    return Some(x.max(pb));
+                }
                 if let Some(m) = self.item_size(st, k, sz_max(ks, v), true, Some(aw), aw, Some(aw)) {
                     x = x.min(m)
                 }
@@ -680,15 +700,20 @@ impl L<'_> {
                 if let Some(x) = v.last_mut() {
                     *x = (*x - e1).max(0.0)
                 }
-                let nm = pl.ax[i].names[s.min(pl.ax[i].names.len())..(s + n + 1).min(pl.ax[i].names.len())].to_vec();
+                let mut nm = pl.ax[i].names[s.min(pl.ax[i].names.len())..(s + n + 1).min(pl.ax[i].names.len())].to_vec();
+                // Axe parcouru à contresens du parent
+                if [ka.bs, ka.is][i] == [a.be, a.ie][i] {
+                    v.reverse();
+                    nm.reverse()
+                }
                 (v, own, nm)
             };
             let mut m = self.grid_sub.borrow_mut();
             let e = m.entry(g.b.id).or_default();
             e.ver += 1;
-            e.ax[1] = ks.tcols.subgrid.then(|| mk(1, &cols, &gc, kb[ka.is] + kp[ka.is] + km[ka.is], kb[ka.ie] + kp[ka.ie] + km[ka.ie]));
+            e.ax[1] = ks.tcols.subgrid.then(|| mk(1, &cols, &gc, kb[a.is] + kp[a.is] + km[a.is], kb[a.ie] + kp[a.ie] + km[a.ie]));
             e.ax[0] = match rows {
-                Some((r, gr)) if ks.trows.subgrid => Some(mk(0, r, gr, kb[ka.bs] + kp[ka.bs] + km[ka.bs], kb[ka.be] + kp[ka.be] + km[ka.be])),
+                Some((r, gr)) if ks.trows.subgrid => Some(mk(0, r, gr, kb[a.bs] + kp[a.bs] + km[a.bs], kb[a.be] + kp[a.be] + km[a.be])),
                 _ => None,
             };
         };
@@ -813,7 +838,10 @@ impl L<'_> {
             let mut ma = kid_ma(k, aw);
             let (ja, aa) = (self_al(k, true), self_al(k, false));
             let fw = fi(k, aw);
-            let fh = if aa.k == Al::Stretch && sz(ks, !v).is_auto() && !ks.margin[a.bs].is_auto() && !ks.margin[a.be].is_auto() {
+            let fh = if held(k, false) {
+                let (bo, pa) = (self.border(k), self.padding(k, aw));
+                Some((ah - sum(&ma, a.bs, a.be)).max(sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be)))
+            } else if aa.k == Al::Stretch && sz(ks, !v).is_auto() && !ks.margin[a.bs].is_auto() && !ks.margin[a.be].is_auto() {
                 let (bo, pa) = (self.border(k), self.padding(k, aw));
                 let pb = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be);
                 let mut x = (ah - sum(&ma, a.bs, a.be)).max(0.0);
