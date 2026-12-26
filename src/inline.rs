@@ -580,6 +580,28 @@ pub fn cq(x: f32) -> f32 {
     ((x as f64 * 64.0 - 1e-3).ceil() / 64.0) as f32
 }
 
+/// Du début de la première boîte à la fin de la dernière, bordures ôtées.
+pub fn span_of(v: &[(Rect, [f32; 4])], wm: Wm, rtl: bool) -> Rect {
+    // Une ligne à deux sens peut couper la boîte en plusieurs morceaux
+    let whole = |n: usize| {
+        let at = |r: &Rect| if wm.vertical() { (r.x, r.w) } else { (r.y, r.h) };
+        let o = at(&v[n].0);
+        let mut l = v.iter().filter(|x| at(&x.0) == o).map(|x| x.0.inset(x.1));
+        let mut r = l.next().unwrap();
+        for x in l {
+            let (e, b) = (r.r().max(x.r()), r.b().max(x.b()));
+            r.x = r.x.min(x.x);
+            r.y = r.y.min(x.y);
+            (r.w, r.h) = (e - r.x, b - r.y)
+        }
+        r
+    };
+    let (p, q) = (whole(0), whole(v.len() - 1));
+    let (l, r) = if if wm.vertical() { wm.flipped() } else { rtl } { (q.x, p.r()) } else { (p.x, q.r()) };
+    let (t, b) = if wm.vertical() && rtl { (q.y, p.b()) } else { (p.y, q.b()) };
+    Rect::new(l, t, (r - l).max(0.0), (b - t).max(0.0))
+}
+
 impl L<'_> {
     /// Ascendante et descendante du texte, selon la ligne de base du sens d'écriture.
     pub fn fmet(&self, st: &Style) -> (f32, f32) {
@@ -1086,7 +1108,9 @@ impl L<'_> {
         let mut off = start.off;
         let mut best: Option<Snap> = None;
         let mut over = false;
+        // Boîtes ouvertes depuis le dernier contenu, et si l'une a un bord
         let mut opened = false;
+        let mut edged = false;
         macro_rules! snap {
             ($pt:expr) => {
                 Snap { n: o.li.len(), w, pt: $pt, cut: None, hy: false, fl: bfc.fl.len(), top: bfc.top, pend: o.pend.len(), placed: o.placed.len() }
@@ -1120,10 +1144,7 @@ impl L<'_> {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: e, k: LK::Open });
                     w += e;
                     opened = true;
-                    if e != 0.0 {
-                        // Le bord d'une boîte vide compte comme du contenu
-                        o.content |= false
-                    }
+                    edged |= e != 0.0;
                 }
                 IK::Close => {
                     let e = self.edge(it, cw);
@@ -1140,6 +1161,10 @@ impl L<'_> {
                 }
                 IK::Oof => {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Oof });
+                    // Après une coupe possible, il reste sur sa ligne avec les boîtes qui l'entourent
+                    if o.content && f.brk[it.a] == 1 && !edged {
+                        opened = false
+                    }
                     if !opened {
                         cand = snap!(Pt { it: i + 1, off: 0 })
                     }
@@ -1209,6 +1234,7 @@ impl L<'_> {
                     w += aw;
                     o.content = true;
                     opened = false;
+                    edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0 })
                 }
                 IK::Tab => {
@@ -1228,6 +1254,7 @@ impl L<'_> {
                     w += tw;
                     o.content = true;
                     opened = false;
+                    edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0 })
                 }
                 IK::Text => {
@@ -1325,6 +1352,7 @@ impl L<'_> {
                     w += tw;
                     o.content = true;
                     opened = false;
+                    edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0 })
                 }
             }
@@ -1628,21 +1656,19 @@ impl L<'_> {
         for (i, b, f) in asm.v.iter().skip(v0) {
             if matches!(f.k, FK::Line) {
                 let (x, y) = Asm::phys(wm, dir, *i, *b, f.is(wm), f.bs(wm), 0.0, 0.0);
-                find(f, id, x, y, &mut v)
+                let n = v.len();
+                find(f, id, x, y, &mut v);
+                if f.bs(wm) == 0.0 {
+                    // Ligne sans hauteur : ses boîtes n'en ont pas non plus
+                    for (r, ..) in &mut v[n..] {
+                        if wm.vertical() { (r.x, r.w) = (x, 0.0) } else { (r.y, r.h) = (y, 0.0) }
+                    }
+                }
             }
         }
         let first = v.first()?;
-        let last = v.last()?;
-        let (st, bo) = (first.1.clone(), first.2);
-        let mut r = if v.len() == 1 {
-            first.0
-        } else {
-            // Du début de la première boîte à la fin de la dernière
-            let (a, z) = (first.0, last.0);
-            let (x0, y0) = (a.x, a.y);
-            Rect::new(x0, y0, (z.r() - x0).max(0.0), (z.b() - y0).max(0.0))
-        };
-        r = r.inset(bo);
+        let st = first.1.clone();
+        let r = span_of(&v.iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), wm, dir == Dir::Rtl);
         let rel = self.rel_offset(&st, if wm.vertical() { hdef.unwrap_or(0.0) } else { cw }, if wm.vertical() { Some(cw) } else { hdef }, wm, dir);
         Some((r, st, rel))
     }

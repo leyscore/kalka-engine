@@ -1612,6 +1612,10 @@ impl<'a> L<'a> {
             if b.has_lines() {
                 let fr = frag.map(|f| (f.0, f.1 + top));
                 let save = frag.map(|_| bfc.clone());
+                // Autour d'un bloc posé dans une boîte en ligne, les lignes voisines comptent aussi
+                let cut = |k: Option<&B>, end: bool| b.anon && k.is_some_and(|k| k.shell.is_some() && !if end { k.edges.1 } else { k.edges.0 });
+                let orphans = if cut(b.kids.first(), false) { 1 } else { st.orphans as usize };
+                let widows = if cut(b.kids.last(), true) { 1 } else { st.widows as usize };
                 let mut early: Vec<usize> = vec![];
                 let r = loop {
                     let old = self.line_brk.replace((early.clone(), vec![]));
@@ -1619,17 +1623,17 @@ impl<'a> L<'a> {
                     let log = self.line_brk.replace(old).1;
                     let Some(fr) = fr else { break r };
                     let top_ = crate::brk::within(fr, 0.0) == 0.0;
-                    if top_ && (1..log.len()).find(|i| log[*i]).is_some_and(|i| i < st.orphans as usize) {
+                    if top_ && (1..log.len()).find(|i| log[*i]).is_some_and(|i| i < orphans) {
                         self.viol.set(true)
                     }
                     // Un bord bas qui ne tient pas sous la dernière ligne l'emmène avec lui
                     let tail = || {
-                        let (n, k) = (log.len(), (st.widows as usize).max(1));
+                        let (n, k) = (log.len(), widows.max(1));
                         let e = Self::next_col(fr, (r.0 - 0.03).max(0.0));
-                        let ok = bot > 0.0 && cs.fh.is_none() && hdef.is_none() && n > k && n - k >= (st.orphans as usize).max(1) && !log[n - k..].iter().any(|b| *b);
+                        let ok = bot > 0.0 && cs.fh.is_none() && hdef.is_none() && n > k && n - k >= orphans.max(1) && !log[n - k..].iter().any(|b| *b);
                         (ok && r.0 <= e + 0.02 && r.0 + bot > e + 0.02).then_some(n - k)
                     };
-                    match crate::brk::lonely(&log, st.orphans as usize, st.widows as usize, crate::brk::within(fr, 0.0) == 0.0).or_else(tail) {
+                    match crate::brk::lonely(&log, orphans, widows, crate::brk::within(fr, 0.0) == 0.0).or_else(tail) {
                         Some(i) if !early.contains(&i) && early.len() < 6 => {
                             // Ce qui manquait à la première ligne repoussée, avant de déplacer les autres
                             let lines: Vec<(f32, f32)> = asm.v.iter().filter(|v| matches!(v.2.k, FK::Line)).map(|v| (v.1, v.2.bs(st.wm))).collect();
@@ -3277,13 +3281,8 @@ impl<'a> L<'a> {
         if w.is_empty() {
             return None;
         }
-        let (a, z) = (v.first()?, v.last()?);
-        let r = if w[0].st.wm.flipped() {
-            Rect::new(z.0.x, a.0.y, (a.0.r() - z.0.x).max(0.0), (z.0.b() - a.0.y).max(0.0))
-        } else {
-            Rect::new(a.0.x, a.0.y, (z.0.r() - a.0.x).max(0.0), (z.0.b() - a.0.y).max(0.0))
-        };
-        Some((Rect::new(r.x + a.1[3], r.y + a.1[0], (r.w - a.1[3]).max(0.0), (r.h - a.1[0]).max(0.0)), w))
+        let r = crate::inline::span_of(&v, w[0].st.wm, f.st.rtl());
+        Some((r, w))
     }
     /// Met en page un positionné dans le rectangle donné et l'ajoute au fragment.
     pub fn put_oof(&self, f: &mut Frag, o: &Oof, cb: Rect, cst: &Style) {

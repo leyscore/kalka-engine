@@ -1151,7 +1151,15 @@ impl<'a> Painter<'a> {
         if matches!(f.k, FK::Box) {
             let r = Rect::new(x, y, f.w, f.h);
             env.cb = Rect::new(x + f.bor[3] + f.pad[3], y + f.bor[0] + f.pad[0], (f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3]).max(0.0), (f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]).max(0.0));
-            env.cbh = !st.height.is_auto() && !st.height.intrinsic() || st.is_abs() || f.bx.as_ref().is_some_and(|b| self.up(b.id).is_some_and(|p| p.2));
+            env.cbh = !st.height.is_auto() && !st.height.intrinsic() || st.is_abs() || f.bx.as_ref().is_some_and(|b| b.id == usize::MAX >> 1 || self.up(b.id).is_some_and(|p| p.2));
+            if matches!(st.display, Disp::Table | Disp::InlineTable | Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row) {
+                // Un décalage en pourcentage ne se mesure pas sur la hauteur d'un tableau
+                let v = st.wm.vertical();
+                match sz(st, !v) {
+                    Size::Len(l) if !l.has_pct() => if v { env.cb.w = l.get(0.0) } else { env.cb.h = l.get(0.0) },
+                    _ => env.cbh = false,
+                }
+            }
             env.cdir = st.dir;
             env.cwm = st.wm;
             if f.bx.as_ref().is_some_and(|b| !b.anon) {
