@@ -466,6 +466,7 @@ pub struct Kept {
     tree: Option<Tree>,
     /// Boîtes calculées pour une place dans des colonnes, et calculs de boîtes provisoires
     cut: Vec<usize>,
+    calm: HashMap<usize, bool>,
     odd: Vec<usize>,
     known: Vec<Option<B>>,
     cache: Laid,
@@ -533,6 +534,8 @@ pub struct L<'a> {
     root_b: RefCell<Option<B>>,
     tree: RefCell<Option<Rc<Tree>>>,
     cut: RefCell<Vec<usize>>,
+    /// Boîtes dont rien ne dépend de la hauteur offerte
+    calm: RefCell<HashMap<usize, bool>>,
     odd: RefCell<Vec<usize>>,
 }
 
@@ -627,6 +630,7 @@ impl<'a> L<'a> {
             root_b: Default::default(),
             tree: Default::default(),
             cut: Default::default(),
+            calm: Default::default(),
             odd: Default::default(),
         }
     }
@@ -635,7 +639,7 @@ impl<'a> L<'a> {
         if !self.grid_sub.borrow().is_empty() {
             return Kept::default();
         }
-        Kept { root: self.root_b.take(), tree: self.tree.take().and_then(|t| Rc::try_unwrap(t).ok()), known: self.known.take(), cache: self.cache.take(), mmc: self.mmc.take(), tmc: self.tmc.take(), tables: self.tables.take(), cbor: self.cbor.take(), cut: self.cut.take(), odd: self.odd.take() }
+        Kept { root: self.root_b.take(), tree: self.tree.take().and_then(|t| Rc::try_unwrap(t).ok()), known: self.known.take(), cache: self.cache.take(), mmc: self.mmc.take(), tmc: self.tmc.take(), tables: self.tables.take(), cbor: self.cbor.take(), cut: self.cut.take(), calm: self.calm.take(), odd: self.odd.take() }
     }
     /// Reprend les calculs des boîtes restées les mêmes sous `root`.
     pub fn resume(&self, mut o: Kept, root: &B) {
@@ -701,6 +705,7 @@ impl<'a> L<'a> {
         // Une cellule aux bordures fusionnées dépend de ses voisines
         for id in o.cbor.keys().chain(old.iter().filter(|i| !same.contains(i))).chain(&o.odd) {
             o.cache.remove(id);
+            o.calm.remove(id);
             o.mmc.remove(id);
             o.tmc.remove(id);
         }
@@ -728,6 +733,7 @@ impl<'a> L<'a> {
         *self.root_b.borrow_mut() = Some(root.clone());
         *self.known.borrow_mut() = o.known;
         *self.cache.borrow_mut() = o.cache;
+        *self.calm.borrow_mut() = o.calm;
         *self.mmc.borrow_mut() = o.mmc;
         *self.tmc.borrow_mut() = o.tmc;
         *self.tables.borrow_mut() = o.tables;
@@ -1694,6 +1700,67 @@ impl<'a> L<'a> {
         });
         Cs { aw, ah: Some(w), pw: h.unwrap_or(vp), ph: Some(w), mp: w, shrink: true, ..Cs::new(aw, Some(w)) }
     }
+    /// Rien dans cette boîte ne regarde la hauteur qu'on lui offre : à largeur et hauteur égales, elle donne le même dessin.
+    fn calm(&self, b: &Bx) -> bool {
+        if let Some(r) = self.calm.borrow().get(&b.id) {
+            return *r;
+        }
+        let st = &b.st;
+        let px = |s: &Size| match s {
+            Size::Len(l) => matches!(l, LP::Px(_)),
+            s => !matches!(s, Size::Stretch | Size::FitLen(_) | Size::CalcSize(..)),
+        };
+        let own = match &b.k {
+            K::Text(_) | K::Br | K::Sym(_) => true,
+            _ => {
+                use Disp::*;
+                matches!(st.display, Block | Inline | InlineBlock | ListItem | Flex | InlineFlex | Grid | InlineGrid | FlowRoot)
+                    && b.ctl.is_none()
+                    && !st.wm.vertical()
+                    && px(&st.height)
+                    && px(&st.min_h)
+                    && px(&st.max_h)
+                    && st.aspect.is_none()
+                    && st.contain & 1 == 0
+                    && st.line_clamp.is_none()
+                    && st.gap.0.as_ref().is_none_or(|g| matches!(g, LP::Px(_)))
+                    && (!matches!(st.pos, Pos::Relative | Pos::Sticky) || [0, 2].iter().all(|i| px(&st.inset[*i])))
+                    && !multicol(st)
+                    && !is_fieldset(b)
+            }
+        };
+        let col = st.display.is_flex() && matches!(st.fdir, FlexDir::Col | FlexDir::ColRev);
+        let item = st.display.is_flex() || st.display.is_grid();
+        let r = own && b.kids.iter().chain(&b.marker).all(|k| self.calm(k) && !(item && k.is_repl()) && (!col || px(&k.st.basis)));
+        self.calm.borrow_mut().insert(b.id, r);
+        self.strange(b.id);
+        r
+    }
+    /// Un dessin déjà fait qui convient aussi à cette demande : même largeur, et la hauteur imposée est celle qu'il a prise seul.
+    fn settled(&self, b: &Bx, cs: &Cs, key: &BKey) -> Option<Rc<Frag>> {
+        const FREE: u32 = 0b111;
+        if cs.frag.is_some() || cs.hstretch || self.quirks {
+            return None;
+        }
+        let cache = self.cache.borrow();
+        let l = cache.get(&b.id)?;
+        if !self.calm(b) {
+            return None;
+        }
+        let near = |k: &BKey, f: &Frag| {
+            k[7] & !FREE == key[7] & !FREE && k[4] == key[4] && k[8..] == key[8..] && (k[6] == key[6] || k[6] == 0x7fc0_1234 && !b.st.display.is_grid() && cs.fh == Some(f.h))
+        };
+        if !l.iter().any(|x| near(&x.0, &x.1)) {
+            return None;
+        }
+        drop(cache);
+        let w = self.isize(b, cs);
+        let mut cache = self.cache.borrow_mut();
+        let l = cache.get_mut(&b.id)?;
+        let f = l.iter().find(|x| near(&x.0, &x.1) && x.1.w == w)?.1.clone();
+        l.push((*key, reuse(&f)));
+        Some(reuse(&f))
+    }
     /// Met en page une boîte qui ouvre son propre contexte.
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
@@ -1702,6 +1769,9 @@ impl<'a> L<'a> {
         let key: BKey = [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }];
         if let Some(f) = self.cache.borrow().get(&b.id).and_then(|l| l.iter().find(|x| x.0 == key)) {
             return reuse(&f.1);
+        }
+        if let Some(f) = self.settled(b, cs, &key) {
+            return f;
         }
         let mut bfc = Bfc::default();
         let clamp = self.clamp.replace(None);

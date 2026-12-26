@@ -110,7 +110,9 @@ pub fn q(x: f32) -> f32 {
     if !x.is_finite() {
         return if x.is_nan() { 0.0 } else { 33554430.0 * x.signum() };
     }
-    ((x as f64 * 64.0).trunc() / 64.0) as f32
+    // Le passage par un entier coûte bien moins que `trunc`, qui est un appel de fonction sur les vieux processeurs
+    let y = x as f64 * 64.0;
+    ((if y.abs() < 1e15 { y as i64 as f64 } else { y.trunc() }) / 64.0) as f32
 }
 impl LP {
     pub const ZERO: LP = LP::Px(0.0);
