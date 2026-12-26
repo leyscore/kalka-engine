@@ -538,6 +538,8 @@ pub struct Painter<'a> {
     blends: bool,
     backs: bool,
     tmask: RefCell<Option<Rc<Mask>>>,
+    /// Boîte en ligne coupée : toutes ses lignes bout à bout, où se posent ses images
+    strip: std::cell::Cell<Option<Rect>>,
     runs: RefCell<HashMap<usize, Rc<RefCell<Run>>>>,
     pub probe: Option<Probe>,
     /// Zone de la page à peindre : le reste est écarté sans être parcouru
@@ -649,6 +651,40 @@ pub fn is_ctx(st: &Style, item: bool, inline: bool) -> bool {
         || st.ctype & 3 != 0 && false
         || (!inline && (st.has_transform() || st.perspective.is_some() || st.preserve3d || st.contain & 6 != 0))
 }
+/// Toute la zone d'un calque, dans le repère de la boîte.
+pub fn everywhere(h: &H, l: &Layer) -> Option<Rect> {
+    let b = l.bounds().map(|v| v as f32);
+    Some(Rect::new(b[0], b[1], b[2] - b[0], b[3] - b[1]).map(&h.inv()?))
+}
+/// Ajoute une couche de masque à celles du dessous.
+pub fn mask_with(acc: &mut Option<Layer>, mut k: Layer, comp: MaskComp, lum: bool) {
+    if lum {
+        for p in k.px.chunks_exact_mut(4) {
+            let v = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5) as u8;
+            p.copy_from_slice(&[v; 4])
+        }
+    }
+    let Some(a) = acc else { return *acc = Some(k) };
+    for (d, s) in a.px.chunks_exact_mut(4).zip(k.px.chunks_exact(4)) {
+        let (x, y) = (s[3] as u32, d[3] as u32);
+        let v = match comp {
+            MaskComp::Add => x + y - x * y / 255,
+            MaskComp::Subtract => x * (255 - y) / 255,
+            MaskComp::Intersect => x * y / 255,
+            MaskComp::Exclude => (x * (255 - y) + y * (255 - x)) / 255,
+        };
+        d[3] = v.min(255) as u8
+    }
+}
+/// Les lignes d'une boîte en ligne posées bout à bout.
+fn strip(f: &Frag, r: &Rect) -> Option<Rect> {
+    let z = &f.rules.first().filter(|_| matches!(f.k, FK::Inline(..)))?.0;
+    Some(if f.st.wm.vertical() { Rect::new(r.x, r.y - z.x, r.w, z.w) } else { Rect::new(r.x - z.x, r.y, z.w, r.h) })
+}
+/// Sa première ligne, d'où se mesure clip-path.
+fn first_line(f: &Frag, r: &Rect) -> Rect {
+    f.rules.get(1).filter(|_| matches!(f.k, FK::Inline(..))).map_or(*r, |z| z.0.off(r.x, r.y))
+}
 fn has_mask(st: &Style) -> bool {
     st.mask.iter().any(|m| m.image != Img::None) || st.mask_border.src != Img::None
 }
@@ -741,7 +777,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), strip: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
     }
 
     /// Le fond de la page a-t-il des images ?
@@ -1194,7 +1230,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        if vis && (own || !f.bars.is_empty()) && (!f.bars.is_empty() || !f.rules.is_empty() && !is_fieldset(f.bx.as_ref().unwrap())) {
+        if vis && (own || !f.bars.is_empty()) && (!f.bars.is_empty() || !f.rules.is_empty() && !matches!(f.k, FK::Inline(..)) && !is_fieldset(f.bx.as_ref().unwrap())) {
             sub.bgs.push(Op::Rules(f.clone(), x, y, env.clip.clone()))
         }
         env.cur = id;
@@ -1686,10 +1722,10 @@ impl<'a> Painter<'a> {
             b.group(&f, &r, &h, f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id)), f.bx.as_ref().and_then(|b| b.node).and_then(|n| self.masks.get(&n)));
             match &*st.clip_path {
                 ClipPath::Shape(s, k) => {
-                    let rf = self.refbox(&f, *k, &r);
+                    let rf = self.refbox(&f, *k, &first_line(&f, &r));
                     clip = self.cut(&clip, &h, &crate::svg::bounds(&shape_path(s, &rf.r, &rf.r)).unwrap_or(Rect::NONE))
                 }
-                ClipPath::Box(k) => clip = self.cut(&clip, &h, &self.refbox(&f, *k, &r).r),
+                ClipPath::Box(k) => clip = self.cut(&clip, &h, &self.refbox(&f, *k, &first_line(&f, &r)).r),
                 _ => {}
             }
             for i in st.mask.iter().map(|l| &l.image) {
@@ -1727,13 +1763,13 @@ impl<'a> Painter<'a> {
             ClipPath::None => {}
             ClipPath::Url(u) => post_clip = Some(u.clone()),
             ClipPath::Shape(s, b) => {
-                let rf = self.refbox(&f, *b, &r);
+                let rf = self.refbox(&f, *b, &first_line(&f, &r));
                 clip = clip.path(&h, &shape_path(s, &rf.r, &rf.r), shape_eo(s))
             }
-            ClipPath::Box(b) => clip = clip.path(&h, &self.refbox(&f, *b, &r).path(), false),
+            ClipPath::Box(b) => clip = clip.path(&h, &self.refbox(&f, *b, &first_line(&f, &r)).path(), false),
         }
         if let Some(u) = &post_clip {
-            match crate::svg::clip_path(self, u, &r, &h, &clip) {
+            match crate::svg::clip_path(self, u, &first_line(&f, &r), st.zoom, &h, &clip) {
                 Some(k) => clip = k,
                 None => {}
             }
@@ -1951,37 +1987,26 @@ impl<'a> Painter<'a> {
         for m in layers.iter().rev() {
             let mut k = Layer::new(l.bounds());
             let mut lum = m.lum.unwrap_or(false);
-            let svg = if let Img::Url(u) = &m.image { crate::svg::mask(self, u, r, h, &c) } else { None };
+            let svg = if let Img::Url(u) = &m.image { crate::svg::mask(self, u, r, st.zoom, h, &c) } else { None };
             if let Some((z, lu)) = svg {
                 k = z;
                 if m.lum.is_none() {
                     lum = lu
                 }
             } else {
-                self.layer(&mut k, h, &c, st, m, r, f.bor, f.pad, None, r, Blend::Normal)
-            }
-            if lum {
-                for p in k.px.chunks_exact_mut(4) {
-                    let v = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5) as u8;
-                    p.copy_from_slice(&[v; 4])
+                let s = strip(f, r);
+                let cut = s.map(|_| RRect::rect(match m.clip {
+                    BoxRef::Padding => r.inset(f.bor),
+                    BoxRef::Content => r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])),
+                    _ => *r,
+                }));
+                let s = s.unwrap_or(*r);
+                match everywhere(h, l).filter(|_| m.clip == BoxRef::NoClip) {
+                    Some(a) => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, None, &a, Blend::Normal),
+                    None => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, cut, &cut.map_or(*r, |c| c.r), Blend::Normal),
                 }
             }
-            acc = Some(match acc {
-                None => k,
-                Some(mut a) => {
-                    for (d, s) in a.px.chunks_exact_mut(4).zip(k.px.chunks_exact(4)) {
-                        let (x, y) = (s[3] as u32, d[3] as u32);
-                        let v = match m.comp {
-                            MaskComp::Add => x + y - x * y / 255,
-                            MaskComp::Subtract => x * (255 - y) / 255,
-                            MaskComp::Intersect => x * y / 255,
-                            MaskComp::Exclude => (x * (255 - y) + y * (255 - x)) / 255,
-                        };
-                        d[3] = v.min(255) as u8
-                    }
-                    a
-                }
-            })
+            mask_with(&mut acc, k, m.comp, lum)
         }
         if st.mask_border.src != Img::None {
             let mut k = Layer::new(l.bounds());
@@ -1997,12 +2022,7 @@ impl<'a> Painter<'a> {
             })
         }
         if let Some(a) = acc {
-            for (d, s) in l.px.chunks_exact_mut(4).zip(a.px.chunks_exact(4)) {
-                let k = s[3] as u32;
-                for v in d {
-                    *v = ((*v as u32 * k + 127) / 255) as u8
-                }
-            }
+            crate::svg::apply_mask(l, &a, false)
         }
     }
     pub fn refbox(&self, f: &Frag, b: BoxRef, r: &Rect) -> RRect {
@@ -2013,7 +2033,7 @@ impl<'a> Painter<'a> {
             BoxRef::Content | BoxRef::Fill => rr.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])),
             BoxRef::Margin => {
                 let m = self.l.margin(&f.st, r.w);
-                let o = |v: (f32, f32), a: f32, b: f32| (if v.0 > 0.0 { v.0 + a } else { 0.0 }, if v.1 > 0.0 { v.1 + b } else { 0.0 });
+                let o = crate::shapes::grow;
                 RRect { r: Rect { x: r.x - m[3], y: r.y - m[0], w: r.w + m[1] + m[3], h: r.h + m[0] + m[2] }, rad: [o(rr.rad[0], m[3], m[0]), o(rr.rad[1], m[1], m[0]), o(rr.rad[2], m[1], m[2]), o(rr.rad[3], m[3], m[2])], shape: rr.shape, cut: rr.cut }
             }
             _ => rr,
@@ -2139,7 +2159,9 @@ impl<'a> Painter<'a> {
                 return;
             }
             let shape = if bleed == 1 { rr.inset(std::array::from_fn(|i| bor[i] * if st.border[i].s == BStyle::Double { 1.0 / 6.0 } else { 0.5 })) } else { rr };
-            self.background(out, m, clip, st, &r, bor, f.pad, Some(shape), false)
+            self.strip.set(strip(f, &r));
+            self.background(out, m, clip, st, &r, bor, f.pad, Some(shape), false);
+            self.strip.set(None)
         }
         self.inset_shadows(out, m, clip, st, &rr, bor);
         if collapsed {
@@ -2382,7 +2404,10 @@ impl<'a> Painter<'a> {
                 q.inset(bor).add(&mut p);
                 c = c.path(m, &p, true)
             }
-            self.layer(out, m, &c, st, l, r, bor, pad, shape, &q.r, l.blend)
+            match self.strip.get() {
+                Some(z) => self.layer(out, m, &c, st, l, &z, bor, pad, Some(shape.unwrap_or(RRect::rect(q.r))), &q.r, l.blend),
+                None => self.layer(out, m, &c, st, l, r, bor, pad, shape, &q.r, l.blend),
+            }
         }
     }
     /// Une image de fond. `area` : zone peinte.
@@ -3292,7 +3317,7 @@ fn sticky(st: &Style, r: &Rect, e: &Env) -> (f32, f32) {
 }
 pub fn shape_eo(s: &Shape) -> bool {
     match s {
-        Shape::Polygon(e, _) | Shape::Path(e, _) | Shape::Cmds(e, _) => *e,
+        Shape::Polygon(e, ..) | Shape::Path(e, ..) | Shape::Cmds(e, _) => *e,
         _ => false,
     }
 }
@@ -3328,25 +3353,49 @@ pub fn shape_path(s: &Shape, r: &Rect, _p: &Rect) -> Path {
             };
             ellipse(r.x + cx, r.y + cy, one(a, cx, r.w), one(b, cy, r.h))
         }
-        Shape::Polygon(_, v) => {
+        Shape::Polygon(_, v, round) => {
             let mut o = vec![];
-            for (i, p) in v.iter().enumerate() {
-                let (x, y) = (r.x + p.0.raw(r.w), r.y + p.1.raw(r.h));
+            let v: Vec<(f32, f32)> = v.iter().map(|p| (r.x + p.0.raw(r.w), r.y + p.1.raw(r.h))).collect();
+            let round = round.raw(0.0);
+            if round > 0.0 && v.len() > 2 {
+                return rounded(&v, round);
+            }
+            for (i, &(x, y)) in v.iter().enumerate() {
                 o.push(if i == 0 { Seg::M(x, y) } else { Seg::L(x, y) })
             }
             o.push(Seg::Z);
             o
         }
-        Shape::Path(_, d) => crate::svg::path(d).into_iter().map(|s| shift(s, r.x, r.y)).collect(),
+        Shape::Path(_, d, z) => crate::svg::path(d).into_iter().map(|s| shift(grown(s, *z), r.x, r.y)).collect(),
         Shape::Cmds(_, c) => {
             let mut o = String::new();
+            let ((mut cx, mut cy), mut from) = ((0f32, 0f32), (0f32, 0f32));
             for (k, v, rel) in c.iter() {
+                let (bx, by) = if *rel { (cx, cy) } else { (0.0, 0.0) };
+                let n = match k {
+                    'M' | 'L' | 'T' => 2,
+                    'Q' | 'S' => 4,
+                    'C' => 6,
+                    'A' => 7,
+                    'Z' => 0,
+                    _ => 1,
+                };
+                let end = match k {
+                    'H' => (bx + v[0].raw(r.w), cy),
+                    'V' => (cx, by + v[0].raw(r.h)),
+                    'Z' => from,
+                    _ => (bx + v[n - 2].raw(r.w), by + v[n - 1].raw(r.h)),
+                };
+                if *k == 'M' {
+                    from = end
+                }
                 o.push(if *rel { k.to_ascii_lowercase() } else { *k });
-                for (i, l) in v.iter().enumerate() {
+                for (i, l) in v.iter().take(n).enumerate() {
                     // Rayons et indicateurs d'arc : longueurs et nombres bruts
                     let x = match k.to_ascii_uppercase() {
                         'V' => l.raw(r.h),
                         'A' => match i {
+                            0 | 1 if v.len() > 7 => l.raw(((r.w * r.w + r.h * r.h) / 2.0).sqrt()),
                             0 | 5 => l.raw(r.w),
                             1 | 6 => l.raw(r.h),
                             _ => l.raw(0.0),
@@ -3354,12 +3403,55 @@ pub fn shape_path(s: &Shape, r: &Rect, _p: &Rect) -> Path {
                         'H' => l.raw(r.w),
                         _ => l.raw(if i % 2 == 0 { r.w } else { r.h }),
                     };
+                    // Point de contrôle compté depuis un autre point que celui de la commande
+                    let x = match v.get(n + i / 2).filter(|_| "QCS".contains(*k)).map(|c| c.raw(0.0) as u8) {
+                        Some(f @ 1..) => {
+                            let p = [(cx, cy), end, (0.0, 0.0)][f as usize - 1];
+                            x + if i % 2 == 0 { p.0 - bx } else { p.1 - by }
+                        }
+                        _ => x,
+                    };
                     o.push_str(&format!(" {x}"))
                 }
+                (cx, cy) = end;
             }
             crate::svg::path(&o).into_iter().map(|s| shift(s, r.x, r.y)).collect()
         }
     }
+}
+fn grown(s: Seg, k: f32) -> Seg {
+    if k == 1.0 {
+        return s;
+    }
+    match s {
+        Seg::M(a, b) => Seg::M(a * k, b * k),
+        Seg::L(a, b) => Seg::L(a * k, b * k),
+        Seg::Q(a, b, c, d) => Seg::Q(a * k, b * k, c * k, d * k),
+        Seg::C(a, b, c, d, e, f) => Seg::C(a * k, b * k, c * k, d * k, e * k, f * k),
+        Seg::Z => Seg::Z,
+    }
+}
+/// Polygone aux coins arrondis.
+fn rounded(v: &[(f32, f32)], r: f32) -> Path {
+    let n = v.len();
+    let mut o = vec![];
+    for i in 0..n {
+        let (a, p, b) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+        let to = |q: (f32, f32)| {
+            let (x, y) = (q.0 - p.0, q.1 - p.1);
+            let l = x.hypot(y).max(1e-6);
+            (x / l, y / l, l)
+        };
+        let (u, w) = (to(a), to(b));
+        let half = (u.0 * w.0 + u.1 * w.1).clamp(-1.0, 1.0).acos() / 2.0;
+        let d = (r / half.tan().max(1e-6)).min(u.2 / 2.0).min(w.2 / 2.0);
+        let k = d * half.tan() * 4.0 / 3.0 * ((std::f32::consts::FRAC_PI_2 - half) / 2.0).tan();
+        let (s, e) = ((p.0 + u.0 * d, p.1 + u.1 * d), (p.0 + w.0 * d, p.1 + w.1 * d));
+        o.push(if i == 0 { Seg::M(s.0, s.1) } else { Seg::L(s.0, s.1) });
+        o.push(Seg::C(s.0 - u.0 * k, s.1 - u.1 * k, e.0 - w.0 * k, e.1 - w.1 * k, e.0, e.1))
+    }
+    o.push(Seg::Z);
+    o
 }
 pub fn shift(s: Seg, x: f32, y: f32) -> Seg {
     match s {

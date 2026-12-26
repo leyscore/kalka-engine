@@ -346,8 +346,8 @@ fn shape(s: &Shape) -> String {
             let e = if (a, b) == (&Extent::ClosestSide, &Extent::ClosestSide) { String::new() } else { format!("{} {} ", extent(a), extent(b)) };
             format!("ellipse({})", (e + &at(p)).trim())
         }
-        Shape::Polygon(e, v) => format!("polygon({}{})", rule(*e), v.iter().map(|p| format!("{} {}", lp(&p.0), lp(&p.1))).collect::<Vec<_>>().join(", ")),
-        Shape::Path(e, d) => format!("path({}{})", rule(*e), quote(d)),
+        Shape::Polygon(e, v, r) => format!("polygon({}{}{})", rule(*e), if r.is_zero() { String::new() } else { format!("round {}, ", lp(r)) }, v.iter().map(|p| format!("{} {}", lp(&p.0), lp(&p.1))).collect::<Vec<_>>().join(", ")),
+        Shape::Path(e, d, _) => format!("path({}{})", rule(*e), quote(d)),
         Shape::Cmds(e, v) => format!("shape({}{})", rule(*e), v.iter().map(|c| format!("{} {}", c.0, c.1.iter().map(lp).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(", ")),
     }
 }

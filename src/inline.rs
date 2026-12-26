@@ -1700,7 +1700,9 @@ impl L<'_> {
             let s = sides(wm)[if wm == Wm::Vlr { 0 } else { 2 }];
             y = y.max(z - y0 - st.padding[s].get(cw))
         }
-        let _ = lines;
+        if lines > 1 {
+            strips(&mut asm.v[v0..], wm, st.dir)
+        }
         for (i, bb, o) in oofs {
             // Un positionné dans une boîte en ligne positionnée se cale sur elle
             let own = o.owner();
@@ -3381,4 +3383,54 @@ pub fn reorder(lev: &[u8]) -> Vec<usize> {
         l -= 1
     }
     o
+}
+
+/// Une boîte en ligne coupée en plusieurs lignes garde la place de chacune dans le tout :
+/// ses images se posent comme si les lignes étaient bout à bout.
+fn strips(v: &mut [(f32, f32, Rc<Frag>)], wm: Wm, dir: Dir) {
+    let asks = |f: &Frag| {
+        let st = &f.st;
+        matches!(f.k, FK::Inline(..)) && !matches!(f.k, FK::Inline(true, true)) && !st.box_deco_clone && (st.bg.iter().chain(st.mask.iter()).any(|l| l.image != Img::None) || *st.clip_path != ClipPath::None)
+    };
+    type Found = Vec<(usize, Rect)>;
+    fn find(f: &Frag, x: f32, y: f32, asks: &dyn Fn(&Frag) -> bool, o: &mut Found) {
+        for k in f.kids.iter().filter(|k| matches!(k.f.k, FK::Inline(..))) {
+            if asks(&k.f) {
+                o.push((k.f.bx.as_ref().map_or(0, |b| b.id), Rect::new(x + k.x, y + k.y, k.f.w, k.f.h)))
+            }
+            find(&k.f, x + k.x, y + k.y, asks, o)
+        }
+    }
+    let at: Vec<(f32, f32)> = v.iter().map(|(i, b, f)| Asm::phys(wm, dir, *i, *b, f.is(wm), f.bs(wm), 0.0, 0.0)).collect();
+    let mut o = vec![];
+    for ((_, _, f), p) in v.iter().zip(&at).filter(|l| matches!(l.0.2.k, FK::Line)) {
+        find(f, p.0, p.1, &asks, &mut o)
+    }
+    if o.is_empty() {
+        return;
+    }
+    fn put(f: &mut Rc<Frag>, asks: &dyn Fn(&Frag) -> bool, wm: Wm, o: &Found, i: &mut usize) {
+        if Rc::get_mut(f).is_none() {
+            *f = dup(f)
+        }
+        let Some(g) = Rc::get_mut(f) else { return };
+        for k in g.kids.iter_mut().filter(|k| matches!(k.f.k, FK::Inline(..))) {
+            let ask = asks(&k.f);
+            let n = *i;
+            *i += ask as usize;
+            put(&mut k.f, asks, wm, o, i);
+            if let (true, Some(g)) = (ask, Rc::get_mut(&mut k.f)) {
+                let (id, r) = o[n];
+                let len = |r: &Rect| if wm.vertical() { r.h } else { r.w };
+                let sum = |a: usize, b: usize| o[a..b].iter().filter(|x| x.0 == id).map(|x| len(&x.1)).sum::<f32>();
+                let before = if g.st.rtl() { sum(n + 1, o.len()) } else { sum(0, n) };
+                let one = o.iter().find(|x| x.0 == id).unwrap().1;
+                g.rules = vec![(Rect::new(before, 0.0, sum(0, o.len()), 0.0), false), (one.off(-r.x, -r.y), false)].into()
+            }
+        }
+    }
+    let mut i = 0;
+    for (_, _, f) in v.iter_mut().filter(|l| matches!(l.2.k, FK::Line)) {
+        put(f, &asks, wm, &o, &mut i)
+    }
 }

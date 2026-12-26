@@ -2299,6 +2299,13 @@ impl<'a> Cascade<'a> {
         }
     }
     fn finish(&self, m: &[M], parent: &Rc<Style>, n: NodeId, pseudo: bool, is_root: bool) -> Style {
+        let flat;
+        let mut parent = parent;
+        if parent.zoom != 1.0 && !pseudo && self.dom.name(n) != "svg" && self.dom.elem(n).is_some_and(|e| e.ns == Ns::Svg) {
+            // Seul le svg extérieur garde son agrandissement
+            flat = Rc::new(parent.unzoomed());
+            parent = &flat
+        }
         let mut st = self.compute(m, parent, Some(n), &[]);
         if st.anims.iter().any(|a| &*a.name != "none") {
             if let Some(s) = self.animate(&st, m, parent, n) {

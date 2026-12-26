@@ -155,7 +155,11 @@ fn shape(a: &Shape, b: &Shape, t: f32) -> Option<Shape> {
         (Shape::Inset(a, r), Shape::Inset(b, s)) => Shape::Inset(std::array::from_fn(|i| a[i].lerp(&b[i], t)), std::array::from_fn(|i| pair(&r[i], &s[i], t))),
         (Shape::Circle(Extent::Len(a), p), Shape::Circle(Extent::Len(b), q)) => Shape::Circle(Extent::Len(a.lerp(b, t)), Some(pair(p.as_ref().unwrap_or(&c), q.as_ref().unwrap_or(&c), t))),
         (Shape::Ellipse(Extent::Len(a), Extent::Len(b), p), Shape::Ellipse(Extent::Len(d), Extent::Len(e), q)) => Shape::Ellipse(Extent::Len(a.lerp(d, t)), Extent::Len(b.lerp(e, t)), Some(pair(p.as_ref().unwrap_or(&c), q.as_ref().unwrap_or(&c), t))),
-        (Shape::Polygon(e, p), Shape::Polygon(f, q)) if e == f && p.len() == q.len() => Shape::Polygon(*e, p.iter().zip(q).map(|(x, y)| pair(x, y, t)).collect()),
+        (Shape::Polygon(e, p, r), Shape::Polygon(f, q, s)) if e == f && p.len() == q.len() => Shape::Polygon(*e, p.iter().zip(q).map(|(x, y)| pair(x, y, t)).collect(), r.lerp(s, t)),
+        (Shape::Path(e, p, z), Shape::Path(f, q, _)) if e == f => Shape::Path(*e, crate::svg::path_mix(p, q, t)?.into(), *z),
+        (Shape::Cmds(e, p), Shape::Cmds(f, q)) if e == f && p.len() == q.len() && p.iter().zip(q.iter()).all(|(a, b)| a.0 == b.0 && a.2 == b.2 && a.1.len() == b.1.len()) => {
+            Shape::Cmds(*e, Rc::new(p.iter().zip(q.iter()).map(|(a, b)| (a.0, a.1.iter().zip(&b.1).map(|(x, y)| x.lerp(y, t)).collect(), a.2)).collect()))
+        }
         _ => return None,
     })
 }

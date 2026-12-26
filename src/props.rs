@@ -355,7 +355,7 @@ impl<'a> Cx<'a> {
     }
     pub fn len_(&self, st: &Style, t: &T, pct: bool) -> Option<LP> {
         match t {
-            T::Num(v, _) if *v == 0.0 || self.svg => Some(LP::Px(*v)),
+            T::Num(v, _) if *v == 0.0 || self.svg => Some(LP::Px(*v * st.zoom)),
             T::Pct(v) if pct => Some(LP::Pct(*v)),
             T::Dim(v, u) => match self.unit(st, *v, u)? {
                 (x, Ty::Len) => Some(LP::Px(far(x))),
@@ -1147,7 +1147,7 @@ impl<'a> Cx<'a> {
                 ("scalez", 1) => Tf::Scale(1.0, 1.0, f(0)?),
                 ("scale3d", 3) => Tf::Scale(f(0)?, f(1)?, f(2)?),
                 ("rotate", 3) if self.svg => {
-                    let (x, y) = (f(1)?, f(2)?);
+                    let (x, y) = (f(1)? * st.zoom, f(2)? * st.zoom);
                     out.push(Tf::Translate(LP::Px(x), LP::Px(y), 0.0));
                     out.push(Tf::Rotate(0.0, 0.0, 1.0, an(0)?));
                     Tf::Translate(LP::Px(-x), LP::Px(-y), 0.0)
@@ -1162,7 +1162,7 @@ impl<'a> Cx<'a> {
                 ("skewy", 1) => Tf::Skew(0.0, an(0)?),
                 ("matrix", 6) => {
                     let v: Vec<f32> = (0..6).map(f).collect::<Option<_>>()?;
-                    Tf::Matrix([v[0], v[1], 0.0, 0.0, v[2], v[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, v[4], v[5], 0.0, 1.0])
+                    Tf::Matrix([v[0], v[1], 0.0, 0.0, v[2], v[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, v[4] * st.zoom, v[5] * st.zoom, 0.0, 1.0])
                 }
                 ("matrix3d", 16) => {
                     let v: Vec<f32> = (0..16).map(f).collect::<Option<_>>()?;
@@ -1316,8 +1316,21 @@ impl<'a> Cx<'a> {
             "polygon" => {
                 let mut p = split_comma(a);
                 let mut even = false;
-                if let [T::Ident(i)] = p.first()? {
+                let mut r = LP::ZERO;
+                if let [T::Ident(i), l @ ..] = &no_ws(p.first()?)[..] {
+                    let mut l = l;
                     even = i.eq_ignore_ascii_case("evenodd");
+                    if let (true, [k, z @ ..]) = (even || i.eq_ignore_ascii_case("nonzero"), l) {
+                        if !k.is("round") {
+                            return None;
+                        }
+                        l = z
+                    }
+                    match l {
+                        [] => {}
+                        [x] => r = self.len_(st, x, false).filter(|l| !matches!(l, LP::Px(v) if *v < 0.0))?,
+                        _ => return None,
+                    }
                     p.remove(0);
                 }
                 let mut v = vec![];
@@ -1328,13 +1341,13 @@ impl<'a> Cx<'a> {
                     }
                     v.push((self.len_(st, &q[0], true)?, self.len_(st, &q[1], true)?))
                 }
-                Some(Shape::Polygon(even, v))
+                Some(Shape::Polygon(even, v, r))
             }
             "path" => {
                 let p = split_comma(a);
                 let even = p.len() > 1 && p[0].first()?.is("evenodd");
                 let T::Str(s) = p.last()?.first()? else { return None };
-                Some(Shape::Path(even, s.clone()))
+                Some(Shape::Path(even, s.clone(), st.zoom))
             }
             "shape" => {
                 let parts = split_comma(a);
@@ -1372,18 +1385,35 @@ impl<'a> Cx<'a> {
                             cmds.push((if k == "move" { 'M' } else { 'L' }, vec![x, y], rel))
                         }
                         "hline" | "vline" => {
-                            let l = self.len_(st, p.next()?, true)?;
+                            let t = p.next()?;
+                            let l = match (rel, k.as_str(), t.ident()) {
+                                (false, _, Some("center")) => LP::Pct(50.0),
+                                (false, "hline", Some("left" | "x-start")) | (false, "vline", Some("top" | "y-start")) => LP::Pct(0.0),
+                                (false, "hline", Some("right" | "x-end")) | (false, "vline", Some("bottom" | "y-end")) => LP::Pct(100.0),
+                                _ => self.len_(st, t, true)?,
+                            };
                             cmds.push((if k == "hline" { 'H' } else { 'V' }, vec![l], rel))
                         }
                         "curve" | "smooth" => {
                             let (x, y) = pt(&mut p)?;
-                            let mut v = vec![];
+                            let (mut v, mut o) = (vec![], vec![]);
                             if p.eat("with") {
-                                let (a, b) = pt(&mut p)?;
-                                v.extend([a, b]);
-                                if p.delim('/') {
+                                loop {
                                     let (a, b) = pt(&mut p)?;
                                     v.extend([a, b]);
+                                    o.push(LP::Px(if p.eat("from") {
+                                        match p.next()?.ident()? {
+                                            "start" => 1.0,
+                                            "end" => 2.0,
+                                            "origin" => 3.0,
+                                            _ => return None,
+                                        }
+                                    } else {
+                                        0.0
+                                    }));
+                                    if o.len() == 2 || !p.delim('/') {
+                                        break;
+                                    }
                                 }
                             }
                             v.extend([x, y]);
@@ -1394,6 +1424,7 @@ impl<'a> Cx<'a> {
                                 ("smooth", 4) => 'S',
                                 _ => return None,
                             };
+                            v.extend(o);
                             cmds.push((ch, v, rel))
                         }
                         "arc" => {
@@ -1417,8 +1448,13 @@ impl<'a> Cx<'a> {
                                     _ => return None,
                                 }
                             }
+                            let one = ry.is_none();
                             let ry = ry.unwrap_or(rx.clone());
-                            cmds.push(('A', vec![rx, ry, LP::Px(rot), LP::Px(large), LP::Px(sweep), x, y], rel))
+                            let mut v = vec![rx, ry, LP::Px(rot), LP::Px(large), LP::Px(sweep), x, y];
+                            if one {
+                                v.push(LP::ZERO)
+                            }
+                            cmds.push(('A', v, rel))
                         }
                         _ => return None,
                     }

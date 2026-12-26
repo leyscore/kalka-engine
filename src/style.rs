@@ -557,9 +557,13 @@ pub enum Shape {
     Inset([LP; 4], [(LP, LP); 4]),
     Circle(Extent, Option<(LP, LP)>),
     Ellipse(Extent, Extent, Option<(LP, LP)>),
-    Polygon(bool, Vec<(LP, LP)>),
-    Path(bool, Rc<str>),
-    /// shape() : commandes déjà traduites
+    /// Points, rayon des coins
+    Polygon(bool, Vec<(LP, LP)>, LP),
+    /// Tracé et agrandissement
+    Path(bool, Rc<str>, f32),
+    /// shape() : commandes déjà traduites ; après les points d'une courbe, l'origine de chaque
+    /// point de contrôle (0 celle de la commande, 1 départ, 2 arrivée, 3 coin) ; un arc qui n'a
+    /// qu'un rayon porte une valeur de plus
     Cmds(bool, Rc<Vec<(char, Vec<LP>, bool)>>),
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -1309,6 +1313,29 @@ impl Style {
         s
     }
     /// Même style du point de vue des enfants : propriétés héritées égales.
+    /// Ce que reçoivent les éléments d'un svg agrandi : leurs mesures sont celles du dessin, agrandi en bloc.
+    pub fn unzoomed(&self) -> Style {
+        let mut s = self.clone();
+        let k = 1.0 / s.zoom;
+        let px = |l: &mut LP| {
+            if let LP::Px(v) = l {
+                *v *= k
+            }
+        };
+        s.zoom = 1.0;
+        s.font_size *= k;
+        if let Lh::Px(v) = &mut s.line_height {
+            *v *= k
+        }
+        px(&mut s.letter);
+        px(&mut s.word);
+        px(&mut s.stroke_w);
+        px(&mut s.dash_off);
+        if !s.dash.is_empty() {
+            Rc::make_mut(&mut s.dash).iter_mut().for_each(px)
+        }
+        s
+    }
     pub fn same_for_kids(&self, o: &Style) -> bool {
         macro_rules! r { ($($f:ident),*) => { $( (Rc::ptr_eq(&self.$f, &o.$f) || self.$f == o.$f) )&&* } }
         macro_rules! v { ($($f:ident),*) => { $( self.$f == o.$f )&&* } }

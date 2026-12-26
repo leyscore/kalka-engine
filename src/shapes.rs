@@ -55,7 +55,7 @@ impl Contour {
 }
 
 /// Rayon de la boîte de marge : réduit quand il est plus petit que la marge.
-fn grow(r: (f32, f32), a: f32, b: f32) -> (f32, f32) {
+pub fn grow(r: (f32, f32), a: f32, b: f32) -> (f32, f32) {
     let one = |r: f32, m: f32| {
         if m <= 0.0 {
             return (r + m).max(0.0);

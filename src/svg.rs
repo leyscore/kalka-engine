@@ -91,6 +91,36 @@ impl Lex<'_> {
     }
 }
 /// Lit les données d'un tracé ; s'arrête à la première erreur.
+/// Tracé entre deux autres, s'ils ont les mêmes commandes.
+pub fn path_mix(a: &str, b: &str, t: f32) -> Option<String> {
+    let read = |d: &str| {
+        let mut l = Lex { b: d.as_bytes(), i: 0 };
+        let mut o: Vec<(char, Vec<f32>)> = vec![];
+        loop {
+            l.ws();
+            let Some(&c) = l.b.get(l.i) else { break };
+            if c.is_ascii_alphabetic() {
+                o.push((c as char, vec![]));
+                l.i += 1
+            } else {
+                o.last_mut()?.1.push(l.num()?)
+            }
+        }
+        Some(o)
+    };
+    let (a, b) = (read(a)?, read(b)?);
+    if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| x.0 != y.0 || x.1.len() != y.1.len()) {
+        return None;
+    }
+    let mut o = String::new();
+    for (x, y) in a.iter().zip(&b) {
+        o.push(x.0);
+        for (u, v) in x.1.iter().zip(&y.1) {
+            o.push_str(&format!("{} ", u + (v - u) * t))
+        }
+    }
+    Some(o)
+}
 pub fn path(d: &str) -> Vec<Seg> {
     let mut l = Lex { b: d.as_bytes(), i: 0 };
     let mut o: Vec<Seg> = vec![];
@@ -386,7 +416,7 @@ impl Doc {
     fn with<R>(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, w: f32, h: f32, go: impl FnOnce(&S) -> R) -> R {
         let mut c = Cascade::new(&self.dom, f, res, &self.url, w, h);
         c.run();
-        let s = S { c: &c, g, res, f, depth: Cell::new(depth + 1), k: Cell::new(1.0) };
+        let s = S { p: None, c: &c, g, res, f, depth: Cell::new(depth + 1), k: Cell::new(1.0) };
         go(&s)
     }
     pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
@@ -440,7 +470,7 @@ pub fn intrinsic(d: &Dom, n: NodeId, _s: &Style) -> Size3 {
     (w, h, ratio)
 }
 fn of<'a>(p: &'a Painter<'a>) -> S<'a> {
-    S { c: p.l.c, g: p.g, res: p.res, f: p.l.f, depth: Cell::new(p.depth.get()), k: Cell::new(1.0) }
+    S { p: Some(p), c: p.l.c, g: p.g, res: p.res, f: p.l.f, depth: Cell::new(p.depth.get()), k: Cell::new(1.0) }
 }
 pub fn inline(p: &Painter, out: &mut Layer, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H, clip: &Clip) {
     if r.empty() {
@@ -464,8 +494,10 @@ pub struct Laid {
 pub fn laid(p: &Painter, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H) -> Vec<Laid> {
     let mut o = vec![];
     let s = of(p);
+    let z = st.zoom;
+    let r = &Rect::new(r.x, r.y, r.w / z, r.h / z);
     let mut e = Env::new(r.w, r.h);
-    let mut m = m.mul(&H::tr(r.x, r.y));
+    let mut m = m.mul(&H::new(z, 0.0, 0.0, z, r.x, r.y));
     e.host = m;
     if let Some(b) = vbox(s.c.dom.attr(n, "viewBox")) {
         if b[2] == 0.0 || b[3] == 0.0 {
@@ -479,15 +511,15 @@ pub fn laid(p: &Painter, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H) -> Vec<Laid
     o
 }
 /// Découpe demandée par un élément HTML ; None si la référence n'existe pas.
-pub fn clip_path(p: &Painter, u: &str, r: &Rect, m: &H, c: &Clip) -> Option<Clip> {
+pub fn clip_path(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Option<Clip> {
     let s = of(p);
     let e = Env::new(p.vw, p.vh);
-    s.at(u, |s, n| s.clip(n, &Some(Rect::new(0.0, 0.0, r.w, r.h)), &m.mul(&H::tr(r.x, r.y)), c, &e)).flatten()
+    s.at(u, |s, n| s.clip(n, &Some(Rect::new(0.0, 0.0, r.w / z, r.h / z)), &m.mul(&H::new(z, 0.0, 0.0, z, r.x, r.y)), c, &e)).flatten()
 }
-pub fn mask(p: &Painter, u: &str, r: &Rect, m: &H, c: &Clip) -> Option<(Layer, bool)> {
+pub fn mask(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Option<(Layer, bool)> {
     let s = of(p);
     let e = Env::new(p.vw, p.vh);
-    s.at(u, |s, n| s.mask(n, &Some(Rect::new(0.0, 0.0, r.w, r.h)), &m.mul(&H::tr(r.x, r.y)), c, &e)).flatten()
+    s.at(u, |s, n| s.mask(n, &Some(Rect::new(0.0, 0.0, r.w / z, r.h / z)), &m.mul(&H::new(z, 0.0, 0.0, z, r.x, r.y)), c, &e)).flatten()
 }
 pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, st: &Style) -> Layer {
     let s = of(p);
@@ -524,6 +556,8 @@ impl Env {
     }
 }
 pub struct S<'a> {
+    /// Pour les images de masque ; absent dans une image svg
+    p: Option<&'a Painter<'a>>,
     pub c: &'a Cascade<'a>,
     pub g: &'a Glyphs,
     pub res: &'a Res,
@@ -690,6 +724,9 @@ impl S<'_> {
     #[allow(clippy::too_many_arguments)]
     fn root(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, w: f32, h: f32, m: &H, clip: &Clip, view: Option<NodeId>, syn: Option<[f32; 4]>) {
         let a = |k: &str| view.and_then(|v| self.c.dom.attr(v, k)).or(self.c.dom.attr(n, k));
+        // Agrandi en bloc
+        let z = st.zoom;
+        let (w, h, m) = (w / z, h / z, &m.mul(&H::new(z, 0.0, 0.0, z, 0.0, 0.0)));
         let vb = vbox(a("viewBox"));
         if vb.is_some_and(|b| b[2] == 0.0 || b[3] == 0.0) {
             return;
@@ -973,7 +1010,7 @@ impl S<'_> {
         let mut k = clip.clone();
         let rf = |b: BoxRef| match b {
             BoxRef::Fill | BoxRef::Content | BoxRef::Padding => bb.unwrap_or_default(),
-            BoxRef::View => Rect::new(e.vo.0, e.vo.1, e.vp.0, e.vp.1),
+            BoxRef::View => Rect::new(0.0, 0.0, e.vp.0, e.vp.1),
             _ => self.bbox(n, st, e, true).unwrap_or_default(),
         };
         match &*st.clip_path {
@@ -1019,12 +1056,23 @@ impl S<'_> {
             };
             taint |= matches!(f, Filter::Drop(_))
         }
-        for g in mk {
-            if let Img::Url(u) = &g.image {
-                if let Some(Some((z, lum))) = self.at(u, |s, z| s.mask(z, &bb, &m, &all, e)) {
-                    apply_mask(&mut l, &z, g.lum.unwrap_or(lum))
+        let mut acc = None;
+        for g in mk.iter().rev() {
+            let svg = if let Img::Url(u) = &g.image { self.at(u, |s, z| s.mask(z, &bb, &m, &all, e)) } else { None };
+            if let Some(z) = svg {
+                if let Some((z, lum)) = z {
+                    crate::paint::mask_with(&mut acc, z, g.comp, g.lum.unwrap_or(lum))
                 }
+                continue;
             }
+            let Some(p) = self.p.filter(|p| !matches!(&g.image, Img::Url(u) if p.res.image(u).is_none())) else { continue };
+            let mut k = Layer::new(b);
+            let area = if g.clip == BoxRef::NoClip { crate::paint::everywhere(&m, &l).unwrap_or_default() } else { rf(g.clip) };
+            p.layer(&mut k, &m, &all, st, g, &rf(g.origin), [0.0; 4], [0.0; 4], Some(crate::stroke::RRect::rect(area)), &area, Blend::Normal);
+            crate::paint::mask_with(&mut acc, k, g.comp, g.lum.unwrap_or(false))
+        }
+        if let Some(a) = acc {
+            apply_mask(&mut l, &a, false)
         }
         out.compose(&l, &k, op, st.blend)
     }
