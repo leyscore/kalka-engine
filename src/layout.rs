@@ -71,10 +71,12 @@ pub struct Cs {
     pub tail: bool,
     /// Nouveau contexte de blocs
     pub root: bool,
+    /// Enfant direct d'une cellule
+    pub incell: bool,
 }
 impl Cs {
     pub fn new(aw: f32, ah: Option<f32>) -> Cs {
-        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), ctrim: (false, false), tail: false, root: false }
+        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), ctrim: (false, false), tail: false, root: false, incell: false }
     }
 }
 
@@ -1646,7 +1648,7 @@ impl<'a> L<'a> {
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
-        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9;
+        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9 | (cs.incell as u32) << 10;
         let key: BKey = [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }];
         if let Some(f) = self.cache.borrow().get(&b.id).and_then(|l| l.iter().find(|x| x.0 == key)) {
             return reuse(&f.1);
@@ -1765,7 +1767,7 @@ impl<'a> L<'a> {
             let (r, bb) = self.ratio(b)?;
             Some((self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
         });
-        let hpct = hpct.or(if (self.quirks && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
+        let hpct = hpct.or(if (self.quirks && !cs.incell && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
         let root = cs.root || bfc_root(b);
         let mut asm = Asm::new(st);
         // Bord gauche de ligne du contenu dans le contexte
@@ -1899,8 +1901,8 @@ impl<'a> L<'a> {
             content = 0.0
         }
         let mut h = self.bsize(b, cs, w, content + top + bot);
-        // Agrandi par sa hauteur minimale, le bloc garde en lui la marge de son dernier enfant
-        if h > content + top + bot + 0.02 {
+        // Changé par sa hauteur minimale ou maximale, le bloc garde en lui la marge de son dernier enfant
+        if (h - content - top - bot).abs() > 0.02 {
             end = Strut::default()
         }
         if let Some(x) = self.quirk_fill(b, cs) {
@@ -2136,6 +2138,7 @@ impl<'a> L<'a> {
             let ks = &k.st;
             let kax = Ax::of(st);
             let mut kcs = self.child_cs(st, ks, cw, hdef, None);
+            kcs.incell = st.display == Disp::Cell;
             if !root && let Some(h) = kcs.ah.filter(|_| wm.vertical() == ks.wm.vertical()) {
                 // `stretch` ignore les marges qui touchent un bord ouvert du parent
                 let m = self.margin(ks, cw);

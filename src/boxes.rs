@@ -1866,6 +1866,14 @@ impl<'a> Builder<'a> {
                             };
                             (block(st, true, false), d)
                         };
+                        // Un interligne plus petit que celui de la police ne compte pas
+                        let mut s = s;
+                        let g = self.c.fonts.primary(&s);
+                        let nat = g.asc + g.desc + g.gap.round();
+                        if match s.line_height { Lh::Normal => false, Lh::Num(k) => k * s.font_size < nat, Lh::Px(v) => v < nat } {
+                            Rc::make_mut(&mut s).line_height = Lh::Normal
+                        }
+                        let lh = lh.max(f.asc + f.desc + f.gap.round());
                         // Le champ réserve la place du caractère le plus large de la police
                         let avg = avg.max(avg.round());
                         let mx = f.face.xmax.filter(|_| f.face.avg.is_some()).map(|a| (a * f.size).round()).unwrap_or(0.0);

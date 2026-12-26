@@ -658,7 +658,7 @@ impl L<'_> {
     fn levels(&self, b: &Bx, f: &mut Ifc) {
         let base = b.st.rtl() as u8;
         let plain = b.st.ubidi == UBidi::Plaintext;
-        f.bidi = base == 1 || f.tx.iter().any(|c| rtl_char(*c)) || f.it.iter().any(|i| i.k == IK::Open && i.st.ubidi != UBidi::Normal) || matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride);
+        f.bidi = base == 1 || f.it.iter().any(|i| i.k == IK::Open && i.st.rtl()) || f.tx.iter().any(|c| rtl_char(*c)) || f.it.iter().any(|i| i.k == IK::Open && i.st.ubidi != UBidi::Normal) || matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride);
         if !f.bidi {
             f.paras = vec![(f.tx.len(), 0)];
             return;
@@ -674,6 +674,12 @@ impl L<'_> {
             }
             lv.push(info.levels[o].number());
             o += c.len_utf8()
+        }
+        // Un caractère qui ouvre un sens d'écriture va avec le texte qui le suit
+        for i in (0..lv.len().saturating_sub(1)).rev() {
+            if matches!(f.tx[i], '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}') {
+                lv[i] = lv[i + 1]
+            }
         }
         f.paras = info.paragraphs.iter().enumerate().map(|(i, p)| (ends.get(i).copied().unwrap_or(f.tx.len()), p.level.number())).collect();
         if f.paras.is_empty() {
@@ -1448,6 +1454,7 @@ impl L<'_> {
         let mut after_forced = true;
         let rtl = (st.dir == Dir::Rtl) != (wm == Wm::Slr);
         let mut oofs: Vec<(f32, f32, Oof)> = vec![];
+        let mut floats: Vec<(usize, Vec<(usize, bool)>)> = vec![];
         let v0 = asm.v.len();
         // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
         let limit = if matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap { self.balance(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0) } else { None };
@@ -1601,9 +1608,12 @@ impl L<'_> {
                 }
             }
             let sunk = sunk - up;
-            for (x, fy, fr, _) in fixed.iter().chain(&br.placed) {
+            for (x, fy, fr, it) in fixed.iter().chain(&br.placed) {
                 let fy = fy + if fr.bx.as_ref().is_some_and(|b| b.letter) { sunk } else { -up };
                 let i = if st.rtl() { cw - (x - x0) - fr.is(wm) } else { x - x0 };
+                if !fr.oof.borrow().is_empty() {
+                    floats.push((asm.v.len(), holders(f, *it)))
+                }
                 asm.v.push((start + i, top + fy - y0, fr.clone()))
             }
             // Rognage du haut de la première ligne
@@ -1651,6 +1661,9 @@ impl L<'_> {
                 let k = &f.it[*p].bx;
                 let (x, fy, fr) = self.float(k, st, cw, hdef, bfc, x0, y0 + y, frag.map(|f| (f.0, f.1 - y0)));
                 let i = if st.rtl() { cw - (x - x0) - fr.is(wm) } else { x - x0 };
+                if !fr.oof.borrow().is_empty() {
+                    floats.push((asm.v.len(), holders(f, *p)))
+                }
                 asm.v.push((start + i, top + fy - y0, fr))
             }
             if br.forced {
@@ -1719,6 +1732,23 @@ impl L<'_> {
                 continue;
             }
             asm.oof.push((i, bb, o))
+        }
+        // Ceux d'un flottant passent par les boîtes en ligne qui le contiennent
+        for (n, inl) in floats {
+            let Some((li, lb, mut fr)) = asm.v.get(n).cloned() else { continue };
+            if inl.is_empty() || fr.oof.borrow().is_empty() {
+                continue;
+            }
+            fr = dup(&fr);
+            asm.v[n].2 = fr.clone();
+            let (x, y) = Asm::phys(wm, st.dir, li, lb, fr.is(wm), fr.bs(wm), 0.0, 0.0);
+            for mut o in fr.oof.take().into_iter() {
+                o.inl.splice(0..0, inl.iter().copied());
+                let o2 = Oof { x: o.x + x, y: o.y + y, ..o.clone() };
+                if !self.in_inline(asm, v0, &o2, st, cw, hdef, frag.map(|f| (f.0, f.1 - top))) {
+                    fr.oof.borrow_mut().push(o)
+                }
+            }
         }
         // Et ceux que contiennent les blocs posés dans les lignes
         for n in v0..asm.v.len() {
@@ -2665,6 +2695,7 @@ impl L<'_> {
         let quirk = self.quirks || self.c.dom.limited_quirks;
         let mut par = vec![0usize; li.len()];
         let mut placed: Vec<(usize, (f32, f32), VAlign, Rc<Style>)> = vec![];
+        let mut brs: Vec<(usize, (f32, f32))> = vec![];
         for (n, x) in li.iter().enumerate() {
             match &x.k {
                 LK::Open => {
@@ -2700,8 +2731,8 @@ impl L<'_> {
                         u == cur
                     };
                     let held = quirk && ((0..nodes.len()).any(|u| nodes[u].text && under(u)) || placed.iter().any(|p| under(par[p.0])));
-                    if !held {
-                        nodes[cur].text = true
+                    if quirk && !held {
+                        brs.push((cur, self.lead(&f.it[x.it].bx.st)))
                     }
                 }
                 LK::Tab => {
@@ -2748,6 +2779,11 @@ impl L<'_> {
                 Some(x) => (x.0.max(a), x.1.max(d)),
                 None => (a, d),
             })
+        }
+        for (n, e) in brs {
+            if ext[n].is_none() {
+                join(&mut ext[n], e.0, e.1)
+            }
         }
         for (n, x) in li.iter().enumerate() {
             if let LK::Text(_) = x.k {
@@ -2935,17 +2971,9 @@ impl L<'_> {
                     (y, hh, Some(dup(fr)), ma[s[3]], fr.is(wm))
                 }
                 LK::Oof => {
-                    let mut inl = vec![];
-                    let mut u = it.up;
-                    while u != NO {
-                        if L::abs_cb(&f.it[u].st, &FK::Inline(true, true), false) {
-                            inl.push((f.it[u].bx.shell.unwrap_or(f.it[u].bx.id), !f.it[u].st.filter.is_empty()))
-                        }
-                        u = f.it[u].up
-                    }
-                    inl.reverse();
+                    let inl = holders(f, x.it);
                     let blk = !it.st.orig_inline;
-                    let i = (0..*n).any(|m| matches!(li[m].k, LK::Text(_)) && li[m].b > li[m].a || matches!(li[m].k, LK::Atom(..) | LK::Tab));
+                    let i = (0..*n).any(|m| matches!(li[m].k, LK::Text(_)) && li[m].b > li[m].a || matches!(li[m].k, LK::Atom(..) | LK::Tab) || matches!(li[m].k, LK::Open) && edged(&f.it[li[m].it].st, wm));
                     if blk && i {
                         before = true
                     }
@@ -3377,6 +3405,24 @@ fn collect(f: &Frag, x: f32, y: f32, to: &Frag, up: &mut Vec<(usize, bool)>) {
 }
 pub fn central(st: &Style) -> bool {
     matches!(st.wm, Wm::Vrl | Wm::Vlr) && st.orient != TextOrient::Sideways
+}
+/// Boîtes en ligne qui servent de repère à un positionné posé en `it`, la plus proche en dernier.
+fn holders(f: &Ifc, it: usize) -> Vec<(usize, bool)> {
+    let mut inl = vec![];
+    let mut u = f.it[it].up;
+    while u != NO {
+        if L::abs_cb(&f.it[u].st, &FK::Inline(true, true), false) {
+            inl.push((f.it[u].bx.shell.unwrap_or(f.it[u].bx.id), !f.it[u].st.filter.is_empty()))
+        }
+        u = f.it[u].up
+    }
+    inl.reverse();
+    inl
+}
+/// Une boîte en ligne qui a un bord, un retrait ou une marge à son début.
+fn edged(st: &Style, _wm: Wm) -> bool {
+    let i = Ax::of(st).is;
+    st.border[i].width() > 0.0 || !st.padding[i].is_zero() || matches!(&st.margin[i], Size::Len(l) if !l.is_zero())
 }
 fn base_of(st: &Style, a: f32, d: f32) -> (f32, f32) {
     if central(st) {

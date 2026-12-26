@@ -1012,11 +1012,11 @@ impl Fonts {
     }
     pub fn metrics(&self, st: &Style) -> [f32; 5] {
         let f = self.primary(st);
-        let a = |c: u32| f.face.gid(c).map(|g| f.face.adv(g) * f.size);
+        // ch et ic : la première police qui a le caractère, plages Unicode comprises
+        let of = |c: u32| self.list(st).iter().find(|p| p.covers(c)).and_then(|p| p.f.face.gid(c).map(|g| p.f.face.adv(g) * p.f.size));
         let v = st.wm.vertical() && st.orient == TextOrient::Upright;
-        let zero = if v { f.face.gid(0x30).and_then(|g| f.face.vadv(g)).map_or(f.upright(), |x| x * f.size) } else { a(0x30).unwrap_or(f.size * 0.5) };
-        // ic : la première police qui a le caractère 水
-        let ic = a(0x6c34).or_else(|| self.list(st).iter().find_map(|p| p.f.face.gid(0x6c34).map(|g| p.f.face.adv(g) * p.f.size)));
+        let zero = if v { f.face.gid(0x30).and_then(|g| f.face.vadv(g)).map_or(f.upright(), |x| x * f.size) } else { of(0x30).unwrap_or(f.size * 0.5) };
+        let ic = of(0x6c34);
         [f.xh(), zero, f.face.m[4] * f.size, ic.unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
     }
     fn fallback(&self, c: u32, st: &Style, emoji: bool) -> Option<Rc<SFont>> {

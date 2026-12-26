@@ -114,6 +114,7 @@ fn mime_of(url: &str) -> &'static str {
         "xht" | "xhtml" => "application/xhtml+xml",
         "html" | "htm" => "text/html",
         "css" => "text/css",
+        "txt" => "text/plain",
         _ => "",
     }
 }

@@ -814,7 +814,8 @@ impl<'a> Cascade<'a> {
         }
         // Un arbre d'ombre remonte jusqu'à son hôte pour « :host x »
         let up = |n: NodeId| -> Option<NodeId> {
-            if self.cut.get() == Some(n) {
+            // rien au-delà de l'hôte
+            if self.cut.get() == Some(n) || self.dom.shadow.get(&n) == Some(&sc) {
                 return None;
             }
             let p = self.dom.parent(n)?;
@@ -1426,7 +1427,11 @@ impl<'a> Cascade<'a> {
     /// Les couleurs que :visited peut changer, ou tout le reste.
     fn colors(d: &Rc<Vec<Decl>>, keep: bool) -> Rc<Vec<Decl>> {
         const OK: [&str; 16] = ["color", "background-color", "border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-block-start-color", "border-block-end-color", "border-inline-start-color", "border-inline-end-color", "column-rule-color", "outline-color", "text-decoration-color", "fill", "stroke"];
-        Rc::new(d.iter().filter(|d| OK.contains(&&*d.name) == keep).cloned().collect())
+        let mut v: Vec<Decl> = d.iter().filter(|d| OK.contains(&&*d.name) == keep).cloned().collect();
+        if keep && let Some(a) = d.iter().rfind(|d| &*d.name == "all") {
+            v.splice(0..0, OK.iter().map(|k| Decl { name: (*k).into(), ..a.clone() }));
+        }
+        Rc::new(v)
     }
     fn visited(&self, e: &Elem) -> bool {
         self.vis.get() && (e.name == "a" || e.name == "area") && e.attr("href").is_some_and(|h| h.trim().is_empty() || crate::res::join(&self.url, h) == self.url)
@@ -1758,6 +1763,20 @@ impl<'a> Cascade<'a> {
             st.lang = l.into()
         }
         let rv = list(m).any(|(_, d)| matches!(trim(&d.value), [t] if t.is("revert") || t.is("revert-layer")));
+        let mono = |st: &mut Style| {
+            if st.mono() != parent.mono() && !st.fabs {
+                // « monospace » seule : 13 px par défaut au lieu de 16
+                let z = st.zoom;
+                st.font_size = if st.fkw > 0 {
+                    let k = st.fkw as usize - 1;
+                    (if st.mono() { [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0] } else { [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0] })[k] * z
+                } else if st.mono() {
+                    st.font_size * 13.0 / 16.0
+                } else {
+                    st.font_size * 16.0 / 13.0
+                }
+            }
+        };
         for pass in 0..3 {
             let mut snap: Vec<(u8, Style)> = vec![];
             let mut lsnap: Vec<(u8, Vec<u32>, Style)> = vec![];
@@ -1789,6 +1808,9 @@ impl<'a> Cascade<'a> {
                 self.one(&mut st, d, pass, &cx, parent, el, &back);
             }
             if pass == 1 {
+                if !over.iter().any(|o| matches!(&*o.0, "font-size" | "font-family" | "font")) {
+                    mono(&mut st)
+                }
                 // Un interligne en em attend la taille de police définitive
                 if let Some((_, d)) = list(m).filter(|x| matches!(&*x.1.name, "font" | "line-height" | "all")).last() {
                     let slash = d.value.iter().position(|t| matches!(t, T::Delim('/')));
@@ -1812,17 +1834,8 @@ impl<'a> Cascade<'a> {
                 }
             }
             if pass == 1 {
-                if st.mono() != parent.mono() && !st.fabs {
-                    // « monospace » seule : 13 px par défaut au lieu de 16
-                    let z = st.zoom;
-                    st.font_size = if st.fkw > 0 {
-                        let k = st.fkw as usize - 1;
-                        (if st.mono() { [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0] } else { [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0] })[k] * z
-                    } else if st.mono() {
-                        st.font_size * 13.0 / 16.0
-                    } else {
-                        st.font_size * 16.0 / 13.0
-                    }
+                if over.iter().any(|o| matches!(&*o.0, "font-size" | "font-family" | "font")) {
+                    mono(&mut st)
                 }
                 // Les valeurs reçues ont déjà leur type
                 if named && !self.props.is_empty() {
@@ -2462,6 +2475,11 @@ impl<'a> Cascade<'a> {
         let mx = |s: &Style| self.fonts.metrics(s);
         let cx = self.cx(parent, &mx, false);
         let mut st: Option<Style> = None;
+        // Une déclaration !important l'emporte sur l'animation
+        let firm: Vec<String> = list(m).filter(|(m, _)| m.important).flat_map(|(_, d)| {
+            let p = props::physical(&d.name, base);
+            names_of(p.as_deref().unwrap_or(&d.name)).into_iter().map(|k| k.to_string()).collect::<Vec<_>>()
+        }).collect();
         for a in base.anims.iter() {
             let r = self.root_of(el);
             let fr = self.trees.get(&r).and_then(|t| t.frames.get(&a.name)).or_else(|| self.trees.get(&0).and_then(|t| t.frames.get(&a.name)));
@@ -2524,8 +2542,12 @@ impl<'a> Cascade<'a> {
                     .unwrap_or(a.timing.clone());
                 let q = if hi.0 > lo.0 { (p - lo.0) / (hi.0 - lo.0) } else { 0.0 };
                 let q = crate::anim::ease(&tm, q);
+                if firm.iter().any(|k| **k == *n) {
+                    continue;
+                }
                 let val = |d: &Option<Decl>| match d {
                     None => cur.clone(),
+                    Some(d) if matches!(trim(&d.value), [T::Ident(k)] if k.eq_ignore_ascii_case("revert-layer")) => cur.clone(),
                     Some(d) => self.compute(m, parent, Some(el), &[(d.name.clone(), d.value.clone())]),
                 };
                 let (sa, sb) = (val(&lo.1), val(&hi.1));
@@ -2543,7 +2565,13 @@ impl<'a> Cascade<'a> {
                 }
                 let phys = props::physical(&n, &cur);
                 for k in names_of(phys.as_deref().unwrap_or(&n)) {
-                    crate::anim::lerp(&mut out, &sa, &sb, &k, q)
+                    if !firm.iter().any(|f| **f == *k) {
+                        crate::anim::lerp(&mut out, &sa, &sb, &k, q);
+                        // « background » se copie en bloc : ses parties fixées restent
+                        for f in firm.iter().filter(|f| f.strip_prefix(&*k).is_some_and(|r| r.starts_with('-'))) {
+                            crate::copy::copy(&mut out, &cur, f);
+                        }
+                    }
                 }
             }
             st = Some(out)
