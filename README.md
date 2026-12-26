@@ -3,9 +3,9 @@
 </h1>
 
 <!-- film -->
-<p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/leyscore/kalka-engine@1de3e9390552a364729042f229e2d3ba76930d7d/assets/readme/film.mp4"><img src="assets/readme/film.webp" width="100%" alt="Watch the film with sound, 50 seconds: Kalka Engine, written in Rust"></a>
-</p>
+
+https://github.com/user-attachments/assets/28cf8cce-d61c-48bb-bec5-ca20dba7f6cf
+
 <!-- /film -->
 
 <p align="center">
