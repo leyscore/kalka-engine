@@ -482,6 +482,21 @@ impl L<'_> {
     fn is_fixed(&self, t: &Bx) -> bool {
         t.st.tfixed && !matches!(sz(&t.st, t.st.wm.vertical()), Size::Auto | Size::Max | Size::Fit | Size::Content)
     }
+    /// Les pourcentages des colonnes n'élargissent pas un tableau posé dans une cellule, un flex ou une grille.
+    fn sizes_by_pct(&self, t: &Bx) -> bool {
+        let mut n = t.node;
+        while let Some(p) = n.and_then(|n| self.c.dom.parent_elem(n)) {
+            let Some(s) = &self.c.styles[p] else { return true };
+            if s.display == Disp::Cell || s.display.is_flex() || s.display.is_grid() {
+                return false;
+            }
+            if !sz(s, s.wm.vertical()).is_auto() {
+                return true;
+            }
+            n = Some(p)
+        }
+        true
+    }
     pub fn mm_table(&self, t: &Bx) -> (f32, f32) {
         let i = self.tinfo(t);
         let c = self.cols(t, &i, self.is_fixed(t));
@@ -490,8 +505,9 @@ impl L<'_> {
         let min: f32 = c.iter().map(|c| c.min).sum::<f32>() + gaps;
         let mut max: f32 = c.iter().map(|c| c.max).sum::<f32>();
         // Pourcentages : la table s'élargit pour les respecter
-        let p: f32 = c.iter().filter_map(|c| c.pct).sum();
-        for c in &c {
+        let free = c.iter().any(|c| c.pct.is_some()) && self.sizes_by_pct(t);
+        let p: f32 = if free { c.iter().filter_map(|c| c.pct).sum() } else { 0.0 };
+        for c in c.iter().filter(|_| free) {
             if let Some(q) = c.pct {
                 if q > 0.0 {
                     max = max.max(c.max * 100.0 / q)
@@ -501,6 +517,9 @@ impl L<'_> {
         let rest: f32 = c.iter().filter(|c| c.pct.is_none()).map(|c| c.max).sum();
         if p > 0.0 && rest > 0.0 {
             max = max.max(if p < 100.0 { rest * 100.0 / (100.0 - p) } else { 1e6 })
+        }
+        if self.is_fixed(t) && matches!(sz(&t.st, t.st.wm.vertical()), Size::Len(l) if l.has_pct()) {
+            max = max.max(1e6)
         }
         let max = max + gaps;
         let mut cap = 0f32;
@@ -922,7 +941,7 @@ impl L<'_> {
                     rasm.v.push((cx[c.c] - cx[0], 0.0, Rc::new(f)))
                 }
                 for o in row.kids.iter().filter(|k| k.oof()) {
-                    rasm.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
+                    rasm.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
                 }
                 if base.is_none() && x == 0 {
                     base = if rbase.is_some() || st.display == Disp::InlineTable { Some(ry[x] + rbase.unwrap_or(h)) } else { None }
@@ -935,14 +954,14 @@ impl L<'_> {
                 sa.v.push((0.0, ry[x] - sy, Rc::new(rf)))
             }
             for o in s.kids.iter().filter(|k| k.oof()) {
-                sa.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
+                sa.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
             }
             let mut sf = self.make(s, FK::Box, rows_w, sh, sa, &Cs { frag: frag.map(|f| (f.0, f.1 + sy)), ..*cs }, None);
             sf.cellbg = sbg.into();
             asm.v.push((cx[0], sy, Rc::new(sf)))
         }
         for o in b.kids.iter().filter(|k| k.oof()) {
-            asm.oof.push((start, top, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }))
+            asm.oof.push((start, top, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
         }
         let mut g = self.make(b, FK::Box, w, grid_h, asm, &Cs { frag, ..*cs }, base.map(|x| (x, x)));
         g.cellbg = colbg.into();

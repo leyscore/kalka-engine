@@ -536,6 +536,7 @@ impl L<'_> {
         self.lines_w.set(lc.iter().sum::<f32>() + gc * (lc.len() as f32 - 1.0).max(0.0));
         let sumc: f32 = lc.iter().sum::<f32>() + gc * (lc.len() as f32 - 1.0).max(0.0);
         let content_h = if d.row { sumc } else { inner };
+        let content_h = if lines.is_empty() && self.typed(b) { content_h.max(self.lh(st)) } else { content_h };
         let h = self.bsize(b, cs, w, content_h + top + bot);
         let ih = (h - top - bot).max(0.0);
         let total_c = if d.row { ih } else { cw };
@@ -621,16 +622,7 @@ impl L<'_> {
                 free = 0.0
             }
             let mut jc = d.jc;
-            if d.row {
-                let r = st.rtl();
-                jc.k = match jc.k {
-                    Al::Left => if r != false { Al::End } else { Al::Start },
-                    Al::Right => if r { Al::Start } else { Al::End },
-                    x => x,
-                }
-            } else if matches!(jc.k, Al::Left | Al::Right) {
-                jc.k = Al::Start
-            }
+            jc.k = side(st, d.row, jc.k);
             let (mut x, gx) = spread(jc, free, its.len(), d.rev, true);
             // Dans une colonne, les enfants dont les lignes avancent à contresens forment un second groupe, calé sur l'autre bord
             let other = |k: &Style| !d.row && against(st, k);
@@ -704,10 +696,17 @@ impl L<'_> {
                 put.push((li, l.start + ti, bb));
                 asm.v.push((start + i, top + bb, crate::layout::reuse(&f)))
             }
-            if base.is_none() {
-                base = first_b.or(any_b)
+            // Lignes empilées à l'envers : la dernière donne la première ligne de base
+            let one = first_b.or(any_b);
+            let end = if d.row { one } else { last_b };
+            let (one, end) = if !d.row && d.rev { (end, one) } else { (one, end) };
+            if rev_c {
+                base = one.or(base);
+                lastb = lastb.or(end)
+            } else {
+                base = base.or(one);
+                lastb = end.or(lastb)
             }
-            lastb = if d.row { first_b.or(any_b).or(lastb) } else { last_b.or(lastb) };
             y += c + gc + gapx
         }
         // Dans des colonnes : lignes et enfants coupés ou poussés
@@ -858,14 +857,7 @@ impl L<'_> {
         // Positionnés : place statique selon les alignements
         for k in b.kids.iter().filter(|k| k.oof()) {
             let ks = &k.st;
-            let mut jc = d.jc.k;
-            if d.row {
-                jc = match jc {
-                    Al::Left => if st.rtl() { Al::End } else { Al::Start },
-                    Al::Right => if st.rtl() { Al::Start } else { Al::End },
-                    x => x,
-                }
-            }
+            let jc = side(st, d.row, d.jc.k);
             let mut m = match jc {
                 Al::Center | Al::Around | Al::Evenly => 1,
                 Al::FlexEnd => 2,
@@ -876,7 +868,9 @@ impl L<'_> {
             if d.rev {
                 m = 2 - m
             }
-            let alk = if ks.as_.k == Al::Auto { d.ai.k } else { ks.as_.k };
+            let ala = if ks.as_.k == Al::Auto { d.ai } else { ks.as_ };
+            let (jc_safe, al_safe) = (d.jc.safe, ala.safe);
+            let alk = ala.k;
             let mut c = match alk {
                 Al::Center | Al::AnchorCenter => 1,
                 Al::FlexEnd | Al::LastBaseline => 2,
@@ -889,7 +883,7 @@ impl L<'_> {
             }
             let at = |k: u8, s: f32| [0.0, s / 2.0, s][k as usize];
             let ((ai, ab), (i, bb)) = if d.row { ((m, c), (at(m, cw), at(c, ih))) } else { ((c, m), (at(c, cw), at(m, ih))) };
-            asm.oof.push((start + i, top + bb, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ai, ay: ab, inl: vec![], wm, dir: st.dir, area: None }))
+            asm.oof.push((start + i, top + bb, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ai, ay: ab, inl: vec![], wm, dir: st.dir, area: None, safe: if d.row { (jc_safe.then_some(cw), al_safe.then_some(ih)) } else { (al_safe.then_some(cw), jc_safe.then_some(ih)) } }))
         }
         if let Some(m) = &b.marker {
             let mut bs = base.map(|b| (b, b));
@@ -934,6 +928,14 @@ fn against(p: &Style, k: &Style) -> bool {
         _ => p.rtl(),
     }
 }
+/// « left » et « right » valent un bord physique, ou le début quand l'axe est vertical.
+fn side(st: &Style, row: bool, k: Al) -> Al {
+    if !matches!(k, Al::Left | Al::Right) {
+        return k;
+    }
+    let far = if row { st.rtl() } else if st.wm.vertical() { st.wm.flipped() } else { return Al::Start };
+    if (k == Al::Right) != far { Al::End } else { Al::Start }
+}
 fn its_h(up: f32, t: &It) -> f32 {
     up + t.cross - t.asc
 }
@@ -968,7 +970,7 @@ fn resolve(v: &mut [It], inner: f32, gap: f32) {
             t.frozen = true
         }
     }
-    let free = |v: &[It]| inner - gaps - v.iter().map(|t| if t.frozen { t.main } else { t.base } + t.m[0] + t.m[1]).sum::<f32>();
+    let free = |v: &[It]| (inner as f64 - gaps as f64 - v.iter().map(|t| (if t.frozen { t.main } else { t.base } + t.m[0] + t.m[1]) as f64).sum::<f64>()) as f32;
     let init = free(v);
     while v.iter().any(|t| !t.frozen) {
         let mut f = free(v);
@@ -988,7 +990,7 @@ fn resolve(v: &mut [It], inner: f32, gap: f32) {
             } else if growing {
                 t.base + if ks > 0.0 { f * t.grow / ks } else { 0.0 }
             } else if sc > 0.0 {
-                t.base + f * (t.shrink * (t.base - t.pb)) / sc
+                (t.base as f64 + f as f64 * (t.shrink * (t.base - t.pb)) as f64 / sc as f64) as f32
             } else {
                 t.base
             };

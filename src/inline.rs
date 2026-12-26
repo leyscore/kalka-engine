@@ -1463,7 +1463,7 @@ impl L<'_> {
                 } else {
                     (start + if rtl { cw - x } else { x }, top + y - shift)
                 };
-                oofs.push((p.0, p.1, Oof { bx, x: 0.0, y: 0.0, ax: 0, ay: 0, inl, wm, dir: st.dir, area: None }))
+                oofs.push((p.0, p.1, Oof { bx, x: 0.0, y: 0.0, ax: 0, ay: 0, inl, wm, dir: st.dir, area: None, safe: Default::default() }))
             }
             let mut line_f = line.f;
             if let (true, Some(fs)) = (first && br.content, &b.fl) {

@@ -959,7 +959,7 @@ impl L<'_> {
             };
             let (ja, aa) = (at(self_al(k, true)), at(self_al(k, false)));
             let p = |k: u8, s: f32| [0.0, s / 2.0, s][k as usize];
-            let mut o = Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ja, ay: aa, inl: vec![], wm, dir: st.dir, area: None };
+            let mut o = Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ja, ay: aa, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() };
             o.area = r;
             asm.oof.push((sx + p(ja, sw), sy + p(aa, sh), o))
         }

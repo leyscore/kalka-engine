@@ -219,6 +219,8 @@ pub struct Oof {
     pub dir: Dir,
     /// Place statique disponible (grille, flex)
     pub area: Option<Rect>,
+    /// Longueur du conteneur sur ses axes en ligne et de bloc quand l'alignement est « safe »
+    pub safe: (Option<f32>, Option<f32>),
 }
 impl Oof {
     /// La boîte en ligne qui sert de bloc conteneur.
@@ -1219,6 +1221,12 @@ impl<'a> L<'a> {
     fn quirky(&self, b: &Bx) -> bool {
         self.quirks && (b.st.display == Disp::Cell || b.node.is_some_and(|n| self.c.dom.is_html(n, "body")))
     }
+    /// Un élément à écrire vide garde la place d'une ligne.
+    pub fn typed(&self, b: &Bx) -> bool {
+        let dom = self.c.dom;
+        let on = |n: crate::dom::NodeId| dom.attr(n, "contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false") && !v.eq_ignore_ascii_case("inherit"));
+        b.kids.iter().all(|k| k.oof() || k.floating()) && b.node.is_some_and(|n| on(n) && !dom.parent_elem(n).is_some_and(on))
+    }
     /// Marge haute fusionnée d'un bloc avec ses premiers enfants ; vrai si tout le bloc est traversé.
     pub fn top_strut(&self, b: &Bx, cbw: f32, wm: Wm) -> (Strut, bool) {
         let a = Ax::new(wm, Dir::Ltr);
@@ -1249,9 +1257,19 @@ impl<'a> L<'a> {
             let bo = self.border(b);
             let pa = self.padding(b, cbw);
             let w = self.isize(b, &cs) - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
+            let mut floats = 0;
             for k in &b.kids {
-                if k.oof() || k.floating() {
+                if k.floating() {
+                    floats |= if self.float_left(k.st.float, &b.st) { 1 } else { 2 };
                     continue;
+                }
+                if k.oof() {
+                    continue;
+                }
+                // Dégagé d'un flottant : sa marge ne remonte pas dans celle du parent
+                if self.clear_bits(k.st.clear, &b.st) & floats != 0 {
+                    through = false;
+                    break;
                 }
                 let (mut t, th) = self.top_strut(k, w, wm);
                 if self.quirky(b) {
@@ -1264,7 +1282,7 @@ impl<'a> L<'a> {
                 }
             }
         }
-        if b.marker.is_some() && !b.has_lines() && through {
+        if through && (b.marker.is_some() && !b.has_lines() || self.typed(b)) {
             through = false
         }
         if through {
@@ -1506,6 +1524,9 @@ impl<'a> L<'a> {
         if let Some((Ctl::Area, ..)) = b.ctl {
             base = None
         }
+        if content == 0.0 && self.typed(b) {
+            content = self.lh(st)
+        }
         // La marge du dernier enfant ne sort que si rien ne la retient
         let v = st.wm.vertical();
         let auto_h = cs.fh.is_none() && hdef.is_none() && !cs.hstretch;
@@ -1739,7 +1760,7 @@ impl<'a> L<'a> {
                         _ => a,
                     }
                 }
-                asm.oof.push((start + i, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None }));
+                asm.oof.push((start + i, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }));
                 continue;
             }
             if k.floating() {
@@ -3123,8 +3144,24 @@ impl<'a> L<'a> {
         let ax = Ax::new(cst.wm, cst.dir);
         let x_first = !(ax.is == 1 || ax.bs == 1);
         let y_first = !(ax.is == 2 || ax.bs == 2);
-        let x = pos(l, r, sx, o.ax, cb.w, f.w, 3, 1, x_first, jx, !x_first);
-        let y = pos(t, bt, sy, o.ay, cb.h, f.h, 0, 2, y_first, jy, !y_first);
+        // « safe » : trop grand pour le conteneur, il se cale sur le bord de début
+        let (mut sx, mut sy, mut oax, mut oay) = (sx, sy, o.ax, o.ay);
+        if o.safe != (None, None) {
+            let ca = Ax::new(o.wm, o.dir);
+            let hz = !o.wm.vertical();
+            let (rx, ry) = if hz { o.safe } else { (o.safe.1, o.safe.0) };
+            let start = if hz { (ca.is, ca.bs) } else { (ca.bs, ca.is) };
+            let fix = |s: &mut f32, al: &mut u8, room: Option<f32>, need: f32, far: bool| {
+                if let Some(room) = room.filter(|r| need > *r) {
+                    *s += room * ((if far { 2.0 } else { 0.0 }) - *al as f32) / 2.0;
+                    *al = if far { 2 } else { 0 }
+                }
+            };
+            fix(&mut sx, &mut oax, rx, f.w + ma[1] + ma[3], start.0 == 1);
+            fix(&mut sy, &mut oay, ry, f.h + ma[0] + ma[2], start.1 == 2)
+        }
+        let x = pos(l, r, sx, oax, cb.w, f.w, 3, 1, x_first, jx, !x_first);
+        let y = pos(t, bt, sy, oay, cb.h, f.h, 0, 2, y_first, jy, !y_first);
         // Tient-il dans la place laissée par ses bords ?
         let fit = |a: Option<f32>, z: Option<f32>, p: f32, w: f32, m0: f32, m1: f32, size: f32| p - m0 >= a.unwrap_or(0.0).min(size) - 0.02 && p + w + m1 <= size - z.unwrap_or(0.0) + 0.02;
         let fits = !pl.on || (fit(l, r, x, f.w, ma[3], ma[1], cb.w) && fit(t, bt, y, f.h, ma[0], ma[2], cb.h));
