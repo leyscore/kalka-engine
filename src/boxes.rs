@@ -365,7 +365,13 @@ impl<'a> Builder<'a> {
         let (r, dens) = self.img(i, 1.0)?;
         let k = 1.0 / dens;
         let r = Repl { w: r.w.map(|w| w * k * st.zoom), h: r.h.map(|w| w * k * st.zoom), ..r };
-        Some(Rc::new(self.bx(node, st.clone(), K::Repl(Rc::new(r)), vec![])))
+        let mut st = st.clone();
+        if matches!(r.k, RK::Paint(_)) && node.is_none() {
+            // Un dégradé posé par content prend la taille de la boîte qui le contient
+            let s = Rc::make_mut(&mut st);
+            (s.width, s.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)))
+        }
+        Some(Rc::new(self.bx(node, st, K::Repl(Rc::new(r)), vec![])))
     }
     fn img(&self, i: &Img, d: f32) -> Option<(Repl, f32)> {
         match i {
@@ -1024,7 +1030,9 @@ impl<'a> Builder<'a> {
                         b += 1
                     }
                     if b < t.len() && !ws(t[b]) {
-                        b += 1;
+                        // Un drapeau est fait de deux lettres régionales
+                        let flag = |i: usize| t.get(i).is_some_and(|c| matches!(*c as u32, 0x1F1E6..=0x1F1FF));
+                        b += 1 + (flag(b) && flag(b + 1)) as usize;
                         while b < t.len() && (unicode_normalization::char::is_combining_mark(t[b]) || matches!(t[b] as u32, 0xFE00..=0xFE0F | 0x200D)) {
                             b += 1
                         }
@@ -1322,7 +1330,7 @@ impl<'a> Builder<'a> {
             "img" | "input" if nm == "img" || input_type(e) == "image" => {
                 let src = self.source(n, e);
                 if let Some((u, d)) = &src {
-                    if let Some(i) = self.res.image(&crate::res::join(&self.c.url, u)) {
+                    if let Some(i) = self.res.image(&crate::res::themed(&crate::res::join(&self.c.url, u), st.dark)) {
                         let mut r = repl(i);
                         r.w = r.w.map(|w| w / d);
                         r.h = r.h.map(|w| w / d);
@@ -1468,7 +1476,7 @@ impl<'a> Builder<'a> {
         let pick = |s: &str, sizes: Option<&str>| -> Option<(String, f32)> {
             let mut best: Option<(String, f32)> = None;
             let sup = |_: &str, _: &[crate::css::T]| true;
-            let env = crate::css::Env { width: self.c.vw, height: self.c.vh, supports: &sup };
+            let env = crate::css::Env { width: self.c.vw, height: self.c.vh, dark: false, supports: &sup };
             let mut sw = self.c.vw;
             if let Some(z) = sizes {
                 for p in crate::css::split_comma(&crate::css::tokenize(z)) {
@@ -1525,7 +1533,7 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let sup = |_: &str, _: &[crate::css::T]| true;
-                let env = crate::css::Env { width: self.c.vw, height: self.c.vh, supports: &sup };
+                let env = crate::css::Env { width: self.c.vw, height: self.c.vh, dark: false, supports: &sup };
                 if s.attr("media").is_some_and(|m| !crate::css::media_query(&crate::css::tokenize(m), &env)) {
                     continue;
                 }

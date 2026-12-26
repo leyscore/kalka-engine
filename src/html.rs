@@ -1624,12 +1624,7 @@ pub fn parse_xml(src: &str) -> Dom {
                 }
                 let (p, local) = name.split_once(':').unwrap_or(("", &name));
                 let uri = ns.iter().rev().find(|x| x.0 == p).map(|x| x.1.as_str()).unwrap_or("");
-                let kind = match uri {
-                    "http://www.w3.org/1999/xhtml" => Ns::Html,
-                    "http://www.w3.org/2000/svg" => Ns::Svg,
-                    "http://www.w3.org/1998/Math/MathML" => Ns::MathMl,
-                    _ => Ns::Other,
-                };
+                let kind = Ns::of(uri);
                 let n = d.push(Kind::Element(Elem { name: local.to_string(), ns: kind, attrs }));
                 d.append(cur, n);
                 if !close {

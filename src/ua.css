@@ -3,6 +3,7 @@ head,link,meta,script,style,title,base,template,noframes,param,datalist,area,rp,
 [hidden]{display:none}
 [hidden=until-found i]{display:block;content-visibility:hidden}
 input[type=hidden i]{display:none!important}
+html{color:CanvasText}
 body{margin:8px}
 p,blockquote,listing,plaintext,pre,xmp,dl,ul,ol,menu,dir{margin-block:1__qem}figure{margin-block:1em}
 blockquote,figure{margin-inline:40px}
@@ -39,6 +40,7 @@ q::after{content:close-quote}
 ruby{display:ruby}
 ruby>rt{display:ruby-text;text-indent:0;font-size:50%;text-align:start;text-emphasis:none;line-height:normal}
 a:any-link{color:-webkit-link;text-decoration:underline;cursor:pointer}
+a:visited{color:VisitedText}
 hr{display:block;overflow:hidden;border:1px inset;margin-block:.5em;margin-inline:auto;color:gray}
 table{display:table;border-spacing:2px;border-collapse:separate;box-sizing:border-box;text-indent:0}
 thead{display:table-header-group;vertical-align:middle;border-color:inherit}

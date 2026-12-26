@@ -522,15 +522,14 @@ pub struct Scope {
     pub end: Vec<Selector>,
 }
 
-/// Condition évaluée pour chaque élément (requêtes de conteneur). Les autres sont tranchées à la lecture.
+/// Conteneurs demandés (nom, condition), dont un suffit ; évalués pour chaque élément. Les autres sont tranchées à la lecture.
 #[derive(Clone, Debug)]
-pub enum Cond {
-    Container(Option<Rc<str>>, Rc<Vec<T>>),
-}
+pub struct Cond(pub Vec<(Option<Rc<str>>, Rc<Vec<T>>)>);
 
 pub struct Env<'a> {
     pub width: f32,
     pub height: f32,
+    pub dark: bool,
     pub supports: &'a dyn Fn(&str, &[T]) -> bool,
 }
 
@@ -680,13 +679,12 @@ impl<'a> Parser<'a> {
             }
             ("starting-style", _) => {}
             ("container", Some(b)) => {
-                let p = no_lead(pre);
-                let (name, rest) = match p.first() {
-                    Some(T::Ident(i)) if !i.eq_ignore_ascii_case("not") => (Some(i.clone()), trim(&p[1..])),
-                    _ => (None, p),
-                };
+                let l = split_comma(pre).into_iter().map(|p| match trim(p) {
+                    [T::Ident(i), rest @ ..] if !i.eq_ignore_ascii_case("not") => (Some(i.clone()), Rc::new(trim(rest).to_vec())),
+                    p => (None, Rc::new(p.to_vec())),
+                });
                 let mut c = cx.clone();
-                c.cond.push(Cond::Container(name, Rc::new(rest.to_vec())));
+                c.cond.push(Cond(l.collect()));
                 group(self, &b, &c)
             }
             ("layer", Some(b)) => {
@@ -836,9 +834,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn no_lead(t: &[T]) -> &[T] {
-    trim(t)
-}
 fn layer_name(t: &[T]) -> Vec<Rc<str>> {
     t.iter().filter_map(|x| if let T::Ident(i) = x { Some(i.clone()) } else { None }).collect()
 }
@@ -966,7 +961,7 @@ fn media_feature(t: &T, env: &Env) -> Option<bool> {
             "color-gamut" => Fv::Id("srgb"),
             "hover" | "any-hover" => Fv::Id("hover"),
             "pointer" | "any-pointer" => Fv::Id("fine"),
-            "prefers-color-scheme" => Fv::Id("light"),
+            "prefers-color-scheme" => Fv::Id(if env.dark { "dark" } else { "light" }),
             "prefers-reduced-motion" | "prefers-reduced-transparency" | "prefers-reduced-data" | "prefers-contrast" => Fv::Id("no-preference"),
             "forced-colors" | "inverted-colors" => Fv::Id("none"),
             "scripting" => Fv::Id("enabled"),
@@ -1236,7 +1231,8 @@ impl Selector {
     fn calc(&self) -> (u32, u32, u32) {
         let mut r = (0, 0, 0);
         fn best(l: &[Selector]) -> (u32, u32, u32) {
-            l.iter().map(|s| s.spec).max().unwrap_or((0, 0, 0))
+            // Un pseudo-élément n'a pas sa place dans :is() ni derrière &
+            l.iter().filter(|s| s.pseudo.is_none()).map(|s| s.spec).max().unwrap_or((0, 0, 0))
         }
         for (_, c) in &self.parts {
             for s in c {
@@ -1312,6 +1308,11 @@ impl<'a> SelParser<'a> {
         let mut out = vec![];
         for p in split_comma(t) {
             match self.complex(p, nested) {
+                Some((c, _)) if c.is_some() && !nested && !self.scope => {
+                    if !self.forgiving {
+                        return None;
+                    }
+                }
                 Some((_, s)) => out.push(s),
                 None if self.forgiving => {}
                 None => return None,
@@ -1329,7 +1330,15 @@ impl<'a> SelParser<'a> {
         let mut lead: Option<Comb> = None;
         let mut pseudo: Option<Rc<str>> = None;
         let mut i = 0;
-        let mut has_amp = false;
+        // Un & même au fond d'une fonction, ou dans un morceau refusé de :is(), compte
+        fn amp(t: &[T]) -> bool {
+            t.iter().any(|x| match x {
+                T::Delim('&') => true,
+                T::Func(_, a) | T::Block(_, a) => amp(a),
+                _ => false,
+            })
+        }
+        let has_amp = nested && amp(t);
         let t = trim(t);
         if t.is_empty() {
             return None;
@@ -1365,7 +1374,6 @@ impl<'a> SelParser<'a> {
                 match &t[i] {
                     T::Ws | T::Delim('>') | T::Delim('+') | T::Delim('~') => break,
                     T::Delim('&') => {
-                        has_amp = true;
                         match self.parent {
                             Some(p) => v.push(Simple::Is(p.clone())),
                             None => v.push(Simple::Where(Rc::new(vec![Selector::one(Simple::Scope)]))),
@@ -1500,7 +1508,7 @@ impl<'a> SelParser<'a> {
                                     v.push(Simple::Has(Rc::new(l)))
                                 }
                                 ("nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type", false) => {
-                                    let k = a.iter().position(|x| x.is("of"));
+                                    let k = a.iter().position(|x| x.is("of")).filter(|_| n.ends_with("child"));
                                     let (x, of) = match k {
                                         Some(k) => (&a[..k], Some(Rc::new(self.sub(false).list(&a[k + 1..], false)?))),
                                         None => (&a[..], None),

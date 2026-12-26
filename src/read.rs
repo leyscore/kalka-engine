@@ -260,7 +260,7 @@ fn extent(e: &Extent) -> String {
 fn image(i: &Img) -> String {
     match i {
         Img::None => "none".into(),
-        Img::Url(u) => format!("url({})", quote(u)),
+        Img::Url(u) => format!("url({})", quote(u.trim_end_matches('\0'))),
         Img::Color(c) => format!("image({})", color(c)),
         Img::Dense(i, d) => format!("image-set({} {}dppx)", image(i), num(*d)),
         Img::CrossFade(v) => format!("cross-fade({})", v.iter().map(|x| format!("{} {}%", image(&x.0), num(x.1 * 100.0))).collect::<Vec<_>>().join(", ")),

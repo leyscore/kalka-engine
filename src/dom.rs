@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 pub type NodeId = usize;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Ns {
     Html,
     Svg,
     MathMl,
-    Other,
+    /// Un autre espace de noms, par son empreinte ; 0 : aucun.
+    Other(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -19,6 +20,16 @@ pub struct Elem {
     pub attrs: Vec<(String, String)>,
 }
 
+impl Ns {
+    pub fn of(uri: &str) -> Ns {
+        match uri {
+            "http://www.w3.org/1999/xhtml" => Ns::Html,
+            "http://www.w3.org/2000/svg" => Ns::Svg,
+            "http://www.w3.org/1998/Math/MathML" => Ns::MathMl,
+            u => Ns::Other(u.bytes().fold(0, |h: u32, b| (h ^ b as u32 ^ 0x9e37).wrapping_mul(0x0100_0193))),
+        }
+    }
+}
 impl Elem {
     pub fn attr(&self, n: &str) -> Option<&str> {
         self.attrs.iter().find(|a| a.0 == n).map(|a| a.1.as_str())

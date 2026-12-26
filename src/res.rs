@@ -296,7 +296,7 @@ impl Res {
         Res { images: RefCell::default(), load, fonts: RefCell::default(), given: RefCell::default(), missing: RefCell::default(), version: Default::default() }
     }
     pub fn give(&self, url: &str, d: Vec<u8>) {
-        let same = |u: &str| u.split('#').next() == url.split('#').next();
+        let same = |u: &str| u.trim_end_matches('\0').split('#').next() == url.split('#').next();
         self.images.borrow_mut().retain(|u, _| !same(u));
         self.fonts.borrow_mut().retain(|u, _| !same(u));
         self.version.set(self.version.get() + 1);
@@ -346,6 +346,19 @@ impl Res {
             }
             return i.clone();
         }
+        if let Some(u) = url.strip_suffix('\0') {
+            let mut r = self.image(u);
+            if let Some(Image::Svg(s)) = r.as_deref() {
+                if let Some(d) = s.night() {
+                    r = Some(Rc::new(Image::Svg(Rc::new(d))))
+                }
+            }
+            // Une image pas encore arrivée sera redemandée
+            if r.is_some() {
+                self.images.borrow_mut().insert(url.into(), r.clone());
+            }
+            return r;
+        }
         // Coupe les boucles d'images SVG qui se citent elles-mêmes
         self.images.borrow_mut().insert(url.into(), None);
         let r = self.fetch(url).and_then(|(d, mime)| {
@@ -359,5 +372,14 @@ impl Res {
         });
         self.images.borrow_mut().insert(url.into(), r.clone());
         r
+    }
+}
+
+/// Adresse d'une image SVG vue par un élément en thème sombre : marquée d'un caractère nul, elle a sa propre version.
+pub fn themed(url: &str, dark: bool) -> std::borrow::Cow<'_, str> {
+    if dark && !url.contains('#') && (url.starts_with("data:image/svg") || url.split('?').next().unwrap().ends_with(".svg")) {
+        format!("{url}\0").into()
+    } else {
+        url.into()
     }
 }

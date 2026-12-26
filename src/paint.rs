@@ -805,6 +805,12 @@ impl<'a> Painter<'a> {
     }
     /// Peint la page dans un calque ; `m` place la page, `clip` la limite.
     pub fn page(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
+        let c = self.l.c;
+        if self.probe.is_none() && self.solo.is_none() && c.dom.root().is_some_and(|r| c.dom.is_html(r, "html") && c.styles[r].as_ref().is_some_and(|s| s.dark)) {
+            // Thème sombre : la page part d'un fond sombre
+            let c = clip.cut(out.bounds());
+            out.rect(c.r, &c, &solid(&Color::rgb8(0x12, 0x12, 0x12)), Blend::Normal)
+        }
         if self.blends && self.probe.is_none() {
             // Le groupe de la racine est isolé du blanc de la fenêtre
             let mut l = Layer::new(clip.cut(out.bounds()).r);

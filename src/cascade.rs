@@ -150,6 +150,8 @@ pub struct Cascade<'a> {
     pub fonts: &'a Fonts,
     pub res: &'a crate::res::Res,
     pub vw: f32,
+    /// Image SVG vue par un élément en thème sombre (voir `res::themed`).
+    pub dark: bool,
     pub vh: f32,
     pub url: String,
     trees: HashMap<NodeId, Tree>,
@@ -184,6 +186,7 @@ pub struct Cascade<'a> {
     pub assigned: HashMap<NodeId, Vec<NodeId>>,
     hosts: HashMap<NodeId, NodeId>,
     vis: std::cell::Cell<bool>,
+    in_has: std::cell::Cell<bool>,
     has_cache: RefCell<HashMap<(usize, NodeId), bool>>,
     nth_cache: RefCell<HashMap<(NodeId, bool, bool), i32>>,
     pub target: Option<NodeId>,
@@ -445,6 +448,8 @@ impl<'a> Cascade<'a> {
             assigned: HashMap::default(),
             hosts: dom.shadow.iter().map(|(h, s)| (*s, *h)).collect(),
             vis: Default::default(),
+            dark: url.ends_with('\0'),
+            in_has: Default::default(),
             has_cache: RefCell::default(),
             nth_cache: RefCell::default(),
             target: url.split_once('#').and_then(|x| dom.by_id(x.1)),
@@ -502,7 +507,7 @@ impl<'a> Cascade<'a> {
     #[allow(clippy::too_many_arguments)]
     fn parse_sheet(&self, css: &str, base: &str, anon: &mut u32, layer: Vec<Rc<str>>, cond: Vec<Cond>, depth: u32, out: &mut Vec<Item>) {
         let sup = |n: &str, v: &[T]| self.supported(n, v);
-        let mut p = Parser { env: Env { width: self.vw, height: self.vh, supports: &sup }, out: vec![], anon: *anon, ns: vec![], base: base.to_string() };
+        let mut p = Parser { env: Env { width: self.vw, height: self.vh, dark: self.dark, supports: &sup }, out: vec![], anon: *anon, ns: vec![], base: base.to_string() };
         p.sheet(css, layer.clone(), cond.clone());
         *anon = p.anon;
         for it in p.out {
@@ -639,7 +644,7 @@ impl<'a> Cascade<'a> {
                     }
                     Item::Style { cond, .. } if !cond.is_empty() => {
                         self.has_container = true;
-                        self.style_queries |= cond.iter().any(|Cond::Container(_, q)| to_text(q).contains("style("))
+                        self.style_queries |= cond.iter().any(|c| c.0.iter().any(|(_, q)| to_text(q).contains("style(")))
                     }
                     _ => {}
                 }
@@ -678,7 +683,14 @@ impl<'a> Cascade<'a> {
             p.initial = st.vars.get(n).cloned()
         }
         let vars = st.vars;
-        self.init = Rc::new(Style { vars, ..Style::default() });
+        // <meta name=color-scheme> : le thème de départ de la page
+        let meta = |n: NodeId, k: &str| self.dom.attr(n, k).unwrap_or("").to_ascii_lowercase();
+        let dark = (0..self.dom.nodes.len()).find(|&n| self.dom.is_html(n, "meta") && meta(n, "name") == "color-scheme").is_some_and(|n| {
+            let c = meta(n, "content");
+            let has = |w: &str| c.split_ascii_whitespace().any(|x| x == w);
+            has("dark") && !has("light") && !has("normal")
+        });
+        self.init = Rc::new(Style { vars, dark, ..Style::default() });
     }
     fn palette(&self, n: &str, d: &[Decl]) {
         let f = |k: &str| d.iter().rev().find(|x| &*x.name == k).map(|x| x.value.clone());
@@ -787,7 +799,8 @@ impl<'a> Cascade<'a> {
     }
     /// Le sélecteur (à partir du composé i) correspond-il à n ?
     pub fn matches(&self, s: &Selector, i: usize, n: NodeId, sc: NodeId) -> bool {
-        if !s.parts[i].1.iter().all(|x| self.simple(x, n, sc)) {
+        let p = &s.parts[i].1;
+        if !p.iter().all(|x| self.simple(x, n, sc)) || matches!(p[..], [Simple::Has(_)]) && self.dom.shadow.get(&n) == Some(&sc) {
             return false;
         }
         if i + 1 == s.parts.len() {
@@ -882,11 +895,11 @@ impl<'a> Cascade<'a> {
             l.reverse()
         }
         let mut c = self.nth_cache.borrow_mut();
-        let mut counts: HashMap<(&str, Ns2), i32> = HashMap::default();
+        let mut counts: HashMap<(&str, Ns), i32> = HashMap::default();
         for (i, &x) in l.iter().enumerate() {
             let v = if of_type {
                 let e = self.dom.elem(x).unwrap();
-                let k = counts.entry((e.name.as_str(), e.ns as u8)).or_insert(0);
+                let k = counts.entry((e.name.as_str(), e.ns)).or_insert(0);
                 *k += 1;
                 *k
             } else {
@@ -899,8 +912,8 @@ impl<'a> Cascade<'a> {
     fn simple(&self, s: &Simple, n: NodeId, sc: NodeId) -> bool {
         let Some(e) = self.dom.elem(n) else { return false };
         // Un hôte n'est visible depuis son arbre d'ombre que par :host
-        if self.dom.shadow.get(&n) == Some(&sc) && !matches!(s, Simple::Host(_) | Simple::Scope | Simple::Is(_) | Simple::Where(_) | Simple::Not(_) | Simple::Has(_)) {
-            return false;
+        if self.dom.shadow.get(&n) == Some(&sc) {
+            return self.on_host(s, n, sc) == Some(true);
         }
         let html = e.ns == Ns::Html && !self.dom.xml;
         match s {
@@ -912,15 +925,7 @@ impl<'a> Cascade<'a> {
                     **raw == *e.name
                 }
             }
-            Simple::Ns(None) => e.ns == Ns::Other,
-            Simple::Ns(Some(u)) => {
-                (match e.ns {
-                    Ns::Html => "http://www.w3.org/1999/xhtml",
-                    Ns::Svg => "http://www.w3.org/2000/svg",
-                    Ns::MathMl => "http://www.w3.org/1998/Math/MathML",
-                    Ns::Other => "\0",
-                }) == &**u
-            }
+            Simple::Ns(u) => e.ns == Ns::of(u.as_deref().unwrap_or("")),
             Simple::Id(i) => e.attr("id").is_some_and(|x| if self.dom.quirks { x.eq_ignore_ascii_case(i) } else { x == &**i }),
             Simple::Class(c) => self.classes[n].iter().any(|x| if self.dom.quirks { x.eq_ignore_ascii_case(c) } else { x == c }),
             Simple::Attr { name, op, val, ci } => {
@@ -945,14 +950,18 @@ impl<'a> Cascade<'a> {
             }
             Simple::Is(l) | Simple::Where(l) => self.any(l, n, sc),
             Simple::Not(l) => !self.any(l, n, sc),
+            // Un :has() dans un autre, même par &, ne correspond jamais
+            Simple::Has(_) if self.in_has.get() => false,
             Simple::Has(l) => {
                 let k = (Rc::as_ptr(l) as *const () as usize, n);
                 if let Some(&r) = self.has_cache.borrow().get(&k) {
                     return r;
                 }
                 let v = self.vis.replace(false);
+                self.in_has.set(true);
                 let r = l.iter().any(|(c, s)| self.has(*c, s, n));
                 self.vis.set(v);
+                self.in_has.set(false);
                 self.has_cache.borrow_mut().insert(k, r);
                 r
             }
@@ -976,10 +985,43 @@ impl<'a> Cascade<'a> {
                 l.iter().any(|w| lang_match(&g, &w.to_ascii_lowercase()))
             }
             Simple::Dir(rtl) => self.dir_of(n) == *rtl,
-            Simple::Scope => n == sc || (matches!(self.dom.nodes[sc].kind, Kind::Document) && self.dom.root() == Some(n)) || self.dom.shadow.get(&n) == Some(&sc),
-            Simple::Host(l) => self.dom.shadow.get(&n) == Some(&sc) && l.as_ref().is_none_or(|l| self.any(l, n, self.root_of(n))),
+            Simple::Scope => n == sc || (matches!(self.dom.nodes[sc].kind, Kind::Document) && self.dom.root() == Some(n)),
+            Simple::Host(_) => false,
             Simple::Slotted(_) | Simple::Part(_) => true,
             Simple::Never => false,
+        }
+    }
+    /// Sélecteur simple face à un hôte vu de son arbre d'ombre. `None` : il ne peut pas le désigner,
+    /// et `:not()` ne le rend pas vrai pour autant.
+    fn on_host(&self, s: &Simple, n: NodeId, sc: NodeId) -> Option<bool> {
+        let of = |l: &[Selector]| {
+            let mut r = None;
+            for s in l.iter().filter(|s| s.pseudo.is_none()) {
+                let p = &s.parts[0].1;
+                let v = if s.parts.len() > 1 || p.iter().all(|x| matches!(x, Simple::Has(_))) { None } else { p.iter().map(|x| self.on_host(x, n, sc)).try_fold(true, |a, x| x.map(|x| a && x)) };
+                match v {
+                    Some(true) => return v,
+                    Some(false) => r = v,
+                    None => {}
+                }
+            }
+            r
+        };
+        match s {
+            Simple::Host(l) => Some(l.as_ref().is_none_or(|l| self.any(l, n, self.root_of(n)))),
+            Simple::Scope => Some(true),
+            Simple::Is(l) | Simple::Where(l) => of(l),
+            Simple::Not(l) => of(l).map(|v| !v),
+            Simple::Has(l) => Some(l.iter().any(|(c, s)| self.has_in(*c, s, n, sc))),
+            _ => None,
+        }
+    }
+    /// `:host:has(x)` cherche dans l'arbre d'ombre.
+    fn has_in(&self, c: Comb, s: &Selector, n: NodeId, sc: NodeId) -> bool {
+        matches!(c, Comb::Desc | Comb::Child) && {
+            let mut r = false;
+            self.dom.walk_tree(sc, &mut |x| r = r || self.dom.elem(x).is_some() && self.matches(s, 0, x, sc) && (c == Comb::Desc || self.dom.parent(x) == Some(sc)));
+            r
         }
     }
     fn has(&self, c: Comb, s: &Selector, n: NodeId) -> bool {
@@ -1410,7 +1452,9 @@ impl<'a> Cascade<'a> {
         }
     }
     fn container(&self, c: &Cond, n: NodeId, pseudo: bool) -> bool {
-        let Cond::Container(name, q) = c;
+        c.0.iter().any(|(name, q)| self.contained(name, q, n, pseudo))
+    }
+    fn contained(&self, name: &Option<Rc<str>>, q: &[T], n: NodeId, pseudo: bool) -> bool {
         let s = to_text(q);
         let has = |k: &str| s.contains(k);
         let both = has("aspect") || has("orientation");
@@ -1529,7 +1573,15 @@ impl<'a> Cascade<'a> {
                             "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left" => Some(vec![T::Dim(0.0, "px".into())]),
                             _ => None,
                         },
-                        _ => attr_value(el.and_then(|e| self.dom.elem(e)).and_then(|e| if e.ns == Ns::Html && !self.dom.xml { e.attr(&name.to_ascii_lowercase()) } else { e.attr(name) }), head.get(1), k.is_none()),
+                        _ => attr_value(el.and_then(|e| self.dom.elem(e)).and_then(|e| if e.ns == Ns::Html && !self.dom.xml { e.attr(&name.to_ascii_lowercase()) } else { e.attr(name) }), head.get(1), k.is_none()).filter(|v| match head.get(1) {
+                            Some(T::Func(_, a)) => {
+                                let i = Style::default();
+                                let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: self.vw, vh: self.vh, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false };
+                                // Une valeur du mauvais type laisse la place à celle de secours
+                                !matches!(typed(to_text(a).trim(), v, &i, &cx), Some(None)) || v.iter().any(|t| matches!(t, T::Func(n, _) if matches!(&**n, "var" | "attr" | "env")))
+                            }
+                            _ => true,
+                        }),
                     };
                     match v {
                         Some(v) => o.extend(self.subst(&v, vars, el, depth + 1)?),
@@ -1541,7 +1593,7 @@ impl<'a> Cascade<'a> {
                         let Some(c) = br.iter().position(|x| matches!(x, T::Colon)) else { continue };
                         let cond = trim(&br[..c]);
                         let sup = |n: &str, v: &[T]| self.supported(n, v);
-                        let env = Env { width: self.vw, height: self.vh, supports: &sup };
+                        let env = Env { width: self.vw, height: self.vh, dark: self.dark, supports: &sup };
                         let ok = cond.first().is_some_and(|t| t.is("else"))
                             || cond_expr(cond, &mut |t| match t {
                                 T::Func(f, a) if &**f == "media" => Some(media_query(a, &env) || media_query(&[T::Block('(', a.clone())], &env)),
@@ -1771,22 +1823,7 @@ impl<'a> Cascade<'a> {
         for n in names {
             let Some(p) = self.props.get(n) else { continue };
             let Some(x) = v.get(n) else { continue };
-            let sy = p.syntax.trim();
-            if sy == "*" || sy.contains('|') || sy.contains('+') || sy.contains('#') {
-                continue;
-            }
-            let t = trim(x);
-            let one = if let [t] = t { Some(t) } else { None };
-            let r: Option<Vec<T>> = match sy {
-                "<length>" => one.and_then(|t| cx.px(st, t)).map(|v| vec![T::Dim(v / st.zoom, "px".into())]),
-                "<number>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v, v.fract() == 0.0)]),
-                "<integer>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v.round(), true)]),
-                "<angle>" => one.and_then(|t| cx.angle(st, t)).map(|v| vec![T::Dim(v, "deg".into())]),
-                "<color>" => one.and_then(|t| cx.color(st, t)).map(|_| t.to_vec()),
-                "<percentage>" => one.filter(|t| matches!(t, T::Pct(_) | T::Func(..))).map(|_| t.to_vec()),
-                "<length-percentage>" => one.and_then(|t| cx.len_(st, t, true)).map(|l| if let LP::Px(v) = l { vec![T::Dim(v / st.zoom, "px".into())] } else { t.to_vec() }),
-                _ => continue,
-            };
+            let Some(r) = typed(p.syntax.trim(), x, st, cx) else { continue };
             match r {
                 Some(r) => v.set(n, Rc::new(r)),
                 None => {
@@ -2485,7 +2522,6 @@ impl<'a> Cascade<'a> {
         Some(vec![r])
     }
 }
-type Ns2 = u8;
 
 /// Déclarations dans l'ordre de la cascade.
 fn list(m: &[M]) -> impl Iterator<Item = (&M, &Decl)> {
@@ -2510,6 +2546,21 @@ fn attr_op(op: char, v: &str, w: &str) -> bool {
         '*' => !w.is_empty() && v.contains(w),
         _ => true,
     }
+}
+/// Valeur calculée d'un type simple de @property ou d'attr(). `None` : type non vérifié ; `Some(None)` : valeur refusée.
+fn typed(sy: &str, x: &[T], st: &Style, cx: &Cx) -> Option<Option<Vec<T>>> {
+    let t = trim(x);
+    let one = if let [t] = t { Some(t) } else { None };
+    Some(match sy {
+        "<length>" => one.and_then(|t| cx.px(st, t)).map(|v| vec![T::Dim(v / st.zoom, "px".into())]),
+        "<number>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v, v.fract() == 0.0)]),
+        "<integer>" => one.and_then(|t| cx.num(st, t)).map(|v| vec![T::Num(v.round(), true)]),
+        "<angle>" => one.and_then(|t| cx.angle(st, t)).map(|v| vec![T::Dim(v, "deg".into())]),
+        "<color>" => one.and_then(|t| cx.color(st, t)).map(|_| t.to_vec()),
+        "<percentage>" => one.filter(|t| matches!(t, T::Pct(_) | T::Func(..))).map(|_| t.to_vec()),
+        "<length-percentage>" => one.and_then(|t| cx.len_(st, t, true)).map(|l| if let LP::Px(v) = l { vec![T::Dim(v / st.zoom, "px".into())] } else { t.to_vec() }),
+        _ => return None,
+    })
 }
 fn attr_value(raw: Option<&str>, ty: Option<&T>, bare: bool) -> Option<Vec<T>> {
     let Some(r) = raw else { return (ty.is_none() && bare).then(|| vec![T::Str("".into())]) };

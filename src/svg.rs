@@ -404,6 +404,12 @@ impl Doc {
         let size = dims(&dom, r);
         Some(Doc { size, dom, url: url.into() })
     }
+    /// La même image vue en thème sombre, si elle en tient compte.
+    pub fn night(&self) -> Option<Doc> {
+        let d = &self.dom;
+        let asks = d.nodes.iter().any(|n| matches!(&n.kind, Kind::Text(t) if t.contains("prefers-color-scheme")));
+        asks.then(|| Doc { dom: d.clone(), url: format!("{}\0", self.url), size: self.size })
+    }
     pub fn size(&self) -> Size3 {
         self.size
     }

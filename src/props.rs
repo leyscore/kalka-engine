@@ -524,7 +524,10 @@ impl<'a> Cx<'a> {
     pub fn image(&self, st: &Style, t: &T) -> Option<Img> {
         match t {
             T::Ident(_) if t.is("none") => Some(Img::None),
-            T::Url(u) => Some(Img::Url(u.clone())),
+            T::Url(u) => Some(Img::Url(match crate::res::themed(u, st.dark) {
+                std::borrow::Cow::Borrowed(_) => u.clone(),
+                u => u.into(),
+            })),
             T::Func(n, a) => {
                 let n = n.strip_prefix("-webkit-").map(|x| (x, true)).unwrap_or((n, false));
                 match n.0 {
@@ -2674,8 +2677,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "image-rendering" => set!(img_render = kwf!(ImgRender)),
         "color-scheme" => {
             let d = nw.iter().any(|x| x.is("dark"));
-            let l = nw.iter().any(|x| x.is("light") || x.is("normal"));
-            set!(dark = d && !l)
+            let l = nw.iter().any(|x| x.is("light"));
+            set!(dark = if ids == Some("normal") { cx.init.dark } else { d && !l })
         }
         "accent-color" => set!(accent = if ids == Some("auto") { None } else { Some(cx.color(s, one?)?) }),
         "orphans" => set!(orphans = cx.int(s, one?).filter(|x| *x > 0)?),
