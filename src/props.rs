@@ -1233,7 +1233,10 @@ impl<'a> Cx<'a> {
             None => (t, None),
         };
         let four = |t: &[T]| -> Option<[LP; 4]> {
-            let v: Vec<LP> = no_ws(t).iter().map(|x| self.len_(st, x, true).filter(|l| !matches!(l, LP::Px(v)|LP::Pct(v) if *v<0.0))).collect::<Option<_>>()?;
+            let v: Vec<LP> = no_ws(t).iter().map(|x| self.len_(st, x, true).filter(|l| matches!(x, T::Func(..)) || !matches!(l, LP::Px(v)|LP::Pct(v) if *v<0.0)).map(|l| match l {
+                LP::Px(v) | LP::Pct(v) if v < 0.0 => LP::Px(0.0),
+                l => l,
+            })).collect::<Option<_>>()?;
             Some(match v.len() {
                 1 => [v[0].clone(), v[0].clone(), v[0].clone(), v[0].clone()],
                 2 => [v[0].clone(), v[1].clone(), v[0].clone(), v[1].clone()],
@@ -1826,6 +1829,8 @@ fn fold(c: Calc) -> Calc {
             if let Some(l) = v.iter().map(lin).collect::<Option<Vec<_>>>() {
                 let n = l.iter().all(|x| x.2);
                 let (a, b) = l.iter().fold((0.0, 0.0), |s, x| (s.0 + x.0, s.1 + x.1));
+                // Des pourcentages qui s'annulent restent une valeur en pourcentage
+                let b = if b == 0.0 && l.iter().any(|x| x.1 != 0.0) { 1e-12 } else { b };
                 return if n { Calc::Num(a) } else { Calc::Lp(a, b) };
             }
         }
@@ -2198,6 +2203,12 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                         Lh::Num(n.max(0.0))
                     } else {
                         let base = Style { line_height: cx.parent.line_height.clone(), ..s.clone() };
+                        // lh : la hauteur de ligne du parent
+                        if let T::Dim(v, u) = t {
+                            if &**u == "lh" {
+                                return if *v < 0.0 { None } else { set!(line_height = Lh::Px(v * cx.lh(cx.parent))) };
+                            }
+                        }
                         Lh::Px(nonneg(cx.len_(&base, t, true)?)?.raw(s.font_size))
                     }
                 }
@@ -3547,6 +3558,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 return None;
             }
             let a = no_ws(a);
+            // Des virgules partout ou nulle part
+            let commas = a.iter().filter(|x| matches!(x, T::Comma)).count();
+            if commas != 0 && (commas != 3 || a.len() != 7) {
+                return None;
+            }
             let l: Vec<Option<f32>> = a.iter().filter(|x| !matches!(x, T::Comma)).map(|t| if t.is("auto") { Some(None) } else { cx.px(s, t).map(Some) }).collect::<Option<_>>()?;
             set!(clip = Some(l.try_into().ok()?))
         }

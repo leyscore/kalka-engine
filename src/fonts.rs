@@ -180,6 +180,10 @@ impl Face {
             self.fref.glyph_metrics(FSize::unscaled(), LocationRef::new(&self.coords)).advance_width(GlyphId::new(g)).unwrap_or(0.0) / self.upem
         })
     }
+    /// Avance verticale, en cadratins, si la police la donne.
+    pub fn vadv(&self, g: u32) -> Option<f32> {
+        Some(self.fref.vmtx().ok()?.advance(GlyphId::new(g))? as f32 / self.upem)
+    }
     pub fn has_feature(&self, t: &[u8; 4]) -> bool {
         self.smcp
             .get_or_init(|| {
@@ -212,6 +216,10 @@ pub struct SFont {
 impl SFont {
     pub fn line(&self) -> f32 {
         self.asc + self.desc + self.gap
+    }
+    /// Avance d'un caractère debout quand la police n'a pas de mesures verticales.
+    pub fn upright(&self) -> f32 {
+        self.asc.round() + self.desc.round()
     }
     pub fn xh(&self) -> f32 {
         self.face.m[3] * self.size
@@ -917,7 +925,10 @@ impl Fonts {
         let f = self.primary(st);
         let a = |c: u32| f.face.gid(c).map(|g| f.face.adv(g) * f.size);
         let v = st.wm.vertical() && st.orient == TextOrient::Upright;
-        [f.xh(), if v { f.size } else { a(0x30).unwrap_or(f.size * 0.5) }, f.face.m[4] * f.size, a(0x6c34).unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
+        let zero = if v { f.face.gid(0x30).and_then(|g| f.face.vadv(g)).map_or(f.upright(), |x| x * f.size) } else { a(0x30).unwrap_or(f.size * 0.5) };
+        // ic : la première police qui a le caractère 水
+        let ic = a(0x6c34).or_else(|| self.list(st).iter().find_map(|p| p.f.face.gid(0x6c34).map(|g| p.f.face.adv(g) * p.f.size)));
+        [f.xh(), zero, f.face.m[4] * f.size, ic.unwrap_or(f.size), f.asc + f.desc + f.gap.round()]
     }
     fn fallback(&self, c: u32, st: &Style, emoji: bool) -> Option<Rc<SFont>> {
         let k = (c, st.font_size.to_bits(), emoji, st.weight as u32 * 2 + (st.fstyle != FontStyle::Normal) as u32);
@@ -1186,11 +1197,12 @@ impl Fonts {
                 continue;
             }
             let k = f.size / f.face.upem;
+            let plain = (r.up && f.face.fref.vmtx().is_err()).then(|| f.upright());
             for (g, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
                 out.push(Glyph {
                     id: g.glyph_id,
                     font: f.clone(),
-                    adv: if r.up { -p.y_advance as f32 * k } else { p.x_advance as f32 * k },
+                    adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else { p.x_advance as f32 * k },
                     xo: p.x_offset as f32 * k,
                     yo: -p.y_offset as f32 * k,
                     cl: g.cluster,

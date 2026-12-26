@@ -154,13 +154,6 @@ pub struct Carry {
     anons: Anons,
 }
 
-const QUOTES: &[(&str, [&str; 4])] = &[
-    ("fr", ["« ", " »", "‹ ", " ›"]), ("de", ["„", "“", "‚", "‘"]), ("es", ["“", "”", "‘", "’"]), ("it", ["“", "”", "‘", "’"]), ("ja", ["「", "」", "『", "』"]),
-    ("ru", ["«", "»", "„", "“"]), ("pl", ["„", "”", "‚", "’"]), ("sv", ["”", "”", "’", "’"]), ("fi", ["”", "”", "’", "’"]), ("da", ["“", "”", "‘", "’"]),
-    ("nl", ["“", "”", "‘", "’"]), ("zh-hant", ["「", "」", "『", "』"]), ("zh", ["“", "”", "‘", "’"]), ("cs", ["„", "“", "‚", "‘"]), ("hu", ["„", "”", "»", "«"]),
-    ("uk", ["«", "»", "„", "“"]), ("no", ["«", "»", "‘", "’"]), ("el", ["«", "»", "“", "”"]),
-];
-
 impl<'a> Builder<'a> {
     pub fn new(c: &'a Cascade<'a>, res: &'a Res, depth: u32) -> Builder<'a> {
         let st = |n: usize| c.styles.get(n).and_then(|s| s.as_ref());
@@ -354,7 +347,7 @@ impl<'a> Builder<'a> {
             }
         }
     }
-    fn quotes(&self, st: &Style, d: i32, open: bool) -> String {
+    fn quotes(&self, st: &Style, el: Option<NodeId>, d: i32, open: bool) -> String {
         let d = d.max(0) as usize;
         if let Some(q) = &st.quotes {
             if q.is_empty() {
@@ -363,8 +356,9 @@ impl<'a> Builder<'a> {
             let p = &q[d.min(q.len() - 1)];
             return if open { p.0.to_string() } else { p.1.to_string() };
         }
-        let l = st.lang.to_ascii_lowercase();
-        let q = QUOTES.iter().find(|x| l == x.0 || l.starts_with(&format!("{}-", x.0))).map(|x| x.1).unwrap_or(["“", "”", "‘", "’"]);
+        // La langue est celle qui entoure l'élément cité
+        let up = el.and_then(|e| self.c.dom.parent(e)).and_then(|p| self.c.styles.get(p)?.clone());
+        let q = crate::quotes::of(up.map(|p| p.lang.clone()).as_ref().unwrap_or(&st.lang));
         q[(d.min(1)) * 2 + !open as usize].to_string()
     }
     fn image_box(&self, st: &Rc<Style>, i: &Img, node: Option<NodeId>) -> Option<B> {
@@ -411,14 +405,14 @@ impl<'a> Builder<'a> {
                 }
                 Content::OpenQuote => {
                     let mut q = self.quote.borrow_mut();
-                    s.push_str(&self.quotes(st, *q, true));
+                    s.push_str(&self.quotes(st, el, *q, true));
                     *q += 1
                 }
                 Content::CloseQuote => {
                     let mut q = self.quote.borrow_mut();
                     if *q > 0 {
                         *q -= 1;
-                        s.push_str(&self.quotes(st, *q, false))
+                        s.push_str(&self.quotes(st, el, *q, false))
                     }
                 }
                 Content::NoOpen => *self.quote.borrow_mut() += 1,

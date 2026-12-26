@@ -34,6 +34,7 @@ mod page;
 mod paint;
 mod props;
 mod raster;
+mod quotes;
 mod read;
 mod res;
 mod shapes;

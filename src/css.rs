@@ -560,7 +560,8 @@ impl<'a> Parser<'a> {
     }
     fn rules(&mut self, t: &[T], cx: &Ctx, top: bool) {
         let mut i = 0;
-        let mut imports = top;
+        // @import, puis @namespace, seulement avant les autres règles
+        let (mut imports, mut spaces) = (top, top);
         while i < t.len() {
             match &t[i] {
                 T::Ws | T::Cdx => i += 1,
@@ -575,9 +576,10 @@ impl<'a> Parser<'a> {
                     };
                     let nl = n.to_ascii_lowercase();
                     if matches!(nl.as_str(), "media" | "supports" | "font-face" | "namespace" | "keyframes" | "-webkit-keyframes" | "page" | "counter-style" | "property" | "container" | "scope" | "starting-style" | "font-feature-values" | "font-palette-values" | "position-try" | "view-transition") || nl == "layer" && block.is_some() {
-                        imports = false
+                        imports = false;
+                        spaces &= nl == "namespace"
                     }
-                    if nl != "import" || imports {
+                    if nl != "import" && nl != "namespace" || nl == "import" && imports || nl == "namespace" && spaces {
                         self.at_rule(&nl, trim(&t[i + 1..j]), block, cx);
                     }
                     i = j + 1;
@@ -589,7 +591,7 @@ impl<'a> Parser<'a> {
                     }
                     if let Some(T::Block(_, b)) = t.get(j) {
                         if self.style_rule(trim(&t[i..j]), b, cx) {
-                            imports = false
+                            (imports, spaces) = (false, false)
                         }
                     }
                     i = j + 1;
@@ -599,7 +601,7 @@ impl<'a> Parser<'a> {
     }
     /// Faux si la règle est ignorée.
     fn style_rule(&mut self, prelude: &[T], body: &[T], cx: &Ctx) -> bool {
-        let sp = SelParser { ns: &self.ns, parent: cx.parent.as_ref(), forgiving: false, scope: cx.scope.is_some() };
+        let sp = SelParser { ns: &self.ns, parent: cx.parent.as_ref(), forgiving: false, scope: cx.scope.is_some(), strict: false };
         let Some(sel) = sp.list(prelude, cx.parent.is_some()) else { return false };
         let sel = Rc::new(sel);
         let c2 = Ctx { parent: Some(sel.clone()), ..cx.clone() };
@@ -672,7 +674,7 @@ impl<'a> Parser<'a> {
                 }
             }
             ("supports", Some(b)) => {
-                if supports(pre, &self.env) {
+                if supports(pre, &self.env, &self.ns) {
                     group(self, &b, cx)
                 }
             }
@@ -708,7 +710,7 @@ impl<'a> Parser<'a> {
             }
             ("scope", Some(b)) => {
                 let nw = no_ws(pre);
-                let sp = SelParser { ns: &self.ns, parent: cx.parent.as_ref(), forgiving: true, scope: false };
+                let sp = SelParser { ns: &self.ns, parent: cx.parent.as_ref(), forgiving: true, scope: false, strict: false };
                 let mut sc = Scope { start: vec![], end: vec![] };
                 let mut k = 0;
                 if let Some(T::Block('(', a)) = nw.first() {
@@ -717,7 +719,7 @@ impl<'a> Parser<'a> {
                 }
                 if nw.get(k).is_some_and(|t| t.is("to")) {
                     if let Some(T::Block('(', a)) = nw.get(k + 1) {
-                        let sp = SelParser { ns: &self.ns, parent: None, forgiving: true, scope: true };
+                        let sp = SelParser { ns: &self.ns, parent: None, forgiving: true, scope: true, strict: false };
                         sc.end = sp.list(a, false).unwrap_or_default();
                     }
                 }
@@ -816,7 +818,7 @@ impl<'a> Parser<'a> {
                 }
                 if let Some(T::Func(f, a)) = rest.first() {
                     if &**f == "supports" {
-                        if !(supports(a, &self.env) || parse_decl(a).is_some_and(|d| (self.env.supports)(&d.name, &d.value))) {
+                        if !(supports(a, &self.env, &self.ns) || parse_decl(a).is_some_and(|d| (self.env.supports)(&d.name, &d.value))) {
                             return;
                         }
                         rest = trim(&rest[1..]);
@@ -847,48 +849,24 @@ pub fn decls(b: &[T]) -> Vec<Decl> {
 // ---------------------------------------------------------------- Requêtes média
 
 /// Combine not / and / or ; `leaf` tranche une condition entre parenthèses.
+/// Sans parenthèses, `not` est seul, et `and` ne se mélange pas à `or`.
 pub fn cond_expr(t: &[T], leaf: &mut dyn FnMut(&T) -> Option<bool>) -> Option<bool> {
     let nw = no_ws(t);
-    let mut i = 0;
-    let mut acc: Option<bool> = None;
-    let mut op = 0;
-    if nw.is_empty() {
+    if nw.first()?.is("not") {
+        return if nw.len() == 2 { cond_leaf(&nw[1], leaf).map(|x| !x) } else { None };
+    }
+    let word = nw.get(1);
+    let or = word.is_some_and(|w| w.is("or"));
+    if nw.len() % 2 == 0 || !nw.iter().skip(1).step_by(2).all(|w| w.is(if or { "or" } else { "and" })) || nw.iter().step_by(2).any(|x| x.ident().is_some()) {
         return None;
     }
-    while i < nw.len() {
-        let mut neg = false;
-        if nw[i].is("not") {
-            neg = true;
-            i += 1;
-        }
-        let v = cond_leaf(nw.get(i)?, leaf);
-        let v = if neg { v.map(|x| !x) } else { v };
-        i += 1;
-        acc = match (op, acc) {
-            (0, _) => v,
-            (1, a) => match (a, v) {
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (Some(true), Some(true)) => Some(true),
-                _ => None,
-            },
-            (_, a) => match (a, v) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (Some(false), Some(false)) => Some(false),
-                _ => None,
-            },
-        };
-        if i < nw.len() {
-            op = if nw[i].is("and") {
-                1
-            } else if nw[i].is("or") {
-                2
-            } else {
-                return None;
-            };
-            i += 1;
-            if i >= nw.len() {
-                return None;
-            }
+    // Le résultat certain d'un membre (vrai pour « ou », faux pour « et ») l'emporte sur l'inconnu
+    let mut acc = Some(!or);
+    for x in nw.iter().step_by(2) {
+        match cond_leaf(x, leaf) {
+            Some(v) if v == or => return Some(or),
+            None => acc = None,
+            _ => {}
         }
     }
     acc
@@ -905,15 +883,28 @@ fn cond_leaf(t: &T, leaf: &mut dyn FnMut(&T) -> Option<bool>) -> Option<bool> {
     leaf(t)
 }
 
-pub fn supports(t: &[T], env: &Env) -> bool {
+const AT_RULES: &[&str] = &[
+    "charset", "container", "counter-style", "font-face", "font-feature-values", "font-palette-values", "function", "import", "keyframes", "-webkit-keyframes", "layer", "media", "namespace",
+    "navigation", "page", "position-try", "property", "scope", "starting-style", "supports", "view-transition", "stylistic", "styleset", "character-variant", "swash", "ornaments", "annotation",
+    "top-left-corner", "top-left", "top-center", "top-right", "top-right-corner", "bottom-left-corner", "bottom-left", "bottom-center", "bottom-right", "bottom-right-corner",
+    "left-top", "left-middle", "left-bottom", "right-top", "right-middle", "right-bottom",
+];
+const FONT_FORMATS: &[&str] = &["collection", "opentype", "truetype", "woff", "woff2"];
+const FONT_TECHS: &[&str] = &[
+    "features-opentype", "features-aat", "color-colrv0", "color-colrv1", "color-sbix", "color-cbdt", "variations", "palettes",
+];
+
+pub fn supports(t: &[T], env: &Env, ns: &[(String, String)]) -> bool {
+    let known = |a: &[T], l: &[&str]| matches!(no_ws(a).as_slice(), [T::Ident(n)] if l.contains(&n.to_ascii_lowercase().as_str()));
     cond_expr(t, &mut |x| match x {
         T::Block('(', a) => Some(parse_decl(a).is_some_and(|d| d.name.starts_with("--") || d.has_var || (env.supports)(&d.name, &d.value))),
-        T::Func(n, a) if &**n == "selector" => {
-            Some(SelParser { ns: &[], parent: None, forgiving: false, scope: false }.list(a, false).is_some())
-        }
-        T::Func(n, a) if &**n == "font-tech" => Some(!to_text(a).contains("incremental")),
-        T::Func(n, a) if &**n == "font-format" => Some(!to_text(a).contains("svg") && !to_text(a).contains("embedded")),
-        T::Func(n, a) if &**n == "at-rule" => Some(to_text(a).starts_with('@')),
+        T::Func(n, a) => Some(match &**n {
+            "selector" => split_comma(a).len() == 1 && SelParser { ns, parent: None, forgiving: false, scope: false, strict: true }.list(a, false).is_some(),
+            "font-tech" => known(a, FONT_TECHS),
+            "font-format" => known(a, FONT_FORMATS),
+            "at-rule" => matches!(no_ws(a).as_slice(), [T::At(n)] if AT_RULES.contains(&n.to_ascii_lowercase().as_str())),
+            _ => false,
+        }),
         _ => Some(false),
     })
     .unwrap_or(false)
@@ -1017,37 +1008,96 @@ pub enum Fv {
     Id(&'static str),
 }
 
+/// Mots permis pour chaque critère ; un autre mot rend la requête inconnue.
+const MEDIA_WORDS: &[(&str, &str)] = &[
+    ("orientation", "portrait landscape"), ("color-gamut", "srgb p3 rec2020"), ("hover any-hover", "none hover"), ("pointer any-pointer", "none coarse fine"),
+    ("prefers-color-scheme", "light dark"), ("prefers-reduced-motion prefers-reduced-transparency prefers-reduced-data", "no-preference reduce"),
+    ("prefers-contrast", "no-preference more less custom"), ("forced-colors", "none active"), ("inverted-colors", "none inverted"), ("scripting", "none initial-only enabled"),
+    ("update", "none slow fast"), ("scan", "interlace progressive"), ("overflow-block", "none scroll paged"), ("overflow-inline", "none scroll"),
+    ("display-mode", "browser minimal-ui standalone fullscreen window-controls-overlay borderless tabbed picture-in-picture"), ("dynamic-range video-dynamic-range", "standard high"),
+];
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    Num,
+    Len,
+    Res,
+}
+/// Nombre, longueur ou définition, avec les fonctions de calcul.
+fn math(t: &T, len: &dyn Fn(f32, &str) -> Option<f32>) -> Option<(f32, Unit)> {
+    fn sum(t: &[T], len: &dyn Fn(f32, &str) -> Option<f32>) -> Option<(f32, Unit)> {
+        let t = no_ws(t);
+        let mut r: Option<(f32, Unit)> = None;
+        for part in t.split_inclusive(|x| matches!(x, T::Delim('+' | '-'))).scan(1.0, |sg, p| {
+            let s = *sg;
+            *sg = if matches!(p.last(), Some(T::Delim('-'))) { -1.0 } else { 1.0 };
+            Some((s, p))
+        }) {
+            let (sg, p) = part;
+            let p = if matches!(p.last(), Some(T::Delim('+' | '-'))) { &p[..p.len() - 1] } else { p };
+            let mut v = math(p.first()?, len)?;
+            for x in p[1..].chunks(2) {
+                let [T::Delim(o), b] = x else { return None };
+                let b = math(b, len)?;
+                v = match (o, v.1, b.1) {
+                    ('*', u, Unit::Num) | ('*', Unit::Num, u) => (v.0 * b.0, u),
+                    ('/', u, Unit::Num) => (v.0 / b.0, u),
+                    ('/', a, c) if a == c => (v.0 / b.0, Unit::Num),
+                    _ => return None,
+                }
+            }
+            r = Some(match r {
+                None => (sg * v.0, v.1),
+                Some(a) if a.1 == v.1 => (a.0 + sg * v.0, a.1),
+                _ => return None,
+            })
+        }
+        r
+    }
+    match t {
+        T::Num(v, _) => Some((*v, Unit::Num)),
+        T::Dim(v, u) => match &**u {
+            "dppx" | "x" => Some((*v, Unit::Res)),
+            "dpi" => Some((v / 96.0, Unit::Res)),
+            "dpcm" => Some((v * 2.54 / 96.0, Unit::Res)),
+            _ => Some((len(*v, u)?, Unit::Len)),
+        },
+        T::Block('(', a) => sum(a, len),
+        T::Func(n, a) => {
+            let l: Vec<(f32, Unit)> = split_comma(a).into_iter().map(|x| sum(x, len)).collect::<Option<_>>()?;
+            if l.iter().any(|x| x.1 != l[0].1) {
+                return None;
+            }
+            let u = l.first()?.1;
+            Some(match (&**n, l.as_slice()) {
+                ("calc", [a]) => *a,
+                ("sign", [a]) => (if a.0 == 0.0 { 0.0 } else { a.0.signum() }, Unit::Num),
+                ("abs", [a]) => (a.0.abs(), u),
+                ("min", l) => (l.iter().map(|x| x.0).fold(f32::INFINITY, f32::min), u),
+                ("max", l) => (l.iter().map(|x| x.0).fold(f32::NEG_INFINITY, f32::max), u),
+                ("clamp", [a, b, c]) => (b.0.min(c.0).max(a.0), u),
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Évalue `(min-width: 3px)`, `(400px <= width < 900px)`, `(hover)`…
 pub fn feature(a: &[T], get: &mut dyn FnMut(&str) -> Option<Fv>, len: &dyn Fn(f32, &str) -> Option<f32>) -> Option<bool> {
     let nw = no_ws(a);
+    let one = |t: &T| math(t, len);
     let val = |t: &[T], like: &Fv| -> Option<f32> {
         match (t, like) {
-            ([T::Num(a, _), T::Delim('/'), T::Num(b, _)], Fv::Ratio(_)) => Some(a / b),
-            ([T::Num(a, _)], Fv::Ratio(_) | Fv::Num(_)) => Some(*a),
-            ([T::Num(a, _)], Fv::Len(_)) if *a == 0.0 => Some(0.0),
-            ([T::Dim(v, u)], Fv::Len(_)) => len(*v, u),
-            ([T::Dim(v, u)], Fv::Res(_)) => match &**u {
-                "dppx" | "x" => Some(*v),
-                "dpi" => Some(v / 96.0),
-                "dpcm" => Some(v * 2.54 / 96.0),
+            // 0/0 et n/0 : infini
+            ([a, T::Delim('/'), b], Fv::Ratio(_)) => match (one(a)?, one(b)?) {
+                ((a, Unit::Num), (b, Unit::Num)) => Some(if b <= 0.0 { f32::INFINITY } else { a / b }),
                 _ => None,
             },
-            ([T::Func(n, c)], Fv::Len(_)) if &**n == "calc" => {
-                // Somme simple de longueurs
-                let c = no_ws(c);
-                let mut s = 0.0;
-                let mut sg = 1.0;
-                for x in &c {
-                    match x {
-                        T::Delim('+') => sg = 1.0,
-                        T::Delim('-') => sg = -1.0,
-                        T::Dim(v, u) => s += sg * len(*v, u)?,
-                        T::Num(v, _) if *v == 0.0 => {}
-                        _ => return None,
-                    }
-                }
-                Some(s)
-            }
+            ([t], _) => match (one(t)?, like) {
+                ((v, Unit::Num), Fv::Ratio(_) | Fv::Num(_)) | ((v, Unit::Len), Fv::Len(_)) | ((v, Unit::Res), Fv::Res(_)) => Some(v),
+                ((_, Unit::Num), Fv::Len(_)) if matches!(t, T::Num(v, _) if *v == 0.0) => Some(0.0),
+                _ => None,
+            },
             _ => None,
         }
     };
@@ -1078,7 +1128,9 @@ pub fn feature(a: &[T], get: &mut dyn FnMut(&str) -> Option<Fv>, len: &dyn Fn(f3
             };
             let f = get(&base)?;
             if let (Fv::Id(s), [T::Ident(x)]) = (&f, v) {
-                return if op != 0 { None } else { Some(x.eq_ignore_ascii_case(s) || (base == "color-gamut" && x.eq_ignore_ascii_case("srgb"))) };
+                let x = x.to_ascii_lowercase();
+                let known = MEDIA_WORDS.iter().find(|w| w.0.split(' ').any(|n| n == base)).is_none_or(|w| w.1.split(' ').any(|v| v == x));
+                return if op != 0 || !known { None } else { Some(x == *s) };
             }
             let x = val(v, &f)?;
             let y = num(&f)?;
@@ -1218,13 +1270,15 @@ impl Selector {
 
 /// Liste de sélecteurs écrite à part ; vide si elle est fausse.
 pub fn selectors(s: &str) -> Vec<Selector> {
-    SelParser { ns: &[], parent: None, forgiving: false, scope: false }.list(&tokenize(s), false).unwrap_or_default()
+    SelParser { ns: &[], parent: None, forgiving: false, scope: false, strict: false }.list(&tokenize(s), false).unwrap_or_default()
 }
 pub struct SelParser<'a> {
     pub ns: &'a [(String, String)],
     pub parent: Option<&'a Rc<Vec<Selector>>>,
     pub forgiving: bool,
     pub scope: bool,
+    /// Dans @supports : une liste tolérante n'excuse plus un sélecteur inconnu.
+    pub strict: bool,
 }
 
 const PSEUDO_ELEMS: &[&str] = &[
@@ -1266,7 +1320,7 @@ impl<'a> SelParser<'a> {
         Some(out)
     }
     fn sub(&self, forgiving: bool) -> SelParser<'a> {
-        SelParser { ns: self.ns, parent: self.parent, forgiving, scope: self.scope }
+        SelParser { ns: self.ns, parent: self.parent, forgiving: forgiving && !self.strict, scope: self.scope, strict: self.strict }
     }
     /// Renvoie aussi le combinateur initial (pour :has et l'imbrication).
     fn complex(&self, t: &[T], nested: bool) -> Option<(Option<Comb>, Selector)> {
@@ -1385,7 +1439,7 @@ impl<'a> SelParser<'a> {
                             T::Ident(n) => {
                                 let n = n.to_ascii_lowercase();
                                 if el || matches!(n.as_str(), "before" | "after" | "first-line" | "first-letter") {
-                                    if !PSEUDO_ELEMS.contains(&n.as_str()) && !n.starts_with("-webkit-") {
+                                    if !PSEUDO_ELEMS.contains(&n.as_str()) && (self.strict || !n.starts_with("-webkit-")) {
                                         return None;
                                     }
                                     let nn = match n.as_str() {
@@ -1464,7 +1518,14 @@ impl<'a> SelParser<'a> {
                                         })
                                         .collect::<Option<_>>()?,
                                 )),
-                                ("dir", false) => v.push(Simple::Dir(trim(a).first()?.is("rtl"))),
+                                ("dir", false) => {
+                                    let [T::Ident(d)] = trim(a) else { return None };
+                                    v.push(match d.to_ascii_lowercase().as_str() {
+                                        "ltr" => Simple::Dir(false),
+                                        "rtl" => Simple::Dir(true),
+                                        _ => Simple::Never,
+                                    })
+                                }
                                 ("host" | "host-context", false) => v.push(Simple::Host(Some(Rc::new(self.sub(false).list(a, false)?)))),
                                 ("state", false) => v.push(Simple::Never),
                                 ("slotted", true) => v.push(Simple::Slotted(Rc::new(self.sub(false).list(a, false)?))),
@@ -1516,6 +1577,10 @@ impl<'a> SelParser<'a> {
         Some((lead, s))
     }
     fn attr(&self, a: &[T]) -> Option<Simple> {
+        // Le préfixe et le nom se touchent
+        if a.windows(2).any(|w| matches!(w, [T::Delim('|'), T::Ws])) || a.windows(3).any(|w| matches!(w, [T::Ident(_), T::Ws, T::Delim('|')]) && !matches!(w[2], T::Delim('='))) && !a.iter().any(|x| matches!(x, T::Delim('='))) {
+            return None;
+        }
         let a = no_ws(a);
         let mut i = 0;
         // Préfixe d'espace de noms ignoré

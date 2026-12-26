@@ -1545,7 +1545,7 @@ impl<'a> Cascade<'a> {
                         let ok = cond.first().is_some_and(|t| t.is("else"))
                             || cond_expr(cond, &mut |t| match t {
                                 T::Func(f, a) if &**f == "media" => Some(media_query(a, &env) || media_query(&[T::Block('(', a.clone())], &env)),
-                                T::Func(f, a) if &**f == "supports" => Some(supports(a, &env) || supports(&[T::Block('(', a.clone())], &env)),
+                                T::Func(f, a) if &**f == "supports" => Some(supports(a, &env, &[]) || supports(&[T::Block('(', a.clone())], &env, &[])),
                                 T::Func(f, a) if &**f == "style" => self.style_query(a, vars, None),
                                 _ => None,
                             })
