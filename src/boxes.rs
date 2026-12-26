@@ -1633,7 +1633,7 @@ impl<'a> Builder<'a> {
             "video" => {
                 let i = e.attr("poster").and_then(|p| self.res.image(&crate::res::join(&self.c.url, p)));
                 let over = e.attr("controls").map(|_| crate::media::controls(true, i.is_none(), self.depth));
-                rep(Repl { over, ..i.map_or(empty(Some(300.0), Some(150.0), Some(2.0)), repl) })
+                rep(Repl { over, ..i.map_or(empty(Some(300.0), Some(150.0), None), repl) })
             }
             "audio" => rep(Repl { over: Some(crate::media::controls(false, false, self.depth)), ..empty(Some(300.0), Some(54.0), None) }),
             "iframe" | "frame" | "object" | "embed" => {

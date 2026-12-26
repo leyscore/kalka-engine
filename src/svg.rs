@@ -593,8 +593,8 @@ pub fn intrinsic(d: &Dom, n: NodeId, _s: &Style) -> Size3 {
     let (w, h) = (g("width"), g("height"));
     let vb = vbox(d.attr(n, "viewBox")).filter(|b| b[2] > 0.0 && b[3] > 0.0);
     let ratio = match (vb, w, h) {
-        (Some(b), _, _) => Some(b[2] / b[3]),
         (_, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        (Some(b), _, _) => Some(b[2] / b[3]),
         _ => None,
     };
     (w, h, ratio)
