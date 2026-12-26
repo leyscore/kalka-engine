@@ -468,7 +468,7 @@ impl L<'_> {
                 let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
                 let mbp = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie) + sum(&ma, ax.is, ax.ie);
                 match sz_min(ks, v) {
-                    Size::Auto if ks.scrolls() => mbp,
+                    Size::Auto if ks.scrolls() || loose(pl, 1, s, n) => mbp,
                     Size::Auto => c.0,
                     m => self.item_size(p, k, m, true, None, w, None).map(|x| x + sum(&ma, ax.is, ax.ie)).unwrap_or(mbp),
                 }
@@ -703,7 +703,7 @@ impl L<'_> {
                         let (bo, pa) = (self.border(k), self.padding(k, aw));
                         let mbp = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) + m;
                         match sz_min(ks, !v) {
-                            Size::Auto if ks.scrolls() => mbp,
+                            Size::Auto if ks.scrolls() || loose(&pl, 0, s, n) => mbp,
                             Size::Auto => h,
                             z => self.item_size(st, k, z, false, None, aw, None).map(|x| x + m).unwrap_or(mbp),
                         }
@@ -764,6 +764,11 @@ impl L<'_> {
             }
             None => self.bsize(b, cs, w, ih + top + bot),
         };
+        // Hauteur trouvée : les pourcentages des rangées et de leurs écarts la suivent
+        let pct = |t: &Track| [&t.min, &t.max].iter().any(|s| matches!(s, Ts::Len(l) if l.has_pct())) || t.fit.as_ref().is_some_and(|l| l.has_pct());
+        if hdef.is_none() && cs.fh.is_none() && sub.ax[0].is_none() && (st.gap.0.as_ref().is_some_and(|g| g.has_pct()) || pl.ax[0].tracks.iter().any(pct)) {
+            return self.grid(b, &Cs { fh: Some(h), fdef: true, ..*cs });
+        }
         let ih = (h - top - bot).max(0.0);
         let mut rp = pos(&rows, &gr, if sub.ax[0].is_some() { al(Al::Start) } else { st.ac }, ih, 0);
         let rp0 = rp.clone();
@@ -927,71 +932,89 @@ impl L<'_> {
             let r1 = fb.iter().map(|f| f.0).max();
             fb.iter().filter(|f| Some(f.0) == r1).max_by_key(|f| f.1).map(|f| f.2)
         };
+        // Zone visée par un positionné ; auto = bord de retrait
+        let edge = |ks: &Style, i: usize, p: &[(f32, f32)], lo: f32, hi: f32, o: f32| -> (f32, f32) {
+            let find = |g: &GridLine, end: bool| -> Option<i32> {
+                if g.is_auto() || g.span {
+                    return None;
+                }
+                let names = &pl.ax[i].names;
+                let ln = if let Some(n) = &g.name {
+                    let full: Rc<str> = format!("{n}-{}", if end { "end" } else { "start" }).into();
+                    let v: Vec<usize> = names.iter().enumerate().filter(|(_, v)| v.contains(n) || (g.n == 0 && v.contains(&full))).map(|x| x.0).collect();
+                    let want = if g.n == 0 { 1 } else { g.n };
+                    *(if want > 0 { v.get(want as usize - 1) } else { v.len().checked_sub((-want) as usize).and_then(|k| v.get(k)) })? as i32
+                } else {
+                    let ex = pl.off[i];
+                    let tpl = expand(if i == 0 { &st.trows } else { &st.tcols }, if i == 0 { hdef } else { Some(cw) }, gap[i], false, sp[i]).tracks.len().max(if i == 0 { st.areas.len() } else { st.areas.first().map(|r| r.len()).unwrap_or(0) }) as i32;
+                    if g.n > 0 { ex + g.n - 1 } else { ex + tpl + 1 + g.n }
+                };
+                Some(ln)
+            };
+            let place = |ln: i32, end: bool| -> Option<f32> {
+                if ln == 0 && p.is_empty() {
+                    return Some(o);
+                }
+                if ln < 0 || ln as usize > p.len() || p.is_empty() {
+                    return None;
+                }
+                let ln = ln as usize;
+                Some(o + if end && ln > 0 || ln == p.len() { p[ln - 1].0 + p[ln - 1].1 } else { p[ln].0 })
+            };
+            let (gs, ge) = (&ks.gline[i], &ks.gline[i + 2]);
+            let (mut s, mut e) = (find(gs, false), find(ge, true));
+            // Une étendue se compte depuis l'autre bord, s'il est donné
+            if ge.span && ge.name.is_none() {
+                e = s.map(|s| s + ge.n.max(1))
+            } else if gs.span && gs.name.is_none() {
+                s = e.map(|e| e - gs.n.max(1))
+            }
+            let (s, e) = (s.and_then(|l| place(l, false)), e.and_then(|l| place(l, true)));
+            let (a, z) = (s.unwrap_or(lo), e.unwrap_or(hi));
+            if let (Some(_), Some(_)) = (s, e) {
+                if z < a {
+                    return (z, a - z);
+                }
+            }
+            (a, (z - a).max(0.0))
+        };
+        let zone = |ks: &Style| -> (f32, f32, f32, f32) {
+            let (x, aw) = edge(ks, 1, &cp, bo[a.is], w - bo[a.ie], start);
+            let (y, ah) = edge(ks, 0, &rp, bo[a.bs], h - bo[a.be], top);
+            (x, aw, y, ah)
+        };
+        let holds = |ks: &Style| if ks.pos == Pos::Fixed { Self::fixed_cb(st) } else { Self::abs_cb(st, &FK::Box, false) };
+        let owns = |ks: &Style| holds(ks) && ks.gline.iter().any(|g| !g.is_auto());
+        let rect = |(x, aw, y, ah): (f32, f32, f32, f32)| {
+            let (px, py) = Asm::phys(wm, st.dir, x, y, aw, ah, w, h);
+            if v { Rect::new(px, py, ah, aw) } else { Rect::new(px, py, aw, ah) }
+        };
         for k in b.kids.iter().filter(|k| k.oof()) {
             let ks = &k.st;
-            // Zone visée par un positionné ; auto = bord de retrait
-            let edge = |i: usize, p: &[(f32, f32)], lo: f32, hi: f32, o: f32| -> (f32, f32) {
-                let find = |g: &GridLine, end: bool| -> Option<i32> {
-                    if g.is_auto() || g.span {
-                        return None;
-                    }
-                    let names = &pl.ax[i].names;
-                    let ln = if let Some(n) = &g.name {
-                        let full: Rc<str> = format!("{n}-{}", if end { "end" } else { "start" }).into();
-                        let v: Vec<usize> = names.iter().enumerate().filter(|(_, v)| v.contains(n) || (g.n == 0 && v.contains(&full))).map(|x| x.0).collect();
-                        let want = if g.n == 0 { 1 } else { g.n };
-                        *(if want > 0 { v.get(want as usize - 1) } else { v.len().checked_sub((-want) as usize).and_then(|k| v.get(k)) })? as i32
-                    } else {
-                        let ex = pl.off[i];
-                        let tpl = expand(if i == 0 { &st.trows } else { &st.tcols }, if i == 0 { hdef } else { Some(cw) }, gap[i], false, sp[i]).tracks.len().max(if i == 0 { st.areas.len() } else { st.areas.first().map(|r| r.len()).unwrap_or(0) }) as i32;
-                        if g.n > 0 { ex + g.n - 1 } else { ex + tpl + 1 + g.n }
-                    };
-                    Some(ln)
-                };
-                let place = |ln: i32, end: bool| -> Option<f32> {
-                    if ln < 0 || ln as usize > p.len() || p.is_empty() {
-                        return None;
-                    }
-                    let ln = ln as usize;
-                    Some(o + if end && ln > 0 || ln == p.len() { p[ln - 1].0 + p[ln - 1].1 } else { p[ln].0 })
-                };
-                let (gs, ge) = (&ks.gline[i], &ks.gline[i + 2]);
-                let (mut s, mut e) = (find(gs, false), find(ge, true));
-                // Une étendue se compte depuis l'autre bord, s'il est donné
-                if ge.span && ge.name.is_none() {
-                    e = s.map(|s| s + ge.n.max(1))
-                } else if gs.span && gs.name.is_none() {
-                    s = e.map(|e| e - gs.n.max(1))
-                }
-                let (s, e) = (s.and_then(|l| place(l, false)), e.and_then(|l| place(l, true)));
-                let (a, z) = (s.unwrap_or(lo), e.unwrap_or(hi));
-                if let (Some(_), Some(_)) = (s, e) {
-                    if z < a {
-                        return (z, a - z);
-                    }
-                }
-                (a, (z - a).max(0.0))
-            };
-            let any = ks.gline.iter().any(|g| !g.is_auto());
-            let (x, aw) = edge(1, &cp, bo[a.is], w - bo[a.ie], start);
-            let (y, ah) = edge(0, &rp, bo[a.bs], h - bo[a.be], top);
-            let r = any.then(|| {
-                let (px, py) = Asm::phys(wm, st.dir, x, y, aw, ah, w, h);
-                if v { Rect::new(px, py, ah, aw) } else { Rect::new(px, py, aw, ah) }
-            });
-            let (sx, sw, sy, sh) = if Self::abs_cb(st, &FK::Box, false) { (x, aw, y, ah) } else { (start, cw, top, ih) };
-            let at = |al: Align| match al.k {
+            let (x, aw, y, ah) = zone(ks);
+            let (sx, sw, sy, sh) = if holds(ks) { (x, aw, y, ah) } else { (start, cw, top, ih) };
+            let ka = Ax::of(ks);
+            let at = |al: Align, i0: usize| match al.k {
                 Al::Center | Al::AnchorCenter => 1u8,
-                Al::End | Al::FlexEnd | Al::SelfEnd | Al::LastBaseline => 2,
+                // Bord propre à l'enfant
+                Al::SelfStart | Al::SelfEnd => if (ka.is == i0 || ka.bs == i0) == (al.k == Al::SelfStart) { 0 } else { 2 },
+                Al::End | Al::FlexEnd | Al::LastBaseline => 2,
                 Al::Right if !st.rtl() => 2,
                 Al::Left if st.rtl() => 2,
                 _ => 0,
             };
-            let (ja, aa) = (at(self_al(k, true)), at(self_al(k, false)));
+            let (ja, aa) = (at(self_al(k, true), a.is), at(self_al(k, false), a.bs));
             let p = |k: u8, s: f32| [0.0, s / 2.0, s][k as usize];
             let mut o = Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ja, ay: aa, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() };
-            o.area = r;
+            o.area = owns(ks).then(|| rect((x, aw, y, ah)));
             asm.oof.push((sx + p(ja, sw), sy + p(aa, sh), o))
+        }
+        // Les positionnés venus de plus bas visent aussi les lignes de cette grille
+        for (i, bb, f) in asm.v.iter() {
+            let (x, y) = Asm::phys(wm, st.dir, *i, *bb, f.is(wm), f.bs(wm), w, h);
+            for o in f.oof.borrow_mut().iter_mut().filter(|o| owns(&o.bx.st)) {
+                o.area = Some(rect(zone(&o.bx.st)).off(-x, -y))
+            }
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))));
         // Filets entre les pistes
@@ -1076,6 +1099,10 @@ impl L<'_> {
         let h = self.bsize(b, cs, w, c + top + bot);
         self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, x)))
     }
+}
+/// Vrai si un enfant couvre plusieurs pistes dont une flexible : son contenu ne fixe pas leur minimum.
+fn loose(pl: &Placed, ax: usize, s: usize, n: usize) -> bool {
+    n > 1 && pl.ax[ax].tracks.iter().skip(s).take(n).any(|t| matches!(t.max, Ts::Fr(_)))
 }
 /// Hauteur de la zone d'un enfant quand toutes ses rangées ont une longueur écrite.
 fn fixed_area(pl: &Placed, g: &Gi, gap: f32) -> Option<f32> {

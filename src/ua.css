@@ -70,7 +70,7 @@ dialog:not([open]){display:none}
 fieldset{margin-inline:2px;padding-block:.35em .625em;padding-inline:.75em;border:2px groove #c0c0c0;min-inline-size:min-content}
 legend{padding-inline:2px}
 input,textarea,select,button{margin:0;font-family:Arial;font-size:13.333px;font-weight:400;font-style:normal;color:FieldText;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;text-align:start;white-space-collapse:collapse;text-wrap:wrap}
-input{appearance:auto;padding:1px 2px;background-color:Field;border:2px inset light-dark(#767676,#858585);cursor:text;overflow:clip;white-space:nowrap}
+input{appearance:auto;padding:1px 2px;background-color:Field;border:2px inset light-dark(#767676,#858585);cursor:text;overflow:clip!important;white-space:nowrap}
 input:is([type=radio i],[type=checkbox i]){margin:3px 3px 3px 4px;padding:0;background-color:initial;border:initial;cursor:default;box-sizing:border-box}
 input[type=radio i]{margin:3px 3px 0 5px}
 input:is([type=button i],[type=submit i],[type=reset i]),button{appearance:auto;align-items:flex-start;text-align:center;cursor:default;padding-block:1px;padding-inline:6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText}
