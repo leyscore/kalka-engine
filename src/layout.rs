@@ -449,6 +449,8 @@ pub struct L<'a> {
     pub line_brk: RefCell<(Vec<usize>, Vec<bool>)>,
     /// Plus petite hauteur qui a manqué à un enfant à garder avec le précédent
     pub short: std::cell::Cell<f32>,
+    /// Pareil pour une première ligne qui ne tenait pas sous les marges et bords de ses boîtes
+    pub short_top: std::cell::Cell<f32>,
     /// Colonnes de la ligne en cours, pour les flottants qu'elle contient
     pub line_fr: std::cell::Cell<Option<(f32, f32)>>,
     /// Une ligne orpheline est restée faute de place avant elle
@@ -517,6 +519,7 @@ impl<'a> L<'a> {
             item_tail: Default::default(),
             line_brk: Default::default(),
             short: std::cell::Cell::new(f32::MAX),
+            short_top: std::cell::Cell::new(f32::MAX),
             line_fr: Default::default(),
             viol: Default::default(),
             oof_frag: Default::default(),
@@ -2187,11 +2190,11 @@ impl<'a> L<'a> {
             if let Some(fr) = fr.filter(|_| self.mono(k, wm)) {
                 h = crate::brk::taken(fr, pos, h)
             }
-            if let Some(bl) = f.base {
+            // La dernière ligne de base d'un bloc défilant est le bas de sa marge
+            let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none()).then(|| f.bs(wm) + ma[kax.be]);
+            if let Some(bl) = f.base.or(low.filter(|_| st.display == Disp::Cell).map(|l| (l, l))) {
                 let o = top + pos;
-                // La dernière ligne de base d'un bloc défilant est le bas de sa marge
-                let low = if k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none() { f.bs(wm) + ma[kax.be] } else { bl.1 };
-                base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + low))
+                base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + low.unwrap_or(bl.1)))
             }
             let fend = f.end;
             asm.v.push((start + i, top + pos, f));
@@ -2878,11 +2881,13 @@ impl<'a> L<'a> {
                     }
                     h = lo;
                     self.short.set(f32::MAX);
+                    self.short_top.set(f32::MAX);
                     hb = bands(k, h);
                     f = run(Some(hb));
                     let mut tries = 0;
                     while count(&f, hb, true) > most && avail.is_none_or(|m| h < m) && tries < 400 {
-                        let step = self.shortage(&f, wm, hb, k * nn).unwrap_or(f32::MAX).min(self.short.replace(f32::MAX));
+                        let top = self.short_top.replace(f32::MAX);
+                        let step = self.shortage(&f, wm, hb, k * nn).map_or(f32::MAX, |s| s.min(top)).min(self.short.replace(f32::MAX));
                         let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
                         let mut next = (h + step).ceil();
                         if let Some(m) = avail {

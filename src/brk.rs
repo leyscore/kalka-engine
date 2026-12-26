@@ -242,9 +242,19 @@ impl L<'_> {
             return true;
         }
         let (mut f, mut o, mut edge) = (f, 0f32, 0f32);
+        // Marges du haut qui ne sortent pas de leur parent
+        let mut gap = 0f32;
         for _ in 0..60 {
             if matches!(f.k, FK::Line | FK::Repl | FK::Col(..)) || f.kids.is_empty() {
-                return (o - room).abs() < 0.03 && edge < room - 0.03;
+                let gone = (o - room).abs() < 0.03 && edge < room - 0.03;
+                if gone && matches!(f.k, FK::Line | FK::Repl) {
+                    // Ce qui manquait pour qu'il tienne sous le bord haut
+                    let need = f.bs(wm) + edge + gap - room;
+                    if need > 0.0 {
+                        self.short_top.set(self.short_top.get().min(need))
+                    }
+                }
+                return gone;
             }
             if f.st.scrolls() {
                 return false;
@@ -254,6 +264,11 @@ impl L<'_> {
             let flow = |k: &&Kid| !k.f.st.is_abs() && !matches!(k.f.k, FK::Text(_)) && k.f.bx.as_ref().is_none_or(|b| !b.floating());
             let Some(k) = f.kids.iter().filter(flow).min_by(|a, b| pos(a).total_cmp(&pos(b))) else { return false };
             o += pos(k);
+            if f.bx.as_ref().is_some_and(|b| crate::layout::bfc_root(b)) || f.bor[a.bs] + f.pad[a.bs] > 0.0 {
+                if let (Some(b), Size::Len(l)) = (&k.f.bx, &k.f.st.margin[a.bs]) {
+                    gap += if matches!(b.k, K::Box) { l.get(0.0).max(0.0) } else { 0.0 }
+                }
+            }
             f = &k.f
         }
         false

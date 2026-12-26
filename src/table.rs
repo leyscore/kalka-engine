@@ -901,6 +901,8 @@ impl L<'_> {
                 let mut rasm = Asm::new(st);
                 let mut rbg = vec![];
                 let mut rbase: Option<f32> = None;
+                // Sans texte, la rangée se pose sur le bas du contenu de ses cellules
+                let mut low: Option<f32> = None;
                 for (k, c) in i.cells.iter().enumerate().filter(|c| c.1.r == x) {
                     let cb = &c.b;
                     let cwid = span_w(c.c, c.cs);
@@ -912,6 +914,9 @@ impl L<'_> {
                     }
                     if c.rs == 1 && nat[k].2 {
                         rbase = Some(ra[c.r])
+                    } else if c.rs == 1 && rbase.is_none() && f.base.is_none() {
+                        let e = ch - f.bor[a.be] - f.pad[a.be];
+                        low = Some(low.map_or(e, |l| l.max(e)))
                     } else if rbase.is_none() {
                         if let Some(z) = f.base {
                             rbase = Some(z.0)
@@ -930,7 +935,7 @@ impl L<'_> {
                     rasm.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
                 }
                 if base.is_none() && x == 0 {
-                    base = if rbase.is_some() || st.display == Disp::InlineTable { Some(ry[x] + rbase.unwrap_or(h)) } else { None }
+                    base = if rbase.is_some() || st.display == Disp::InlineTable { Some(ry[x] + rbase.or(low).unwrap_or(h)) } else { None }
                 }
                 let mut rf = self.make(row, FK::Box, rows_w, h, rasm, &Cs { frag: frag.map(|f| (f.0, f.1 + ry[x])), ..*cs }, rbase.map(|b| (b, b)));
                 rf.cellbg = rbg.into();
