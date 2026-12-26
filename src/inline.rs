@@ -2282,6 +2282,8 @@ impl L<'_> {
                     if self.float_left(it.bx.st.float, &b.st) { fl += c.1 } else { fr += c.1 }
                 }
                 IK::Br => {
+                    // Un retour forcé laisse sur sa ligne les bords ouverts juste avant lui
+                    po = 0.0;
                     brk!();
                     max = max.max(line - tl + fl + fr);
                     line = 0.0;

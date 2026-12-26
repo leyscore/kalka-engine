@@ -1373,6 +1373,8 @@ impl Fonts {
                 continue;
             }
             let k = f.size / f.face.upem;
+            // Les avances passent par une échelle à virgule fixe (16.16, en 64es de pixel) : à 16 px, une police de 1 000 unités avance d'un cheveu de plus
+            let ka = (((k as f64 * 64.0 * 65536.0).round() / 65536.0 / 64.0) as f32).max(k);
             let plain = (r.up && f.face.fref.vmtx().is_err()).then(|| f.upright());
             for (g, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
                 // Debout, Chromium place le haut du dessin sur un pixel entier et suit la table des hauteurs
@@ -1380,7 +1382,7 @@ impl Fonts {
                 out.push(Glyph {
                     id: g.glyph_id,
                     font: f.clone(),
-                    adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else { p.x_advance as f32 * k },
+                    adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else { p.x_advance as f32 * ka },
                     xo: p.x_offset as f32 * k,
                     yo: -p.y_offset as f32 * k + lift,
                     cl: g.cluster,

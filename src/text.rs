@@ -123,8 +123,18 @@ impl Glyphs {
         if f.face.bitmap && self.bitmap(l, m, f, id, x, y, c, p, blend) {
             return;
         }
-        if f.face.color && crate::colr::draw(l, m, f, id, x, y, c, fg, blend) {
-            return;
+        if f.face.color {
+            // Mêmes places que les autres lettres : quart de pixel le long d'une ligne droite, ligne de base sur un pixel entier
+            let v = &m.0;
+            let (qx, qy) = if m.scale_of() * f.size <= 256.0 && v[1] == 0.0 && v[3] == 0.0 && v[0] != 0.0 && v[4] != 0.0 && m.affine() {
+                let (dx, dy) = m.at(x, y);
+                (x + (((dx + 0.125) * 4.0).floor() / 4.0 - dx) / v[0], y + ((dy + 0.5).floor() - dy) / v[4])
+            } else {
+                (x, y)
+            };
+            if crate::colr::draw(l, m, f, id, qx, qy, c, fg, blend) {
+                return;
+            }
         }
         let sc = m.scale_of() * f.size;
         if !m.affine() || sc > 256.0 {
