@@ -1370,16 +1370,7 @@ impl L<'_> {
             let ks = &k.st;
             let (x, aw, y, ah) = zone(ks);
             let (sx, sw, sy, sh) = if holds(ks) { (x, aw, y, ah) } else { (start, cw, top, ih) };
-            let ka = Ax::of(ks);
-            let at = |al: Align, i0: usize| match al.k {
-                Al::Center | Al::AnchorCenter => 1u8,
-                // Bord propre à l'enfant
-                Al::SelfStart | Al::SelfEnd => if (ka.is == i0 || ka.bs == i0) == (al.k == Al::SelfStart) { 0 } else { 2 },
-                Al::End | Al::FlexEnd | Al::LastBaseline => 2,
-                Al::Right if !st.rtl() => 2,
-                Al::Left if st.rtl() => 2,
-                _ => 0,
-            };
+            let at = |al: Align, i0: usize| static_side(al, ks, i0, st.rtl());
             let (ja, aa) = (at(self_al(k, true), a.is), at(self_al(k, false), a.bs));
             let p = |k: u8, s: f32| [0.0, s / 2.0, s][k as usize];
             let mut o = Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: ja, ay: aa, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() };

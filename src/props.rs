@@ -889,6 +889,7 @@ impl<'a> Cx<'a> {
         let mut t = p.next()?.ident()?.to_ascii_lowercase();
         if t == "safe" || t == "unsafe" {
             a.safe = t == "safe";
+            a.hard = !a.safe;
             t = p.next()?.ident()?.to_ascii_lowercase();
         }
         if t == "first" || t == "last" {

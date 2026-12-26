@@ -222,6 +222,19 @@ pub struct Oof {
     /// Longueur du conteneur sur ses axes en ligne et de bloc quand l'alignement est « safe »
     pub safe: (Option<f32>, Option<f32>),
 }
+/// Bord posé sur la place statique : 0 début, 1 milieu, 2 fin. `i0` : côté physique du début dans le parent.
+pub fn static_side(al: Align, st: &Style, i0: usize, rtl: bool) -> u8 {
+    let a = Ax::of(st);
+    match al.k {
+        Al::Center | Al::AnchorCenter => 1,
+        // Bord propre à l'enfant
+        Al::SelfStart | Al::SelfEnd => if (a.is == i0 || a.bs == i0) == (al.k == Al::SelfStart) { 0 } else { 2 },
+        Al::End | Al::FlexEnd | Al::LastBaseline => 2,
+        Al::Right if !rtl => 2,
+        Al::Left if rtl => 2,
+        _ => 0,
+    }
+}
 impl Oof {
     /// La boîte en ligne qui sert de bloc conteneur.
     pub fn owner(&self) -> Option<usize> {
@@ -1764,7 +1777,9 @@ impl<'a> L<'a> {
                 _ => Al::Start,
             },
         };
-        if k != Al::Start && (free > 0.0 || (st.ac.k != Al::Normal && !st.ac.safe && matches!(st.ac.k, Al::Center | Al::End | Al::FlexEnd))) {
+        // Dans une cellule ou une boîte défilante, un contenu trop grand reste au début sauf « unsafe »
+        let safe = st.ac.safe || !st.ac.hard && (st.scrolls() || st.display == Disp::Cell);
+        if k != Al::Start && (free > 0.0 || (st.ac.k != Al::Normal && !safe && matches!(st.ac.k, Al::Center | Al::End | Al::FlexEnd))) {
             let d = if k == Al::Center { q(free / 2.0) } else { free };
             for x in asm.v.iter_mut() {
                 x.1 += d
@@ -1913,7 +1928,8 @@ impl<'a> L<'a> {
             if k.oof() {
                 let p = if at_top { y } else { y + s.sum() };
                 // De niveau en ligne à l'origine : à sa place dans une ligne vide
-                let mut i = 0.0;
+                let (ax, ay) = (static_side(k.st.js, &k.st, a.is, st.rtl()), static_side(k.st.as_, &k.st, a.bs, false));
+                let mut i = [0.0, cw / 2.0, cw][ax as usize];
                 if k.st.orig_inline {
                     let (l, r) = bfc.bounds(y0 + p, 0.0, x0, x0 + cw);
                     let (l, r) = (l - x0, r - x0);
@@ -1929,7 +1945,7 @@ impl<'a> L<'a> {
                         _ => a,
                     }
                 }
-                asm.oof.push((start + i, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }));
+                asm.oof.push((start + i, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax, ay, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }));
                 continue;
             }
             if k.floating() {
@@ -2042,9 +2058,10 @@ impl<'a> L<'a> {
                         let k0 = ks.js.k;
                         let al = match k0 {
                             Al::Center if r > 0.0 || !ks.js.safe => return l + ma[kax.is] + q(r / 2.0),
-                            Al::End | Al::FlexEnd | Al::SelfEnd => 2,
-                            Al::Left if rtl => 2,
-                            Al::Right if !rtl => 2,
+                            k if !matches!(k, Al::Normal | Al::Auto | Al::Stretch) => {
+                                let side = static_side(ks.js, ks, kax.is, rtl);
+                                return l + ma[kax.is] + if side == 2 && (r > 0.0 || !ks.js.safe) { r } else { 0.0 };
+                            }
                             _ => match st.talign {
                                 TAlign::WCenter => 1,
                                 TAlign::WRight if !rtl => 2,
@@ -2054,7 +2071,7 @@ impl<'a> L<'a> {
                         };
                         match al {
                             1 => l + ma[kax.is] + (q(r / 2.0)).max(0.0),
-                            2 => l + ma[kax.is] + r,
+                            2 => l + ma[kax.is] + r.max(0.0),
                             _ => l + ma[kax.is],
                         }
                     }
@@ -2062,6 +2079,9 @@ impl<'a> L<'a> {
             };
             if !matches!(ks.js.k, Al::Normal | Al::Auto | Al::Stretch) {
                 kcs.shrink = true
+            }
+            if ks.js.k == Al::Stretch && k.ctl.is_some() && matches!(ks.display, Disp::Block) {
+                kcs.stretch = true
             }
             let mut f;
             let i;
@@ -2154,10 +2174,10 @@ impl<'a> L<'a> {
                 h = crate::brk::taken(fr, pos, h)
             }
             if let Some(bl) = f.base {
-                if !k.st.scrolls() || true {
-                    let o = top + pos;
-                    base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + bl.1))
-                }
+                let o = top + pos;
+                // La dernière ligne de base d'un bloc défilant est le bas de sa marge
+                let low = if k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none() { f.bs(wm) + ma[kax.be] } else { bl.1 };
+                base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + low))
             }
             let fend = f.end;
             asm.v.push((start + i, top + pos, f));

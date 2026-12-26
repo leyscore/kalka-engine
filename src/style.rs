@@ -340,10 +340,12 @@ pub enum Al {
 pub struct Align {
     pub k: Al,
     pub safe: bool,
+    /// « unsafe » écrit
+    pub hard: bool,
     pub legacy: bool,
 }
 pub const fn al(k: Al) -> Align {
-    Align { k, safe: false, legacy: false }
+    Align { k, safe: false, hard: false, legacy: false }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1087,7 +1089,7 @@ impl Default for Style {
             order: 0,
             jc: al(Al::Normal),
             ac: al(Al::Normal),
-            ji: Align { k: Al::Normal, safe: false, legacy: true },
+            ji: Align { k: Al::Normal, safe: false, hard: false, legacy: true },
             ai: al(Al::Normal),
             js: al(Al::Auto),
             as_: al(Al::Auto),

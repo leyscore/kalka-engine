@@ -1485,13 +1485,17 @@ impl L<'_> {
                 last_trim = (line.h - line.asc) - self.trim_edge(st, false)
             }
             for (x, blk, bx, inl) in line.oof {
+                let ax0 = Ax::of(st);
+                let (ax, ay) = (static_side(bx.st.js, &bx.st, ax0.is, st.rtl()), static_side(bx.st.as_, &bx.st, ax0.bs, false));
                 let p = if blk {
                     let e = if line.before && lh > 0.0 { y + lh } else { y };
                     (start, top + e)
                 } else {
                     (start + if rtl { cw - x } else { x }, top + y - shift)
                 };
-                oofs.push((p.0, p.1, Oof { bx, x: 0.0, y: 0.0, ax: 0, ay: 0, inl, wm, dir: st.dir, area: None, safe: Default::default() }))
+                // Sa place statique est haute d'une ligne
+                let p = if ay > 0 { (p.0, p.1 + self.lh(&bx.st) * ay as f32 / 2.0) } else { p };
+                oofs.push((p.0, p.1, Oof { bx, x: 0.0, y: 0.0, ax, ay, inl, wm, dir: st.dir, area: None, safe: Default::default() }))
             }
             let mut line_f = line.f;
             if let (true, Some(fs)) = (first && br.content, &b.fl) {
@@ -2311,6 +2315,8 @@ impl L<'_> {
                         match fr.base {
                             Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && bx.ctl.is_none()) && bx.st.contain & 2 == 0 => {
                                 let v = if matches!(bx.st.display, Disp::InlineBlock | Disp::InlineListItem) { z.1 } else { z.0 };
+                                // Une boîte défilante garde la sienne dans ses bords
+                                let v = if bx.st.scrolls() { v.clamp(0.0, h) } else { v };
                                 if wm == Wm::Vlr { h - v } else { v }
                             }
                             _ => none,
