@@ -30,6 +30,8 @@ pub struct It {
     pub up: usize,
 }
 const NO: usize = usize::MAX;
+/// Fin (`Li::b`) d'un bord qui n'en est pas un : boîte coupée, rouverte ou refermée autour d'une boîte clonée
+const GHOST: usize = usize::MAX;
 pub struct Ifc {
     pub tx: Vec<char>,
     pub rtx: Rc<Words>,
@@ -1315,6 +1317,32 @@ impl L<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>, fixed: &[(f32, f32, Rc<Frag>, usize)]) -> Broken {
+        let mut o = self.brkraw(b, f, start, indent, cw, hdef, bfc, x0, y, h, limit, fixed);
+        // `box-decoration-break: clone` : ce qui reste ouvert se ferme en bout de ligne, avec ses bords
+        // (Chromium ne leur réserve pas de place : ils peuvent dépasser)
+        if !f.ruby && f.it.iter().any(|t| t.k == IK::Open && t.st.box_deco_clone) {
+            let mut open = vec![];
+            for x in &o.li {
+                match x.k {
+                    LK::Open => open.push(x.it),
+                    LK::Close => {
+                        open.pop();
+                    }
+                    _ => {}
+                }
+            }
+            if open.iter().any(|i| f.it[*i].st.box_deco_clone) {
+                for i in open.iter().rev() {
+                    let Some(z) = (i + 1..f.it.len()).find(|z| f.it[*z].k == IK::Close && f.it[*z].up == *i) else { break };
+                    let on = f.it[*i].st.box_deco_clone;
+                    o.li.push(Li { it: z, a: f.it[z].a, b: if on { f.it[z].b } else { GHOST }, w: if on { self.edge(&f.it[z], cw) } else { 0.0 }, k: LK::Close })
+                }
+            }
+        }
+        o
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn brkraw(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>, fixed: &[(f32, f32, Rc<Frag>, usize)]) -> Broken {
         let before = (f.phrase && !f.loose.get()).then(|| bfc.clone());
         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
         let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false, rts: vec![], rcol: vec![] };
@@ -1332,6 +1360,24 @@ impl L<'_> {
             ($pt:expr) => {
                 Snap { n: o.li.len(), w, pt: $pt, cut: None, hy: false, fl: bfc.fl.len(), top: bfc.top, pend: o.pend.len(), placed: o.placed.len(), ruby: None }
             };
+        }
+        if start != (Pt { it: 0, off: 0, rt: 0 }) && !f.ruby && start.it < f.it.len() {
+            // Boîtes ouvertes plus haut : les clonées reprennent leur bord de début
+            let mut up = vec![];
+            let mut u = f.it[start.it].up;
+            while u != NO {
+                up.push(u);
+                u = f.it[u].up
+            }
+            up.reverse();
+            if up.iter().any(|i| f.it[*i].st.box_deco_clone) {
+                for i in &up {
+                    let on = f.it[*i].st.box_deco_clone;
+                    let e = if on { self.edge(&f.it[*i], cw) } else { 0.0 };
+                    o.li.push(Li { it: *i, a: f.it[*i].a, b: if on { f.it[*i].b } else { GHOST }, w: e, k: LK::Open });
+                    w += e
+                }
+            }
         }
         let mut cand = snap!(start);
         let done = |mut o: Broken, s: Snap, bfc: &mut Bfc, me: &Self| -> Broken {
@@ -2395,6 +2441,20 @@ impl L<'_> {
         // Ce qui est déjà posé, pour mesurer le texte avant une annotation
         let mut seen: Vec<Li> = vec![];
         let mut tab = 0.0;
+        // Bords que les boîtes clonées déjà ouvertes répètent de part et d'autre d'une coupure
+        let clones = f.it.iter().any(|t| t.k == IK::Open && t.st.box_deco_clone);
+        let around = |i: usize, fresh: bool| {
+            let (mut s, mut e) = (0.0, 0.0);
+            let mut u = f.it[i].up;
+            while u != NO {
+                if f.it[u].st.box_deco_clone && !(fresh && f.it[u..i].iter().all(|t| t.k == IK::Open)) {
+                    s += self.edge(&f.it[u], 0.0);
+                    e += (u + 1..f.it.len()).find(|z| f.it[*z].k == IK::Close && f.it[*z].up == u).map_or(0.0, |z| self.edge(&f.it[z], 0.0))
+                }
+                u = f.it[u].up
+            }
+            (s, e)
+        };
         for (i, it) in f.it.iter().enumerate() {
             if f.ruby {
                 match it.k {
@@ -2427,8 +2487,9 @@ impl L<'_> {
             }
             macro_rules! brk {
                 () => {{
-                    min = min.max(cur - po - tc);
-                    cur = po;
+                    let (s, e) = if clones { around(i, po != 0.0) } else { (0.0, 0.0) };
+                    min = min.max(cur - po - tc + e);
+                    cur = po + s;
                     tc = 0.0
                 }};
             }
@@ -3592,7 +3653,7 @@ impl L<'_> {
                     // Bord d'une boîte : sans fragment, mais compte dans son étendue
                     let ax = Ax::of(&it.st);
                     let sd = if matches!(x.k, LK::Open) { ax.is } else { ax.ie };
-                    let on = if matches!(x.k, LK::Open) { it.bx.edges.0 } else { it.bx.edges.1 };
+                    let on = x.b != GHOST && if matches!(x.k, LK::Open) { it.bx.edges.0 } else { it.bx.edges.1 };
                     let m = if on { if let Size::Len(l) = &it.st.margin[sd] { l.get(cw) } else { 0.0 } } else { 0.0 };
                     let left = sd == s[3];
                     (0.0, 0.0, None, if left { m } else { 0.0 }, x.w - m)
@@ -3613,7 +3674,7 @@ impl L<'_> {
                 u = nodes[u].up
             }
             path.reverse();
-            leaves.push(Leaf { em, free: false, x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: matches!(x.k, LK::Open), close: matches!(x.k, LK::Close) })
+            leaves.push(Leaf { em, free: false, x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: x.b != GHOST && matches!(x.k, LK::Open), close: x.b != GHOST && matches!(x.k, LK::Close) })
         }
         let mut ann: Option<(f32, f32)> = None;
         // Les annotations d'un même étage partagent leur ligne de base
