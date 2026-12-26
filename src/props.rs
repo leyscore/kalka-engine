@@ -2709,7 +2709,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             set!(under_pos = b)
         }
         "text-underline-offset" => set!(under_off = if ids == Some("auto") { None } else { Some(cx.len_(s, one?, true)?) }),
-        "text-decoration-skip-ink" => set!(skip_ink = ids? != "none"),
+        "text-decoration-skip-ink" => set!(skip_ink = match ids? {
+            "none" => 0,
+            "all" => 2,
+            _ => 1,
+        }),
         "image-rendering" => set!(img_render = kwf!(ImgRender)),
         "color-scheme" => {
             let d = nw.iter().any(|x| x.is("dark"));

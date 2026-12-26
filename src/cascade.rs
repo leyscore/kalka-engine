@@ -1774,7 +1774,7 @@ impl<'a> Cascade<'a> {
             // Les variables typées sont ramenées à leur valeur calculée une fois la police connue
         }
         if let Some(l) = e.and_then(|e| e.attr("xml:lang").or(e.attr("lang"))) {
-            st.lang = l.into()
+            st.lang = if l.bytes().any(|b| b.is_ascii_uppercase()) { l.to_ascii_lowercase().into() } else { l.into() }
         }
         let rv = list(m).any(|(_, d)| matches!(trim(&d.value), [t] if t.is("revert") || t.is("revert-layer")));
         let mono = |st: &mut Style| {

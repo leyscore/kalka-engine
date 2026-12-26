@@ -778,7 +778,8 @@ pub struct Style {
     pub caption_bottom: bool,
     pub empty_hide: bool,
     pub tshadow: Rc<Vec<Shadow>>,
-    pub skip_ink: bool,
+    /// 0 : jamais, 1 : sauf les idéogrammes, 2 : toujours
+    pub skip_ink: u8,
     pub img_render: ImgRender,
     pub dark: bool,
     pub zoom: f32,
@@ -1108,7 +1109,7 @@ impl Default for Style {
             caption_bottom: false,
             empty_hide: false,
             tshadow: Rc::default(),
-            skip_ink: true,
+            skip_ink: 1,
             img_render: ImgRender::Auto,
             dark: false,
             zoom: 1.0,

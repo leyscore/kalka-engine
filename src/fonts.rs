@@ -497,6 +497,10 @@ pub fn is_emoji(c: u32) -> bool {
         | 0x1F7E0..=0x1F7EB | 0x1F7F0 | 0x1F90C..=0x1F93A | 0x1F93C..=0x1F945 | 0x1F947..=0x1F9FF | 0x1FA70..=0x1FAFF)
 }
 /// Caractère qui suit la police de son voisin.
+/// Langue pour laquelle fontconfig change de police de base (hindi, marathi, népalais, sanskrit, ourdou).
+fn nagari(st: &Style) -> bool {
+    cfg!(not(any(target_os = "macos", windows))) && st.lang.len() >= 2 && matches!(&st.lang[..2], "hi" | "mr" | "ne" | "sa" | "ur") && !st.lang.as_bytes().get(2).is_some_and(|c| *c != b'-')
+}
 fn sticky(c: u32) -> bool {
     matches!(c, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0x0300..=0x036F | 0x1F3FB..=0x1F3FF | 0xAD | 0x20E3 | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
         || unicode_normalization::char::is_combining_mark(char::from_u32(c).unwrap_or(' '))
@@ -948,7 +952,7 @@ impl Fonts {
             Rc::as_ptr(&st.variations) as usize,
             Rc::as_ptr(&st.palette) as *const u8 as usize,
             [st.font_size, st.weight, st.stretch, sk as f32, sa].map(f32::to_bits),
-            st.optical as u8 | (st.synth_weight as u8) << 1 | (st.synth_style as u8) << 2,
+            st.optical as u8 | (st.synth_weight as u8) << 1 | (st.synth_style as u8) << 2 | (nagari(st) as u8) << 3,
             st.size_adjust.map(|x| (x.0, x.1.to_bits())),
         );
         if let Some(l) = self.quick.borrow().get(&k) {
@@ -959,7 +963,7 @@ impl Fonts {
         r
     }
     fn list2(&self, st: &Style) -> Rc<Vec<Pick>> {
-        let k = format!("{:?}{}|{}|{:?}|{}|{:?}|{:?}|{}{}{}|{}", st.family, st.font_size, st.weight, st.fstyle, st.stretch, st.variations, st.size_adjust, st.optical, st.synth_weight, st.synth_style, st.palette);
+        let k = format!("{}{:?}{}|{}|{:?}|{}|{:?}|{:?}|{}{}{}|{}", nagari(st) as u8, st.family, st.font_size, st.weight, st.fstyle, st.stretch, st.variations, st.size_adjust, st.optical, st.synth_weight, st.synth_style, st.palette);
         if let Some(l) = self.lists.borrow().get(&k) {
             return l.clone();
         }
@@ -992,6 +996,9 @@ impl Fonts {
             let n = gen_.unwrap_or(n);
             let al = match n {
                 // Entre guillemets, c'est le système qui répond, pas la page
+                // Pour ces langues, Linux donne d'autres polices de base
+                "serif" if gen_.is_some() && nagari(st) => &["dejavu serif", "liberation serif"],
+                "sans-serif" | "cursive" | "fantasy" if gen_.is_some() && nagari(st) => aliases("system-ui"),
                 "sans-serif" | "sans" | "ui-sans-serif" if gen_.is_none() && cfg!(not(any(target_os = "macos", windows))) => aliases("system-ui"),
                 "serif" if gen_.is_none() && cfg!(not(any(target_os = "macos", windows))) => &["dejavu serif", "liberation serif"],
                 n => aliases(n),

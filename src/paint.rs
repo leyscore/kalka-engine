@@ -1,4 +1,5 @@
 //! Peinture d'une page : ordre d'empilement, fonds, ombres, effets.
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use crate::border;
 use crate::boxes::*;
 use crate::color::Color;
@@ -27,6 +28,8 @@ pub struct Deco1 {
     /// Bloc dont les lignes portent la décoration d'un ancêtre : ses lettres donnent épaisseur et place
     font: Option<Rc<Style>>,
     run: Option<Rc<RefCell<Run>>>,
+    /// Début de l'élément dans la ligne
+    from: Option<f32>,
 }
 /// Étendue d'une décoration rognée ou allongée (text-decoration-inset), ligne par ligne.
 #[derive(Default)]
@@ -56,6 +59,8 @@ struct Env {
     /// Dans l'élément à dessiner (toujours vrai pour une page entière)
     inside: bool,
     lbase: f32,
+    /// Bloc qui tient les lignes
+    flow: usize,
     /// Découpe sans celle des colonnes, et colonnes traversées : (découpe, rectangle).
     /// Les décalages et transformations déplacent les colonnes avec le contenu.
     base: Clip,
@@ -573,7 +578,7 @@ pub struct Painter<'a> {
     inside: std::cell::Cell<Option<Rect>>,
     /// Dans un élément transformé, un fond fixe défile comme les autres
     moved: std::cell::Cell<bool>,
-    runs: RefCell<HashMap<usize, Rc<RefCell<Run>>>>,
+    runs: RefCell<HashMap<(usize, usize), Rc<RefCell<Run>>>>,
     pub probe: Option<Probe>,
     /// Zone de la page à peindre : le reste est écarté sans être parcouru
     pub zone: std::cell::Cell<Option<Rect>>,
@@ -964,7 +969,7 @@ impl<'a> Painter<'a> {
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, base: clip.clone(), cols: Rc::default() };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, flow: 0, base: clip.clone(), cols: Rc::default() };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y).filter(|s| self.solo.as_ref().is_none_or(|o| o.has(&s.0))) {
@@ -1150,7 +1155,7 @@ impl<'a> Painter<'a> {
                 if !item || true {
                     if st.faux {
                         // Le soulignement d'une ligne traverse un bouton en ligne et se cale sur son texte
-                        env.decos = Rc::new(env.decos.iter().map(|d| Deco1 { base: None, font: None, ..d.clone() }).collect())
+                        env.decos = Rc::new(env.decos.iter().map(|d| Deco1 { base: None, font: None, from: None, ..d.clone() }).collect())
                     } else if b.inline_level() {
                         env.decos = Rc::default()
                     }
@@ -1162,7 +1167,7 @@ impl<'a> Painter<'a> {
         // Un bloc posé dans une boîte en ligne garde ses décorations
         if b.wrap.iter().any(|w| w.st.deco.under || w.st.deco.over || w.st.deco.through) {
             let mut v = (*env.decos).clone();
-            v.extend(b.wrap.iter().filter(|w| w.st.deco.under || w.st.deco.over || w.st.deco.through).map(|w| Deco1 { st: w.st.clone(), base: None, font: None, run: None }));
+            v.extend(b.wrap.iter().filter(|w| w.st.deco.under || w.st.deco.over || w.st.deco.through).map(|w| Deco1 { st: w.st.clone(), base: None, font: None, run: None, from: None }));
             env.decos = Rc::new(v)
         }
         self.collect(f, x, y, &env, sub, zs, true)
@@ -1341,8 +1346,13 @@ impl<'a> Painter<'a> {
                     (true, false) => x + b,
                 }
                 };
-                if env.decos.iter().any(|d| d.base.is_none() && d.font.as_ref().is_none_or(|s| !Rc::ptr_eq(s, st))) {
-                    let of = |d: &Deco1| if d.base.is_none() { Deco1 { font: Some(st.clone()), ..d.clone() } } else { d.clone() };
+                if env.decos.iter().any(|d| d.base.is_none() && (d.run.is_some() || d.st.deco.style == DecoStyle::Wavy || d.font.as_ref().is_none_or(|s| !Rc::ptr_eq(s, st)))) {
+                    let from = f.kids.first().map(|k| along(st, &k.f, x + k.x, y + k.y));
+                    let of = |d: &Deco1| if d.base.is_none() { {
+                        // Chaque bloc de lignes se rogne pour lui-même
+                        let run = d.run.as_ref().map(|_| self.runs.borrow_mut().entry((Rc::as_ptr(&d.st) as usize, env.flow)).or_default().clone());
+                        Deco1 { font: Some(st.clone()), from, run, ..d.clone() }
+                    } } else { d.clone() };
                     env.decos = Rc::new(env.decos.iter().map(of).collect())
                 }
             }
@@ -1376,6 +1386,9 @@ impl<'a> Painter<'a> {
             }
             _ => {}
         }
+        if !matches!(f.k, FK::Inline(..) | FK::Line) {
+            env.flow = f.bx.as_ref().map_or(0, |b| Rc::as_ptr(b) as *const () as usize)
+        }
         if matches!(f.k, FK::Inline(..)) {
             env.persp = None;
             env.p3d = false
@@ -1397,13 +1410,16 @@ impl<'a> Painter<'a> {
                     _ => None,
                 };
                 let run = (d.inset != Some([LP::ZERO, LP::ZERO])).then(|| {
-                    let r = self.runs.borrow_mut().entry(id).or_default().clone();
+                    // Une boîte en ligne coupée par un bloc se rogne aux bouts de chaque moitié
+                    let half = env.flow;
+                    let r = self.runs.borrow_mut().entry((id, half)).or_default().clone();
                     if let FK::Inline(..) = f.k {
                         r.borrow_mut().len += f.is(st.wm)
                     }
                     r
                 });
-                v.push(Deco1 { st: st.clone(), base, font: None, run });
+                let from = base.map(|_| along(st, f, x, y));
+                v.push(Deco1 { st: st.clone(), base, font: None, run, from });
                 env.decos = Rc::new(v)
             }
         }
@@ -3600,7 +3616,7 @@ impl<'a> Painter<'a> {
             }
             last = x.cl;
             let ch = t.text.get(x.cl as usize).copied().unwrap_or(' ');
-            if ch.is_whitespace() || ch.is_control() || (ch.is_ascii_punctuation() && !matches!(ch, '#' | '%' | '&' | '@')) || matches!(ch as u32, 0x2010..=0x2027 | 0x3001..=0x3003 | 0x3008..=0x3011 | 0xff01 | 0xff0c | 0xff0e) {
+            if ch.is_whitespace() || ch.is_control() || (ch.general_category_group() == GeneralCategoryGroup::Punctuation && !matches!(ch, '#' | '%' | '&' | '@' | '§' | '¶' | '‰' | '‱' | '٪' | '؉' | '؊' | '⁊' | '⹋' | '＃' | '％' | '＆' | '＠')) {
                 continue;
             }
             let adv: f32 = t.gl[i..].iter().take_while(|g| g.cl == x.cl).map(|g| g.adv).sum();
@@ -3681,7 +3697,11 @@ impl<'a> Painter<'a> {
             };
             // Épaisseur exacte pour les places, entière pour le trait
             let raw = th.max(1.0);
-            let (raw, th) = if auto_th { (raw, raw.floor()) } else { (raw.round(), raw.round()) };
+            let (raw, th) = match (auto_th, ds.deco.style) {
+                (false, _) => (raw.round(), raw.round()),
+                (_, DecoStyle::Dashed | DecoStyle::Dotted) => (raw, raw.round()),
+                _ => (raw, raw.floor()),
+            };
             let (mut a, mut w) = (0.0, tw);
             if let Some(r) = &k.run {
                 let r = r.borrow();
@@ -3720,16 +3740,13 @@ impl<'a> Painter<'a> {
             let vert_c = central(ds);
             let (a2, d2) = if vert_c { ((asc + desc) / 2.0, (asc + desc) / 2.0) } else { (asc, desc) };
             let base_a = if vert_c { bl + (asc - desc) / 2.0 } else { bl };
-            let mut right = false;
             // Bits : 1 under, 2 left, 4 right, 8 from-font
             let up = ds.under_pos;
+            // À droite d'un texte vertical, le soulignement prend la place du surlignement
+            let right = vert_c && (up & 4 != 0 || up & 2 == 0 && (ds.lang.starts_with("ja") || ds.lang.starts_with("ko")));
+            let x0 = k.from.map_or(0.0, |s| s - along(st, f, x, y));
             if ds.deco.under {
-                let mut under = up & 1 != 0;
-                if vert_c || st.wm.vertical() && !matches!(st.wm, Wm::Srl | Wm::Slr) {
-                    let cjk = ds.lang.starts_with("ja") || ds.lang.starts_with("ko");
-                    right = up & 4 != 0 || (cjk && up & 2 == 0);
-                    under = true
-                }
+                let under = up & 1 != 0 || vert_c;
                 let off = ds.under_off.as_ref().map(|l| l.get(fs.font_size));
                 let yy = if under {
                     if right { bl - a2 - off.unwrap_or(0.0) - th } else { bl + d2 + off.unwrap_or(0.0) }
@@ -3741,16 +3758,16 @@ impl<'a> Painter<'a> {
                         None => base_a + (raw / 2.0).ceil().max(1.0),
                     }
                 };
-                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink != 0, x0, raw })
             }
             if ds.deco.over {
                 let yy = if right { bl + d2 } else { -th };
-                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink != 0, x0, raw })
             }
             if ds.deco.through {
                 // Mesuré depuis le haut du texte, comme Chromium
                 let yy = if vert_c { a2 } else { 2.0 * asc / 3.0 } - raw / 2.0;
-                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false, x0, raw })
             }
         }
         o
@@ -3779,25 +3796,29 @@ impl<'a> Painter<'a> {
             };
             // Trous autour des lettres
             let mut cl = clip.clone();
-            if d.ink && st.skip_ink {
+            if d.ink && st.skip_ink != 0 {
                 let mut x = vec![];
                 let (a, b) = if d.st == DecoStyle::Wavy {
-                    let (m, e) = (d.y + wave(d.th, d.kind), 0.29 * (3.0 * d.th + 1.0) + d.th / 2.0);
+                    let (m, e) = (d.y + wave(d.raw.round(), d.kind), 0.29 * (3.0 * d.raw + 1.0) + d.raw / 2.0);
                     (m - e, m + e)
-                } else { (y0, y0 + tot) };
+                } else {
+                    // Bande mesurée par Chromium : un demi-pixel de moins à chaque bout
+                    let e = if matches!(d.st, DecoStyle::Dashed | DecoStyle::Dotted) { 0.5 } else { 0.0 };
+                    (y0 + 0.5 - e, y0 + tot - d.th + d.raw - 0.5 - e)
+                };
                 for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                     if g.up || g.font.face.bitmap {
                         continue;
                     }
                     let ch = t.text.get(g.cl as usize).copied().unwrap_or(' ') as u32;
-                    if (0x2e80..0xa000).contains(&ch) || (0xac00..0xd7b0).contains(&ch) {
+                    if st.skip_ink < 2 && ((0x2e80..0xa000).contains(&ch) || (0xac00..0xd7b0).contains(&ch)) {
                         continue;
                     }
                     let by = if central(st) { t.asc + (g.font.asc - g.font.desc) / 2.0 } else { t.asc };
                     crossings(&g.font, g.id, u + g.xo, by + g.yo, a, b, &mut x)
                 }
                 if !x.is_empty() {
-                    let e = d.th.min(13.0);
+                    let e = d.raw.min(13.0);
                     let mut q = rect_path(&Rect::new(-1e5, -1e4, 2e5, 2e4));
                     x.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
                     let mut m: Vec<(f32, f32)> = vec![];
@@ -3808,7 +3829,18 @@ impl<'a> Painter<'a> {
                             _ => m.push((l, r)),
                         }
                     }
+                    // Les bords des trous tombent sur des pixels entiers
+                    let snap = |x: f32| {
+                        let (a, b) = (h.at(x, 0.0), h.at(x + 1.0, 0.0));
+                        let e = (b.0 - a.0, b.1 - a.1);
+                        match (e.0.abs() < 1e-4, e.1.abs() < 1e-4) {
+                            (false, true) => x + (a.0.round() - a.0) / e.0,
+                            (true, false) => x + (a.1.round() - a.1) / e.1,
+                            _ => x,
+                        }
+                    };
                     for (l, r) in m {
+                        let (l, r) = (snap(l), snap(r));
                         q.extend(rect_path(&Rect::new(l, a - 1.0, r - l, b - a + 2.0)))
                     }
                     cl = cl.path(h, &q, true)
@@ -3836,17 +3868,17 @@ impl<'a> Painter<'a> {
                     out.stroke(h, &vec![Seg::M(d.a + i, y), Seg::L(d.a + d.w - i, y)], &s, &cl, &p, Blend::Normal)
                 }
                 DecoStyle::Wavy => {
-                    let (cp, step) = (0.5 + (3.0 * d.th + 0.5).round(), 0.5 + (2.0 * d.th + 0.5).round());
-                    let y = d.y + wave(d.th, d.kind);
-                    let x0 = d.a - 2.0 * step;
+                    let (cp, step) = (0.5 + (3.0 * d.raw + 0.5).round(), 0.5 + (2.0 * d.raw + 0.5).round());
+                    let y = d.y + wave(d.raw.round(), d.kind);
+                    let x0 = d.x0 + ((d.a - d.x0) / (2.0 * step)).floor() * 2.0 * step - 2.0 * step;
                     let mut q = vec![Seg::M(x0, y)];
                     let mut x = x0;
                     while x < d.a + d.w + 2.0 * step {
                         q.push(Seg::C(x + step, y + cp, x + step, y - cp, x + 2.0 * step, y));
                         x += 2.0 * step
                     }
-                    let k = cl.rect(h, &Rect::new(d.a, y - cp - d.th * 2.0, d.w, 2.0 * cp + 4.0 * d.th));
-                    out.stroke(h, &q, &Stroke { join: 0, ..Stroke::new(d.th) }, &k, &p, Blend::Normal)
+                    let k = cl.rect(h, &Rect::new(d.a, y - cp - d.raw * 2.0, d.w, 2.0 * cp + 4.0 * d.raw));
+                    out.stroke(h, &q, &Stroke { join: 0, ..Stroke::new(d.raw) }, &k, &p, Blend::Normal)
                 }
             }
         }
@@ -3882,6 +3914,10 @@ struct DLine {
     kind: u8,
     down: bool,
     ink: bool,
+    /// Début de l'élément qui décore, d'où partent les vagues
+    x0: f32,
+    /// Épaisseur exacte
+    raw: f32,
 }
 /// Morceau d'image répété (border-image).
 struct Slice {

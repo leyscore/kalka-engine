@@ -242,26 +242,71 @@ pub fn place(g: &Glyph, u: f32, asc: f32, base: f32) -> (H, f32, f32) {
     (H::ID, u + g.xo, base + g.yo)
 }
 
-/// Endroits où les glyphes croisent une bande horizontale.
+/// Endroits où les glyphes croisent une bande horizontale. Comme dans Skia, les points de contrôle
+/// tombés dans la bande comptent aussi, même s'ils dépassent un peu du trait.
 pub fn crossings(f: &SFont, id: u32, x: f32, y: f32, top: f32, bot: f32, out: &mut Vec<(f32, f32)>) {
-    let o = outline(f, id);
+    let (top, bot) = (top - y, bot - y);
     let mut r: Option<(f32, f32)> = None;
-    for (v, _) in polys(&o, 0.1) {
-        let n = v.len();
-        for i in 0..n {
-            let (a, b) = (v[i], v[(i + 1) % n]);
-            let (a, b) = ((a.0 + x, a.1 + y), (b.0 + x, b.1 + y));
-            let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
-            if hi.1 <= top || lo.1 >= bot {
+    let mut add = |z: f32| r = Some(r.map_or((z, z), |r: (f32, f32)| (r.0.min(z), r.1.max(z))));
+    let (mut at, mut from) = ((0.0, 0.0), (0.0, 0.0));
+    for s in outline(f, id).iter() {
+        let v: [(f32, f32); 4];
+        let n = match *s {
+            Seg::M(a, b) => {
+                (at, from) = ((a, b), (a, b));
                 continue;
             }
-            let at = |yy: f32| if hi.1 == lo.1 { lo.0 } else { lo.0 + (hi.0 - lo.0) * ((yy - lo.1) / (hi.1 - lo.1)).clamp(0.0, 1.0) };
-            for z in [at(top), at(bot)] {
-                r = Some(r.map(|r| (r.0.min(z), r.1.max(z))).unwrap_or((z, z)))
+            Seg::L(a, b) => {
+                v = [at, (a, b), at, at];
+                2
             }
+            Seg::Q(a, b, c, d) => {
+                v = [at, (a, b), (c, d), at];
+                3
+            }
+            Seg::C(a, b, c, d, e, g) => {
+                v = [at, (a, b), (c, d), (e, g)];
+                4
+            }
+            Seg::Z => {
+                v = [at, from, at, at];
+                2
+            }
+        };
+        let v = &v[..n];
+        at = v[n - 1];
+        if v.iter().all(|p| p.1 <= top) || v.iter().all(|p| p.1 >= bot) {
+            continue;
+        }
+        for p in v {
+            if p.1 > top && p.1 < bot {
+                add(p.0)
+            }
+        }
+        // Point de la courbe à l'instant `t`, par moitiés successives
+        let on = |t: f32| {
+            let mut q = [(0.0, 0.0); 4];
+            q[..n].copy_from_slice(v);
+            for k in (1..n).rev() {
+                for i in 0..k {
+                    q[i] = (q[i].0 + (q[i + 1].0 - q[i].0) * t, q[i].1 + (q[i + 1].1 - q[i].1) * t)
+                }
+            }
+            q[0]
+        };
+        let m = if n == 2 { 1 } else { 16 };
+        let mut a = v[0];
+        for i in 1..=m {
+            let b = on(i as f32 / m as f32);
+            for l in [top, bot] {
+                if (a.1 < l) != (b.1 < l) {
+                    add(a.0 + (b.0 - a.0) * (l - a.1) / (b.1 - a.1))
+                }
+            }
+            a = b
         }
     }
     if let Some(r) = r {
-        out.push(r)
+        out.push((r.0 + x, r.1 + x))
     }
 }

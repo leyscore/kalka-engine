@@ -115,7 +115,8 @@ fn ascii_break(prev2: Option<char>, a: char, b: char) -> bool {
 /// Coupe entre deux signes ASCII sous `word-break: break-all`.
 fn ascii_break_all(a: char, b: char) -> bool {
     match a {
-        '$' | '\'' | '(' | '[' | '{' => false,
+        '$' => b == '%',
+        '\'' | '(' | '[' | '{' => false,
         '"' | '\\' => matches!(b, '(' | '<' | '[' | '{') || a == '\\' && b == '%',
         _ => {
             !(matches!(b, '!' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}')
@@ -1206,7 +1207,7 @@ impl L<'_> {
             Some(s) => s.chars().collect(),
             None => vec![if self.f.primary(st).face.gid(0x2010).is_some() { '\u{2010}' } else { '-' }],
         };
-        let g = self.glyphs(&t, 0, t.len(), st, false);
+        let g = self.glyphs(&t, 0, t.len(), st, t.iter().any(|c| rtl_char(*c)));
         let w = g.iter().map(|x| x.adv).sum();
         (t, g, w)
     }
@@ -2465,7 +2466,7 @@ impl L<'_> {
                         ops.push((n, c))
                     } else if !invisible(ch) && f.gb[c + 1] {
                         let far = nx.is_some() || n + 1 < end;
-                        if far && (inter || ideo && (cjk(ch) || nx.is_some_and(cjk))) && nx != Some(' ') {
+                        if far && (inter && !(cursive(ch) && nx.is_some_and(cursive)) || ideo && (cjk(ch) || nx.is_some_and(cjk))) && (inter || nx != Some(' ')) {
                             ops.push((n, c))
                         }
                     }
@@ -3108,7 +3109,17 @@ impl L<'_> {
                             *o.entry(starts[starts.partition_point(|s| *s <= c).max(1) - 1]).or_insert(0.0) += ops[&c];
                             o
                         });
+                        // De droite à gauche, le blanc va après la lettre (à sa gauche) ; celui de la dernière passe au bord droit
+                        let back = it.lev % 2 == 1;
                         for i in 0..m {
+                            if back {
+                                if i == 0 {
+                                    g[m - 1].adv += ops.get(&(g[0].cl as usize)).copied().unwrap_or(0.0)
+                                } else if g[i - 1].cl != g[i].cl {
+                                    g[i - 1].adv += ops.get(&(g[i].cl as usize)).copied().unwrap_or(0.0)
+                                }
+                                continue;
+                            }
                             let lastg = if it.lev % 2 == 1 { i == 0 || g[i - 1].cl != g[i].cl } else { i + 1 == m || g[i + 1].cl != g[i].cl };
                             if lastg {
                                 g[i].adv += ops.get(&(g[i].cl as usize)).copied().unwrap_or(0.0)
