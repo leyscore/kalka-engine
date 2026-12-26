@@ -9,6 +9,7 @@ use crate::fonts::{Fonts, SFont, Store};
 use crate::geom::*;
 use crate::html::{parse_html, parse_xml};
 use crate::layout::{Ax, Frag, FK, Kept, L};
+use crate::svg::Laid;
 use crate::read::{self, Forme, Ligne, Trait};
 use crate::style::{TAlign, WsCollapse};
 use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Written};
@@ -638,6 +639,14 @@ impl Page {
             o.push(Trait { node: node as usize, from, to, rect: [*x, *y, f.w, f.h], matrix: m.0, xs, rtl, vertical })
         }
         o.sort_by_key(|t| (rank[&t.node], t.from, t.to));
+        self.fill_gaps(&mut o);
+        self.svg_lines(n, &rank, &mut o);
+        if o.is_empty() {
+            o.extend(self.caret(n))
+        }
+        o
+    }
+    fn fill_gaps(&self, o: &mut [Trait]) {
         // Les blancs effacés vont au morceau d'avant, ou au premier ; un saut de ligne n'est à personne
         let mut i = 0;
         while i < o.len() {
@@ -678,10 +687,42 @@ impl Page {
             }
             i = e
         }
-        if o.is_empty() {
-            o.extend(self.caret(n))
+    }
+    /// Les textes des svg du document, avec le numéro de boîte du svg et sa zone visible.
+    fn svg_texts(&self, keep: impl Fn(Node) -> bool) -> Vec<(usize, Laid)> {
+        let Some(v) = &self.view else { return vec![] };
+        let mut o = vec![];
+        for (i, p) in self.placed.iter().enumerate() {
+            if p.kind != Kind::Element || self.dom.name(p.node) != "svg" || !keep(p.node) {
+                continue;
+            }
+            let Some(f) = self.part(i).filter(|f| matches!(f.k, FK::Repl)) else { continue };
+            let c = p.rect.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]));
+            if !c.empty() {
+                let q = Painter::new(&v._l, &v._kit.res, &v._kit.glyphs, &v._root, 0);
+                o.extend(crate::svg::laid(&q, p.node, &f.st, &c, &p.m).into_iter().map(|t| (i, t)))
+            }
         }
         o
+    }
+    /// Les lettres des textes SVG : un morceau par lettre, tourné comme elle le long d'un tracé.
+    fn svg_lines(&self, n: Node, rank: &HashMap<Node, usize>, o: &mut Vec<Trait>) {
+        let up: Vec<Node> = self.dom.ups(n).collect();
+        let from = o.len();
+        for (_, t) in self.svg_texts(|s| rank.contains_key(&s) || up.contains(&s)) {
+            if let Some((k, m, a, d)) = t.void.filter(|v| rank.contains_key(&v.0) || self.dom.ups(v.0).any(|x| x == n)) {
+                o.push(Trait { node: k, from: 0, to: 0, rect: [0.0, -a, 0.0, a + d], matrix: t.m.mul(&m).0, xs: vec![0.0], rtl: t.st.rtl(), vertical: false })
+            }
+            for (i, r) in t.runs.iter().enumerate() {
+                if !rank.contains_key(&r.src.0) || i > 0 && t.runs[i - 1].src == r.src {
+                    continue;
+                }
+                let m = t.m.mul(&r.m).mul(&H::tr(-r.g.xo, -r.g.yo));
+                let w = r.g.adv;
+                o.push(Trait { node: r.src.0, from: r.src.1, to: r.src.2, rect: [0.0, -r.asc, w, r.asc + r.desc], matrix: m.0, xs: read::spread(&r.text, w, (r.src.2 - r.src.1) as usize, r.rtl), rtl: r.rtl, vertical: false })
+            }
+        }
+        o[from..].sort_by_key(|t| (rank.get(&t.node).copied().unwrap_or(0), t.from))
     }
     /// Place du curseur dans un élément sans texte.
     fn caret(&self, n: Node) -> Option<Trait> {
@@ -725,6 +766,12 @@ impl Page {
             o.extend(read::run(t, &v._l, &mut self.given_fonts.borrow_mut()))
         }
         o
+    }
+    /// Les textes des SVG du document : un par élément `<text>`, nœud texte et style. `text_runs` ne les donne pas,
+    /// car le SVG se peint d'un bloc. `x`, `y` et `axes` de chaque lettre suivent le tracé.
+    pub fn svg_text_runs(&self) -> Vec<Ligne> {
+        let mut fonts = self.given_fonts.borrow_mut();
+        self.svg_texts(|_| true).iter().flat_map(|(i, t)| read::svg_runs(t, i + 1, self.placed[*i].clip, &mut fonts)).collect()
     }
     /// Dessin d'un glyphe de `text_runs`, en millièmes de la taille du texte, y vers le bas, depuis la ligne de base.
     /// Les numéros de police valent pour cette page seulement.

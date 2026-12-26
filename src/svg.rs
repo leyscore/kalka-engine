@@ -448,6 +448,36 @@ pub fn inline(p: &Painter, out: &mut Layer, n: NodeId, st: &Rc<Style>, r: &Rect,
     }
     of(p).root(out, n, st, r.w, r.h, &m.mul(&H::tr(r.x, r.y)), clip, None, None)
 }
+/// Un élément text posé : ses lettres, ou la place de la première quand il est vide.
+pub struct Laid {
+    pub node: NodeId,
+    pub st: Rc<Style>,
+    pub runs: Vec<Run>,
+    /// Texte vide : élément à remplir, matrice de la lettre, hauteurs au-dessus et au-dessous de la ligne de base
+    pub void: Option<(NodeId, H, f32, f32)>,
+    /// Du repère du texte vers la page
+    pub m: H,
+    /// Couleur de chaque lettre, si elle est unie
+    pub ink: Vec<Option<Color>>,
+}
+/// Tous les textes d'un svg du document, dans l'ordre de peinture. `r` : sa zone de contenu.
+pub fn laid(p: &Painter, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H) -> Vec<Laid> {
+    let mut o = vec![];
+    let s = of(p);
+    let mut e = Env::new(r.w, r.h);
+    let mut m = m.mul(&H::tr(r.x, r.y));
+    e.host = m;
+    if let Some(b) = vbox(s.c.dom.attr(n, "viewBox")) {
+        if b[2] == 0.0 || b[3] == 0.0 {
+            return o;
+        }
+        m = m.mul(&par(s.c.dom.attr(n, "preserveAspectRatio"), b, r.w, r.h));
+        e.vp = (b[2], b[3]);
+        e.vo = (b[0], b[1])
+    }
+    s.laid_kids(n, st, &m, &e, &mut o);
+    o
+}
 /// Découpe demandée par un élément HTML ; None si la référence n'existe pas.
 pub fn clip_path(p: &Painter, u: &str, r: &Rect, m: &H, c: &Clip) -> Option<Clip> {
     let s = of(p);
@@ -1696,7 +1726,7 @@ impl S<'_> {
             match &self.c.dom.nodes[c].kind {
                 Kind::Text(s) => {
                     let pre = st.ws != WsCollapse::Collapse || self.pre(n);
-                    for ch in s.chars() {
+                    for (at, ch) in s.chars().enumerate() {
                         let sp = matches!(ch, ' ' | '\n' | '\t' | '\r');
                         if sp && !pre {
                             if t.ch.last().is_none_or(|l| l.c == ' ' && !l.pre) {
@@ -1706,7 +1736,7 @@ impl S<'_> {
                         if ch == '\r' {
                             continue;
                         }
-                        t.ch.push(Ch { c: if sp { ' ' } else { ch }, st: st.clone(), pre, x: None, y: None, dx: 0.0, dy: 0.0, rot: None, pos: false, tp, decos: decos.clone() })
+                        t.ch.push(Ch { c: if sp { ' ' } else { ch }, src: (c, at as u32), st: st.clone(), pre, x: None, y: None, dx: 0.0, dy: 0.0, rot: None, pos: false, tp, decos: decos.clone() })
                     }
                 }
                 Kind::Element(el) if el.ns == Ns::Svg => {
@@ -1732,6 +1762,67 @@ impl S<'_> {
         if !ct {
             t.els[slot].3 = t.ch.len()
         }
+    }
+    fn laid_kids(&self, n: NodeId, st: &Rc<Style>, m: &H, e: &Env, o: &mut Vec<Laid>) {
+        for c in self.kids(n) {
+            if let Some(s) = self.style(c, st, e) {
+                self.laid(c, &s, m, e, o)
+            }
+        }
+    }
+    fn laid(&self, n: NodeId, st: &Rc<Style>, m: &H, e: &Env, o: &mut Vec<Laid>) {
+        if st.display == Disp::None || self.depth.get() > 60 {
+            return;
+        }
+        self.depth.set(self.depth.get() + 1);
+        let m = if st.display == Disp::Contents { *m } else { m.mul(&self.tf(n, st, e)) };
+        match self.el(n).name.as_str() {
+            "g" | "a" | "switch" => self.laid_kids(n, st, &m, e, o),
+            "svg" => {
+                if let Some((r, t, e2)) = self.viewport(n, st, e, None) {
+                    self.laid_kids(n, st, &m.mul(&H::tr(r.x, r.y)).mul(&t), &e2, o)
+                }
+            }
+            "text" => {
+                self.k.set(m.scale_of());
+                let runs = self.text(n, st, e);
+                let bb = runs.iter().fold(None, |a, r| uni(a, Some(r.bounds())));
+                let ink = runs.iter().map(|r| if let Pt::Solid(c) = self.server(&r.st.fill, &r.st, r.st.fill_op, &bb, &m, e) { Some(c) } else { None }).collect();
+                let void = if runs.is_empty() { self.void(n, st, e) } else { None };
+                o.push(Laid { node: n, st: st.clone(), runs, void, m, ink })
+            }
+            _ => {}
+        }
+        self.depth.set(self.depth.get() - 1)
+    }
+    /// Où irait la première lettre d'un text sans caractère.
+    fn void(&self, n: NodeId, st: &Rc<Style>, e: &Env) -> Option<(NodeId, H, f32, f32)> {
+        let mut t = Txt { ch: vec![], els: vec![], paths: vec![] };
+        self.gather(n, st, e, None, &Rc::default(), &mut t);
+        if t.ch.iter().any(|c| c.c != ' ') {
+            return None;
+        }
+        let at = |k: NodeId, s: &Rc<Style>, m: H| {
+            let f = self.f.primary(s);
+            (k, m, f.asc, f.desc)
+        };
+        if let Some((Some(p), k, s, pl)) = t.paths.first() {
+            let l = path_len(p);
+            let u = pl.filter(|v| *v > 0.0).map_or(1.0, |v| l / v);
+            let v = self.c.dom.attr(*k, "startOffset");
+            let d = v.and_then(|v| Some(self.len(v, s, l)? * if v.trim().ends_with('%') { 1.0 } else { u })).unwrap_or(0.0);
+            let (x, y, a) = point_at(p, d.clamp(0.0, l))?;
+            return Some(at(*k, s, H::tr(x, y).mul(&M4::rotate(0.0, 0.0, 1.0, a.to_degrees()).h())));
+        }
+        // Le dernier élément qui donne une place l'emporte
+        let (mut x, mut y, mut last) = (0.0, 0.0, (n, st.clone()));
+        for (k, s, ..) in &t.els {
+            let g = |nm: &str, b: f32| self.c.dom.attr(*k, nm).and_then(|v| v.split([' ', ',']).find(|v| !v.is_empty())).and_then(|v| self.len(v, s, b));
+            x = g("x", e.vp.0).unwrap_or(x) + g("dx", e.vp.0).unwrap_or(0.0);
+            y = g("y", e.vp.1).unwrap_or(y) + g("dy", e.vp.1).unwrap_or(0.0);
+            last = (*k, s.clone())
+        }
+        Some(at(last.0, &last.1, H::tr(x, y)))
     }
     fn pre(&self, n: NodeId) -> bool {
         let mut p = Some(n);
@@ -1858,10 +1949,16 @@ impl S<'_> {
                     VAlign::Len(l) => l.raw(cs.font_size),
                     _ => 0.0,
                 };
+                let mut cuts: Vec<usize> = gl.iter().map(|g| g.cl as usize).collect();
+                cuts.sort_unstable();
                 for g in gl {
                     let i = g.cl as usize;
                     let adv = g.adv;
-                    out.push(Run { m: H::ID, st: t.ch[i].st.clone(), asc, desc, decos: t.ch[i].decos.clone(), u, off, sh, rot: t.ch[i].rot.unwrap_or(0.0), hide: false, g });
+                    let j = cuts.get(cuts.partition_point(|c| *c <= i)).copied().unwrap_or(s1).max(i + 1);
+                    let (from, past) = (t.ch[i].src, t.ch[j - 1].src);
+                    // Les blancs fondus vont à la lettre d'avant
+                    let to = t.ch.get(j).filter(|c| c.src.0 == from.0 && c.src.1 > from.1).map_or(if past.0 == from.0 { past.1 + 1 } else { from.1 + 1 }, |c| c.src.1);
+                    out.push(Run { src: (from.0, from.1, to), text: tx[i..j].iter().collect(), on: tpc.is_some(), rtl: l % 2 == 1, m: H::ID, st: t.ch[i].st.clone(), asc, desc, decos: t.ch[i].decos.clone(), u, off, sh, rot: t.ch[i].rot.unwrap_or(0.0), hide: false, g });
                     idx.push(i);
                     u += adv
                 }
@@ -1958,6 +2055,8 @@ impl S<'_> {
 }
 struct Ch {
     c: char,
+    /// Nœud texte et numéro du caractère
+    src: (NodeId, u32),
     st: Rc<Style>,
     pre: bool,
     x: Option<f32>,
@@ -1975,13 +2074,20 @@ struct Txt {
     paths: Vec<(Option<Path>, NodeId, Rc<Style>, Option<f32>)>,
 }
 /// Un glyphe posé.
-struct Run {
-    g: Glyph,
-    m: H,
-    st: Rc<Style>,
-    asc: f32,
-    desc: f32,
-    decos: Rc<Vec<Rc<Style>>>,
+pub struct Run {
+    /// Nœud texte, premier caractère, fin
+    pub src: (NodeId, u32, u32),
+    pub text: String,
+    /// Posé le long d'un tracé
+    pub on: bool,
+    pub rtl: bool,
+    pub g: Glyph,
+    /// Du glyphe vers le repère du texte
+    pub m: H,
+    pub st: Rc<Style>,
+    pub asc: f32,
+    pub desc: f32,
+    pub decos: Rc<Vec<Rc<Style>>>,
     u: f32,
     off: (f32, f32),
     sh: f32,
@@ -1989,7 +2095,7 @@ struct Run {
     hide: bool,
 }
 impl Run {
-    fn bounds(&self) -> Rect {
+    pub fn bounds(&self) -> Rect {
         map_rect(&Rect::new(-self.g.xo, -self.asc, self.g.adv, self.asc + self.desc), &self.m)
     }
 }

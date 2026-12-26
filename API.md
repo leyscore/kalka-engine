@@ -45,6 +45,8 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 ## Export
 
 - `text_runs() -> Vec<Ligne>` : tout le texte, dans l'ordre de peinture, un élément par morceau de ligne de même style.
+- `svg_text_runs() -> Vec<Ligne>` : la même chose pour les `<text>` des SVG du document, par nœud et par style. `x`, `y` et `axes` de chaque lettre suivent le tracé, `matrix` mène à la page, `after` range le texte avec son SVG. `color` est le remplissage s'il est uni, transparent sinon (dégradé, motif). Les textes repris par `<use>` n'y sont pas.
+- Pour un `<text>` SVG, `lines` donne un `Trait` par lettre : `rect` = `[0, haut, avance, hauteur]` dans le repère de la lettre, `matrix` de ce repère à la page (viewBox, transformations, rotation sur le tracé), `xs` = 0 et l'avance (partagée si la lettre couvre plusieurs caractères, inversée si `rtl`). Une lettre hors du tracé est absente. Un texte vide donne un `Trait` vide à l'endroit de sa première lettre, avec comme `node` l'élément à remplir (`text`, `tspan` ou `textPath`). Exemple : `examples/svgtexte.rs`.
   - `node`, `text` (après `text-transform` et blancs réduits), `rect`, `baseline`, `matrix`, `clip`, `family` (réellement utilisée), `size`, `weight`, `italic`, `color`, `letter_spacing`, `underline`, `overline`, `strike` (couleur du trait s'il y en a un), `shape`.
   - `after` : ce morceau vient après les `after` premières boîtes de `boxes()`.
   - `letters` : `font` (petit numéro), `glyph`, `x`, `y`, `advance`, `axes` (matrice 2 × 2 de la lettre), `text` représenté.
@@ -65,7 +67,7 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 
 ## Limites connues
 
-- Le texte d'un `<text>` SVG n'a pas de `lines`, et un élément à l'intérieur d'un SVG ne se peint pas seul : prendre le `<svg>`.
+- Un élément à l'intérieur d'un SVG ne se peint pas seul : prendre le `<svg>`.
 - Texte caché par des points de suspension : ses lettres sont au bord du texte visible.
 - Le contenu d'un champ de saisie n'a pas de nœud texte : `text_runs` donne le champ lui-même.
 - `ink` et `ink_of` peuvent oublier quelques pixels de soulignés très décalés, d'accents d'emphase et de SVG qui débordent : ajouter une petite marge.

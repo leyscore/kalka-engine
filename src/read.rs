@@ -11,6 +11,7 @@ use crate::text::{Glyphs, line_h, outline, place};
 use crate::css::to_text;
 use crate::layout::{Frag, FK};
 use crate::style::*;
+use crate::svg::{Laid, Run};
 use std::rc::Rc;
 
 /// Un morceau de texte sur une ligne.
@@ -84,6 +85,13 @@ pub(crate) fn edges(f: &Frag) -> Option<(u32, u32, u32, Vec<f32>, bool)> {
     }
     xs.push(last);
     Some((bx.src.0, from, to, xs, t.rtl))
+}
+/// Bords d'une lettre de `n` caractères du document, répartis entre ceux qu'elle montre.
+pub(crate) fn spread(text: &str, w: f32, n: usize, rtl: bool) -> Vec<f32> {
+    let c: Vec<char> = text.chars().collect();
+    let s = steps(&c);
+    let all = *s.last().unwrap() as f32;
+    (0..=n).map(|i| s.get(i).map_or(w, |k| w * *k as f32 / all)).map(|x| if rtl { w - x } else { x }).collect()
 }
 /// Nombre de caractères visibles avant chaque caractère d'un groupe, puis en tout (au moins un).
 fn steps(t: &[char]) -> Vec<u32> {
@@ -832,10 +840,7 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
         let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
         let m = if g.up { lh.mul(&gm) } else { lh };
         let (x, y) = m.at(gx, gy);
-        let font = fonts.iter().position(|k| k.face.id == g.font.face.id && k.skew == g.font.skew && k.bold == g.font.bold && (!k.bold || k.size == g.font.size)).unwrap_or_else(|| {
-            fonts.push(g.font.clone());
-            fonts.len() - 1
-        }) as u32;
+        let font = number(fonts, &g.font);
         let text = if g.cl == last {
             String::new()
         } else {
@@ -870,6 +875,62 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
         letters,
         shape: t.sym.map(|k| map(&crate::paint::symbol(st, first.asc, t.asc, k), &|x, y| lh.at(x, y))).unwrap_or_default(),
     })
+}
+/// Les lettres d'un `<text>` SVG, regroupées par nœud et par style.
+pub(crate) fn svg_runs(t: &Laid, after: usize, clip: Rect, fonts: &mut Vec<Rc<SFont>>) -> Vec<Ligne> {
+    let mut o: Vec<Ligne> = vec![];
+    let mut last: Option<&Run> = None;
+    let mut order: Vec<Vec<(u32, String)>> = vec![];
+    for (r, ink) in t.runs.iter().zip(&t.ink).filter(|(r, _)| r.st.vis == Vis::Visible) {
+        let st = &r.st;
+        let bb = r.bounds();
+        if last.is_none_or(|l| l.src.0 != r.src.0 || !Rc::ptr_eq(&l.st, st)) {
+            let of = |on: &dyn Fn(&Deco) -> bool| r.decos.iter().rev().find(|d| on(&d.deco)).map(|d| d.deco.color.or(if let SvgPaint::Color(c) = &d.fill { Some(*c) } else { None }).unwrap_or(d.color).srgb());
+            o.push(Ligne {
+                node: r.src.0,
+                after,
+                text: String::new(),
+                rect: bb.arr(),
+                baseline: r.m.at(0.0, 0.0).1,
+                matrix: t.m.0,
+                clip: clip.arr(),
+                family: family(&r.g.font),
+                size: st.font_size,
+                weight: st.weight,
+                italic: st.fstyle != FontStyle::Normal,
+                color: ink.map_or([0.0; 4], |c| c.srgb()),
+                letter_spacing: st.letter.raw(st.font_size),
+                underline: of(&|d| d.under),
+                overline: of(&|d| d.over),
+                strike: of(&|d| d.through),
+                letters: vec![],
+                shape: vec![],
+            });
+            order.push(vec![])
+        }
+        let l = o.last_mut().unwrap();
+        let [x, y, w, h] = l.rect;
+        let (x0, y0) = (x.min(bb.x), y.min(bb.y));
+        l.rect = [x0, y0, (x + w).max(bb.r()) - x0, (y + h).max(bb.b()) - y0];
+        let text = if last.is_some_and(|l| l.src == r.src) { String::new() } else { r.text.clone() };
+        let (gx, gy) = r.m.at(0.0, 0.0);
+        let m = r.m.0;
+        order.last_mut().unwrap().push((r.src.1, text.clone()));
+        l.letters.push(Lettre { font: number(fonts, &r.g.font), glyph: r.g.id, x: gx, y: gy, axes: [m[0], m[3], m[1], m[4]], advance: r.g.adv, text });
+        last = Some(r)
+    }
+    for (l, mut v) in o.iter_mut().zip(order) {
+        v.sort_by_key(|x| x.0);
+        l.text = v.into_iter().map(|x| x.1).collect()
+    }
+    o
+}
+/// Numéro d'une police pour cette page.
+fn number(fonts: &mut Vec<Rc<SFont>>, f: &Rc<SFont>) -> u32 {
+    fonts.iter().position(|k| k.face.id == f.face.id && k.skew == f.skew && k.bold == f.bold && (!k.bold || k.size == f.size)).unwrap_or_else(|| {
+        fonts.push(f.clone());
+        fonts.len() - 1
+    }) as u32
 }
 pub(crate) fn family(f: &SFont) -> String {
     use skrifa::{MetadataProvider, string::StringId};
