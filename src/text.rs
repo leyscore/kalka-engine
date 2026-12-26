@@ -280,9 +280,18 @@ pub fn line_h(wm: Wm, r: &Rect) -> H {
         _ => H::new(0.0, 1.0, -1.0, 0.0, r.x + r.w, r.y),
     }
 }
+/// Axe des lettres debout et ligne de base des lettres couchées. Dans une ligne verticale, tout part du haut du texte
+/// selon sa première police `p`  ; les lettres debout se centrent d’après les hauteurs de leur police `f`.
+pub fn axes(central: bool, asc: f32, p: &SFont, f: &SFont) -> (f32, f32) {
+    if !central {
+        return (asc, asc);
+    }
+    let top = asc - ((p.asc + p.desc) / 2.0).ceil();
+    (top + p.asc - (f.asc - f.desc) / 2.0, top + p.asc)
+}
 /// Matrice et origine d'un glyphe dans le repère de la ligne.
-/// `base` : ligne de base des lettres couchées ; `asc` : axe central.
-pub fn place(g: &Glyph, u: f32, asc: f32, base: f32) -> (H, f32, f32) {
+/// `asc` : axe des lettres debout ; `base` : ligne de base des lettres couchées.
+pub fn place(g: &Glyph, u: f32, (asc, base): (f32, f32)) -> (H, f32, f32) {
     if g.up {
         // Debout dans une ligne tournée : on annule la rotation autour du point
         // Repère local : x' = -v, y' = u

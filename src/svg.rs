@@ -2353,7 +2353,7 @@ impl S<'_> {
                 let (gm, gx, gy) = if vert && !matches!(st.wm, Wm::Srl | Wm::Slr) {
                     let f = &r.g.font;
                     let h = H::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
-                    let q = place(&r.g, 0.0, 0.0, (f.asc - f.desc) / 2.0);
+                    let q = place(&r.g, 0.0, (0.0, (f.asc - f.desc) / 2.0));
                     (h.mul(&q.0), q.1, q.2)
                 } else {
                     (H::ID, r.g.xo, r.g.yo)

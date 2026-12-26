@@ -3754,7 +3754,8 @@ impl<'a> Painter<'a> {
             }
         }
         let lh = m.mul(&line_h(st.wm, &r));
-        let base = |f: &crate::fonts::SFont| if central(st) { t.asc + f.asc - ((f.asc + f.desc) / 2.0).ceil() } else { t.asc };
+        let first = self.l.f.primary(st);
+        let base = |f: &crate::fonts::SFont| axes(central(st), t.asc, &first, f);
         let fill = st.fill_color.unwrap_or(st.color);
         if let Some(k) = t.sym {
             return self.symbol(out, f, k, t, &lh, clip, &fill, (x, y));
@@ -3765,7 +3766,7 @@ impl<'a> Painter<'a> {
                 if matches!(ch, '\n' | '\t' | '\u{200b}') {
                     continue;
                 }
-                let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
+                let (gm, gx, gy) = place(g, *u, base(&g.font));
                 let mut q = if g.up { lh.mul(&gm) } else { lh };
                 if let Some(d) = shade {
                     q = q.mul(d);
@@ -3824,7 +3825,7 @@ impl<'a> Painter<'a> {
                 let c = sc.unwrap_or(st.color);
                 let p = solid(&c);
                 for (g, u) in t.gl.iter().zip(t.pos.iter()) {
-                    let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
+                    let (gm, gx, gy) = place(g, *u, base(&g.font));
                     let q = if g.up { lh.mul(&gm) } else { lh };
                     self.g.outlined(out, &q, &g.font, g.id, gx, gy, *sw, clip, &p)
                 }
@@ -3922,8 +3923,7 @@ impl<'a> Painter<'a> {
                 if t.text.get(g.cl as usize).is_some_and(|c| c.is_whitespace()) {
                     continue;
                 }
-                let b = if central(st) { t.asc + g.font.asc - ((g.font.asc + g.font.desc) / 2.0).ceil() } else { t.asc };
-                let (gm, gx, gy) = place(g, *u, t.asc, b);
+                let (gm, gx, gy) = place(g, *u, axes(central(st), t.asc, &self.l.f.primary(st), &g.font));
                 let q = if g.up { lh.mul(&gm) } else { lh };
                 self.g.glyph(l, &q, &g.font, g.id, gx, gy, clip, &solid(&Color::BLACK), &Color::BLACK, Blend::Normal)
             }
@@ -4080,7 +4080,7 @@ impl<'a> Painter<'a> {
                     if st.skip_ink < 2 && ((0x2e80..0xa000).contains(&ch) || (0xac00..0xd7b0).contains(&ch)) {
                         continue;
                     }
-                    let by = if central(st) { t.asc + g.font.asc - ((g.font.asc + g.font.desc) / 2.0).ceil() } else { t.asc };
+                    let by = axes(central(st), t.asc, &self.l.f.primary(st), &g.font).1;
                     crossings(&g.font, g.id, u + g.xo, by + g.yo, a, b, &mut x)
                 }
                 if !x.is_empty() {

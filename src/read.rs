@@ -8,7 +8,7 @@ use crate::layout::L;
 use crate::paint::Written;
 use crate::raster::{Clip, Layer};
 use crate::inline::central;
-use crate::text::{Glyphs, line_h, outline, place};
+use crate::text::{Glyphs, axes, line_h, outline, place};
 use crate::css::to_text;
 use crate::layout::{Frag, FK};
 use crate::style::*;
@@ -859,7 +859,7 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
     let lh = line_h(st.wm, &Rect::new(w.x, w.y, f.w, f.h));
     let node = f.bx.as_ref().filter(|b| b.src.0 != u32::MAX).map_or(w.owner, |b| b.src.0 as usize);
     let first = l.f.primary(st);
-    let base = |f: &SFont| if central(st) { t.asc + f.asc - ((f.asc + f.desc) / 2.0).ceil() } else { t.asc };
+    let base = |f: &SFont| axes(central(st), t.asc, &first, f);
     let mut letters: Vec<Lettre> = vec![];
     let mut last = u32::MAX;
     // Fin de chaque groupe de caractères : le début du suivant dans le texte
@@ -868,7 +868,7 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
     cuts.dedup();
     let stop = if t.at.1 > t.at.0 { t.at.1 } else { t.text.len() as u32 };
     for (g, u) in t.gl.iter().zip(t.pos.iter()) {
-        let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
+        let (gm, gx, gy) = place(g, *u, base(&g.font));
         let m = if g.up { lh.mul(&gm) } else { lh };
         let (x, y) = m.at(gx, gy);
         let font = number(fonts, &g.font);
@@ -884,7 +884,7 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
     let mut order: Vec<(u32, &str)> = t.gl.iter().zip(&letters).map(|(g, l)| (g.cl, &*l.text)).collect();
     order.sort_by_key(|x| x.0);
     let text = order.iter().map(|x| x.1).collect();
-    let b = lh.at(0.0, base(&first));
+    let b = lh.at(0.0, base(&first).1);
     let [under, over, through] = w.deco.map(|c| c.map(|c| c.srgb()));
     Some(Ligne {
         node,

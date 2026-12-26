@@ -2652,7 +2652,9 @@ impl L<'_> {
                     }
                 }
             } else if let LK::Atom(..) = x.k {
-                if inter && li.get(n + 1).is_some_and(|x| matches!(x.k, LK::Text(_))) {
+                // Des lettres combinées comptent comme un idéogramme
+                let one = ideo && f.it[x.it].bx.src == (u32::MAX, u32::MAX) && n + 1 < end;
+                if one || inter && li.get(n + 1).is_some_and(|x| matches!(x.k, LK::Text(_))) {
                     ops.push((n, x.a))
                 }
             }
