@@ -932,7 +932,7 @@ impl L<'_> {
             }
             // Bord gauche, milieu ou bord du dessus des lettres
             None => match p.wm {
-                Wm::Vlr | Wm::Vrl => q(w / 2.0),
+                _ if crate::inline::central(p) => q(w / 2.0),
                 Wm::Htb => if p.rtl() != (ks.wm == Wm::Slr) { w } else { 0.0 },
                 _ => if p.rtl() { 0.0 } else { w },
             },

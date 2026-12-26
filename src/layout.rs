@@ -1298,7 +1298,7 @@ impl<'a> L<'a> {
                 Size::Len(l) => l.has_pct() || l.get(0.0) == 0.0,
                 _ => true,
             };
-            through = self.no_edge(b, cbw, a.be) && z(sz(&b.st, !v)) && zm(sz_min(&b.st, !v)) && b.st.aspect.is_none()
+            through = self.no_edge(b, cbw, a.be) && z(sz(&b.st, !v)) && zm(sz_min(&b.st, !v)) && b.st.aspect.is_none() && !(b.st.contain & 1 != 0 && (if v { b.st.ci_size.0 } else { b.st.ci_size.1 }).flatten().is_some_and(|h| h > 0.0))
         }
         if through {
             s.put(mb, b.st.quirky[a.be])

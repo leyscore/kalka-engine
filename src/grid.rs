@@ -467,7 +467,7 @@ impl L<'_> {
     /// Écriture croisée : la hauteur d'un enfant est une longueur de ligne, du mot le plus long à la ligne entière. `m` : ses marges.
     fn across(&self, k: &B, p: &Style, aw: f32, base: Option<f32>, m: f32) -> Option<(f32, f32)> {
         let (ks, v) = (&k.st, p.wm.vertical());
-        if ks.wm.vertical() == v || k.is_repl() || !sz(ks, !v).is_auto() {
+        if ks.wm.vertical() == v || k.is_repl() || !sz(ks, !v).is_auto() && (base.is_some() || !matches!(sz(ks, !v), Size::Len(l) if l.has_pct())) {
             return None;
         }
         let a = Ax::of(p);
@@ -543,7 +543,8 @@ impl L<'_> {
             let x = lim(sz_min(ks, v)).map_or(x, |y| x.max(y)) + m;
             return Some((x, x));
         }
-        if ks.wm.vertical() != v && !k.is_repl() {
+        let pct = |s: &Size| matches!(s, Size::Len(l) if l.has_pct());
+        if ks.wm.vertical() != v && !k.is_repl() && !pct(sz(ks, v)) && !pct(sz_max(ks, v)) && !pct(sz_min(ks, v)) {
             let f = self.lay_item(p, k, w, Some(h), None, None, true, false);
             let x = f.is(p.wm) + m;
             return Some((x, x));
