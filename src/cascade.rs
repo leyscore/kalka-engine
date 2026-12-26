@@ -1588,6 +1588,14 @@ impl<'a> Cascade<'a> {
                         None => o.extend(self.subst(&a[k? + 1..], vars, el, depth + 1)?),
                     }
                 }
+                T::Func(n, _) if matches!(&**n, "sibling-index" | "sibling-count") => {
+                    let (mut i, mut k) = (1, 1);
+                    if let Some(e) = el {
+                        k = self.siblings(e).count().max(1);
+                        i = self.siblings(e).position(|x| x == e).map_or(1, |i| i + 1)
+                    }
+                    o.push(T::Num(if &**n == "sibling-index" { i } else { k } as f32, true))
+                }
                 T::Func(n, a) if &**n == "if" => {
                     for br in a.split(|x| matches!(x, T::Semi)) {
                         let Some(c) = br.iter().position(|x| matches!(x, T::Colon)) else { continue };
@@ -1608,8 +1616,8 @@ impl<'a> Cascade<'a> {
                         }
                     }
                 }
-                T::Func(n, a) if has_var(a) => o.push(T::Func(n.clone(), Rc::new(self.subst(a, vars, el, depth + 1)?))),
-                T::Block(c, a) if has_var(a) => o.push(T::Block(*c, Rc::new(self.subst(a, vars, el, depth + 1)?))),
+                T::Func(n, a) if has_var(a) || has_place(a) => o.push(T::Func(n.clone(), Rc::new(self.subst(a, vars, el, depth + 1)?))),
+                T::Block(c, a) if has_var(a) || has_place(a) => o.push(T::Block(*c, Rc::new(self.subst(a, vars, el, depth + 1)?))),
                 x => o.push(x.clone()),
             }
         }
@@ -1790,7 +1798,7 @@ impl<'a> Cascade<'a> {
             }
             for (n, v) in over {
                 if !n.starts_with("--") {
-                    let d = Decl { name: n.clone(), has_var: has_var(v), value: v.clone(), important: false };
+                    let d = Decl { name: n.clone(), has_var: has_var(v) || has_place(v), value: v.clone(), important: false };
                     self.one(&mut st, &d, pass, &cx, parent, el, &|_| None)
                 }
             }

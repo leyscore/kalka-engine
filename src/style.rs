@@ -312,7 +312,7 @@ impl FlexWrap {
     }
 }
 kw!(Blend { Normal="normal", Multiply="multiply", Screen="screen", Overlay="overlay", Darken="darken", Lighten="lighten", ColorDodge="color-dodge", ColorBurn="color-burn", HardLight="hard-light", SoftLight="soft-light", Difference="difference", Exclusion="exclusion", Hue="hue", Saturation="saturation", Color="color", Luminosity="luminosity", PlusLighter="plus-lighter", PlusDarker="plus-darker" });
-kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", NoClip="no-clip", HalfBorder="half-border-box" });
+kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", BorderText="border-area text", NoClip="no-clip", HalfBorder="half-border-box" });
 kw!(Fit { Fill="fill", Contain="contain", Cover="cover", None="none", ScaleDown="scale-down" });
 /// Masque de calques : ce que l'élément laisse voir de ses frères suivants
 kw!(KMask { None="none", Alpha="alpha", Luminance="luminance", Outline="outline" });
@@ -904,6 +904,8 @@ pub struct Own {
     pub br_inside: BreakK,
     pub fit: Fit,
     pub opos: (LP, LP),
+    /// Partie de l'image qui sert d'image entière
+    pub oview: Option<Rc<Shape>>,
     pub cname: Rc<Vec<Rc<str>>>,
     pub ci_size: (Option<Option<f32>>, Option<Option<f32>>),
     pub content_vis: u8,
@@ -1245,6 +1247,7 @@ impl Default for Style {
             br_inside: BreakK::Auto,
             fit: Fit::Fill,
             opos: (LP::Pct(50.0), LP::Pct(50.0)),
+            oview: None,
             cname: Rc::default(),
             ci_size: (None, None),
             content_vis: 0,

@@ -455,6 +455,14 @@ pub fn has_var(t: &[T]) -> bool {
         _ => false,
     })
 }
+/// sibling-index() et sibling-count() : la place de l'élément parmi ses frères.
+pub fn has_place(t: &[T]) -> bool {
+    t.iter().any(|x| match x {
+        T::Func(n, a) => matches!(&**n, "sibling-index" | "sibling-count") || has_place(a),
+        T::Block(_, a) => has_place(a),
+        _ => false,
+    })
+}
 
 fn valid_custom(v: &[T], top: bool) -> bool {
     v.iter().all(|t| match t {
@@ -498,7 +506,7 @@ pub fn parse_decl(t: &[T]) -> Option<Decl> {
     if !custom && v.iter().any(|x| matches!(x, T::Block('{', _))) && !(v.len() == 1 && has_var(v)) {
         return None;
     }
-    Some(Decl { name, has_var: has_var(v), value: Rc::new(v.to_vec()), important: imp })
+    Some(Decl { name, has_var: has_var(v) || has_place(v), value: Rc::new(v.to_vec()), important: imp })
 }
 
 #[derive(Clone, Debug)]

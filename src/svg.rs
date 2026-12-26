@@ -420,10 +420,14 @@ impl Doc {
         l.bitmap()
     }
     fn with<R>(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, w: f32, h: f32, go: impl FnOnce(&S) -> R) -> R {
+        // Un dessin montré comme image ne va rien chercher dehors
+        let was = res.shut.replace(true);
         let mut c = Cascade::new(&self.dom, f, res, &self.url, w, h);
         c.run();
         let s = S { p: None, c: &c, g, res, f, depth: Cell::new(depth + 1), k: Cell::new(1.0) };
-        go(&s)
+        let r = go(&s);
+        res.shut.set(was);
+        r
     }
     pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect) {
         self.paint(p.l.f, p.res, p.g, p.depth.get(), out, m, clip, r)
@@ -763,7 +767,7 @@ impl S<'_> {
         };
         let mut e = Env::new(w, h);
         e.host = *m;
-        if let Some(b) = vb {
+        if let Some(b) = vb.or(syn) {
             e.vp = (b[2], b[3]);
             e.vo = (b[0], b[1])
         }

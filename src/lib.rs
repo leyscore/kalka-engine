@@ -27,6 +27,7 @@ mod grid;
 mod hints;
 mod hash;
 mod html;
+mod icc;
 mod inline;
 mod brk;
 mod layout;

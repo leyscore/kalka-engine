@@ -269,6 +269,16 @@ pub fn hue_index(s: Sp) -> Option<usize> {
     }
 }
 
+/// Nature de chaque composante : deux composantes de même nature se répondent d'un espace à l'autre.
+fn kinds(s: Sp) -> [u8; 3] {
+    match s {
+        Sp::Hsl => [b'h', b'c', b'l'],
+        Sp::Hwb => [b'h', b'w', b'k'],
+        Sp::Lab | Sp::Oklab => [b'l', b'a', b'b'],
+        Sp::Lch | Sp::Oklch => [b'l', b'c', b'h'],
+        _ => [b'x', b'y', b'z'],
+    }
+}
 /// Mélange a·(1-t) + b·t dans l'espace donné, alpha prémultiplié.
 pub fn mix(a: &Color, b: &Color, t: f32, s: Sp, hue: Hue) -> Color {
     let conv = |x: &Color| {
@@ -276,15 +286,9 @@ pub fn mix(a: &Color, b: &Color, t: f32, s: Sp, hue: Hue) -> Color {
         if x.s != s {
             // `none` se transmet entre composantes analogues
             if x.c.iter().any(|v| v.is_nan()) {
-                let same = |p: Sp, q: Sp| hue_index(p) == hue_index(q) || (matches!(p, Sp::Lab | Sp::Oklab | Sp::Lch | Sp::Oklch) && matches!(q, Sp::Lab | Sp::Oklab | Sp::Lch | Sp::Oklch));
-                if same(x.s, s) {
-                    for i in 0..3 {
-                        if x.c[i].is_nan() {
-                            y.c[i] = f32::NAN
-                        }
-                    }
-                } else if let (Some(i), Some(j)) = (hue_index(x.s), hue_index(s)) {
-                    if x.c[i].is_nan() {
+                let (from, to) = (kinds(x.s), kinds(s));
+                for i in (0..3).filter(|i| x.c[*i].is_nan()) {
+                    if let Some(j) = to.iter().position(|k| *k == from[i]) {
                         y.c[j] = f32::NAN
                     }
                 }
@@ -539,6 +543,14 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                     };
                     let legacy = v.iter().any(|x| matches!(x, T::Comma));
                     let v: Vec<&T> = v.iter().filter(|x| !matches!(x, T::Comma | T::Delim('/'))).collect();
+                    let raw = |x: &T| !matches!(x, T::Func(..));
+                    // La teinte n'est jamais un pourcentage ; avec des virgules, les deux autres le sont toujours
+                    if matches!(s, Sp::Hsl | Sp::Hwb) && (matches!(v.first(), Some(T::Pct(_))) || legacy && v.iter().skip(1).take(2).any(|x| raw(x) && !matches!(x, T::Pct(_)))) {
+                        return None;
+                    }
+                    if legacy && nw.iter().filter(|x| matches!(x, T::Comma)).count() + 1 != v.len() {
+                        return None;
+                    }
                     if legacy && v.len() >= 3 {
                         // Ancienne écriture : pas de mélange entre nombres et pourcentages
                         let p = v[..3].iter().filter(|x| matches!(x, T::Pct(_))).count();
@@ -613,6 +625,10 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                         c[1] = c[1].max(0.0)
                     }
                     let mut col = Color { s, c, a };
+                    // `none` n'existe pas dans l'ancienne écriture
+                    if s == Sp::Legacy && (a.is_nan() || c.iter().any(|x| x.is_nan())) {
+                        col.s = Sp::Srgb
+                    }
                     if matches!(s, Sp::Hsl | Sp::Hwb) {
                         if s == Sp::Hsl && !c[1].is_nan() {
                             col.c[1] = c[1].max(0.0)

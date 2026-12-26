@@ -524,6 +524,13 @@ impl<'a> Cx<'a> {
     pub fn image(&self, st: &Style, t: &T) -> Option<Img> {
         match t {
             T::Ident(_) if t.is("none") => Some(Img::None),
+            T::Func(n, a) if &**n == "light-dark" => {
+                let p: Vec<Vec<T>> = split_comma(a).iter().map(|x| no_ws(x)).collect();
+                let [l, d] = &p[..] else { return None };
+                let ([l], [d]) = (&l[..], &d[..]) else { return None };
+                let (l, d) = (self.image(st, l)?, self.image(st, d)?);
+                Some(if st.dark { d } else { l })
+            }
             T::Url(u) => Some(Img::Url(match crate::res::themed(u, st.dark) {
                 std::borrow::Cow::Borrowed(_) => u.clone(),
                 u => u.into(),
@@ -551,6 +558,9 @@ impl<'a> Cx<'a> {
                                     T::Func(..) => d = self.atom(st, t, &[])?.0.eval(0.0),
                                     _ => return None,
                                 }
+                            }
+                            if d < 0.0 {
+                                return None;
                             }
                             if !ok {
                                 continue;
@@ -762,9 +772,10 @@ impl<'a> Cx<'a> {
                 let l = if conic {
                     match self.angle(st, t) {
                         Some(a) => Some(LP::Pct(a / 3.6)),
-                        None => match self.len_(st, t, true) {
-                            Some(x @ LP::Pct(_)) => Some(x),
-                            Some(LP::Px(v)) if v == 0.0 => Some(LP::Pct(0.0)),
+                        None => match t {
+                            // Un calcul peut mêler angles et pourcentages du tour
+                            T::Func(..) => self.atom(st, &turns(t), &[]).filter(|c| c.1 == Ty::Pct).map(|c| LP::from_calc(c.0)),
+                            T::Pct(v) => Some(LP::Pct(*v)),
                             _ => None,
                         },
                     }
@@ -1778,10 +1789,14 @@ impl<'a> Cx<'a> {
                 }
                 return None;
             }
+            if boxes.contains(&BoxRef::BorderArea) && boxes.contains(&BoxRef::Text) {
+                boxes.retain(|b| *b != BoxRef::BorderArea && *b != BoxRef::Text);
+                boxes.push(BoxRef::BorderText)
+            }
             match boxes.as_slice() {
                 [] => {}
                 [b] => {
-                    if matches!(b, BoxRef::Text | BoxRef::BorderArea) || *b == BoxRef::NoClip {
+                    if matches!(b, BoxRef::Text | BoxRef::BorderArea | BoxRef::BorderText | BoxRef::NoClip) {
                         l.clip = *b
                     } else {
                         l.origin = *b;
@@ -1851,7 +1866,8 @@ fn fold(c: Calc) -> Calc {
                 return if n { Calc::Num(a * k) } else { Calc::Lp(m(a), m(b)) };
             }
             if let (Some(k), Some((a, b, false))) = (g(&v[0]), lin(&v[1])) {
-                return Calc::Lp(a * k, b * k);
+                let m = |x: f32| if x == 0.0 && !k.is_finite() { 0.0 } else { x * k };
+                return Calc::Lp(m(a), m(b));
             }
             if let (Calc::Lp(a, b), Calc::Inv(i)) = (&v[0], &v[1]) {
                 if let Calc::Lp(c, d) = **i {
@@ -1985,7 +2001,7 @@ fn has_anchor(t: &[T]) -> bool {
 }
 
 pub fn shape_box(b: BoxRef) -> bool {
-    !matches!(b, BoxRef::Text | BoxRef::BorderArea | BoxRef::NoClip | BoxRef::HalfBorder)
+    !matches!(b, BoxRef::Text | BoxRef::BorderArea | BoxRef::BorderText | BoxRef::NoClip | BoxRef::HalfBorder)
 }
 
 /// Ce que Chromium 159 ne reconnaît pas encore. Notre code existe : MOTEUR_ESSAIS=1 l'allume.
@@ -3489,6 +3505,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                             "content" => BoxRef::Content,
                             _ => BoxRef::parse(&t)?,
                         };
+                        let b = match p.get(1).map(BoxRef::parse) {
+                            None => b,
+                            Some(Some(o)) if sub == "clip" && p.len() == 2 && matches!((b, o), (BoxRef::Text, BoxRef::BorderArea) | (BoxRef::BorderArea, BoxRef::Text)) => BoxRef::BorderText,
+                            _ => return None,
+                        };
                         if sub == "origin" { Box::new(move |l| l.origin = b) } else { Box::new(move |l| l.clip = b) }
                     }
                     "position" => {
@@ -3815,6 +3836,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "break-after" | "page-break-after" | "-webkit-column-break-after" => set!(br_after = brk(name, one?)?),
         "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => set!(br_inside = brk(name, one?)?),
         "object-fit" => set!(fit = kwf!(Fit)),
+        "object-view-box" => {
+            let t = one?;
+            let r = if t.is("none") { None } else { Some(Rc::new(cx.shape(s, t).filter(|s| matches!(s, Shape::Inset(..)))?)) };
+            set!(oview = r)
+        }
         "object-position" => {
             let mut p = P::new(v);
             let r = cx.position(s, &mut p)?;
@@ -4515,6 +4541,24 @@ fn has_cur(t: &[T]) -> bool {
     })
 }
 /// Longueur ramenée dans les bornes de Chromium.
+/// Les angles d'un calcul, écrits en pourcentages du tour.
+fn turns(t: &T) -> T {
+    match t {
+        T::Dim(v, u) => {
+            let k = match &*u.to_ascii_lowercase() {
+                "deg" => 360.0,
+                "grad" => 400.0,
+                "rad" => std::f32::consts::TAU,
+                "turn" => 1.0,
+                _ => return t.clone(),
+            };
+            T::Pct(v / k * 100.0)
+        }
+        T::Func(n, a) => T::Func(n.clone(), Rc::new(a.iter().map(turns).collect())),
+        T::Block(c, a) => T::Block(*c, Rc::new(a.iter().map(turns).collect())),
+        _ => t.clone(),
+    }
+}
 fn far(x: f32) -> f32 {
     x.clamp(-33554400.0, 33554400.0)
 }

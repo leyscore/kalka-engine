@@ -1,4 +1,5 @@
 //! Ressources : adresses, lecture de fichiers, images décodées.
+use image::{ImageDecoder, ImageFormat};
 use std::cell::{OnceCell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
@@ -202,10 +203,36 @@ pub enum Image {
     Svg(Rc<crate::svg::Doc>),
 }
 
-/// Rotation écrite dans un JPEG (EXIF).
-fn exif(d: &[u8]) -> u8 {
-    let Some(p) = d.windows(6).take(65536).position(|w| w == b"Exif\0\0") else { return 1 };
-    let t = &d[p + 6..];
+/// Rotation écrite dans l'image (EXIF).
+fn exif(d: &[u8], f: Option<ImageFormat>) -> u8 {
+    let t = match f {
+        Some(ImageFormat::Jpeg) => d.windows(6).take(65536).position(|w| w == b"Exif\0\0").map(|p| &d[p + 6..]),
+        // Morceaux : taille, nom, contenu (et contrôle)
+        Some(ImageFormat::Png) => {
+            let mut i = 8;
+            loop {
+                let Some(h) = d.get(i..i + 8) else { break None };
+                if &h[4..] == b"eXIf" {
+                    break Some(&d[i + 8..]);
+                }
+                i += 12 + u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize
+            }
+        }
+        Some(ImageFormat::WebP) => {
+            let mut i = 12;
+            loop {
+                let Some(h) = d.get(i..i + 8) else { break None };
+                if &h[..4] == b"EXIF" {
+                    let t = &d[i + 8..];
+                    break Some(t.strip_prefix(b"Exif\0\0").unwrap_or(t));
+                }
+                let n = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
+                i += 8 + n + n % 2
+            }
+        }
+        _ => None,
+    };
+    let Some(t) = t else { return 1 };
     if t.len() < 14 {
         return 1;
     }
@@ -239,10 +266,12 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
         return crate::avif::decode(d);
     }
     let r = image::ImageReader::new(std::io::Cursor::new(d)).with_guessed_format().ok()?;
-    let jpg = r.format() == Some(image::ImageFormat::Jpeg);
-    let mut i = r.decode().ok()?;
-    if jpg {
-        i = match exif(d) {
+    let turn = exif(d, r.format());
+    let mut r = r.into_decoder().ok()?;
+    let icc = r.icc_profile().ok().flatten();
+    let mut i = image::DynamicImage::from_decoder(r).ok()?;
+    if turn > 1 {
+        i = match turn {
             2 => i.fliph(),
             3 => i.rotate180(),
             4 => i.flipv(),
@@ -256,6 +285,9 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
     let i = i.into_rgba8();
     let (w, h) = i.dimensions();
     let mut px = i.into_raw();
+    if let Some(p) = icc {
+        crate::icc::apply(&p, &mut px)
+    }
     premul(&mut px);
     Some(Bitmap::new(w, h, px))
 }
@@ -269,7 +301,7 @@ fn later(d: Vec<u8>) -> Option<Bitmap> {
         crate::avif::size(&d)?
     } else {
         let r = image::ImageReader::new(std::io::Cursor::new(&d)).with_guessed_format().ok()?;
-        let turned = r.format() == Some(image::ImageFormat::Jpeg) && exif(&d) >= 5;
+        let turned = exif(&d, r.format()) >= 5;
         let (w, h) = r.into_dimensions().ok()?;
         if turned { (h, w) } else { (w, h) }
     };
@@ -290,10 +322,12 @@ pub struct Res {
     pub missing: RefCell<Vec<String>>,
     /// Avance à chaque contenu reçu
     pub version: std::cell::Cell<u64>,
+    /// Seules les adresses data: répondent
+    pub shut: std::cell::Cell<bool>,
 }
 impl Res {
     pub fn new(load: Loader) -> Res {
-        Res { images: RefCell::default(), load, fonts: RefCell::default(), given: RefCell::default(), missing: RefCell::default(), version: Default::default() }
+        Res { images: RefCell::default(), load, fonts: RefCell::default(), given: RefCell::default(), missing: RefCell::default(), version: Default::default(), shut: Default::default() }
     }
     pub fn give(&self, url: &str, d: Vec<u8>) {
         let same = |u: &str| u.trim_end_matches('\0').split('#').next() == url.split('#').next();
@@ -329,6 +363,9 @@ impl Res {
         if let Some(r) = url.strip_prefix("data:") {
             return inline(r);
         }
+        if self.shut.get() {
+            return None;
+        }
         let u = url.split('#').next().unwrap();
         let g = self.given.borrow().get(u).map(|d| d.to_vec());
         match g.or_else(|| (self.load)(u)) {
@@ -340,6 +377,9 @@ impl Res {
         }
     }
     pub fn image(&self, url: &str) -> Option<Rc<Image>> {
+        if self.shut.get() && !url.starts_with("data:") {
+            return None;
+        }
         if let Some(i) = self.images.borrow().get(url) {
             if i.is_none() && !url.starts_with("data:") && !self.has(url) {
                 self.miss(url.split('#').next().unwrap())

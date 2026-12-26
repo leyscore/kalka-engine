@@ -557,6 +557,8 @@ pub struct Painter<'a> {
     blends: bool,
     backs: bool,
     tmask: RefCell<Option<Rc<Mask>>>,
+    /// Dessin de la bordure, où se voit un fond en border-area
+    bmask: RefCell<Option<Rc<Mask>>>,
     /// Boîte en ligne coupée : toutes ses lignes bout à bout, où se posent ses images
     strip: std::cell::Cell<Option<Rect>>,
     /// Dans un élément transformé, un fond fixe défile comme les autres
@@ -826,7 +828,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), strip: Default::default(), moved: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), bmask: RefCell::default(), strip: Default::default(), moved: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
     }
 
     /// Le fond de la page a-t-il des images ?
@@ -1145,7 +1147,7 @@ impl<'a> Painter<'a> {
         let mut env = env.clone();
         let own = matches!(f.k, FK::Box | FK::Repl | FK::Inline(..));
         let ctl = f.bx.as_ref().and_then(|b| b.ctl).filter(|_| matches!(f.k, FK::Box));
-        if let Some([t, r, b, l]) = st.clip.filter(|_| st.is_abs() && own) {
+        if let Some([t, r, b, l]) = st.clip.filter(|_| st.is_abs() && own && st.filter.is_empty()) {
             let q = |v: Option<f32>, d: f32| v.unwrap_or(d);
             let (l, t, r, b) = (q(l, 0.0), q(t, 0.0), q(r, f.w), q(b, f.h));
             // Appliqué dans le repère de la page : la matrice est posée plus tard
@@ -1696,6 +1698,7 @@ impl<'a> Painter<'a> {
                 Op::Deco(f, x, y, c) => self.deco(out, f, *x, *y, m, c),
                 Op::Cells(f, x, y, c) => {
                     for (r, z, st) in &f.cellbg {
+                        self.masks_of(f, *x, *y, m, c.cut(out.bounds()).r, st, |_, _| {});
                         let k = c.rect(m, &snap(&z.off(*x, *y)));
                         self.background(out, m, &k, st, &r.off(*x, *y), [0.0; 4], [0.0; 4], None, true)
                     }
@@ -1886,6 +1889,11 @@ impl<'a> Painter<'a> {
                 Some(k) => clip = k,
                 None => {}
             }
+        }
+        // Avec un filtre, la découpe `clip` vient après lui
+        if let Some([t, r, b, l]) = st.clip.filter(|_| st.is_abs() && !st.filter.is_empty()) {
+            let (l, t) = (l.unwrap_or(0.0), t.unwrap_or(0.0));
+            clip = clip.rect(&h, &Rect::new(x + l, y + t, (r.unwrap_or(f.w) - l).max(0.0), (b.unwrap_or(f.h) - t).max(0.0)))
         }
         if clip.empty() {
             return;
@@ -2381,6 +2389,9 @@ impl<'a> Painter<'a> {
         let mut hole = None;
         if matches!(st.display, Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup) {
             // Les ombres des rangées se voient, pas leurs bordures
+            for h in st.bshadow.iter().rev().filter(|h| !h.inset && !f.hide) {
+                self.shadow(out, m, clip, &RRect::rect(snap(&r)), h, &st.color)
+            }
             return;
         }
         if let Some((k, on)) = f.rules.first().filter(|_| is_fieldset(b)) {
@@ -2433,7 +2444,7 @@ impl<'a> Painter<'a> {
             return self.shaped_deco(out, f, &s, x, y, m, clip, !is_canvas && has_bg(st), open);
         }
         // Ombres portées
-        if !st.bshadow.is_empty() && !collapsed {
+        if !st.bshadow.is_empty() {
             for h in st.bshadow.iter().rev().filter(|h| !h.inset) {
                 self.shadow(out, m, clip, &rr, h, &st.color)
             }
@@ -2445,14 +2456,7 @@ impl<'a> Painter<'a> {
         if open {
             out.erase(&if rr.square() { clip.rect(m, &rr.r) } else { clip.path(m, &rr.path(), false) })
         } else if !is_canvas && has_bg(st) {
-            if st.bg.iter().any(|l| l.clip == BoxRef::Text) {
-                let c = clip.cut(out.bounds());
-                if !c.empty() {
-                    let mut l = Layer::new(c.r);
-                    self.texts(&mut l, f, x, y, m, &Clip { r: c.r, m: None });
-                    *self.tmask.borrow_mut() = Some(Rc::new(Mask { x: l.x, y: l.y, w: l.w, h: l.h, a: l.px.chunks_exact(4).map(|p| p[3]).collect() }))
-                }
-            }
+            self.masks_of(f, x, y, m, clip.cut(out.bounds()).r, st, |l, k| border::border(l, m, &rr, bor, std::array::from_fn(|i| if bor[i] > 0.0 { st.border[i].s } else { BStyle::None }), [Color::BLACK; 4], k, Blend::Normal));
             let round = !rr.square();
             let all_op = (0..4).all(|i| vis_b(i) && matches!(st.border[i].s, BStyle::Solid | BStyle::Double | BStyle::Groove | BStyle::Ridge | BStyle::Inset | BStyle::Outset) && self.bc(st, i).srgb()[3] == 1.0);
             let any_b = (0..4).any(vis_b);
@@ -2646,6 +2650,36 @@ impl<'a> Painter<'a> {
             self.layer(out, m, &c, st, l, r, f.bor, f.pad, None, &big, l.blend)
         }
     }
+    /// Prépare les découpes d'un fond qui ne se voit que dans le texte ou dans la bordure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn masks_of(&self, f: &Rc<Frag>, x: f32, y: f32, m: &H, r: [i32; 4], st: &Style, border: impl FnOnce(&mut Layer, &Clip)) {
+        let has = |a: BoxRef| st.bg.iter().any(|l| l.clip == a || l.clip == BoxRef::BorderText);
+        if r[0] >= r[2] || r[1] >= r[3] {
+            return;
+        }
+        let k = Clip { r, m: None };
+        let mask = |l: Layer| Some(Rc::new(Mask { x: l.x, y: l.y, w: l.w, h: l.h, a: l.px.chunks_exact(4).map(|p| p[3]).collect() }));
+        if has(BoxRef::Text) {
+            let mut l = Layer::new(r);
+            self.texts(&mut l, f, x, y, m, &k);
+            *self.tmask.borrow_mut() = mask(l)
+        }
+        if has(BoxRef::BorderArea) {
+            let mut l = Layer::new(r);
+            border(&mut l, &k);
+            *self.bmask.borrow_mut() = mask(l)
+        }
+    }
+    /// Découpe d'un fond posé dans le texte, dans la bordure ou dans les deux.
+    fn inked(&self, clip: &Clip, b: BoxRef) -> Clip {
+        let (t, a) = (self.tmask.borrow(), self.bmask.borrow());
+        match (b, &*t, &*a) {
+            (BoxRef::Text, Some(t), _) => clip.with(t.clone()),
+            (BoxRef::BorderArea, _, Some(a)) => clip.with(a.clone()),
+            (BoxRef::BorderText, Some(t), Some(a)) => clip.with(Rc::new(Mask { a: t.a.iter().zip(&a.a).map(|(t, a)| *t.max(a)).collect(), ..Mask { x: t.x, y: t.y, w: t.w, h: t.h, a: vec![] } })),
+            _ => clip.clone(),
+        }
+    }
     /// Couleur puis images, de la dernière à la première.
     #[allow(clippy::too_many_arguments)]
     pub fn background(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Rc<Style>, r: &Rect, bor: [f32; 4], pad: [f32; 4], shape: Option<RRect>, cell: bool) {
@@ -2656,6 +2690,7 @@ impl<'a> Painter<'a> {
             match b {
                 BoxRef::Padding => full_rr.inset(bor),
                 BoxRef::Content => full_rr.inset(std::array::from_fn(|i| bor[i] + pad[i])),
+                BoxRef::BorderArea | BoxRef::BorderText => RRect::rect(s),
                 _ => rr,
             }
         };
@@ -2680,25 +2715,12 @@ impl<'a> Painter<'a> {
     fn bg_layers(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Rc<Style>, r: &Rect, bor: [f32; 4], pad: [f32; 4], clipped: &dyn Fn(BoxRef) -> RRect) {
         if !st.bgc.is_clear() {
             let k = st.bg.last().map(|l| l.clip).unwrap_or(BoxRef::Border);
-            let tc;
-            let mut clip = clip;
-            if k == BoxRef::Text {
-                if let Some(t) = self.tmask.borrow().clone() {
-                    tc = clip.with(t);
-                    clip = &tc
-                }
-            }
-            {
-                let q = clipped(k);
-                if k == BoxRef::BorderArea {
-                    let mut p = q.path();
-                    q.inset(bor).add(&mut p);
-                    out.fill(m, &p, true, clip, &solid(&st.bgc), Blend::Normal)
-                } else if q.square() {
-                    out.frect(m, &q.r, clip, &solid(&st.bgc), Blend::Normal)
-                } else {
-                    out.fill(m, &q.path(), false, clip, &solid(&st.bgc), Blend::Normal)
-                }
+            let clip = &self.inked(clip, k);
+            let q = clipped(k);
+            if q.square() {
+                out.frect(m, &q.r, clip, &solid(&st.bgc), Blend::Normal)
+            } else {
+                out.fill(m, &q.path(), false, clip, &solid(&st.bgc), Blend::Normal)
             }
         }
         for l in st.bg.iter().rev() {
@@ -2707,17 +2729,7 @@ impl<'a> Painter<'a> {
             }
             let q = clipped(l.clip);
             let shape = if q.square() { None } else { Some(q) };
-            let mut c = clip.clone();
-            if l.clip == BoxRef::Text {
-                if let Some(t) = self.tmask.borrow().clone() {
-                    c = c.with(t)
-                }
-            }
-            if l.clip == BoxRef::BorderArea {
-                let mut p = q.path();
-                q.inset(bor).add(&mut p);
-                c = c.path(m, &p, true)
-            }
+            let c = self.inked(clip, l.clip);
             match self.strip.get() {
                 Some(z) => self.layer(out, m, &c, st, l, &z, bor, pad, Some(shape.unwrap_or(RRect::rect(q.r))), &q.r, l.blend),
                 None => self.layer(out, m, &c, st, l, r, bor, pad, shape, &q.r, l.blend),
@@ -2833,6 +2845,18 @@ impl<'a> Painter<'a> {
         if a.empty() {
             return;
         }
+        if let (Img::Url(u), None, None) = (&l.image, sx, sy) {
+            if let Some(Image::Svg(s)) = self.res.image(u).as_deref() {
+                // Très agrandi, un dessin se peint sur place : il ne tiendrait pas en mémoire
+                if tw as f64 * th as f64 * (m.scale_of() as f64).powi(2) > 3e7 && blend == Blend::Normal {
+                    let mut c = clip.rect(&m, &a);
+                    if let Some(s) = shape {
+                        c = c.path(&m, &s.path(), false)
+                    }
+                    return s.draw(self, out, &m, &c, &Rect::new(x, y, tw, th));
+                }
+            }
+        }
         let Some(src) = self.src(&l.image, tw, th, &m, st) else { return };
         let Some(inv) = m.inv() else { return };
         // Une image non répétée remplit son rectangle calé au pixel
@@ -2859,6 +2883,10 @@ impl<'a> Painter<'a> {
             },
             Img::Dense(i, d) => {
                 let (w, h, r) = self.natural(i);
+                // Un dessin vectoriel n'a pas de densité
+                if matches!(&**i, Img::Url(u) if matches!(self.res.image(u).as_deref(), Some(Image::Svg(_)))) {
+                    return (w, h, r);
+                }
                 (w.map(|w| w / d), h.map(|h| h / d), r)
             }
             Img::CrossFade(v) => v.iter().map(|x| self.natural(&x.0)).find(|n| n.0.is_some()).unwrap_or((None, None, None)),
@@ -3091,6 +3119,11 @@ impl<'a> Painter<'a> {
         match &rp.k {
             RK::Img(i) => {
                 let r = fit(rp.w, rp.h, rp.ratio);
+                // Place de l'image entière quand une partie seulement est montrée
+                let whole = |d: &Rect| match rp.view {
+                    Some([x, y, w, h]) => Rect::new(d.x - x / w * d.w, d.y - y / h * d.h, d.w / w, d.h / h),
+                    None => *d,
+                };
                 match &**i {
                     Image::Bitmap(b) => {
                         let d = snap(&r);
@@ -3098,12 +3131,16 @@ impl<'a> Painter<'a> {
                             return;
                         }
                         let Some(inv) = m.inv() else { return };
+                        let q = d;
+                        let d = whole(&d);
                         let t = Tile { src: Tile::bmp(b, d.w, d.h, m, st.img_render == ImgRender::Pixelated), inv, x: d.x, y: d.y, w: d.w, h: d.h, sx: None, sy: None };
-                        out.frect(m, &d, &clip, &tile::paint(&t), Blend::Normal)
+                        out.frect(m, &q, &clip, &tile::paint(&t), Blend::Normal)
                     }
                     Image::Svg(s) => {
                         let d = snap(&r);
                         if !d.empty() {
+                            let clip = if rp.view.is_some() { clip.rect(m, &d) } else { clip };
+                            let (d, r) = (whole(&d), whole(&r));
                             // Dessinée à sa taille exacte, puis posée sur les pixels entiers
                             let m = m.mul(&H::tr(d.x, d.y)).mul(&H::sc(d.w / r.w, d.h / r.h));
                             s.draw(self, out, &m, &clip, &Rect::new(0.0, 0.0, r.w, r.h))

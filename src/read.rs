@@ -735,6 +735,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
             if st.torigin.2 == 0.0 { o } else { format!("{o} {}", px(st.torigin.2)) }
         }
         "object-fit" => st.fit.name().into(),
+        "object-view-box" => st.oview.as_ref().map_or("none".into(), |s| shape(s)),
         "object-position" => format!("{} {}", lp(&st.opos.0), lp(&st.opos.1)),
         "column-count" => st.col_count.map_or("auto".into(), |n| n.to_string()),
         "column-width" => st.col_width.map_or("auto".into(), px),

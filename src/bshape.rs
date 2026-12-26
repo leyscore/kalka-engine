@@ -137,12 +137,14 @@ impl Painter<'_> {
         if open {
             out.erase(&vis.with(Rc::new(base.mask(m, 0.0, (0.0, 0.0), b))))
         } else if bg {
-            let c = vis.with(Rc::new(base.mask(m, 0.0, (0.0, 0.0), b)));
+            let line = |c: BoxRef| matches!(c, BoxRef::BorderArea | BoxRef::BorderText);
+            let c = if st.bg.iter().any(|l| line(l.clip)) { vis.clone() } else { vis.with(Rc::new(base.mask(m, 0.0, (0.0, 0.0), b))) };
+            self.masks_of(f, x, y, m, b, st, |l, k| self.shaped_line(l, s, m, k, &solid(&Color::BLACK)));
             let mut own = (**st).clone();
             own.border_shape = None;
             own.radius = crate::props::no_radii();
             let l = Rc::make_mut(&mut own.bg);
-            l.iter_mut().for_each(|l| l.clip = BoxRef::Border);
+            l.iter_mut().filter(|l| !line(l.clip)).for_each(|l| l.clip = BoxRef::Border);
             self.background(out, m, &c, &Rc::new(own), &r, f.bor, f.pad, None, false)
         }
         if st.bshadow.iter().any(|h| h.inset) {
@@ -156,12 +158,16 @@ impl Painter<'_> {
                 out.mask(&k, &c, &solid(&h.color), Blend::Normal)
             }
         }
+        self.shaped_line(out, s, m, &vis, &solid(&s.color))
+    }
+    fn shaped_line(&self, out: &mut Layer, s: &Shaped, m: &H, vis: &Clip, p: &crate::raster::Paint) {
         match s.pen {
-            Some(w) => out.fill(m, &pen(&s.out.path, w), false, &vis, &solid(&s.color), Blend::Normal),
+            Some(w) => out.fill(m, &pen(&s.out.path, w), false, vis, p, Blend::Normal),
             None => {
+                let b = vis.r;
                 let (o, i) = (s.out.mask(m, 0.0, (0.0, 0.0), b), s.inn.mask(m, 0.0, (0.0, 0.0), b));
                 let k = merge(&o, o.bounds(), |x, y, v| (v * (255 - i.at(x, y)) + 127) / 255);
-                out.mask(&k, &vis, &solid(&s.color), Blend::Normal)
+                out.mask(&k, vis, p, Blend::Normal)
             }
         }
     }

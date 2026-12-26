@@ -26,6 +26,8 @@ pub struct Repl {
     pub w: Option<f32>,
     pub h: Option<f32>,
     pub ratio: Option<f32>,
+    /// Partie montrée : x, y, largeur, hauteur, en parts de l'image
+    pub view: Option<[f32; 4]>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ctl {
@@ -382,7 +384,7 @@ impl<'a> Builder<'a> {
             Img::Url(u) => self.res.image(u).map(|i| (repl(i), d)),
             Img::Dense(i, k) => self.img(i, d * k),
             Img::None => None,
-            x => Some((Repl { k: RK::Paint(x.clone()), w: None, h: None, ratio: None }, d)),
+            x => Some((Repl { k: RK::Paint(x.clone()), w: None, h: None, ratio: None, view: None }, d)),
         }
     }
     fn content(&self, st: &Rc<Style>, l: &[Content], el: Option<NodeId>) -> Vec<B> {
@@ -733,7 +735,7 @@ impl<'a> Builder<'a> {
                 return vec![];
             }
             let r = crate::svg::intrinsic(dom, n, &st);
-            return vec![Rc::new(self.bx(Some(n), st, K::Repl(Rc::new(Repl { k: RK::Svg(n), w: r.0, h: r.1, ratio: r.2 })), vec![]))];
+            return vec![Rc::new(self.bx(Some(n), st, K::Repl(Rc::new(Repl { k: RK::Svg(n), w: r.0, h: r.1, ratio: r.2, view: None })), vec![]))];
         }
         if html {
             if let Some(r) = self.special(n, e, nm, &st, fl) {
@@ -1381,10 +1383,11 @@ impl<'a> Builder<'a> {
         let z = st.zoom;
         let num = |k: &str| e.attr(k).and_then(crate::hints::dim).and_then(|d| d.strip_suffix("px").and_then(|v| v.parse::<f32>().ok()));
         let rep = |r: Repl| {
-            let r = Repl { w: r.w.map(|w| w * z), h: r.h.map(|h| h * z), ..r };
+            let mut r = Repl { w: r.w.map(|w| w * z), h: r.h.map(|h| h * z), ..r };
+            r.show(&st.oview);
             Some(vec![Rc::new(self.bx(Some(n), st.clone(), K::Repl(Rc::new(r)), vec![]))])
         };
-        let empty = |w: Option<f32>, h: Option<f32>, ratio: Option<f32>| Repl { k: RK::Empty, w, h, ratio };
+        let empty = |w: Option<f32>, h: Option<f32>, ratio: Option<f32>| Repl { k: RK::Empty, w, h, ratio, view: None };
         match nm {
             "br" => {
                 let mut b = self.bx(Some(n), st.clone(), K::Br, vec![]);
@@ -1824,12 +1827,26 @@ impl<'a> Builder<'a> {
         self.c.fonts.shape(&c, 0, c.len(), st, false).iter().map(|g| g.adv).sum()
     }
 }
+impl Repl {
+    /// object-view-box : une partie de l'image devient l'image.
+    fn show(&mut self, v: &Option<Rc<Shape>>) {
+        let (Some(v), Some(w), Some(h), RK::Img(_)) = (v.as_deref(), self.w, self.h, &self.k) else { return };
+        let Shape::Inset(e, _) = v else { return };
+        let (x, y) = (e[3].raw(w) / w, e[0].raw(h) / h);
+        let (a, b) = (1.0 - x - e[1].raw(w) / w, 1.0 - y - e[2].raw(h) / h);
+        if a > 0.0 && b > 0.0 && (a * b).is_finite() {
+            self.view = Some([x, y, a, b]);
+            (self.w, self.h) = (Some(w * a), Some(h * b));
+            self.ratio = Some(w * a / (h * b))
+        }
+    }
+}
 pub fn repl(i: Rc<Image>) -> Repl {
     let (w, h, ratio) = match &*i {
         Image::Bitmap(b) => (Some(b.w as f32), Some(b.h as f32), (b.h > 0).then_some(b.w as f32 / b.h as f32)),
         Image::Svg(s) => s.size(),
     };
-    Repl { k: RK::Img(i), w, h, ratio }
+    Repl { k: RK::Img(i), w, h, ratio, view: None }
 }
 pub fn clone(b: &B) -> Bx {
     Bx {
