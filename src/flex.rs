@@ -357,8 +357,13 @@ impl L<'_> {
                 }
                 if d.row {
                     if same {
-                        let r = self.mm(&k);
-                        return if min { r.0 } else { r.1 } + pb;
+                        let r = self.mm_in(&k, cdef.map(|c| (c - cpb).max(0.0)));
+                        if let Some(x) = cdef.and_then(via) {
+                            return x.max(r.0 + pb);
+                        }
+                        let r = if min { r.0 } else { r.1 } + pb;
+                        let r = csize(cx).and_then(via).map_or(r, |x| r.min(x));
+                        return csize(cn).and_then(via).map_or(r, |x| r.max(x));
                     }
                     let f = self.lay_item(st, &k, cw, hd1, None, cdef, true, false);
                     return f.is(wm);
@@ -503,8 +508,13 @@ impl L<'_> {
                 hmax.map(|x| m.min(x)).unwrap_or(m).max(hmin)
             }
         };
-        if !d.row && hdef.is_none() && ratio_h.is_some() {
-            inner = inner.max(0.0)
+        // Hauteur tirée du rapport de forme : le contenu en reste le minimum automatique
+        let roomy = ratio_h.is_some() && cs.fh.is_none() && sz_min(st, !v).is_auto() && !st.clips();
+        if !d.row && roomy {
+            for l in &lines {
+                let t: f32 = items[l.clone()].iter().map(|t| t.hypo + t.m[0] + t.m[1]).sum::<f32>() + gm * (l.len() as f32 - 1.0).max(0.0);
+                inner = inner.max(hmax.map_or(t, |x| t.min(x)))
+            }
         }
         for l in &lines {
             resolve(&mut items[l.clone()], inner, gm)
@@ -545,7 +555,7 @@ impl L<'_> {
         let single = d.wrap == FlexWrap::No;
         if single && lines.len() == 1 {
             if let Some(c) = cross_def.or(cs.fh.filter(|_| d.row).map(|h| (h - top - bot).max(0.0))) {
-                lc[0] = c
+                lc[0] = if roomy && d.row { c.max(hmax.map_or(lc[0], |x| lc[0].min(x))) } else { c }
             } else if d.row {
                 lc[0] = lc[0].max(hmin).min(hmax.unwrap_or(f32::MAX)).max(hmin)
             }

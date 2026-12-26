@@ -967,6 +967,11 @@ impl L<'_> {
             let mut x = if inline { if ks.js.k == Al::Auto { st.ji } else { ks.js } } else if ks.as_.k == Al::Auto { st.ai } else { ks.as_ };
             if matches!(x.k, Al::Normal | Al::Auto) {
                 let ratio = self.ratio(k).is_some();
+                let other = if ks.as_.k == Al::Auto { st.ai.k } else { ks.as_.k };
+                if inline && ratio && other == Al::Stretch && sz(ks, !wm.vertical()).is_auto() {
+                    // Étiré en hauteur seulement : la largeur suit
+                    return al(Al::Start);
+                }
                 x.k = if k.is_repl() || ratio && {
                     let v = wm.vertical();
                     // Un pourcentage d'une rangée pas encore connue vaut auto

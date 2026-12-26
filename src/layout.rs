@@ -407,6 +407,8 @@ pub struct L<'a> {
     pub vh: f32,
     pub quirks: bool,
     pub mmc: RefCell<HashMap<usize, (f32, f32)>>,
+    /// Hauteur connue du parent pendant un calcul de tailles intrinsèques
+    pub mm_ph: Cell<Option<f32>>,
     pub tmc: RefCell<HashMap<usize, Vec<(u32, (Strut, bool))>>>,
     pub cache: RefCell<Laid>,
     pub grid_sub: RefCell<HashMap<usize, crate::grid::Sub>>,
@@ -481,6 +483,7 @@ impl<'a> L<'a> {
             vh,
             quirks: c.dom.quirks,
             mmc: RefCell::default(),
+            mm_ph: Cell::new(None),
             tmc: RefCell::default(),
             cache: RefCell::default(),
             grid_sub: RefCell::default(),
@@ -697,20 +700,28 @@ impl<'a> L<'a> {
     /// Taille en ligne (boîte de bordure) pour une taille intrinsèque ou une longueur.
     fn is_of(&self, b: &Bx, s: &Size, cs: &Cs, pb: f32, m: f32) -> Option<f32> {
         let box_ = |v: f32| if b.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
+        // Une hauteur connue donne les tailles intrinsèques par le rapport de forme
+        let mm = || match self.ratio(b).filter(|_| !b.is_repl()).and_then(|r| Some((r, self.bsize_def(b, cs)?))) {
+            Some(((r, bb), h)) => {
+                let w = self.ratio_is(b, h, r, bb, &self.border(b), &self.padding(b, cs.mp)) - pb;
+                (w, w)
+            }
+            None => self.mm_in(b, self.known_h(b, cs)),
+        };
         Some(match s {
             Size::Len(l) => box_(l.get(cs.pw)),
-            Size::Min => self.mm(b).0 + pb,
-            Size::Max => self.mm(b).1 + pb,
+            Size::Min => mm().0 + pb,
+            Size::Max => mm().1 + pb,
             Size::Fit => {
-                let (a, z) = self.mm(b);
+                let (a, z) = mm();
                 (cs.aw - m).max(a + pb).min(z + pb)
             }
             Size::FitLen(l) => {
-                let (a, z) = self.mm(b);
+                let (a, z) = mm();
                 box_(l.get(cs.pw)).max(a + pb).min(z + pb)
             }
             Size::Stretch => (cs.aw - m).max(pb),
-            Size::Content => self.mm(b).1 + pb,
+            Size::Content => mm().1 + pb,
             Size::CalcSize(k, e) => {
                 let base = match &**k {
                     Size::Auto => (cs.aw - m).max(pb),
@@ -738,6 +749,7 @@ impl<'a> L<'a> {
         let pb = sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie);
         let ma = self.margin(st, cs.mp);
         let m = sum(&ma, a.is, a.ie);
+        let mut tied = false;
         let mut w = match sz(st, v) {
             Size::Auto | Size::None => None,
             Size::CalcSize(k, _) if k.is_auto() => None,
@@ -752,6 +764,7 @@ impl<'a> L<'a> {
                     let stretchy = !cs.shrink && !b.st.inline_block() && matches!(sz(st, !v), Size::Auto);
                     if !stretchy {
                         w = Some(self.ratio_is(b, h, r, bb, &bo, &pa));
+                        tied = true;
                         if matches!(sz_min(st, v), Size::Auto) && !st.clips() {
                             w = w.map(|x| x.max(self.mm_raw(b).0 + pb))
                         }
@@ -764,7 +777,7 @@ impl<'a> L<'a> {
         let w = w.unwrap_or_else(|| {
             let fit = cs.shrink || (!cs.stretch && (st.inline_block() || matches!(st.display, Disp::Table | Disp::InlineTable) || st.float != FloatK::None || b.ctl.is_some() || b.legend));
             if fit {
-                let (n, x) = self.mm(b);
+                let (n, x) = self.mm_in(b, self.known_h(b, cs));
                 (cs.aw - m).max(n + pb).min(x + pb)
             } else {
                 (cs.aw - m).max(pb)
@@ -774,7 +787,30 @@ impl<'a> L<'a> {
             Size::CalcSize(k, e) if k.is_auto() => self.resized(b, e, w, pb, Some(cs.pw)),
             _ => w,
         };
+        let w = if tied { w } else { self.carried(b, w, cs, &bo, &pa, pb) };
         self.clamp_is(b, w, cs, pb, m)
+    }
+    /// Bornes de hauteur reportées par le rapport de forme sur une largeur qui n'est pas écrite.
+    fn carried(&self, b: &Bx, w: f32, cs: &Cs, bo: &[f32; 4], pa: &[f32; 4], pb: f32) -> f32 {
+        let (st, v) = (&b.st, b.st.wm.vertical());
+        let Some((r, bb)) = self.ratio(b).filter(|_| !b.is_repl() && !matches!(sz(st, v), Size::Len(_) | Size::Stretch | Size::CalcSize(..))) else { return w };
+        let via = |s: &Size| match s {
+            Size::Len(_) => self.bs_of(b, s, cs, None).map(|h| self.ratio_is(b, h, r, bb, bo, pa)),
+            _ => None,
+        };
+        let mut x = w;
+        if let Some(m) = via(sz_max(st, !v)) {
+            x = x.min(m);
+        }
+        if let Some(m) = via(sz_min(st, !v)) {
+            x = x.max(m)
+        }
+        x.max(pb)
+    }
+    /// Hauteur du contenu si elle est connue avant la mise en page.
+    pub fn known_h(&self, b: &Bx, cs: &Cs) -> Option<f32> {
+        let a = Ax::of(&b.st);
+        Some((self.bsize_def(b, cs)? - sum(&self.border(b), a.bs, a.be) - sum(&self.padding(b, cs.mp), a.bs, a.be)).max(0.0))
     }
     pub fn clamp_is(&self, b: &Bx, mut w: f32, cs: &Cs, pb: f32, m: f32) -> f32 {
         let v = b.st.wm.vertical();
@@ -892,6 +928,7 @@ impl<'a> L<'a> {
                 let x = if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.clips() && !b.is_repl() { x.max(content) } else { x };
                 Some(self.resized(b, e, x, sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be), cs.ph))
             }
+            (Size::Min | Size::Max | Size::Fit | Size::Content, Some(_)) if !b.is_repl() => None,
             _ => self.bs_of(b, s, cs, c),
         };
         if h.is_none() && cs.hstretch && s.is_auto() {
@@ -900,10 +937,14 @@ impl<'a> L<'a> {
         if b.st.display == Disp::Cell {
             h = h.map(|h| h.max(content))
         }
+        let mut c = c;
         let h = h.unwrap_or_else(|| {
             if let Some((r, bb)) = self.ratio(b) {
                 let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
                 let x = self.ratio_bs(b, w, r, bb, &bo, &pa);
+                if !matches!(sz_min(&b.st, !v), Size::CalcSize(..)) {
+                    c = Some(x)
+                }
                 return if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.clips() && !b.is_repl() { x.max(content) } else { x };
             }
             content
@@ -1000,19 +1041,44 @@ impl<'a> L<'a> {
         self.mm_raw(b)
     }
     fn mm_raw(&self, b: &Bx) -> (f32, f32) {
+        let ph = self.mm_ph.get();
+        if ph.is_some() && self.tall(b, true) {
+            // Dépend de la hauteur du parent : rien à garder
+            let r = self.mm_calc(b);
+            self.mm_ph.set(ph);
+            return (r.0.max(0.0), r.1.max(r.0).max(0.0));
+        }
         if let Some(r) = self.mmc.borrow().get(&b.id) {
             return *r;
         }
+        self.mm_ph.set(None);
         let r = self.mm_calc(b);
+        self.mm_ph.set(ph);
         let r = (r.0.max(0.0), r.1.max(r.0).max(0.0));
         self.mmc.borrow_mut().insert(b.id, r);
         self.strange(b.id);
         r
     }
+    /// Tailles intrinsèques du contenu quand la hauteur de cette boîte (contenu) est connue ou non.
+    pub fn mm_in(&self, b: &Bx, h: Option<f32>) -> (f32, f32) {
+        let old = self.mm_ph.replace(h);
+        let r = self.mm(b);
+        self.mm_ph.set(old);
+        r
+    }
+    /// Contient-elle un élément à rapport de forme dont la hauteur est une part de la sienne ?
+    fn tall(&self, b: &Bx, top: bool) -> bool {
+        let v = b.st.wm.vertical();
+        let pct = |s: &Size| matches!(s, Size::Len(l) if l.has_pct());
+        if b.is_repl() || b.st.aspect.is_some() && !top {
+            return pct(sz(&b.st, !v)) || pct(sz_max(&b.st, !v)) || pct(sz_min(&b.st, !v));
+        }
+        (top || pct(sz(&b.st, !v)) || b.anon || matches!(b.k, K::Inline)) && b.kids.iter().any(|k| !k.oof() && self.tall(k, false))
+    }
     fn mm_calc(&self, b: &Bx) -> (f32, f32) {
         let st = &b.st;
         if let K::Repl(_) = &b.k {
-            let cs = Cs { ph: None, ..Cs::new(0.0, None) };
+            let cs = Cs { ph: self.mm_ph.get(), ..Cs::new(0.0, None) };
             let mut x = (*b.st).clone();
             // Un pourcentage de largeur ne compte pas ici
             let v = st.wm.vertical();
@@ -1054,6 +1120,9 @@ impl<'a> L<'a> {
         }
         if st.display.is_grid() {
             return self.mm_grid(b);
+        }
+        if matches!(st.display, Disp::Table | Disp::InlineTable | Disp::Ruby | Disp::BlockRuby) {
+            self.mm_ph.set(None)
         }
         if matches!(st.display, Disp::Table | Disp::InlineTable) {
             return self.mm_table(b);
@@ -1161,6 +1230,9 @@ impl<'a> L<'a> {
         };
         let (s, mn, mx) = (sz(st, pv), sz_min(st, pv), sz_max(st, pv));
         let ortho = st.wm.vertical() != pv;
+        // Hauteur du contenu de l'enfant, pour les pourcentages de ses propres enfants
+        let up = Cs { ph: self.mm_ph.get(), ..Cs::new(0.0, None) };
+        let kh = if k.is_repl() || k.anon || matches!(k.k, K::Inline) { up.ph } else if ortho { None } else { self.known_h(k, &up) };
         let mut r = match size(s) {
             Some(v) => (v, v),
             None => {
@@ -1175,18 +1247,18 @@ impl<'a> L<'a> {
                     let mut via = None;
                     if let Some((r, bb)) = self.ratio(k) {
                         if !k.is_repl() {
-                            if let Some(h) = self.bsize_def(k, &Cs { ph: None, ..Cs::new(0.0, None) }) {
+                            if let Some(h) = self.bsize_def(k, &up) {
                                 let w = self.ratio_is(k, h, r, bb, &bo, &pa);
-                                let lo = if matches!(mn, Size::Auto) && !st.clips() { self.mm_raw(k).0 + pb } else { 0.0 };
+                                let lo = if matches!(mn, Size::Auto) && !st.clips() { self.mm_in(k, kh).0 + pb } else { 0.0 };
                                 via = Some((w.max(lo), w.max(lo)))
                             }
                         }
                     }
-                    let c = self.mm(k);
+                    let c = self.mm_in(k, kh);
                     let mut c = via.unwrap_or((c.0 + pb, c.1 + pb));
                     if let (None, Some((r, bb)), false) = (via, self.ratio(k), k.is_repl()) {
                         // Hauteurs min et max écrites, reportées sur la largeur
-                        let tied = |s: &Size| matches!(s, Size::Len(l) if !l.has_pct()).then(|| self.bs_of(k, s, &Cs::new(0.0, None), None)).flatten().map(|h| self.ratio_is(k, h, r, bb, &bo, &pa));
+                        let tied = |s: &Size| matches!(s, Size::Len(_)).then(|| self.bs_of(k, s, &up, None)).flatten().map(|h| self.ratio_is(k, h, r, bb, &bo, &pa));
                         if let Some(w) = tied(sz_max(st, !pv)) {
                             c = (c.0.min(w), c.1.min(w))
                         }
@@ -1218,16 +1290,16 @@ impl<'a> L<'a> {
         let lim = |s: &Size| match s {
             Size::CalcSize(z, e) if !ortho => {
                 let x = match &**z {
-                    Size::Auto if self.ratio(k).is_some() && !st.clips() => self.mm(k).0 + pb,
+                    Size::Auto if self.ratio(k).is_some() && !st.clips() => self.mm_in(k, kh).0 + pb,
                     Size::Auto => 0.0,
-                    Size::Min => self.mm(k).0 + pb,
+                    Size::Min => self.mm_in(k, kh).0 + pb,
                     Size::Len(_) => size(z)?,
-                    _ => self.mm(k).1 + pb,
+                    _ => self.mm_in(k, kh).1 + pb,
                 };
                 Some(self.resized(k, e, x, pb, None))
             }
-            Size::Min if !ortho => Some(self.mm(k).0 + pb),
-            Size::Max | Size::Content if !ortho => Some(self.mm(k).1 + pb),
+            Size::Min if !ortho => Some(self.mm_in(k, kh).0 + pb),
+            Size::Max | Size::Content if !ortho => Some(self.mm_in(k, kh).1 + pb),
             s => size(s),
         };
         if let Some(v) = lim(mx) {
@@ -1237,7 +1309,7 @@ impl<'a> L<'a> {
             r = (r.0.max(v), r.1.max(v))
         }
         if matches!(st.display, Disp::Table | Disp::InlineTable) && !ortho {
-            let c = self.mm(k);
+            let c = self.mm_in(k, kh);
             r = (r.0.max(c.0 + pb), r.1.max(c.0 + pb))
         }
         r
@@ -1590,6 +1662,10 @@ impl<'a> L<'a> {
         let v = st.wm.vertical();
         let auto_h = cs.fh.is_none() && hdef.is_none() && !cs.hstretch;
         let out = !root && auto_h && bot == 0.0;
+        if out && self.ratio(b).is_some() {
+            // Hauteur donnée par le rapport de forme : la marge du dernier enfant ne compte pas
+            end = Strut::default()
+        }
         if !out {
             if self.quirky(b) {
                 end.q = 0.0
