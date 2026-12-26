@@ -158,7 +158,8 @@ fn paint((fonts, res, glyphs): (&Fonts, &Res, &Glyphs), dom: &Dom, url: &str, w:
     let clock = (!frame && std::env::var("MOTEUR_TEMPS").is_ok()).then(|| std::cell::Cell::new(std::time::Instant::now()));
     let lap = |n: &str| {
         if let Some(c) = &clock {
-            eprintln!("{n} : {:.1} ms", c.replace(std::time::Instant::now()).elapsed().as_secs_f64() * 1e3)
+            let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(" ").nth(1).and_then(|v| v.parse::<usize>().ok())).unwrap_or(0) / 256;
+            eprintln!("{n} : {rss} Mo {:.1} ms", c.replace(std::time::Instant::now()).elapsed().as_secs_f64() * 1e3)
         }
     };
     let mut c = Cascade::new(dom, fonts, res, url, w, h);

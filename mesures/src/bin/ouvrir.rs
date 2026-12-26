@@ -33,7 +33,7 @@ fn main() {
         }
         let m = v.map(|mut v| {
             v.sort_by(f64::total_cmp);
-            v.get(v.len() / 2).copied().unwrap_or(0.0)
+            v.get(if std::env::var("MIN").is_ok() { 0 } else { v.len() / 2 }).copied().unwrap_or(0.0)
         });
         println!("{size} morceaux : ouvrir {:.2} ms, peindre {:.2} ms, à 50 % {:.2}, à 4 % {:.2}, libérer {:.2} ms", m[0], m[1], m[3], m[4], m[2])
     }).unwrap().join().unwrap()

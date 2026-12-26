@@ -4502,3 +4502,7 @@ const LOOSE: usize = 1 << 32;
 fn has_forced(k: &Bx, d: usize) -> bool {
     crate::brk::forced(k.st.br_before) || crate::brk::forced(k.st.br_after) || d < 40 && k.kids.iter().any(|k| has_forced(k, d + 1))
 }
+#[test]
+fn tailles_zz() {
+    println!("Frag {} Kid {} Txt {} FK {} Bx {} Style {} Own {} Inh {} Glyph {} Ifc {} Node {}", std::mem::size_of::<Frag>(), std::mem::size_of::<Kid>(), std::mem::size_of::<Txt>(), std::mem::size_of::<FK>(), std::mem::size_of::<Bx>(), std::mem::size_of::<Style>(), std::mem::size_of::<crate::style::Own>(), std::mem::size_of::<crate::style::Inh>(), std::mem::size_of::<crate::fonts::Glyph>(), std::mem::size_of::<crate::inline::Ifc>(), std::mem::size_of::<crate::dom::Node>());
+}

@@ -4885,9 +4885,9 @@ pub fn parse_family(v: &[T]) -> Option<Vec<Family>> {
                     "fantasy" => "fantasy",
                     "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => "system-ui",
                     // Chromium ne connaît ces trois noms que sur Mac
-                    "ui-rounded" if cfg!(target_os = "macos") => "system-ui",
-                    "ui-serif" if cfg!(target_os = "macos") => "serif",
-                    "ui-monospace" if cfg!(target_os = "macos") => "monospace",
+                    "ui-rounded" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "system-ui",
+                    "ui-serif" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "serif",
+                    "ui-monospace" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "monospace",
                     "math" => "math",
                     _ => {
                         l.push(Family::Name(i.clone()));

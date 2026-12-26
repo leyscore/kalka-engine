@@ -5,7 +5,11 @@ fn shot(g: &kalka_engine::Tools, src: &str, out: &str, w: u32, h: u32) -> Result
     } else {
         let p = std::fs::canonicalize(src.split(['#', '?']).next().unwrap()).map_err(|e| format!("{src} : {e}"))?;
         let to = src.find('#').map_or("", |i| &src[i..]);
-        format!("file://{}{to}", p.display().to_string().replace('%', "%25"))
+        let p = p.display().to_string();
+        // Windows : le chemin commence par deux barres et un point d’interrogation, on garde /C:/dossier/page.html
+        #[cfg(windows)]
+        let p = format!("/{}", p.trim_start_matches(r"\\?\").replace('\\', "/"));
+        format!("file://{}{to}", p.replace('%', "%25"))
     };
     let l = kalka_engine::shot(g, &url, w, h).ok_or(format!("{src} : page illisible"))?;
     // Sans perte et rapide : le banc relit aussitôt l'image

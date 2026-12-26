@@ -59,6 +59,14 @@ pub struct Ifc {
     /// Blancs ajoutés avant ces caractères, perdus si la ligne coupe là
     asp: Vec<(usize, f32)>,
 }
+/// Glyphes des caractères `a..b`, rangés dans le sens de l'écriture.
+fn slice(g: &[Glyph], rtl: bool, a: usize, b: usize) -> &[Glyph] {
+    let (i, j) = if rtl { (g.partition_point(|x| x.cl as usize >= b), g.partition_point(|x| x.cl as usize >= a)) } else { (g.partition_point(|x| (x.cl as usize) < a), g.partition_point(|x| (x.cl as usize) < b)) };
+    &g[i.min(j)..j]
+}
+fn within(it: &It, a: usize, b: usize) -> &[Glyph] {
+    slice(&it.gl, it.lev % 2 == 1, a, b)
+}
 impl Ifc {
     pub fn bk(&self, i: usize) -> u8 {
         match self.brk[i] {
@@ -887,7 +895,7 @@ impl L<'_> {
             } else {
                 for r in &run {
                     let it = &mut f.it[*r];
-                    it.gl = Rc::new(g.iter().filter(|x| (it.a..it.b).contains(&(x.cl as usize))).cloned().collect())
+                    it.gl = Rc::new(slice(&g, it.lev % 2 == 1, it.a, it.b).to_vec())
                 }
             }
             i = j.max(i + 1)
@@ -1014,15 +1022,16 @@ impl L<'_> {
                 tx[it.a] = t.iter().copied().find(|c| !c.is_whitespace()).unwrap_or(' ')
             }
         }
-        let s: String = tx.iter().collect();
-        let mut at = Vec::with_capacity(n + 1);
-        let mut o = 0;
-        for c in &tx {
-            at.push(o);
-            o += c.len_utf8()
-        }
-        at.push(o);
         let ascii = tx.iter().all(|c| *c < '\u{80}');
+        let (mut s, mut at) = (String::new(), vec![]);
+        if !ascii || keys.iter().any(|k| k.1 == WordBreak::BreakAll || k.0 == LineBreak::Anywhere) {
+            at.reserve(n + 1);
+            for c in &tx {
+                at.push(s.len());
+                s.push(*c)
+            }
+            at.push(s.len())
+        }
         let mut maps: Vec<Vec<bool>> = vec![];
         for k in &keys {
             let mut v = vec![false; n + 1];
@@ -1094,8 +1103,8 @@ impl L<'_> {
                 continue;
             }
             let sp = |c: char| matches!(c, ' ' | '\t' | '\n');
-            let k = keys.iter().position(|k| *k == key(st)).unwrap_or(0);
-            let k0 = (k, keys[k].1 == WordBreak::KeepAll);
+            let k = || if keys.len() == 1 { 0 } else { keys.iter().position(|k| *k == key(st)).unwrap_or(0) };
+            let keep = || keys[k()].1 == WordBreak::KeepAll;
             let ok = if p == '\n' {
                 true
             } else if sp(p) {
@@ -1112,11 +1121,11 @@ impl L<'_> {
                 atom(i - 1) && atom(i) || !(matches!(o, '\u{2060}' | '\u{feff}' | '\u{200d}' | '\u{202f}' | '\u{2007}' | '\u{2011}' | '\u{34f}') || joins(o))
             } else if st.line_break == LineBreak::Anywhere {
                 f.gb[i]
-            } else if !k0.1 && matches!(p, '\u{201d}' | '\u{2019}') && i > 1 && wide(tx[i - 2]) && wide(c) || !k0.1 && matches!(c, '\u{201c}' | '\u{2018}') && wide(p) && i + 1 < n && wide(tx[i + 1]) {
+            } else if matches!(p, '\u{201d}' | '\u{2019}') && i > 1 && wide(tx[i - 2]) && wide(c) && !keep() || matches!(c, '\u{201c}' | '\u{2018}') && wide(p) && i + 1 < n && wide(tx[i + 1]) && !keep() {
                 // Guillemets entourés d'idéogrammes
                 true
             } else {
-                maps[k][i]
+                maps[k()][i]
             };
             if ok {
                 f.brk[i] = 1;
@@ -1126,7 +1135,7 @@ impl L<'_> {
             }
         }
         // Césure automatique
-        let mut i = 0;
+        let mut i = if f.it.iter().any(|t| t.st.hyphens == Hyphens::Auto) { 0 } else { n };
         while i < n {
             if !f.tx[i].is_alphabetic() || ci[i] == NO {
                 i += 1;
@@ -1192,6 +1201,13 @@ impl L<'_> {
         f.phrase = f.brk.iter().any(|b| *b > 2)
     }
 
+    /// Largeur d'un morceau de texte coupé en a et b, comme `piece`.
+    fn piece_w(&self, f: &Ifc, it: &It, a: usize, b: usize) -> f32 {
+        if a >= b || a == it.a && b == it.b || !((a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b])) || !f.asp.is_empty() {
+            return self.piece(f, it, a, b).1;
+        }
+        within(it, a, b).iter().map(|x| x.adv).sum()
+    }
     /// Glyphes et largeur d'un morceau de texte coupé en a et b.
     fn piece(&self, f: &Ifc, it: &It, a: usize, b: usize) -> (Rc<Vec<Glyph>>, f32) {
         if a >= b {
@@ -1202,7 +1218,7 @@ impl L<'_> {
         }
         let safe = (a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b]);
         let mut g: Vec<Glyph> = if safe {
-            it.gl.iter().filter(|x| (a..b).contains(&(x.cl as usize))).cloned().collect()
+            within(it, a, b).to_vec()
         } else {
             self.glyphs(&f.tx, a, b, &it.st, it.lev % 2 == 1)
         };
@@ -1538,7 +1554,7 @@ impl L<'_> {
                                     if !f.gb[p] {
                                         continue;
                                     }
-                                    let pw = if f.uns[p] { self.piece(f, it, a, p).1 } else { f.px[p] - f.px[a] };
+                                    let pw = if f.uns[p] { self.piece_w(f, it, a, p) } else { f.px[p] - f.px[a] };
                                     if w + cq(pw) > av {
                                         break;
                                     }
@@ -1573,7 +1589,7 @@ impl L<'_> {
                             return done(o, best.unwrap(), bfc, self);
                         }
                     }
-                    let tw = cq(if a == it.a { f.px[it.b] - f.px[a] } else { self.piece(f, it, a, it.b).1 });
+                    let tw = cq(if a == it.a { f.px[it.b] - f.px[a] } else { self.piece_w(f, it, a, it.b) });
                     o.li.push(Li { it: i, a, b: it.b, w: tw, k: LK::Text(false) });
                     w += tw;
                     o.content = true;
@@ -1701,7 +1717,7 @@ impl L<'_> {
                         for x in &mut br.li {
                             if matches!(x.k, LK::Text(_)) && x.b > x.a {
                                 let it = &f2.it[x.it];
-                                x.w = cq(if x.a == it.a && x.b == it.b { f2.px[x.b] - f2.px[x.a] } else { self.piece(f2, it, x.a, x.b).1 })
+                                x.w = cq(if x.a == it.a && x.b == it.b { f2.px[x.b] - f2.px[x.a] } else { self.piece_w(f2, it, x.a, x.b) })
                             }
                         }
                         let root = if first { b2.fl.clone().unwrap_or(b2.st.clone()) } else { b2.st.clone() };
@@ -2673,7 +2689,7 @@ impl L<'_> {
                     }
                     if e < x.b {
                         x.b = e;
-                        x.w = cq(self.piece(f, it, x.a, e).1)
+                        x.w = cq(self.piece_w(f, it, x.a, e))
                     }
                     if e > x.a {
                         break;
@@ -2716,7 +2732,7 @@ impl L<'_> {
                 if matches!(x.k, LK::Text(false)) && f.it[x.it].st.ws != WsCollapse::BreakSpaces {
                     let e = (x.a..x.b).rev().find(|c| f.tx[*c] != ' ').map_or(x.a, |c| c + 1);
                     if e > x.a && e < x.b && !f.gb.is_empty() {
-                        let w = cq(self.piece(f, &f.it[x.it], x.a, e).1);
+                        let w = cq(self.piece_w(f, &f.it[x.it], x.a, e));
                         li[n].b = e;
                         li[n].w = w;
                         li.insert(n + 1, Li { it: x.it, a: e, b: x.b, w: x.w - w, k: LK::Text(false) })

@@ -37,6 +37,8 @@ pub struct Face {
     outlines: RefCell<HashMap<u32, Rc<Vec<Seg>>>>,
     advs: RefCell<HashMap<u32, f32>>,
     gids: RefCell<HashMap<u32, Option<u32>>>,
+    /// Les mêmes pour les premières lettres, 0 si absente, u32::MAX si pas encore cherchée
+    low: Vec<Cell<u32>>,
     /// Plans de mise en forme déjà construits (écriture, sens, langue, fonctions)
     plans: RefCell<Vec<harfrust::ShapePlan>>,
 }
@@ -126,6 +128,7 @@ impl Face {
             outlines: RefCell::default(),
             advs: RefCell::default(),
             gids: RefCell::default(),
+            low: vec![Cell::new(u32::MAX); 0x250],
             plans: RefCell::default(),
         };
         let h = |f: &Face, c: char| f.gid(c as u32).map(|g| f.outline(g).iter().fold(0f32, |m, s| match *s {
@@ -137,6 +140,12 @@ impl Face {
         Some(f)
     }
     pub fn gid(&self, c: u32) -> Option<u32> {
+        if let Some(l) = self.low.get(c as usize) {
+            if l.get() == u32::MAX {
+                l.set(self.gid2(c).unwrap_or(0))
+            }
+            return Some(l.get()).filter(|g| *g != 0);
+        }
         if let Some(g) = self.gids.borrow().get(&c) {
             return *g;
         }
@@ -340,18 +349,20 @@ pub struct Fonts {
     lists: RefCell<HashMap<String, Rc<Vec<Pick>>>>,
     /// Même table, par adresse des listes du style, gardées en vie avec la réponse
     quick: RefCell<HashMap<Quick, (Held, Rc<Vec<Pick>>)>>,
+    /// Dernières réponses, tenues en vie par `quick`
+    recent: [RefCell<Option<(Quick, Rc<Vec<Pick>>)>>; 8],
 }
 
 pub fn system_dirs() -> Vec<String> {
     let h = std::env::var("HOME").unwrap_or_default();
     if let Ok(d) = std::env::var("MOTEUR_POLICES") {
-        return d.split(':').map(String::from).collect();
+        return std::env::split_paths(&d).map(|p| p.to_string_lossy().into_owned()).collect();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(feature = "linux-fonts")))]
     return vec!["/System/Library/Fonts".into(), "/Library/Fonts".into(), format!("{h}/Library/Fonts")];
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "linux-fonts")))]
     return vec!["C:\\Windows\\Fonts".into(), format!("{h}\\AppData\\Local\\Microsoft\\Windows\\Fonts")];
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(any(feature = "linux-fonts", not(any(target_os = "macos", windows))))]
     vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into(), format!("{h}/.fonts"), format!("{h}/.local/share/fonts")]
 }
 
@@ -452,35 +463,35 @@ fn aliases(n: &str) -> &'static [&'static str] {
     match n {
         "arial" | "helvetica" | "sans-serif" => &["arial", "helvetica", "liberation sans", "arimo"],
         // Sous Linux, ces noms ne désignent rien : la police suivante de la liste sert
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(any(feature = "linux-fonts", not(any(target_os = "macos", windows))))]
         "cursive" | "fantasy" | "math" => &[],
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "linux-fonts")))]
         "cursive" => &["apple chancery"],
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "linux-fonts")))]
         "fantasy" => &["papyrus"],
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "linux-fonts")))]
         "cursive" => &["comic sans ms"],
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "linux-fonts")))]
         "fantasy" => &["impact"],
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "linux-fonts")))]
         "math" => &["stix two math"],
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "linux-fonts")))]
         "math" => &["cambria math"],
         "times new roman" | "times" | "serif" => &["times new roman", "times", "liberation serif", "tinos"],
         "courier new" | "courier" => &["courier new", "courier", "liberation mono", "cousine"],
         "calibri" => &["calibri", "carlito"],
         "cambria" => &["cambria", "caladea"],
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "linux-fonts")))]
         "system-ui" | "segoe ui" => &["system font", ".sf ns", ".applesystemuifont", "sf pro text", "helvetica neue"],
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "linux-fonts")))]
         "system-ui" => &["segoe ui"],
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(any(feature = "linux-fonts", not(any(target_os = "macos", windows))))]
         "system-ui" | "segoe ui" | "helvetica neue" => &["helvetica neue", "segoe ui", "inter", "cantarell", "dejavu sans"],
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "linux-fonts")))]
         "monospace" => &["menlo", "courier"],
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "linux-fonts")))]
         "monospace" => &["consolas", "courier new"],
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(any(feature = "linux-fonts", not(any(target_os = "macos", windows))))]
         "monospace" => &["dejavu sans mono", "liberation mono"],
         _ => &[],
     }
@@ -505,7 +516,7 @@ pub fn is_emoji(c: u32) -> bool {
 /// Caractère qui suit la police de son voisin.
 /// Langue pour laquelle fontconfig change de police de base (hindi, marathi, népalais, sanskrit, ourdou).
 fn nagari(st: &Style) -> bool {
-    cfg!(not(any(target_os = "macos", windows))) && st.lang.len() >= 2 && matches!(&st.lang[..2], "hi" | "mr" | "ne" | "sa" | "ur") && !st.lang.as_bytes().get(2).is_some_and(|c| *c != b'-')
+    cfg!(any(feature = "linux-fonts", not(any(target_os = "macos", windows)))) && st.lang.len() >= 2 && matches!(&st.lang[..2], "hi" | "mr" | "ne" | "sa" | "ur") && !st.lang.as_bytes().get(2).is_some_and(|c| *c != b'-')
 }
 fn sticky(c: u32) -> bool {
     matches!(c, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0x0300..=0x036F | 0x1F3FB..=0x1F3FF | 0xAD | 0x20E3 | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
@@ -604,6 +615,7 @@ impl Fonts {
             palettes: RefCell::default(),
             lists: RefCell::default(),
             quick: RefCell::default(),
+            recent: Default::default(),
         }
     }
     fn sys<R>(&self, f: impl FnOnce(&Table) -> R) -> R {
@@ -613,6 +625,7 @@ impl Fonts {
         self.web.borrow_mut().clear();
         self.lists.borrow_mut().clear();
         self.quick.borrow_mut().clear();
+        self.recent.iter().for_each(|r| drop(r.take()));
     }
     pub fn add_palette(&self, name: &str, fams: &[String], base: u16, over: Vec<(u16, [f32; 4])>) {
         for f in fams {
@@ -748,6 +761,7 @@ impl Fonts {
         self.web.borrow_mut().entry(name).or_default().push(e);
         self.lists.borrow_mut().clear();
         self.quick.borrow_mut().clear();
+        self.recent.iter().for_each(|r| drop(r.take()));
     }
     fn face(&self, e: &Entry, vars: &[([u8; 4], f32)], pal: Option<(u16, Vec<(u16, [f32; 4])>)>) -> Option<Rc<Face>> {
         let mut k: FaceKey = (e.data.as_ptr() as usize, e.index, vars.iter().map(|v| (v.0, v.1.to_bits())).collect());
@@ -961,7 +975,13 @@ impl Fonts {
             st.optical as u8 | (st.synth_weight as u8) << 1 | (st.synth_style as u8) << 2 | (nagari(st) as u8) << 3,
             st.size_adjust.map(|x| (x.0, x.1.to_bits())),
         );
+        // Un paragraphe redemande la même liste bien des fois de suite
+        let slot = &self.recent[(k.0 >> 4 ^ k.3[0] as usize >> 17 ^ k.3[1] as usize >> 16) % 8];
+        if let Some(l) = slot.borrow().as_ref().filter(|l| l.0 == k) {
+            return l.1.clone();
+        }
         if let Some(l) = self.quick.borrow().get(&k) {
+            slot.replace(Some((k, l.1.clone())));
             return l.1.clone();
         }
         let r = self.list2(st);
@@ -1005,8 +1025,8 @@ impl Fonts {
                 // Pour ces langues, Linux donne d'autres polices de base
                 "serif" if gen_.is_some() && nagari(st) => &["dejavu serif", "liberation serif"],
                 "sans-serif" | "cursive" | "fantasy" if gen_.is_some() && nagari(st) => aliases("system-ui"),
-                "sans-serif" | "sans" | "ui-sans-serif" if gen_.is_none() && cfg!(not(any(target_os = "macos", windows))) => aliases("system-ui"),
-                "serif" if gen_.is_none() && cfg!(not(any(target_os = "macos", windows))) => &["dejavu serif", "liberation serif"],
+                "sans-serif" | "sans" | "ui-sans-serif" if gen_.is_none() && cfg!(any(feature = "linux-fonts", not(any(target_os = "macos", windows)))) => aliases("system-ui"),
+                "serif" if gen_.is_none() && cfg!(any(feature = "linux-fonts", not(any(target_os = "macos", windows)))) => &["dejavu serif", "liberation serif"],
                 n => aliases(n),
             };
             let e = self.sys(|m| {
@@ -1143,7 +1163,7 @@ impl Fonts {
                 && tx[a..b].iter().all(plain)
                 && !tx.get(b).is_some_and(|c| matches!(c, '\u{fe0e}' | '\u{fe0f}'))
         });
-        let Some(p) = first else { return self.shape_new(tx, a, b, st, rtl, &l) };
+        let Some(p) = first else { return self.shape_new(tx, a, b, st, rtl, &l, false) };
         use std::hash::Hasher;
         let flags = rtl as u8 | (!st.letter.is_zero() as u8) << 1;
         let mut h = crate::hash::Quick::default();
@@ -1156,7 +1176,7 @@ impl Fonts {
         if let Some(w) = old {
             return w.glyphs.iter().map(|g| Glyph { cl: g.cl + a as u32, ..g.clone() }).collect();
         }
-        let out = self.shape_new(tx, a, b, st, rtl, &l);
+        let out = self.shape_new(tx, a, b, st, rtl, &l, true);
         // Une lettre prise ailleurs dépend du reste de la liste de polices
         if out.iter().any(|g| g.font.key != p.f.key) {
             return out;
@@ -1168,7 +1188,7 @@ impl Fonts {
         words.insert(key, Rc::new(Said { font: p.f.key, flags, lang: st.lang.clone(), text: tx[a..b].into(), glyphs: out.iter().map(|g| Glyph { cl: g.cl - a as u32, ..g.clone() }).collect() }));
         out
     }
-    fn shape_new(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool, l: &[Pick]) -> Vec<Glyph> {
+    fn shape_new(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool, l: &[Pick], plain: bool) -> Vec<Glyph> {
         let mut out: Vec<Glyph> = Vec::with_capacity(b - a);
         let vert = st.wm.vertical() && !matches!(st.wm, Wm::Srl | Wm::Slr);
         // Découpe en suites : même police, même écriture, même orientation
@@ -1182,8 +1202,14 @@ impl Fonts {
             low: bool,
         }
         let mut runs: Vec<Run> = vec![];
+        // Du texte latin ordinaire que la première police couvre : une seule suite
+        let whole = plain.then(|| &l[0]).filter(|p| tx[a..b].iter().all(|c| p.covers(*c as u32)));
+        if let Some(p) = whole {
+            let sc = if tx[a..b].iter().any(|c| matches!(*c, 'a'..='z' | 'A'..='Z' | 'ª' | 'º' | 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='\u{24f}')) { Us::Latin } else { Us::Common };
+            runs.push(Run { a, b, f: p.f.clone(), fe: p.feats.clone(), sc, up: false, low: false })
+        }
         use unicode_script::{Script as Us, UnicodeScript};
-        for i in a..b {
+        for i in if whole.is_some() { b..b } else { a..b } {
             let c = tx[i] as u32;
             // Hiragana et katakana : une seule écriture pour les polices
             let sc = match tx[i].script() {
@@ -1367,7 +1393,7 @@ impl Fonts {
                     buf.push(c as u32, i as u32)
                 }
             }
-            let ctx = |x: usize, y: usize| tx[x..y].iter().map(|c| *c as u32).collect::<Vec<_>>();
+            let ctx = |x: usize, y: usize| if whole.is_some() { vec![] } else { tx[x..y].iter().map(|c| *c as u32).collect::<Vec<_>>() };
             // Une lettre arabe se lie à sa voisine même dans un autre élément ou sur une autre ligne
             let mut before = ctx(r.a.saturating_sub(5), r.a);
             before.reverse();

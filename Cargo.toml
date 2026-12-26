@@ -29,6 +29,10 @@ wuff = "0.2.10"
 zune-core = "0.5"
 zune-jpeg = "0.5"
 
+[features]
+# Same default font names as on Linux, to compare the display tests between systems
+linux-fonts = []
+
 [profile.release]
 debug = 1
 panic = "unwind"
