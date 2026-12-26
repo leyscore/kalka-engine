@@ -424,6 +424,8 @@ pub struct L<'a> {
     pub item_frag: std::cell::Cell<Option<(f32, f32)>>,
     /// Largeur des colonnes du dernier conteneur flexible, et hauteur connue d'une boîte positionnée
     pub lines_w: std::cell::Cell<f32>,
+    /// Cellules d'un tableau ou d'une rangée de hauteur écrite
+    pub tight: RefCell<std::collections::HashSet<usize>>,
     pub given_h: std::cell::Cell<Option<(usize, f32)>>,
     /// Enfant avant lequel couper plus tôt, trouvé par `kids`
     redo: std::cell::Cell<Option<(usize, bool)>>,
@@ -491,6 +493,7 @@ impl<'a> L<'a> {
             cell_asc: Default::default(),
             item_frag: Default::default(),
             lines_w: Default::default(),
+            tight: Default::default(),
             given_h: Default::default(),
             redo: Default::default(),
             item_tail: Default::default(),
@@ -1773,6 +1776,10 @@ impl<'a> L<'a> {
             let ks = &k.st;
             let kax = Ax::of(st);
             let mut kcs = self.child_cs(st, ks, cw, hdef, cs.ah.map(|h| (h - top).max(0.0)));
+            // Dans une telle cellule, une boîte défilante haute de x % compte pour rien tant que la cellule n'a pas sa hauteur
+            if hdef.is_none() && st.display == Disp::Cell && ks.scrolls() && matches!(sz(ks, !wm.vertical()), Size::Len(l) if l.has_pct()) && self.tight.borrow().contains(&b.id) {
+                kcs.ph = Some(0.0)
+            }
             if !k.is_repl() && matches!(ks.display, Disp::Block | Disp::FlowRoot | Disp::ListItem) {
                 let e = |s: usize| ks.border[s].width() == 0.0 && ks.padding[s].get(cw) == 0.0;
                 kcs.trim = (trim.0 && tf == Some(k.id) && e(a.bs), trim.1 && tl == Some(k.id) && e(a.be))

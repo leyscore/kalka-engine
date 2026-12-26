@@ -411,10 +411,39 @@ impl L<'_> {
     fn gaps(&self, st: &Style, w: f32, h: Option<f32>) -> [f32; 2] {
         [st.gap.0.as_ref().map(|g| g.get(h.unwrap_or(0.0))).unwrap_or(0.0), st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(0.0)]
     }
+    /// Largeur d'un enfant qui la tire de sa hauteur, quand ses rangées sont de hauteur fixe.
+    fn by_height(&self, k: &B, p: &Style, w: f32, area: Option<f32>) -> Option<(f32, f32)> {
+        let (h, ks, v) = (area?, &k.st, p.wm.vertical());
+        if !sz(ks, v).is_auto() {
+            return None;
+        }
+        let ax = Ax::of(p);
+        let (bo, pa, ma) = (self.border(k), self.padding(k, w), self.margin(ks, w));
+        let m = sum(&ma, ax.is, ax.ie);
+        let room = (h - sum(&ma, ax.bs, ax.be)).max(0.0);
+        let hs = sz(ks, !v);
+        let al = if ks.as_.k == Al::Auto { p.ai.k } else { ks.as_.k };
+        let fill = hs.is_auto() && (al == Al::Stretch || al == Al::Normal && !k.is_repl() && self.ratio(k).is_none());
+        let bh = if fill { Some(room) } else { self.item_size(p, k, hs, false, Some(h), w, Some(h)) };
+        if let Some((r, bb)) = self.ratio(k) {
+            let lim = |s: &Size| self.item_size(p, k, s, false, Some(h), w, Some(h));
+            let bh = bh?;
+            let bh = lim(sz_max(ks, !v)).map_or(bh, |x| bh.min(x));
+            let bh = lim(sz_min(ks, !v)).map_or(bh, |x| bh.max(x));
+            let x = if ks.wm.vertical() == v { self.ratio_is(k, bh, r, bb, &bo, &pa) } else { self.ratio_bs(k, bh, r, bb, &bo, &pa) } + m;
+            return Some((x, x));
+        }
+        if ks.wm.vertical() != v && !k.is_repl() {
+            let f = self.lay_item(p, k, w, Some(h), None, None, true, false);
+            let x = f.is(p.wm) + m;
+            return Some((x, x));
+        }
+        None
+    }
     /// Contributions en largeur des enfants (ceux des sous-grilles compris).
     /// `gap` : écart entre colonnes, et ce que chaque côté intérieur prend déjà sur l'écart de la grille de départ.
     #[allow(clippy::too_many_arguments)]
-    fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize, gap: (f32, f32)) {
+    fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize, gap: (f32, f32), rg: f32) {
         for g in &pl.items {
             let k = &g.b;
             let (s, n) = (g.s[1] as usize, g.n[1] as usize);
@@ -427,13 +456,14 @@ impl L<'_> {
                 let (x, y) = (bo[a.is] + pa[a.is] + ma[a.is], bo[a.ie] + pa[a.ie] + ma[a.ie]);
                 let sp = self.grid_place(k, [None, None], [0.0; 2], [false; 2], [ks.trows.subgrid.then_some(g.n[0] as usize), Some(n)], [None, None]);
                 let own = if ks.gap.1.is_some() { self.gaps(ks, w, None)[1] } else { gap.0 };
-                self.col_contrib(ks, &sp, w, out, base + s, (x + es, y + ee), n, (own, gap.1 + (gap.0 - own) / 2.0));
+                self.col_contrib(ks, &sp, w, out, base + s, (x + es, y + ee), n, (own, gap.1 + (gap.0 - own) / 2.0), self.gaps(ks, w, None)[0]);
                 out.push(C { s: base + s, n, min: x + y + e, minc: x + y + e, maxc: x + y + e });
                 continue;
             }
             let c = self.mm_outer(k, p);
             let v = p.wm.vertical();
             let ax = Ax::of(p);
+            let c = self.by_height(k, p, w, fixed_area(pl, g, rg)).unwrap_or(c);
             let min = if sz(ks, v).is_auto() || matches!(sz(ks, v), Size::Len(l) if l.has_pct()) {
                 let (bo, pa, ma) = (self.border(k), self.padding(k, 0.0), self.margin(ks, 0.0));
                 let mbp = sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie) + sum(&ma, ax.is, ax.ie);
@@ -458,7 +488,7 @@ impl L<'_> {
         }
         let pl = self.grid_place(b, [None, None], g, [false; 2], [None, None], [None, None]);
         let mut c = vec![];
-        self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (g[1], 0.0));
+        self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (g[1], 0.0), g[0]);
         let tr = &pl.ax[1].tracks;
         let f = |m| {
             let mut gp = vec![g[1]; tr.len()];
@@ -506,7 +536,7 @@ impl L<'_> {
             }
             None => {
                 let mut c = vec![];
-                self.col_contrib(st, &pl, cw, &mut c, 0, (0.0, 0.0), nc, (gap[1], 0.0));
+                self.col_contrib(st, &pl, cw, &mut c, 0, (0.0, 0.0), nc, (gap[1], 0.0), gap[0]);
                 let fit = collapse(&pl, 1, &mut gc);
                 tracks(&pl.ax[1].tracks, &c, Mode::Def(cw), &gc, str_(st.jc), 0.0, &fit)
             }
@@ -987,7 +1017,7 @@ impl L<'_> {
             Some(x) => (x.0.clone(), x.1),
             None => {
                 let mut c = vec![];
-                self.col_contrib(ks, &pl, iw, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (gp[1], 0.0));
+                self.col_contrib(ks, &pl, iw, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (gp[1], 0.0), gp[0]);
                 let g = vec![gp[1]; pl.ax[1].tracks.len()];
                 (tracks(&pl.ax[1].tracks, &c, Mode::Def(iw), &g, true, 0.0, &[]), gp[1])
             }
@@ -1046,6 +1076,19 @@ impl L<'_> {
         let h = self.bsize(b, cs, w, c + top + bot);
         self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, x)))
     }
+}
+/// Hauteur de la zone d'un enfant quand toutes ses rangées ont une longueur écrite.
+fn fixed_area(pl: &Placed, g: &Gi, gap: f32) -> Option<f32> {
+    let t = &pl.ax[0].tracks;
+    let (s, n) = (g.s[0] as usize, g.n[0] as usize);
+    let mut h = gap * (n as f32 - 1.0);
+    for i in s..s + n {
+        match t.get(i).map(|t| (&t.min, &t.max)) {
+            Some((Ts::Len(x), Ts::Len(y))) if x == y && !x.has_pct() => h += x.get(0.0),
+            _ => return None,
+        }
+    }
+    Some(h)
 }
 fn total_gap(g: &[f32], n: usize) -> f32 {
     if n == 0 { 0.0 } else { g[..n - 1].iter().sum() }

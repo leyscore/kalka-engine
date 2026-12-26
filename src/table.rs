@@ -83,6 +83,10 @@ impl L<'_> {
         }
         let i = Rc::new(self.tinfo2(t));
         for c in &i.cells {
+            let v = t.st.wm.vertical();
+            if !sz(&t.st, !v).is_auto() || matches!(sz(&c.b.st, !v), Size::Len(l) if !l.has_pct()) {
+                self.tight.borrow_mut().insert(c.b.id);
+            }
             if i.edge.is_some() {
                 self.cbor.borrow_mut().insert(c.b.id, c.bor);
             }
@@ -376,7 +380,9 @@ impl L<'_> {
                 self.mm_border(&x.b, &t.st)
             };
             let g = |s: &Size| if let Size::Len(l) = s { if l.has_pct() { None } else { Some(if x.b.st.border_box { l.get(0.0).max(pb) } else { l.get(0.0) + pb }) } } else { None };
-            let mut mn = m.0;
+            // Une largeur maximale coupe aussi le contenu qui ne peut pas rétrécir
+            let top = g(sz_max(&x.b.st, v)).unwrap_or(f32::MAX);
+            let mut mn = m.0.min(top);
             if let Some(w) = g(sz_min(&x.b.st, v)) {
                 mn = mn.max(w)
             }
@@ -392,9 +398,7 @@ impl L<'_> {
                     }
                 }
             }
-            if let Some(w) = g(sz_max(&x.b.st, v)) {
-                mx = mx.min(w).max(mn)
-            }
+            mx = mx.min(top).max(mn);
             (mn, mx, pct, fix)
         };
         for x in i.cells.iter().filter(|x| x.cs == 1) {
@@ -429,42 +433,12 @@ impl L<'_> {
                     }
                 }
             }
+            // Les colonnes couvertes se partagent la cellule comme un petit tableau
             for min in [true, false] {
                 let want = (if min { mn } else { mx }) - gaps;
-                let get = |c: &Col| if min { c.min } else { c.max };
-                let have: f32 = r.clone().map(|k| get(&c[k])).sum();
-                if want <= have + 0.001 {
-                    continue;
-                }
-                let mut extra = want - have;
-                if min {
-                    // D'abord jusqu'au maximum de chaque colonne
-                    let room: f32 = r.clone().map(|k| c[k].max - c[k].min).sum();
-                    if room > 0.0 {
-                        let f = (extra / room).min(1.0);
-                        for k in r.clone() {
-                            let d = (c[k].max - c[k].min) * f;
-                            c[k].min += d;
-                            extra -= d
-                        }
-                    }
-                }
-                if extra > 0.001 {
-                    let mut g: Vec<usize> = r.clone().filter(|k| !c[*k].fix && c[*k].pct.is_none()).collect();
-                    if g.is_empty() {
-                        g = r.clone().filter(|k| c[*k].pct.is_none()).collect()
-                    }
-                    if g.is_empty() {
-                        g = r.clone().collect()
-                    }
-                    let tot: f32 = g.iter().map(|k| c[*k].max).sum();
-                    let m = g.len() as f32;
-                    let add: Vec<f32> = g.iter().map(|k| if tot > 0.0 { extra * c[*k].max / tot } else { extra / m }).collect();
-                    for (k, d) in g.iter().zip(add) {
-                        if min { c[*k].min += d } else { c[*k].max += d }
-                    }
-                }
-                for k in r.clone() {
+                let w = self.share(&c[r.clone()], want.max(0.0), false);
+                for (k, w) in r.clone().zip(w) {
+                    if min { c[k].min = c[k].min.max(w) } else { c[k].max = c[k].max.max(w) }
                     c[k].max = c[k].max.max(c[k].min)
                 }
             }
@@ -660,7 +634,8 @@ impl L<'_> {
             kc.mp = w;
             let f = self.layout_new(k, &kc);
             let h = f.bs(wm);
-            let base = matches!(k.st.valign, VAlign::Baseline | VAlign::Sub | VAlign::Super | VAlign::TextTop | VAlign::TextBottom | VAlign::Len(_)) && k.st.wm.vertical() == v;
+            // Une cellule vide n'a pas de ligne de base
+            let base = !f.kids.is_empty() && matches!(k.st.valign, VAlign::Baseline | VAlign::Sub | VAlign::Super | VAlign::TextTop | VAlign::TextBottom | VAlign::Len(_)) && k.st.wm.vertical() == v;
             let (kb, kp) = (self.border(k), self.padding(k, w));
             let asc = f.base.map(|b| b.0).unwrap_or(h - kb[a.be] - kp[a.be]);
             if base && c.rs >= 1 && k.st.wm.vertical() == v {
@@ -681,6 +656,7 @@ impl L<'_> {
                 rh[c.r] = rh[c.r].max(if x.2 { x.0 - x.1 + ra[c.r] } else { x.0 })
             }
         }
+        let gone = |r: usize| i.rows[r].b.st.vis == Vis::Collapse || i.secs[i.rows[r].sec].st.vis == Vis::Collapse;
         let empty_row = |r: usize| !i.cells.iter().any(|c| c.r == r && c.rs == 1);
         let mut sp: Vec<(usize, usize)> = i.cells.iter().enumerate().filter(|x| x.1.rs > 1).map(|x| (x.1.rs, x.0)).collect();
         sp.sort();
@@ -688,7 +664,8 @@ impl L<'_> {
             let c = &i.cells[k];
             let need = if nat[k].2 { nat[k].0 - nat[k].1 + ra[c.r] } else { nat[k].0 };
             let r = c.r..c.r + c.rs;
-            let have: f32 = r.clone().map(|x| rh[x]).sum::<f32>() + sbl * (c.rs as f32 - 1.0);
+            let shown = r.clone().filter(|x| !gone(*x)).count();
+            let have: f32 = r.clone().map(|x| rh[x]).sum::<f32>() + sbl * (shown as f32 - 1.0).max(0.0);
             let extra = need - have;
             if extra > 0.0 {
                 let soft: Vec<usize> = r.clone().filter(|x| !hard[*x] && rh[*x] > 0.0).collect();
@@ -707,13 +684,13 @@ impl L<'_> {
                 }
             }
         }
-        for (r, x) in i.rows.iter().enumerate() {
-            if x.b.st.vis == Vis::Collapse || i.secs[x.sec].st.vis == Vis::Collapse {
-                rh[r] = 0.0
+        for (r, h) in rh.iter_mut().enumerate() {
+            if gone(r) {
+                *h = 0.0
             }
         }
         // Hauteur du tableau
-        let gaps = if nr > 0 { sbl * (nr as f32 + 1.0) } else { 0.0 };
+        let gaps = if nr > 0 { sbl * ((0..nr).filter(|r| !gone(*r)).count() as f32 + 1.0) } else { 0.0 };
         // Légendes
         let mut caps = vec![];
         let mut cap_h = [0f32; 2];
@@ -764,11 +741,20 @@ impl L<'_> {
             }
         }
         let mut ry = vec![top + sbl];
-        for h in &rh {
+        // Une rangée repliée ne prend ni hauteur ni espace
+        let mut re: Vec<f32> = vec![];
+        for (r, h) in rh.iter().enumerate() {
             let l = *ry.last().unwrap();
-            ry.push(q(l + h + sbl))
+            if gone(r) {
+                ry.push(l);
+                re.push(l)
+            } else {
+                ry.push(q(l + h + sbl));
+                re.push(ry[r + 1] - sbl)
+            }
         }
-        let mut re: Vec<f32> = (0..nr).map(|r| ry[r + 1] - sbl).collect();
+        // Bas d'une cellule : celui de sa dernière rangée visible
+        let foot = |c: &TCell, re: &[f32], ry: &[f32]| (c.r..c.r + c.rs).rev().find(|r| !gone(*r)).map_or(ry[c.r], |r| re[r]);
         let cell_def = tab_h.is_some();
         // Mise en page d'une cellule à une hauteur et une place données
         let cell = |k: usize, ch: Option<f32>, at: Option<(f32, f32)>| -> Rc<Frag> {
@@ -781,7 +767,7 @@ impl L<'_> {
             if cb.st.wm.vertical() == v {
                 kc.fw = Some(cwid);
                 kc.fh = ch;
-                kc.fdef = cell_def || !sz(&cb.st, !v).is_auto() || !sz(&i.rows[c.r].b.st, !v).is_auto()
+                kc.fdef = cell_def || matches!(sz(&cb.st, !v), Size::Len(l) if !l.has_pct()) || !sz(&i.rows[c.r].b.st, !v).is_auto()
             } else {
                 kc.fw = ch;
                 kc.fh = Some(cwid)
@@ -918,7 +904,7 @@ impl L<'_> {
                 for (k, c) in i.cells.iter().enumerate().filter(|c| c.1.r == x) {
                     let cb = &c.b;
                     let cwid = span_w(c.c, c.cs);
-                    let ch = re[c.r + c.rs - 1] - ry[c.r];
+                    let ch = foot(c, &re, &ry) - ry[c.r];
                     let f = cell(k, Some(ch), frag.map(|f| (f.0, f.1 + ry[c.r])));
                     let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
                     if cb.st.empty_hide && st.bcollapse == BorderCollapse::Separate && cb.kids.iter().all(|k| blank(k)) {
