@@ -1194,7 +1194,7 @@ impl<'a> L<'a> {
         if b.st.display.is_flex() && b.st.fwrap != FlexWrap::No && pct(sz(&b.st, !v)) && matches!(b.st.fdir, FlexDir::Col | FlexDir::ColRev) {
             return true;
         }
-        (top || pct(sz(&b.st, !v)) || b.anon || matches!(b.k, K::Inline)) && b.kids.iter().any(|k| !k.oof() && self.tall(k, false))
+        (top || pct(sz(&b.st, !v)) || b.anon || matches!(b.k, K::Inline)) && b.kids.iter().any(|k| !k.oof() && (k.st.wm.vertical() != v && !matches!(k.k, K::Text(_)) || self.tall(k, false)))
     }
     fn mm_calc(&self, b: &Bx) -> (f32, f32) {
         let st = &b.st;
@@ -3415,11 +3415,34 @@ impl<'a> L<'a> {
             if l.is_empty() {
                 break;
             }
-            for o in l {
-                self.put_oof(&mut f, &o, cb, &b.st)
-            }
+            self.put_all(&mut f, l, |_| cb, &b.st, None)
         }
         (0.0, 0.0, Rc::new(f))
+    }
+    /// Pose des positionnés dans l'ordre de la page : ceux que contient un premier passent avant le suivant,
+    /// qui peut s'y ancrer.
+    fn put_all(&self, f: &mut Frag, l: Vec<Oof>, cb: impl Fn(&Oof) -> Rect, st: &Style, frag: Option<(f32, f32)>) {
+        let mut l: std::collections::VecDeque<Oof> = l.into();
+        let kept: Vec<Oof> = f.oof.take().into_vec();
+        let mut wait = kept;
+        let mut n = 0;
+        while let Some(o) = l.pop_front() {
+            self.oof_frag.set(frag);
+            self.put_oof(f, &o, cb(&o), st);
+            self.oof_frag.set(None);
+            n += 1;
+            let new = f.oof.take().into_vec();
+            // Seuls les fixes changent de repère ici : les autres attendent le tour suivant
+            let root = f.bx.as_ref().is_none_or(|b| b.id == usize::MAX >> 1);
+            if root && n < 10_000 {
+                for z in new.into_iter().rev() {
+                    l.push_front(z)
+                }
+            } else {
+                wait.extend(new)
+            }
+        }
+        f.oof.borrow_mut().extend(wait)
     }
     fn place_oof(&self, f: &mut Frag, frag: Option<(f32, f32)>) {
         let st = f.st.clone();
@@ -3456,12 +3479,7 @@ impl<'a> L<'a> {
             }
             let g = if st.scrolls() { gutter(&st) } else { [0.0; 4] };
             let cb = Rect::new(f.bor[3], f.bor[0], f.w - f.bor[1] - f.bor[3], f.h - f.bor[0] - f.bor[2]).inset(g);
-            for o in mine {
-                let cb = o.area.filter(|_| st.display.is_grid() && o.inl.is_empty()).unwrap_or(cb);
-                self.oof_frag.set(frag);
-                self.put_oof(f, &o, cb, &st);
-                self.oof_frag.set(None)
-            }
+            self.put_all(f, mine, |o| o.area.filter(|_| st.display.is_grid() && o.inl.is_empty()).unwrap_or(cb), &st, frag)
         }
     }
     /// Zone d'une boîte en ligne coupée par des blocs, et ses boîtes en ligne du dedans au dehors.

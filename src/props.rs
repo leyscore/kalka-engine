@@ -4098,8 +4098,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 b |= match t.ident()? {
                     "always" => 8,
                     "no-overflow" => 1,
-                    "anchors-visible" => 2,
-                    "anchors-valid" => 4,
+                    "anchors-visible" | "anchor-visible" => 2,
+                    "anchors-valid" | "anchor-valid" => 4,
                     _ => return None,
                 }
             }

@@ -364,6 +364,7 @@ pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f3
     if base.st.pos_try.1 > 0 {
         r.sort_by(|a, b| key(&b.4).partial_cmp(&key(&a.4)).unwrap())
     }
+    if std::env::var("ANC").is_ok() { for x in &r { eprintln!("{} {:?} {:?} {:?}", x.0, x.4, x.1.inset, x.2) } }
     let only = r.len() == 1;
     let mut first = None;
     for (i, st, nb, p, _) in r {
@@ -376,23 +377,34 @@ pub fn absolute(l: &L, o: &Oof, cb: Rect, cst: &Style, seen: Seen) -> Option<(f3
         f.bx = Some(Rc::new(own));
         let f = Rc::new(f);
         if fits || only {
-            return (fits || base.st.pos_vis & 1 == 0).then_some(()).and_then(|_| visible(&e, &st)).map(|_| (x, y, f));
+            return (fits || base.st.pos_vis & 1 == 0).then_some(()).and_then(|_| visible(&e, &st, &opts[i])).map(|_| (x, y, f));
         }
         if i == 0 {
             first = Some((x, y, f, st))
         }
     }
     let (x, y, f, st) = first?;
-    (base.st.pos_vis & 1 == 0).then_some(()).and_then(|_| visible(&e, &st)).map(|_| (x, y, f))
+    (base.st.pos_vis & 1 == 0).then_some(()).and_then(|_| visible(&e, &st, &opts[0])).map(|_| (x, y, f))
 }
 /// position-visibility : anchors-visible (défaut) et anchors-valid.
-fn visible(e: &Env, st: &Style) -> Option<()> {
+fn visible(e: &Env, st: &Style, raw: &Style) -> Option<()> {
     let v = st.pos_vis;
     if v & 8 != 0 {
         return Some(());
     }
     let d = e.default(st);
-    if v & 4 != 0 && d.is_none() {
+    // L'ancre par défaut ne compte que si quelque chose s'y réfère
+    fn uses(t: &[T]) -> bool {
+        t.iter().any(|t| match t {
+            T::Func(n, a) if &**n == "anchor" || &**n == "anchor-size" => {
+                let k = a.iter().position(|x| matches!(x, T::Comma)).unwrap_or(a.len());
+                !a[..k].iter().any(|t| t.ident().is_some_and(|i| i.starts_with("--"))) || uses(&a[k..])
+            }
+            T::Func(_, a) | T::Block(_, a) => uses(a),
+            _ => false,
+        })
+    }
+    if v & 4 != 0 && d.is_none() && (raw.pos_area.is_some() || raw.js.k == Al::AnchorCenter || raw.as_.k == Al::AnchorCenter || raw.anchored.iter().any(|a| uses(&a.1))) {
         return None;
     }
     if (v == 0 || v & 2 != 0) && d.is_some_and(|d| !d.1) {
