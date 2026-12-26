@@ -3759,15 +3759,16 @@ impl<'a> Painter<'a> {
         if let Some(k) = t.sym {
             return self.symbol(out, f, k, t, &lh, clip, &fill, (x, y));
         }
-        let run = |l: &mut Layer, h: &H, c: &Clip, p: &Paint, col: &Color, shade: bool| {
+        let run = |l: &mut Layer, c: &Clip, p: &Paint, col: &Color, shade: Option<&H>| {
             for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                 let ch = t.text.get(g.cl as usize).copied().unwrap_or(' ');
                 if matches!(ch, '\n' | '\t' | '\u{200b}') {
                     continue;
                 }
                 let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
-                let q = if g.up { h.mul(&gm) } else { *h };
-                if shade {
+                let mut q = if g.up { lh.mul(&gm) } else { lh };
+                if let Some(d) = shade {
+                    q = q.mul(d);
                     self.g.shade(l, &q, &g.font, g.id, gx, gy, c, p, col)
                 } else {
                     self.g.glyph(l, &q, &g.font, g.id, gx, gy, c, p, col, Blend::Normal)
@@ -3782,19 +3783,22 @@ impl<'a> Painter<'a> {
             if ink.is_clear() {
                 continue;
             }
-            let h = H::tr(m.0[0] * s.x + m.0[1] * s.y, m.0[3] * s.x + m.0[4] * s.y).mul(&lh);
+            // Le décalage tourne avec les lettres couchées, comme dans Chromium
+            let d = H::tr(s.x, s.y);
+            let h = lh.mul(&d);
             let p = solid(&ink);
             let sg = s.blur / 2.0 * m.scale_of();
             if sg <= 0.0 {
                 self.deco_lines(out, &h, clip, &lines, t, st, false, Some(&ink));
-                run(out, &h, clip, &p, &ink, true);
+                run(out, clip, &p, &ink, Some(&d));
                 self.deco_lines(out, &h, clip, &lines, t, st, true, Some(&ink));
                 continue;
             }
             let e = (sg * 3.0).ceil() as i32 + 2;
             let c = clip.cut(out.bounds()).r;
             // Limite le calque au voisinage du texte
-            let q = [h.at(-t.asc, -t.asc), h.at(wdt + t.asc, -t.asc), h.at(wdt + t.asc, t.asc * 2.0 + t.desc), h.at(-t.asc, t.asc * 2.0 + t.desc)];
+            let g = t.asc + if st.wm.vertical() { s.x.abs() + s.y.abs() } else { 0.0 };
+            let q = [h.at(-g, -g), h.at(wdt + g, -g), h.at(wdt + g, t.asc + g + t.desc), h.at(-g, t.asc + g + t.desc)];
             let (mut a, mut b) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
             for z in q {
                 a = (a.0.min(z.0), a.1.min(z.1));
@@ -3807,7 +3811,7 @@ impl<'a> Painter<'a> {
             let mut l = Layer::new(bx);
             let k = Clip { r: bx, m: None };
             self.deco_lines(&mut l, &h, &k, &lines, t, st, false, Some(&ink));
-            run(&mut l, &h, &k, &p, &ink, true);
+            run(&mut l, &k, &p, &ink, Some(&d));
             self.deco_lines(&mut l, &h, &k, &lines, t, st, true, Some(&ink));
             let l = blur_layer(&l, sg, sg);
             out.compose(&l, clip, 1.0, Blend::Normal)
@@ -3830,7 +3834,7 @@ impl<'a> Painter<'a> {
             do_stroke(out)
         }
         if !fill.is_clear() {
-            run(out, &lh, clip, &solid(&fill), &fill, false)
+            run(out, clip, &solid(&fill), &fill, None)
         }
         if !stroke_first {
             do_stroke(out)
