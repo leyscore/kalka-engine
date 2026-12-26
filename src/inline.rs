@@ -593,7 +593,7 @@ impl L<'_> {
                 f.asc + f.desc + f.gap.round()
             }
             Lh::Num(n) => q(n * st.font_size),
-            Lh::Px(v) => q(v),
+            Lh::Px(v) => (v * 64.0).round() / 64.0,
         }
     }
     /// Avec l'interligne.
@@ -991,6 +991,13 @@ impl L<'_> {
                 }
             }
             i = z
+        }
+        // Une coupe devant les marques d'isolement d'une boîte se fait devant le caractère qui suit
+        for i in 1..n {
+            if f.brk[i] == 1 && ci[i] != NO && matches!(f.it[ci[i]].k, IK::Open | IK::Close) {
+                f.brk[i] = 0;
+                f.brk[i + 1] = 1
+            }
         }
         f.brk[n] = 1
     }
@@ -1727,7 +1734,8 @@ impl L<'_> {
                     while e > x.a && soft(&f.it[x.it].st, f.tx[e - 1]) {
                         e -= 1
                     }
-                    w -= f.px[x.b] - f.px[e]
+                    // Même mesure que pour couper la ligne, avant tout crénage refait au bord
+                    w += (f.px[e] - f.px[x.a]).max(x.w - (f.px[x.b] - f.px[e])) - x.w
                 }
             }
             let mut some = false;
