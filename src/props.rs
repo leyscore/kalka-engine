@@ -148,7 +148,8 @@ impl<'a> Cx<'a> {
     fn atom(&self, st: &Style, t: &T, kw: &[(&str, f32)]) -> Option<(Calc, Ty)> {
         match t {
             T::Num(v, _) => Some((Calc::Num(*v), Ty::Num)),
-            T::Pct(v) => Some((Calc::Lp(0.0, *v), Ty::Pct)),
+            // Un pourcentage nul reste un pourcentage
+            T::Pct(v) => Some((Calc::Lp(0.0, if *v == 0.0 { f32::MIN_POSITIVE } else { *v }), Ty::Pct)),
             T::Dim(v, u) => {
                 let (x, ty) = self.unit(st, *v, u)?;
                 Some((if ty == Ty::Len { Calc::Lp(x, 0.0) } else { Calc::Num(x) }, ty))

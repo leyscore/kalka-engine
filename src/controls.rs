@@ -63,6 +63,8 @@ pub fn frame(p: &Painter, out: &mut Layer, f: &Rc<Frag>, r: &Rect, m: &H, clip: 
             }
             true
         }
+        // Le rail du système remplace le fond
+        Ctl::Range => true,
         _ => false,
     }
 }
@@ -89,9 +91,10 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
         sink.borrow_mut().fill(m, &v.path(), false, clip, &solid(c), n)
     };
     let num = |s: Option<&str>| s.and_then(|v| v.trim().parse::<f32>().ok());
-    if !st.appearance {
+    if !st.appearance && k != Ctl::Range {
         return;
     }
+    let bare = !st.appearance;
     match k {
         Ctl::Check => {
             let s = r.w.min(r.h);
@@ -127,9 +130,11 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                 let c = r.x + r.w / 2.0;
                 let y = r.y + (r.h - d) * t;
                 let q = Rect::new(c - 4.0 * z, r.y, 8.0 * z, r.h);
-                rr(&q, 4.0 * z, &rgb(239, 239, 239));
-                rr(&Rect { h: y + d / 2.0 - r.y, ..q }, 4.0 * z, &accent);
-                edge(&q, 4.0 * z, &half);
+                if !bare {
+                    rr(&q, 4.0 * z, &rgb(239, 239, 239));
+                    rr(&Rect { h: y + d / 2.0 - r.y, ..q }, 4.0 * z, &accent);
+                    edge(&q, 4.0 * z, &half);
+                }
                 rr(&Rect::new(c - d / 2.0, y, d, d), d, &accent);
                 return;
             }
@@ -137,10 +142,12 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let t = if st.rtl() { 1.0 - t } else { t };
             let x = (r.x + (r.w - d) * t).round();
             let q = Rect::new(r.x + 1.0, (c - 4.0 * z).round(), r.w - 2.0, 8.0 * z);
+            if !bare {
             rr(&q, 4.0 * z, &rgb(239, 239, 239));
             let e = if st.rtl() { Rect { x: x + d / 2.0, w: q.r() - x - d / 2.0, ..q } } else { Rect { w: x + d / 2.0 - q.x, ..q } };
             rr(&e, 4.0 * z, &accent);
             edge(&q, 4.0 * z, &half);
+            }
             rr(&Rect::new(x, (c - d / 2.0).round(), d, d), d, &accent)
         }
         Ctl::Progress | Ctl::Meter => {

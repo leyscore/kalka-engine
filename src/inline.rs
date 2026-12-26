@@ -1838,6 +1838,8 @@ impl L<'_> {
         // cur : mot en cours, line : ligne en cours ; t* : espaces de fin qui s'effacent
         let (mut cur, mut line, mut tc, mut tl) = (0f32, 0f32, 0f32, 0f32);
         let mut content = false;
+        // Bords ouverts depuis le dernier contenu : ils passent à la ligne avec la suite
+        let mut po = 0f32;
         let (mut fl, mut fr) = (0f32, 0f32);
         let ind = if b.st.indent.1 { 0.0 } else { b.st.indent.0.get(0.0) };
         cur += ind;
@@ -1845,8 +1847,8 @@ impl L<'_> {
         for it in &f.it {
             macro_rules! brk {
                 () => {{
-                    min = min.max(cur - tc);
-                    cur = 0.0;
+                    min = min.max(cur - po - tc);
+                    cur = po;
                     tc = 0.0
                 }};
             }
@@ -1855,8 +1857,12 @@ impl L<'_> {
                     let e = self.edge(it, 0.0);
                     cur += e;
                     line += e;
+                    if it.k == IK::Open {
+                        po += e
+                    } else {
+                        po = 0.0
+                    }
                     if e != 0.0 && it.k == IK::Close {
-                        tc = 0.0;
                         tl = 0.0
                     }
                 }
@@ -1902,6 +1908,7 @@ impl L<'_> {
                     };
                     cur += c.0;
                     line += c.1;
+                    po = 0.0;
                     tc = 0.0;
                     tl = 0.0;
                     content = true
@@ -1913,6 +1920,7 @@ impl L<'_> {
                     }
                     line += w;
                     cur += w;
+                    po = 0.0;
                     tl = 0.0;
                     // Une tabulation pend en fin de ligne
                     tc = if it.st.nowrap || it.st.ws == WsCollapse::BreakSpaces { 0.0 } else { tc + w };
@@ -1936,6 +1944,7 @@ impl L<'_> {
                         }
                         brk!()
                     }
+                    po = 0.0;
                     let (mut c, l0) = (a, line);
                     while c < it.b {
                         let mut e = c + 1;

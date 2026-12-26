@@ -787,6 +787,12 @@ impl<'a> L<'a> {
             Size::CalcSize(k, e) if k.is_auto() => self.resized(b, e, w, pb, Some(cs.pw)),
             _ => w,
         };
+        // Largeur tirée de la hauteur par un mot-clé : le minimum automatique reste le contenu
+        let w = if matches!(sz(st, v), Size::Min | Size::Max | Size::Fit) && matches!(sz_min(st, v), Size::Auto) && !st.clips() && !b.is_repl() && self.ratio(b).is_some() && self.bsize_def(b, cs).is_some() {
+            w.max(self.mm_raw(b).0 + pb)
+        } else {
+            w
+        };
         let w = if tied { w } else { self.carried(b, w, cs, &bo, &pa, pb) };
         self.clamp_is(b, w, cs, pb, m)
     }
@@ -1293,7 +1299,7 @@ impl<'a> L<'a> {
                 }
             }
         };
-        if k.is_repl() && matches!(mx, Size::Len(l) if l.has_pct()) {
+        if (k.is_repl() || matches!(k.ctl, Some((Ctl::Range | Ctl::Text | Ctl::Area | Ctl::File, ..)))) && matches!(mx, Size::Len(l) if l.has_pct()) {
             r.0 = pb
         }
         let lim = |s: &Size| match s {
@@ -1307,15 +1313,30 @@ impl<'a> L<'a> {
                 };
                 Some(self.resized(k, e, x, pb, None))
             }
-            Size::Min if !ortho => Some(self.mm_in(k, kh).0 + pb),
-            Size::Max | Size::Content if !ortho => Some(self.mm_in(k, kh).1 + pb),
+            Size::Min | Size::Max | Size::Content if !ortho => {
+                if let Some((r, bb)) = self.ratio(k).filter(|_| !k.is_repl()) {
+                    if let Some(h) = self.bsize_def(k, &up) {
+                        return Some(self.ratio_is(k, h, r, bb, &bo, &pa));
+                    }
+                }
+                let c = self.mm_in(k, kh);
+                Some(if matches!(s, Size::Min) { c.0 } else { c.1 } + pb)
+            }
             s => size(s),
         };
         if let Some(v) = lim(mx) {
             r = (r.0.min(v), r.1.min(v))
         }
-        if let Some(v) = lim(mn) {
+        // Un minimum en pourcentage se mesure sur une largeur nulle
+        let least = match mn {
+            Size::Len(l) if l.has_pct() => size(&Size::Len(LP::Px(l.get(0.0).max(0.0)))),
+            s => lim(s),
+        };
+        if let Some(v) = least {
             r = (r.0.max(v), r.1.max(v))
+        } else if matches!(mn, Size::Fit) && !ortho {
+            let c = self.mm_in(k, kh);
+            r = (r.0.max(c.0 + pb), r.1.max(c.1 + pb))
         }
         if matches!(st.display, Disp::Table | Disp::InlineTable) && !ortho {
             let c = self.mm_in(k, kh);
