@@ -962,7 +962,8 @@ impl S<'_> {
         if k.empty() {
             return;
         }
-        let group = st.opacity < 1.0 || !st.filter.is_empty() || !mk.is_empty() || st.blend != Blend::Normal || st.isolate == Isolation::Isolate || st.will_sc;
+        let op = if crate::paint::solid_on() { 1.0 } else { st.opacity };
+        let group = op < 1.0 || !st.filter.is_empty() || !mk.is_empty() || st.blend != Blend::Normal || st.isolate == Isolation::Isolate || st.will_sc;
         if !group {
             return self.content(out, n, st, &m, &k, e);
         }
@@ -995,7 +996,7 @@ impl S<'_> {
                 }
             }
         }
-        out.compose(&l, &k, st.opacity, st.blend)
+        out.compose(&l, &k, op, st.blend)
     }
     fn content(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
         let vis = st.vis == Vis::Visible;
@@ -1174,7 +1175,15 @@ impl S<'_> {
 
     // ------------------------------------------------------------ peintures
     fn server(&self, p: &SvgPaint, st: &Rc<Style>, op: f32, bb: &Option<Rect>, m: &H, e: &Env) -> Pt {
+        // Contour d'un masque de calques : tout ce qui est peint l'est à plein
+        let flat = crate::paint::solid_on();
+        if flat && matches!(p, SvgPaint::Url(..)) {
+            return Pt::Solid(Color::BLACK);
+        }
         let solid = |c: &Color| {
+            if flat && !c.is_clear() {
+                return Pt::Solid(Color::BLACK);
+            }
             let c = alpha(c, op);
             if c.is_clear() { Pt::None } else { Pt::Solid(c) }
         };

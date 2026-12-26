@@ -273,7 +273,32 @@ impl Shader for Tile {
         }
         match &self.src {
             Src::Color(c) => *c,
-            Src::Grad(g) => to8(g.at(u, v)),
+            Src::Grad(g) => {
+                let k = &self.inv.0;
+                let turned = k[1].abs() > 1e-4 && k[0].abs() > 1e-4;
+                if !turned || self.sx.is_none() && self.sy.is_none() {
+                    return to8(g.at(u, v));
+                }
+                // Tourné : deux carreaux voisins se mélangent sur la largeur d'un pixel
+                let d = (k[0] * k[0] + k[3] * k[3]).sqrt() * 0.5;
+                let near = |u: f32, w: f32, on: bool| -> [(f32, f32); 2] {
+                    if !on || w <= d * 2.0 || (u >= d && u <= w - d) {
+                        return [(u, 1.0), (u, 0.0)];
+                    }
+                    let a = if u < d { 0.5 + u / d * 0.5 } else { 0.5 - (w - u) / d * 0.5 };
+                    [(d, a), (w - d, 1.0 - a)]
+                };
+                let mut o = [0f32; 4];
+                for (u, a) in near(u, self.w, self.sx == Some(self.w)) {
+                    for (v, b) in near(v, self.h, self.sy == Some(self.h)) {
+                        if a * b > 0.0 {
+                            let c = to8(g.at(u, v));
+                            (0..4).for_each(|i| o[i] += c[i] as f32 * a * b)
+                        }
+                    }
+                }
+                o.map(|v| (v + 0.5) as u8)
+            }
             Src::Bmp(b, kx, ky, near) => {
                 let (w, h, d) = (b.w as i64, b.h as i64, b.px());
                 let (wx, wy) = (self.sx == Some(self.w), self.sy == Some(self.h));

@@ -54,6 +54,15 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 - `paint_node(nœud, x, y, w, h, zoom, &mut rgba)` : peint un seul élément, à sa place dans la page, mêmes mesures que `paint`. Ni le reste de la page, ni les découpes, l'opacité, les filtres et les masques de ses parents. Leurs transformations restent.
 - `paint_box(i, x, y, w, h, zoom, &mut rgba)` : peint le morceau `i` de `boxes()` seul (ombres, fond, bordure, contour, image ou SVG), sans son texte ni ses enfants, sans opacité, filtre, découpe ni masque. Transformations comprises.
 
+## Masques de calques
+
+`-kalka-mask: alpha | luminance | outline` sur un élément en fait un masque : il garde sa place mais ne se peint plus, et ses frères suivants (dans le même parent, jusqu'au prochain masque) ne se voient qu'à travers lui. `none` par défaut, non héritée.
+
+- `alpha` : son opacité. `luminance` : sa luminosité multipliée par son opacité. `outline` : ses formes à plein, sans compter l'opacité ni les couleurs transparentes à moitié ; un élément vide compte par son contour arrondi.
+- Le masque et les masqués peuvent être tournés, arrondis, en texte ou en SVG. Un masque en `display: none` ou `visibility: hidden` ne masque rien. Un texte posé directement dans le parent, sans élément, n'est pas masqué.
+- `update()` rend les zones justes quand le masque bouge, change ou disparaît. `boxes()` et `hit` montrent toujours le masque et les masqués en entier.
+- `paint_node` d'un élément masqué ou d'un masque le montre sans masque ; d'un parent, avec ses masques. `paint_box` : jamais de masque.
+
 ## Limites connues
 
 - Le texte d'un `<text>` SVG n'a pas de `lines`, et un élément à l'intérieur d'un SVG ne se peint pas seul : prendre le `<svg>`.

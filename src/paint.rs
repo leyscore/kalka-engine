@@ -156,7 +156,14 @@ struct Ctx {
     y: f32,
     env: Env,
 }
+/// Masque de calques : l'élément et ce qu'il laisse voir de ses frères suivants.
+struct Masked {
+    how: KMask,
+    by: Vec<ZItem>,
+    of: Vec<ZItem>,
+}
 enum Z {
+    Masked(Box<Masked>),
     Hole,
     Sub(Sub),
     Ctx(Box<Ctx>),
@@ -350,12 +357,13 @@ impl Probe {
         recs.push(Rec { f: Rc::as_ptr(f), at: [x, y], m: *m, key: *key, grow: self.grow.get(), placed: (p, p1), texts: (t, t1), looks: (l, l1), first, ink: f.ink.get(), seen, reach })
     }
     /// Un groupe (opacité, filtre, transformation, rang) agit même s'il ne dessine rien lui-même.
-    fn group(&self, f: &Rc<Frag>, r: &Rect, m: &H, whole: bool) {
-        let Some(l) = self.looks.as_ref().filter(|_| is_ctx(&f.st, false, true) || f.st.z != ZIndex::Auto) else { return };
+    fn group(&self, f: &Rc<Frag>, r: &Rect, m: &H, whole: bool, by: Option<&(usize, KMask)>) {
+        let Some(l) = self.looks.as_ref().filter(|_| by.is_some() || is_ctx(&f.st, false, true) || f.st.z != ZIndex::Auto) else { return };
         use std::hash::{Hash, Hasher};
         let mut h = crate::hash::Quick::default();
         // Découpé d'un bloc quand un positionné s'en échappe : les bords se mélangent autrement
         whole.hash(&mut h);
+        by.map(|b| (b.0, b.1 as u8)).hash(&mut h);
         Rc::as_ptr(&f.st).hash(&mut h);
         r.arr().iter().chain(&m.0).for_each(|v| v.to_bits().hash(&mut h));
         let reads = !f.st.backdrop.is_empty() || !f.st.filter.is_empty() || has_mask(&f.st);
@@ -383,7 +391,7 @@ impl Probe {
             v.to_bits().hash(&mut h)
         }
         c.r.hash(&mut h);
-        let flat = matches!(o, Op::Deco(..)) && m.0[1] == 0.0 && m.0[3] == 0.0 && m.0[6] == 0.0 && m.0[7] == 0.0 && f.bor == [0.0; 4] && st.bshadow.is_empty() && st.bimage.src == Img::None && st.bg.iter().all(|l| l.image == Img::None) && st.radius.iter().all(|r| r.0.is_zero() && r.1.is_zero()) && !(st.deco.under || st.deco.over || st.deco.through);
+        let flat = matches!(o, Op::Deco(..)) && st.kmask == KMask::None && m.0[1] == 0.0 && m.0[3] == 0.0 && m.0[6] == 0.0 && m.0[7] == 0.0 && f.bor == [0.0; 4] && st.bshadow.is_empty() && st.bimage.src == Img::None && st.bg.iter().all(|l| l.image == Img::None) && st.radius.iter().all(|r| r.0.is_zero() && r.1.is_zero()) && !(st.deco.under || st.deco.over || st.deco.through);
         let skin = flat.then(|| (h.finish(), !st.bgc.is_clear()));
         (r.w.to_bits(), r.h.to_bits()).hash(&mut h);
         match &f.k {
@@ -491,9 +499,16 @@ pub struct Painter<'a> {
     pub back_blur: f32,
     /// Un seul élément à dessiner
     pub solo: Option<Solo>,
+    /// Masques de calques : le masque de chaque élément qui en a un, lui-même pour le masque
+    pub masks: HashMap<usize, (usize, KMask)>,
+    /// Le fond de la page a des images
+    sheet: bool,
+    /// Matrice de la page
+    base: std::cell::Cell<H>,
 }
 /// Un élément à dessiner seul : lui et ses descendants, et la découpe de l'image.
 pub struct Solo {
+    pub top: usize,
     pub nodes: std::collections::HashSet<usize>,
     pub clip: Clip,
 }
@@ -501,6 +516,72 @@ impl Solo {
     fn has(&self, f: &Frag) -> bool {
         f.bx.as_ref().is_some_and(|b| self.nodes.contains(&b.node.or(b.of).unwrap_or(b.src.0 as usize)))
     }
+}
+
+thread_local! {
+    static SOLID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Vrai pendant le dessin d'un masque de calques qui ne regarde que les formes.
+pub fn solid_on() -> bool {
+    SOLID.with(|s| s.get())
+}
+/// Masque de calques de chaque élément : le frère précédent qui en porte un, jusqu'au suivant.
+fn masked(c: &crate::cascade::Cascade) -> HashMap<usize, (usize, KMask)> {
+    let mut o = HashMap::default();
+    let st = |n: usize| c.styles.get(n).and_then(|s| s.as_ref());
+    for (n, s) in c.styles.iter().enumerate() {
+        let how = s.as_ref().map_or(KMask::None, |s| s.kmask);
+        // Un masque caché ne masque rien
+        let on = |n: usize| st(n).is_some_and(|s| s.kmask != KMask::None && !matches!(s.display, Disp::None | Disp::Contents) && s.vis == Vis::Visible);
+        let Some(p) = c.dom.parent(n).filter(|_| how != KMask::None && on(n)) else { continue };
+        o.insert(n, (n, how));
+        let kids = &c.dom.nodes[p].children;
+        let at = kids.iter().position(|k| *k == n).unwrap_or(0);
+        for &k in kids[at + 1..].iter().take_while(|k| !on(**k)) {
+            // Une boîte sans rendu laisse la place à ses enfants
+            let mut v = vec![k];
+            while let Some(k) = v.pop() {
+                match st(k) {
+                    Some(s) if s.display == Disp::Contents => v.extend(&c.dom.nodes[k].children),
+                    Some(_) => drop(o.insert(k, (n, how))),
+                    None => {}
+                }
+            }
+        }
+    }
+    o
+}
+/// Le même dessin à plein, pour un masque qui ne regarde que les formes. Rien s'il ne change pas.
+fn bold(o: &Op) -> Option<Op> {
+    let black = |c: &Color| if c.is_clear() { *c } else { Color::BLACK };
+    let of = |f: &Rc<Frag>, fill: bool| {
+        let mut s = (*f.st).clone();
+        if fill {
+            s.bgc = Color::BLACK
+        }
+        s.bg = Rc::default();
+        s.bshadow = Rc::default();
+        s.tshadow = Rc::default();
+        s.color = black(&s.color);
+        s.fill_color = s.fill_color.as_ref().map(black);
+        for b in s.border.iter_mut() {
+            b.c = b.c.as_ref().map(black)
+        }
+        s.bimage = Style::default().bimage.clone();
+        let mut g = Frag::new(f.bx.clone(), Rc::new(s), f.k.clone());
+        (g.w, g.h, g.bor, g.pad, g.base) = (f.w, f.h, f.bor, f.pad, f.base);
+        Rc::new(g)
+    };
+    Some(match o {
+        Op::Deco(f, x, y, c) => {
+            // Un masque vide compte par sa forme
+            let empty = f.st.kmask != KMask::None && f.kids.is_empty() && matches!(f.k, FK::Box);
+            Op::Deco(of(f, has_bg(&f.st) || empty), *x, *y, c.clone())
+        }
+        Op::Text(f, x, y, c, d, a, b) => Op::Text(of(f, false), *x, *y, c.clone(), d.clone(), *a, *b),
+        Op::Repl(f, x, y, c) if !matches!(&f.bx.as_ref()?.k, K::Repl(r) if matches!(r.k, RK::Svg(_))) => Op::Deco(of(f, true), *x, *y, c.clone()),
+        _ => return None,
+    })
 }
 
 pub fn is_ctx(st: &Style, item: bool, inline: bool) -> bool {
@@ -579,6 +660,12 @@ impl<'a> Painter<'a> {
                 canvas = Some(*id)
             }
         }
+        let pictures = |s: &Style| s.bg.iter().any(|l| l.image != Img::None);
+        let sheet = match (canvas, &bid) {
+            (Some(c), _) if c == root.id => pictures(&root.st),
+            (Some(_), Some((_, s))) => pictures(s),
+            _ => false,
+        };
         if clips(&root.st) {
             view.push(root.id)
         } else if let Some((id, s)) = &bid {
@@ -586,7 +673,7 @@ impl<'a> Painter<'a> {
                 view.push(*id)
             }
         }
-        let (mut blends, mut backs, mut back_blur) = (false, false, 0f32);
+        let (mut blends, mut backs, mut back_blur, mut masks) = (false, false, 0f32, false);
         // Beaucoup d'éléments partagent leur style : chacun n'est lu qu'une fois, ou presque
         let mut seen = [std::ptr::null(); 256];
         for s in l.c.styles.iter().flatten().chain(l.c.pseudo.values()) {
@@ -595,6 +682,7 @@ impl<'a> Painter<'a> {
                 continue;
             }
             blends |= s.blend != Blend::Normal;
+            masks |= s.kmask != KMask::None;
             for f in s.backdrop.iter() {
                 backs = true;
                 if let Filter::Blur(b) = f {
@@ -602,9 +690,13 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), sheet }
     }
 
+    /// Le fond de la page a-t-il des images ?
+    pub fn canvas_images(&self) -> bool {
+        self.sheet
+    }
     fn up(&self, id: usize) -> Option<&(usize, Rc<Style>, bool)> {
         self.tree.up(id)
     }
@@ -631,6 +723,7 @@ impl<'a> Painter<'a> {
         self.page2(out, f, x, y, m, clip)
     }
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
+        self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
         let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, base: clip.clone(), cols: Rc::default() };
         if let Some(c) = self.canvas {
@@ -746,7 +839,7 @@ impl<'a> Painter<'a> {
             y += o.1
         }
         let item = !b.oof() && (p.st.display.is_flex() || p.st.display.is_grid()) && matches!(p.k, FK::Box);
-        let ctx = is_ctx(st, item, inline);
+        let ctx = is_ctx(st, item, inline) || b.node.is_some_and(|n| self.masks.contains_key(&n));
         // Un positionné peut appartenir à un contexte situé entre lui et son bloc conteneur
         if b.oof() {
             env.decos = Rc::default();
@@ -1044,13 +1137,102 @@ impl<'a> Painter<'a> {
             })
         }
         v.sort_by_key(|i| (i.z, i.o));
+        self.bind(&mut v);
         for i in v {
             match i.w {
                 Z::Hole => {}
+                Z::Masked(k) => self.masked(out, *k, m),
                 Z::Sub(s) => self.sub(out, &s, &m.h()),
                 Z::Ctx(c) => self.ctx(out, *c, m),
             }
         }
+    }
+    /// Réunit chaque masque de calques et les frères qu'il couvre, à la place du masque.
+    fn bind(&self, v: &mut Vec<ZItem>) {
+        if self.masks.is_empty() {
+            return;
+        }
+        let of = |i: &ZItem| {
+            let Z::Ctx(c) = &i.w else { return None };
+            let n = c.f.bx.as_ref()?.node?;
+            let (by, how) = *self.masks.get(&n)?;
+            // Dessiné seul, un élément ignore les masques de ses parents, et un masque se montre
+            let off = self.solo.as_ref().is_some_and(|s| s.top == by || !s.nodes.contains(&by));
+            (!off).then_some((by, how, n == by))
+        };
+        if !v.iter().any(|i| of(i).is_some()) {
+            return;
+        }
+        v.sort_by_key(|i| (i.z, i.o));
+        let mut at: HashMap<usize, usize> = HashMap::default();
+        let mut o: Vec<ZItem> = vec![];
+        let mut late = vec![];
+        for i in v.drain(..) {
+            match of(&i) {
+                None => o.push(i),
+                Some((by, how, true)) => match at.get(&by).map(|k| &mut o[*k].w) {
+                    Some(Z::Masked(k)) => k.by.push(i),
+                    _ => {
+                        at.insert(by, o.len());
+                        o.push(ZItem { z: i.z, o: i.o, w: Z::Masked(Box::new(Masked { how, by: vec![i], of: vec![] })) })
+                    }
+                },
+                Some((by, ..)) => late.push((by, i)),
+            }
+        }
+        for (by, i) in late {
+            match at.get(&by).map(|k| &mut o[*k].w) {
+                Some(Z::Masked(k)) => k.of.push(i),
+                // Le masque est hors de la zone à peindre : rien ne se voit
+                _ if self.probe.is_none() => {}
+                _ => o.push(i),
+            }
+        }
+        o.sort_by_key(|i| (i.z, i.o));
+        *v = o
+    }
+    fn masked(&self, out: &mut Layer, k: Masked, m: &M4) {
+        let put = |out: &mut Layer, v: Vec<ZItem>| {
+            for i in v {
+                if let Z::Ctx(mut c) = i.w {
+                    if self.probe.is_none() {
+                        c.env.clip = c.env.clip.cut(out.bounds());
+                        c.env.base = c.env.base.cut(out.bounds())
+                    }
+                    self.ctx(out, *c, m)
+                }
+            }
+        };
+        if self.probe.is_some() {
+            put(out, k.by);
+            return put(out, k.of);
+        }
+        // Seule la place du masque compte
+        let mut r = out.bounds();
+        if self.zone.get().is_some() {
+            let ink = k.by.iter().fold(Rect::NONE, |a, i| if let Z::Ctx(c) = &i.w { a.union(&c.f.ink.get()) } else { a });
+            let b = ink.map(&self.base.get());
+            r = Clip { r, m: None }.cut([b.x.floor() as i32 - 1, b.y.floor() as i32 - 1, b.r().ceil() as i32 + 1, b.b().ceil() as i32 + 1]).r
+        }
+        if r[0] >= r[2] || r[1] >= r[3] || k.of.is_empty() {
+            return;
+        }
+        let mut a = Layer::new(r);
+        let was = SOLID.with(|s| s.replace(k.how == KMask::Outline));
+        put(&mut a, k.by);
+        SOLID.with(|s| s.set(was));
+        if a.px.chunks_exact(4).all(|p| p[3] == 0) {
+            return;
+        }
+        let mut l = Layer::new(r);
+        put(&mut l, k.of);
+        for (d, s) in l.px.chunks_exact_mut(4).zip(a.px.chunks_exact(4)) {
+            let v = if k.how == KMask::Luminance { (0.2126 * s[0] as f32 + 0.7152 * s[1] as f32 + 0.0722 * s[2] as f32 + 0.5) as u32 } else { s[3] as u32 };
+            if v < 255 {
+                d.iter_mut().for_each(|c| *c = ((*c as u32 * v + 127) / 255) as u8)
+            }
+        }
+        out.compose(&l, &Clip { r, m: None }, 1.0, Blend::Normal)
     }
     fn sub(&self, out: &mut Layer, s: &Sub, m: &H) {
         if let Some(b) = &self.probe {
@@ -1251,8 +1433,11 @@ impl<'a> Painter<'a> {
         if let Some(b) = &self.probe {
             return self.note(b, v, m);
         }
+        let plain = solid_on();
         for o in v {
-            match o {
+            let bold = if plain { bold(o) } else { None };
+            match bold.as_ref().unwrap_or(o) {
+                Op::Outline(..) if plain => {}
                 Op::Deco(f, x, y, c) => self.deco(out, f, *x, *y, m, c),
                 Op::Cells(f, x, y, c) => {
                     for (r, z, st) in &f.cellbg {
@@ -1390,7 +1575,7 @@ impl<'a> Painter<'a> {
                 }
             }
             let go = || {
-            b.group(&f, &r, &h, f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id)));
+            b.group(&f, &r, &h, f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id)), f.bx.as_ref().and_then(|b| b.node).and_then(|n| self.masks.get(&n)));
             match &*st.clip_path {
                 ClipPath::Shape(s, k) => {
                     let rf = self.refbox(&f, *k, &r);
@@ -1459,7 +1644,8 @@ impl<'a> Painter<'a> {
             _ => 0.0,
         }) * h.scale_of().max(1.0);
         let mask = has_mask(&st);
-        let group = st.opacity < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1)) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
+        let op = if solid_on() { 1.0 } else { st.opacity };
+        let group = op < 1.0 || !st.filter.is_empty() || mask || st.blend != Blend::Normal || !st.backdrop.is_empty() || (self.blends && f.bx.as_ref().is_none_or(|b| b.id != usize::MAX >> 1)) || (*st.clip_path != ClipPath::None && f.bx.as_ref().is_some_and(|b| self.escaped.borrow().contains_key(&b.id))) || (self.backs && (*st.clip_path != ClipPath::None || st.will_sc));
         self.depth.set(self.depth.get() + 1);
         if !group {
             self.inside(out, &f, x, y, &env, &m, clip, whole);
@@ -1483,7 +1669,7 @@ impl<'a> Painter<'a> {
             if mask {
                 self.mask(&mut l, &f, &st, &r, &h)
             }
-            out.compose(&l, &whole, st.opacity, st.blend)
+            out.compose(&l, &whole, op, st.blend)
         }
         self.depth.set(self.depth.get() - 1)
     }
@@ -1535,6 +1721,7 @@ impl<'a> Painter<'a> {
             CUR.with(|c| c.borrow_mut().pop());
             return;
         }
+        self.bind(&mut z);
         let (neg, pos): (Vec<ZItem>, Vec<ZItem>) = z.into_iter().partition(|i| i.z < 0);
         self.ops(out, &s.own, &h);
         self.zs(out, neg, m, &|_| true);
@@ -2090,6 +2277,9 @@ impl<'a> Painter<'a> {
         let Some(src) = self.src(&l.image, tw, th, &m, st) else { return };
         let Some(inv) = m.inv() else { return };
         // Une image non répétée remplit son rectangle calé au pixel
+        // Un seul carreau couvre tout : ses bords ne se mélangent pas à ceux d'en face
+        let one = a.x >= x - 1e-3 && a.y >= y - 1e-3 && a.r() <= x + tw + 1e-3 && a.b() <= y + th + 1e-3;
+        let (sx, sy) = if one { (None, None) } else { (sx, sy) };
         let t = Tile { src, inv, x, y, w: tw, h: th, sx, sy };
         let p = tile::paint(&t);
         match shape {

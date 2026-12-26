@@ -135,6 +135,11 @@ impl View {
         drop(_l);
         Some((Past { c: Rc::try_unwrap(_c).ok()?, kept, boxes: carry?, dirty: vec![], fonts: _fonts }, frag))
     }
+    /// Place de la racine, quand le fond de la page a des images.
+    fn sheet(&self) -> Option<[f32; 4]> {
+        let k = self.frag.kids.first()?;
+        self.painter.canvas_images().then_some([k.x, k.y, k.f.w, k.f.h])
+    }
     /// Parcours à blanc : ordre de peinture, places et étendues.
     fn probe(&mut self, looks: bool, before: Option<Before>, spare: Option<Before>) -> Probe {
         let mut b = Probe::new(looks);
@@ -296,6 +301,7 @@ impl Page {
         let Some(v) = self.view.take() else { return false };
         let n = self.dom.nodes.len();
         let root = self.dom.root();
+        let (masks, sheet) = (v.painter.masks.clone(), v.sheet());
         let Some((mut p, old)) = v.past() else { return false };
         // Beaucoup de versions plus tard, les numéros de boîtes se sont espacés : on repart à neuf
         if p.boxes.next > n * 8 + 4096 || self.edits.deep.iter().chain(&self.edits.own).any(|x| Some(*x) == root && self.edits.own.contains(x)) {
@@ -337,7 +343,11 @@ impl Page {
         }
         let e = std::mem::take(&mut self.edits);
         let take = |r: &mut Vec<Rec>| std::mem::take(r);
-        let (looks, recs) = (std::mem::take(&mut self.looks), take(&mut self.recs));
+        let (looks, mut recs) = (std::mem::take(&mut self.looks), take(&mut self.recs));
+        if self.view.as_ref().is_none_or(|v| v.painter.masks != masks) {
+            // Un masque de calques est apparu, parti ou en couvre d'autres : l'ordre de peinture n'est plus le même
+            recs.clear()
+        }
         self.looks_before = looks;
         if !recs.is_empty() {
             let b = Before { placed: std::mem::take(&mut self.placed), texts: std::mem::take(&mut self.texts), looks: std::mem::take(&mut self.looks_before), recs };
@@ -352,7 +362,9 @@ impl Page {
             }
         }
         let body = root.and_then(|r| self.dom.nodes[r].children.iter().copied().find(|&c| self.dom.is_html(c, "body")));
-        self.edits = Edits { whole: e.whole || changed.iter().any(|n| Some(*n) == body || Some(*n) == root), seen: e.seen, ..Edits::default() };
+        // Une image de fond de la page se cale sur la racine : si elle change de taille, tout bouge
+        let whole = e.whole || self.view.as_ref().is_some_and(|v| v.sheet() != sheet);
+        self.edits = Edits { whole: whole || changed.iter().any(|n| Some(*n) == body || Some(*n) == root), seen: e.seen, ..Edits::default() };
         true
     }
     /// Zones où l'aspect diffère entre deux versions.
@@ -502,7 +514,7 @@ impl Page {
             nodes.insert(x);
         });
         let mut p = Painter::new(&v._l, &v._kit.res, &v._kit.glyphs, &v._root, 0);
-        p.solo = Some(Solo { nodes, clip });
+        p.solo = Some(Solo { top: n, nodes, clip });
         Some((v, p))
     }
     /// Étendue dessinée d'un seul élément avec ce qu'il contient, sans les découpes ni les effets de ses parents.

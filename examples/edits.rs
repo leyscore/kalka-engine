@@ -26,6 +26,7 @@ const STYLES: [(&str, &str); 26] = [
     ("border-radius", "12px"), ("border", "3px solid green"), ("float", "left"), ("overflow", "hidden"), ("z-index", "3"), ("box-shadow", "2px 4px 9px black"), ("filter", "blur(2px)"), ("letter-spacing", "2px"), ("width", ""), ("margin-left", ""),
 ];
 const HTML: [&str; 6] = ["<b>gras</b> et suite", "<div style='width:40px;height:20px;background:orange'></div>", "<p class=x>Un paragraphe</p>", "<ul><li>un<li>deux</ul>", "mots", "<span style='position:absolute;left:5px;top:6px'>posé</span>"];
+const MASKS: [(&str, &str); 6] = [("-kalka-mask", "none"), ("-kalka-mask", "alpha"), ("-kalka-mask", "luminance"), ("-kalka-mask", "outline"), ("left", "25px"), ("transform", "rotate(30deg)")];
 fn edit(p: &mut moteur::Page, r: &mut Rng) -> String {
     let all: Vec<usize> = p.query_all("body *, body");
     if all.is_empty() {
@@ -34,7 +35,11 @@ fn edit(p: &mut moteur::Page, r: &mut Rng) -> String {
     let n = *r.of(&all);
     let what = match r.n(10) {
         0..=3 => {
-            let (k, v) = *r.of(&STYLES);
+            let (mut k, mut v) = *r.of(&STYLES);
+            // Une page qui a des masques de calques en change aussi
+            if p.query("[style*=kalka-mask]").is_some() && r.n(2) == 0 {
+                (k, v) = *r.of(&MASKS)
+            }
             p.set_style(n, k, v);
             format!("style {k}: {v}")
         }

@@ -141,6 +141,7 @@ pub struct Txt {
     pub rtl: bool,
     pub sym: Option<u8>,
 }
+#[derive(Clone)]
 pub enum FK {
     Box,
     /// Boîte sans décor (enveloppe de tableau, bande de colonnes)

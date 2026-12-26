@@ -3322,6 +3322,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "backdrop-filter" | "-webkit-backdrop-filter" => set!(backdrop = Rc::new(cx.filters(s, v)?)),
         "mix-blend-mode" => set!(blend = kwf!(Blend)),
         "isolation" => set!(isolate = kwf!(Isolation)),
+        "-kalka-mask" => set!(kmask = kwf!(KMask)),
         "will-change" => {
             let sc = split_comma(v).iter().any(|x| {
                 x.first().and_then(|t| t.ident()).is_some_and(|i| {

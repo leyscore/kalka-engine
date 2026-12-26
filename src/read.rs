@@ -1,4 +1,5 @@
 //! Ce qu'une page ouverte dit d'elle-même : place de chaque lettre et valeurs calculées des styles.
+use crate::color::Hue;
 use crate::color::{Color, Sp};
 use crate::fonts::{SFont, Seg};
 use crate::geom::{H, Rect};
@@ -256,7 +257,7 @@ fn image(i: &Img) -> String {
         Img::Dense(i, d) => format!("image-set({} {}dppx)", image(i), num(*d)),
         Img::CrossFade(v) => format!("cross-fade({})", v.iter().map(|x| format!("{} {}%", image(&x.0), num(x.1 * 100.0))).collect::<Vec<_>>().join(", ")),
         Img::Grad(g) => {
-            let at = |p: &(LP, LP)| format!("at {} {}", lp(&p.0), lp(&p.1));
+            let at = |p: &(LP, LP)| if matches!(p, (LP::Pct(a), LP::Pct(b)) if *a == 50.0 && *b == 50.0) { String::new() } else { format!("at {} {}", lp(&p.0), lp(&p.1)) };
             let mut cone = false;
             let (n, head) = match &g.kind {
                 GKind::Angle(a) if *a == 180.0 => ("linear", String::new()),
@@ -282,9 +283,39 @@ fn image(i: &Img) -> String {
                     (None, p) => p.unwrap_or_default(),
                 }
             };
+            // L'espace de mélange, seulement s'il n'est pas celui que les couleurs donnent d'elles-mêmes
+            let legacy = g.stops.iter().filter_map(|s| s.color).all(|c| c.s == Sp::Legacy);
+            let mut head = head;
+            if g.hue != Hue::Shorter || if legacy { !matches!(g.space, Sp::Srgb | Sp::Legacy) } else { g.space != Sp::Oklab } {
+                let hue = match g.hue {
+                    Hue::Shorter => "",
+                    Hue::Longer => " longer hue",
+                    Hue::Increasing => " increasing hue",
+                    Hue::Decreasing => " decreasing hue",
+                };
+                let space = match g.space {
+                    Sp::Srgb | Sp::Legacy => "srgb",
+                    Sp::SrgbLinear => "srgb-linear",
+                    Sp::P3 => "display-p3",
+                    Sp::P3Linear => "display-p3-linear",
+                    Sp::A98 => "a98-rgb",
+                    Sp::Prophoto => "prophoto-rgb",
+                    Sp::Rec2020 => "rec2020",
+                    Sp::XyzD50 => "xyz-d50",
+                    Sp::XyzD65 => "xyz-d65",
+                    Sp::Lab => "lab",
+                    Sp::Lch => "lch",
+                    Sp::Oklab => "oklab",
+                    Sp::Oklch => "oklch",
+                    Sp::Hsl => "hsl",
+                    Sp::Hwb => "hwb",
+                };
+                head = head.trim().into();
+                head = format!("{}{}in {space}{hue}", head, if head.is_empty() { "" } else { " " })
+            }
             let mut v = vec![];
-            if !head.is_empty() {
-                v.push(head)
+            if !head.trim().is_empty() {
+                v.push(head.trim().to_string())
             }
             v.extend(g.stops.iter().map(stop));
             format!("{}{n}-gradient({})", if g.repeating { "repeating-" } else { "" }, v.join(", "))
@@ -311,6 +342,11 @@ fn shape(s: &Shape) -> String {
         Shape::Path(e, d) => format!("path({}{})", rule(*e), quote(d)),
         Shape::Cmds(e, v) => format!("shape({}{})", rule(*e), v.iter().map(|c| format!("{} {}", c.0, c.1.iter().map(lp).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(", ")),
     }
+}
+/// Forme d'un coin : gardée en exposant, écrite en puissance de deux.
+fn curve(v: f32) -> String {
+    let k = v.log2();
+    format!("superellipse({})", if k.is_infinite() || k.abs() > 40.0 { if k > 0.0 { "infinity".into() } else { "-infinity".into() } } else { num((k * 1e4).round() / 1e4) })
 }
 fn repeat(r: &(Rep, Rep)) -> String {
     let n = |r: Rep| match r {
@@ -495,7 +531,13 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         },
         "opacity" => num(st.opacity),
         "mix-blend-mode" => st.blend.name().into(),
+        "corner-shape" => four([0, 1, 2, 3].map(|i| curve(st.corner[i]))),
+        "corner-top-left-shape" => curve(st.corner[0]),
+        "corner-top-right-shape" => curve(st.corner[1]),
+        "corner-bottom-right-shape" => curve(st.corner[2]),
+        "corner-bottom-left-shape" => curve(st.corner[3]),
         "isolation" => st.isolate.name().into(),
+        "-kalka-mask" => st.kmask.name().into(),
         "pointer-events" => if st.pointer_none { "none" } else { "auto" }.into(),
         // Enfants alignés
         "flex-direction" => st.fdir.name().into(),

@@ -279,6 +279,8 @@ kw!(FlexWrap { No="nowrap", Wrap="wrap", Rev="wrap-reverse" });
 kw!(Blend { Normal="normal", Multiply="multiply", Screen="screen", Overlay="overlay", Darken="darken", Lighten="lighten", ColorDodge="color-dodge", ColorBurn="color-burn", HardLight="hard-light", SoftLight="soft-light", Difference="difference", Exclusion="exclusion", Hue="hue", Saturation="saturation", Color="color", Luminosity="luminosity", PlusLighter="plus-lighter", PlusDarker="plus-darker" });
 kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", NoClip="no-clip" });
 kw!(Fit { Fill="fill", Contain="contain", Cover="cover", None="none", ScaleDown="scale-down" });
+/// Masque de calques : ce que l'élément laisse voir de ses frères suivants
+kw!(KMask { None="none", Alpha="alpha", Luminance="luminance", Outline="outline" });
 kw!(Isolation { Auto="auto", Isolate="isolate" });
 kw!(UBidi { Normal="normal", Embed="embed", Isolate="isolate"|"-webkit-isolate", Override="bidi-override", IsolateOverride="isolate-override"|"-webkit-isolate-override", Plaintext="plaintext"|"-webkit-plaintext" });
 kw!(DecoStyle { Solid="solid", Double="double", Dotted="dotted", Dashed="dashed", Wavy="wavy" });
@@ -825,6 +827,7 @@ pub struct Own {
     pub backdrop: Rc<Vec<Filter>>,
     pub blend: Blend,
     pub isolate: Isolation,
+    pub kmask: KMask,
     pub mask: Rc<Vec<BgLayer>>,
     pub mask_border: Rc<BorderImage>,
     pub clip_path: Rc<ClipPath>,
@@ -1154,6 +1157,7 @@ impl Default for Style {
             backdrop: Rc::default(),
             blend: Blend::Normal,
             isolate: Isolation::Auto,
+            kmask: KMask::None,
             mask: Rc::new(vec![BgLayer { origin: BoxRef::Border, ..BgLayer::default() }]),
             mask_border: Rc::default(),
             clip_path: Rc::new(ClipPath::None),
