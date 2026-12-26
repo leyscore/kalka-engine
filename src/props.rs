@@ -2635,6 +2635,12 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         "widows" => set!(widows = cx.int(s, one?).filter(|x| *x > 0)?),
         "hanging-punctuation" => set!(hanging = nw.iter().any(|x| x.is("first")) as u8),
         "ruby-position" | "-webkit-ruby-position" => set!(ruby_under = nw.iter().any(|x| x.is("under") || x.is("after"))),
+        "ruby-overhang" => set!(ruby_over = match ids? {
+            "auto" => 0,
+            "none" => 1,
+            "spaces" => 2,
+            _ => return None,
+        }),
         "ruby-align" => set!(ruby_align = match ids? {
             "space-around" => 0,
             "start" => 1,

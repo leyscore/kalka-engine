@@ -2871,6 +2871,7 @@ impl<'a> Painter<'a> {
         }
         let w: f32 = g.iter().map(|g| g.adv).sum();
         let mf = &g[0].font;
+        let (eb, em) = (self.l.em(st), self.l.em(&s));
         let c = e.color.unwrap_or(st.fill_color.unwrap_or(st.color));
         let under = st.emph_under;
         let vc = st.wm.vertical() && central(st);
@@ -2886,7 +2887,7 @@ impl<'a> Painter<'a> {
             }
             let adv: f32 = t.gl[i..].iter().take_while(|g| g.cl == x.cl).map(|g| g.adv).sum();
             let u = t.pos[i] + (adv - w) / 2.0;
-            let y = if under { t.asc + t.desc + mf.asc } else { -mf.desc };
+            let y = if under { t.asc + eb.1 + em.0 } else { t.asc - eb.0 - em.1 };
             let mut p = u;
             for z in &g {
                 if z.up || vc {

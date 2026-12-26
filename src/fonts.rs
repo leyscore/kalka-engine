@@ -22,6 +22,8 @@ pub struct Face {
     pub upem: f32,
     /// Ascendante, descendante, interligne, hauteur d'x, de capitale (en cadratins)
     pub m: [f32; 5],
+    /// Ascendante et descendante ramenées à un cadratin
+    pub em: (f32, f32),
     pub ul: (f32, f32),
     pub st: (f32, f32),
     pub bitmap: bool,
@@ -107,6 +109,11 @@ impl Face {
             coords,
             upem,
             m: [a / upem, d / upem, g / upem, 0.0, 0.0],
+            em: {
+                let t = os2.as_ref().map(|o| (o.s_typo_ascender() as f32, -o.s_typo_descender() as f32)).filter(|t| t.0 > 0.0 && t.0 + t.1 > 0.0).unwrap_or((a, d));
+                let h = (t.0 + t.1).max(1.0);
+                (t.0 / h, t.1 / h)
+            },
             ul: sm.underline.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((0.1, 0.05)),
             st: sm.strikeout.map(|u| (-u.offset / upem, u.thickness / upem)).unwrap_or((-0.3, 0.05)),
             bitmap,

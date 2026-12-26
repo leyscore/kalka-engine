@@ -2,6 +2,7 @@
 use crate::boxes::*;
 use crate::fonts::Glyph;
 use crate::geom::Rect;
+use crate::hash::HashMap;
 use crate::layout::*;
 use crate::style::*;
 use std::rc::Rc;
@@ -46,6 +47,8 @@ pub struct Ifc {
     paras: Vec<(usize, u8)>,
     bidi: bool,
     empty: bool,
+    /// Au moins une annotation
+    ruby: bool,
     /// Blancs ajoutés avant ces caractères, perdus si la ligne coupe là
     asp: Vec<(usize, f32)>,
 }
@@ -371,7 +374,13 @@ impl Bld<'_, '_> {
                         self.ctl.push(c.clone())
                     }
                     let save = std::mem::replace(&mut self.up, me);
-                    self.go(&k.kids);
+                    if annot(k).is_some() {
+                        self.go(&k.kids[..k.kids.len() - 1]);
+                        self.f.empty = false;
+                        self.f.ruby = true
+                    } else {
+                        self.go(&k.kids)
+                    }
                     let a = self.f.tx.len();
                     if let Some(c) = &c {
                         self.f.tx.extend(&c.1);
@@ -627,7 +636,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -922,7 +931,7 @@ impl L<'_> {
             }
         }
         // Un atome qui n'est ni du ruby ni un caractère
-        let atom = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Atom && f.it[ci[i]].bx.src.1 != u32::MAX && !matches!(f.it[ci[i]].bx.st.display, Disp::Ruby | Disp::BlockRuby);
+        let atom = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Atom && f.it[ci[i]].bx.src.1 != u32::MAX && f.it[ci[i]].bx.st.display != Disp::RubyText;
         for i in 1..n {
             let (p, c) = (tx[i - 1], tx[i]);
             let e = |i: usize| if ci[i] == NO { None } else { own(ci[i]) };
@@ -1019,6 +1028,16 @@ impl L<'_> {
             if f.brk[i] == 1 && ci[i] != NO && matches!(f.it[ci[i]].k, IK::Open | IK::Close) {
                 f.brk[i] = 0;
                 f.brk[i + 1] = 1
+            }
+        }
+        if f.ruby {
+            // Une base ne se sépare pas de son annotation
+            for j in 0..f.it.len() {
+                if f.it[j].k == IK::Close && annot(&f.it[j].bx).is_some() {
+                    for i in f.it[f.it[j].up].a + 1..f.it[j].a {
+                        f.brk[i] = 0
+                    }
+                }
             }
         }
         f.brk[n] = 1
@@ -1127,7 +1146,7 @@ impl L<'_> {
                     x.k = LK::Text(true)
                 }
             }
-            o.content = o.li.iter().any(|x| matches!(x.k, LK::Atom(..) | LK::Tab | LK::Br) || matches!(x.k, LK::Text(_)) && x.b > x.a);
+            o.content = o.li.iter().any(|x| matches!(x.k, LK::Atom(..) | LK::Tab | LK::Br) || matches!(x.k, LK::Text(_)) && x.b > x.a || f.ruby && matches!(x.k, LK::Close) && annot(&f.it[x.it].bx).is_some());
             bfc.fl.truncate(s.fl);
             bfc.top = s.top;
             o.pend.truncate(s.pend);
@@ -1135,9 +1154,32 @@ impl L<'_> {
             o.next = Some(s.pt);
             o
         };
+        // Colonnes de ruby ouvertes (rang sur la ligne, largeur avant), et place à la fin de la dernière
+        let mut cols: Vec<(usize, f32)> = vec![];
+        let mut tail: Option<(&B, f32)> = None;
+        let mut tab = 0.0;
         while i < f.it.len() {
             let it = &f.it[i];
             let from = if off > it.a { off } else { it.a };
+            if f.ruby {
+                match it.k {
+                    IK::Open if annot(&it.bx).is_some() => {
+                        cols.push((o.li.len(), w));
+                        tail = None
+                    }
+                    IK::Atom => tail = None,
+                    IK::Tab | IK::Text if from < it.b => {
+                        if let Some((rt, z)) = tail.take() {
+                            tab = w;
+                            w -= self.overhang(rt, z, self.ahead(b, f, i, from, w + indent));
+                            tab -= w
+                        } else {
+                            tab = 0.0
+                        }
+                    }
+                    _ => {}
+                }
+            }
             match it.k {
                 IK::Open => {
                     let e = self.edge(it, cw);
@@ -1153,6 +1195,34 @@ impl L<'_> {
                     if e > 0.0 && w > lim(&o) {
                         if let Some(s) = best.take() {
                             return done(o, s, bfc, self);
+                        }
+                    }
+                    if let (true, Some(rt)) = (f.ruby, annot(&it.bx)) {
+                        if let Some((n, w0)) = cols.pop() {
+                            let d = self.annot_w(rt) - (w - w0);
+                            if n + 2 == o.li.len() && o.content && f.brk[it.a] > 0 {
+                                best = Some(cand.clone())
+                            }
+                            if d > 0.0 {
+                                let mut ops = vec![];
+                                self.stretch(f, &o.li, n, o.li.len() - 1, false, true, &mut ops);
+                                let (a, z, _) = spread(rt.st.ruby_align, d, ops.len());
+                                w += d - self.overhang(rt, a, self.near(f, o.li[..n].iter().rev(), true));
+                                tail = Some((rt, z));
+                                if w > lim(&o) {
+                                    // La fin peut encore déborder sur le texte qui suit
+                                    let more = self.overhang(rt, z, self.ahead(b, f, i + 1, 0, w + indent));
+                                    if w - more > lim(&o) {
+                                        if let Some(s) = best.take() {
+                                            return done(o, s, bfc, self);
+                                        }
+                                        over = true
+                                    }
+                                }
+                            }
+                            o.content = true;
+                            opened = false;
+                            edged = false
                         }
                     }
                     if !opened {
@@ -1244,7 +1314,7 @@ impl L<'_> {
                             return done(o, best.unwrap(), bfc, self);
                         }
                     }
-                    let tw = self.tab(&it.st, &b.st, w + indent);
+                    let tw = self.tab(&it.st, &b.st, w + tab + indent);
                     if w + tw > lim(&o) && (it.st.ws == WsCollapse::BreakSpaces || it.st.nowrap) {
                         if let Some(s) = best.take() {
                             return done(o, s, bfc, self);
@@ -1448,11 +1518,12 @@ impl L<'_> {
                         }
                     }
                 }
-                if br.content && line.h > h {
-                    let (l, r) = bfc.bounds(ly, line.h, x0, x0 + cw);
+                let tall = if br.content { line.sink(bfc.ann, ly) + line.h.max(line.ann.map_or(0.0, |a| a.1)) } else { line.h };
+                if br.content && tall > h {
+                    let (l, r) = bfc.bounds(ly, tall, x0, x0 + cw);
                     if l > br.l + 0.01 || r < br.r - 0.01 {
                         if line.w + ind > r - l + 0.02 || true {
-                            h = line.h;
+                            h = tall;
                             continue;
                         }
                     }
@@ -1464,6 +1535,26 @@ impl L<'_> {
                 // Un ruby qui dépasse prend d'abord la place au-dessus
                 let over = cap.map_or(0.0, |c| (line.asc - c.1).max(0.0));
                 y = ly - y0 + if first && br.content { (lift - over).max(0.0) } else { 0.0 }
+            }
+            let mut low = 0.0;
+            if br.content && lh > 0.0 {
+                // L'annotation prend d'abord la place laissée au-dessus, puis la ligne descend
+                if let (Some(fr), Some(_)) = (frag, line.ann) {
+                    let s = line.sink(bfc.ann, y0 + y);
+                    if s > 0.0 && Self::crosses((fr.0, fr.1), y, s + lh) {
+                        y = Self::push(fr, y, s + lh);
+                        bfc.ann = (y0 + y, None)
+                    }
+                }
+                if !(trim.0 && base.is_none()) {
+                    low = line.sink(bfc.ann, y0 + y);
+                    y += low
+                }
+                let at = y0 + y;
+                bfc.ann.0 = bfc.ann.0.max(at + line.em.1);
+                if let Some(a) = line.ann.filter(|a| a.1 > line.em.1) {
+                    bfc.ann.1 = Some(at + a.1)
+                }
             }
             if let Some(fr) = frag {
                 let mut lb = self.line_brk.borrow_mut();
@@ -1480,7 +1571,7 @@ impl L<'_> {
                 }
             }
             // Une première ligne agrandie (ruby) descend la lettrine avec sa ligne de base
-            let sunk = cap.filter(|_| first && br.content).map_or(0.0, |c| (line.asc - c.1 - lift).max(0.0));
+            let sunk = cap.filter(|_| first && br.content).map_or(0.0, |c| (line.asc - c.1 - lift).max(0.0) + low);
             if sunk > 0.0 {
                 for f in bfc.fl.iter_mut().rev().filter(|f| f.cap).take(1) {
                     f.y0 += sunk;
@@ -1579,6 +1670,11 @@ impl L<'_> {
         }
         if trim.1 && base.is_some() {
             y -= last_trim
+        }
+        if let (Some(z), true) = (bfc.ann.1, f0.ruby && bfc_root(b)) {
+            // Annotation sous la dernière ligne : elle prend d'abord la marge intérieure
+            let s = sides(wm)[if wm == Wm::Vlr { 0 } else { 2 }];
+            y = y.max(z - y0 - st.padding[s].get(cw))
         }
         let _ = lines;
         for (i, bb, o) in oofs {
@@ -1891,7 +1987,37 @@ impl L<'_> {
         let ind = if b.st.indent.1 { 0.0 } else { b.st.indent.0.get(0.0) };
         cur += ind;
         line += ind;
-        for it in &f.it {
+        let mut cols: Vec<(usize, f32, f32)> = vec![];
+        let mut tail: Option<(&B, f32)> = None;
+        // Ce qui est déjà posé, pour mesurer le texte avant une annotation
+        let mut seen: Vec<Li> = vec![];
+        let mut tab = 0.0;
+        for (i, it) in f.it.iter().enumerate() {
+            if f.ruby {
+                match it.k {
+                    IK::Atom | IK::Br => {
+                        seen.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Br });
+                        tail = None
+                    }
+                    IK::Text => seen.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Text(false) }),
+                    IK::Close if annot(&it.bx).is_some() => seen.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Close }),
+                    _ => {}
+                }
+                match it.k {
+                    IK::Tab | IK::Text => {
+                        tab = 0.0;
+                        if let Some((rt, z)) = tail.take() {
+                            let o = self.overhang(rt, z, self.ahead(b, &f, i, 0, line));
+                            tab = o;
+                            line -= o;
+                            if f.brk[it.a] == 0 {
+                                cur -= o
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             macro_rules! brk {
                 () => {{
                     min = min.max(cur - po - tc);
@@ -1911,6 +2037,31 @@ impl L<'_> {
                     }
                     if e != 0.0 && it.k == IK::Close {
                         tl = 0.0
+                    }
+                    if let (true, Some(rt)) = (f.ruby, annot(&it.bx)) {
+                        if it.k == IK::Open {
+                            tail = None;
+                            if content && f.brk[it.a] > 0 {
+                                brk!()
+                            }
+                            cols.push((i, cur, line))
+                        } else if let Some((n, _, l0)) = cols.pop() {
+                            let bw = line - l0;
+                            let d = self.annot_w(rt) - bw;
+                            if d > 0.0 {
+                                let li: Vec<Li> = f.it[n..i].iter().enumerate().filter(|t| t.1.k == IK::Text).map(|(k, t)| Li { it: n + k, a: t.a, b: t.b, w: 0.0, k: LK::Text(false) }).collect();
+                                let mut ops = vec![];
+                                self.stretch(&f, &li, 0, li.len(), false, true, &mut ops);
+                                let (a, z, _) = spread(rt.st.ruby_align, d, ops.len());
+                                let o = self.overhang(rt, a, self.near(&f, seen.iter().rev().skip_while(|x| x.it >= n), true));
+                                line += d - o;
+                                cur += d - if f.brk[f.it[n].a] == 0 { o } else { 0.0 };
+                                tail = Some((rt, z));
+                                tl = 0.0;
+                                tc = 0.0
+                            }
+                            content = true
+                        }
                     }
                 }
                 IK::Oof => {}
@@ -1961,7 +2112,10 @@ impl L<'_> {
                     content = true
                 }
                 IK::Tab => {
-                    let w = self.tab(&it.st, &b.st, line);
+                    let w = self.tab(&it.st, &b.st, line + tab);
+                    if f.ruby {
+                        seen.push(Li { it: i, a: it.a, b: it.b, w, k: LK::Tab })
+                    }
                     if content && f.brk[it.a] > 0 {
                         brk!()
                     }
@@ -2025,6 +2179,167 @@ impl L<'_> {
         min = min.max(cur - tc);
         max = max.max(line - tl + fl + fr);
         (cq(min), cq(max.max(min)))
+    }
+
+    /// Endroits où une ligne justifiée s'étire : (morceau, caractère).
+    #[allow(clippy::too_many_arguments)]
+    fn stretch(&self, f: &Ifc, li: &[Li], s: usize, end: usize, inter: bool, ideo: bool, ops: &mut Vec<(usize, usize)>) {
+        for (n, x) in li.iter().enumerate().take(end).skip(s) {
+            if let LK::Text(_) = x.k {
+                let st = &f.it[x.it].st;
+                if st.combine || st.tjustify == TJustify::None {
+                    continue;
+                }
+                for c in x.a..x.b {
+                    let ch = f.tx[c];
+                    let nx = (c + 1..x.b).find(|i| !invisible(f.tx[*i])).map(|i| f.tx[i]);
+                    if matches!(ch, ' ' | '\u{a0}') {
+                        ops.push((n, c))
+                    } else if !invisible(ch) && f.gb[c + 1] {
+                        let far = nx.is_some() || n + 1 < end;
+                        if far && (inter || ideo && (cjk(ch) || nx.is_some_and(cjk))) && nx != Some(' ') {
+                            ops.push((n, c))
+                        }
+                    }
+                }
+            } else if let LK::Atom(..) = x.k {
+                if inter && li.get(n + 1).is_some_and(|x| matches!(x.k, LK::Text(_))) {
+                    ops.push((n, x.a))
+                }
+            }
+        }
+    }
+    /// Annotations d'une ligne : les bases plus étroites s'écartent. Rend les colonnes et l'écart après chaque caractère.
+    fn rubies(&self, f: &Ifc, li: &mut [Li]) -> (Vec<Col>, HashMap<usize, f32>) {
+        let mut cols: Vec<Col> = vec![];
+        let mut exp: HashMap<usize, f32> = Default::default();
+        let mut open = vec![];
+        for n in 0..li.len() {
+            if annot(&f.it[li[n].it].bx).is_none() {
+                continue;
+            }
+            match li[n].k {
+                LK::Open => open.push(n),
+                LK::Close => {
+                    let Some(o) = open.pop() else { continue };
+                    let rt = annot(&f.it[li[n].it].bx).unwrap();
+                    let bw: f32 = li[o..n].iter().map(|x| x.w).sum();
+                    let d = self.annot_w(rt) - bw;
+                    let mut c = Col { o, c: n, ov: (0.0, 0.0) };
+                    if d > 0.0 {
+                        let mut ops = vec![];
+                        self.stretch(f, li, o, n, false, true, &mut ops);
+                        let (a, z, each) = spread(rt.st.ruby_align, d, ops.len());
+                        for p in &ops {
+                            li[p.0].w += each;
+                            *exp.entry(p.1).or_insert(0.0) += each
+                        }
+                        c.ov = (self.overhang(rt, a, self.near(f, li[..o].iter().rev(), true)), self.overhang(rt, z, self.near(f, li[n + 1..].iter(), false)));
+                        li[o].w += a - c.ov.0;
+                        li[n].w += z - c.ov.1
+                    }
+                    cols.push(c)
+                }
+                _ => {}
+            }
+        }
+        (cols, exp)
+    }
+    fn annot_w(&self, rt: &B) -> f32 {
+        let ma = self.margin(&rt.st, 0.0);
+        let s = sides(rt.st.wm);
+        self.mm(rt).1 + ma[s[1]] + ma[s[3]]
+    }
+    /// Texte à côté d'une annotation : sa largeur, et celle des blancs qui la touchent.
+    fn near<'x>(&self, f: &Ifc, li: impl Iterator<Item = &'x Li>, before: bool) -> (f32, f32) {
+        let blank = |c: char| c.is_whitespace() && c != '\u{a0}';
+        let (mut w, mut s) = (None, 0f32);
+        for x in li {
+            match x.k {
+                LK::Text(_) if x.b > x.a => {
+                    w.get_or_insert(f.px[x.b] - f.px[x.a]);
+                    let n = if before { (x.a..x.b).rev().take_while(|c| blank(f.tx[*c])).count() } else { (x.a..x.b).take_while(|c| blank(f.tx[*c])).count() };
+                    s += if before { f.px[x.b] - f.px[x.b - n] } else { f.px[x.a + n] - f.px[x.a] };
+                    if n < x.b - x.a {
+                        break;
+                    }
+                }
+                LK::Tab => {
+                    w.get_or_insert(0.0);
+                    s += x.w
+                }
+                LK::Text(_) | LK::Oof => {}
+                LK::Open | LK::Close if annot(&f.it[x.it].bx).is_none() => {}
+                _ => break,
+            }
+        }
+        (w.unwrap_or(0.0), s)
+    }
+    /// Le texte qui suivra, avant qu'il soit posé ; `x` : où il commence.
+    fn ahead(&self, b: &Bx, f: &Ifc, i: usize, off: usize, x: f32) -> (f32, f32) {
+        let mut v = vec![];
+        for (n, t) in f.it.iter().enumerate().skip(i) {
+            let k = match t.k {
+                IK::Text => LK::Text(false),
+                IK::Tab => LK::Tab,
+                IK::Open => LK::Open,
+                IK::Close => LK::Close,
+                IK::Oof => LK::Oof,
+                _ => break,
+            };
+            let a = if n == i { off.max(t.a) } else { t.a };
+            let w = match t.k {
+                IK::Text => f.px[t.b] - f.px[a],
+                IK::Tab => self.tab(&t.st, &b.st, x + v.iter().map(|l: &Li| l.w).sum::<f32>()),
+                _ => 0.0,
+            };
+            let stop = w > 0.0 && t.k == IK::Text && !f.tx[a..t.b].iter().all(|c| c.is_whitespace());
+            v.push(Li { it: n, a, b: t.b, w, k });
+            if stop {
+                break;
+            }
+        }
+        self.near(f, v.iter(), false)
+    }
+    /// Débordement permis d'une annotation sur ce qui est à côté.
+    fn overhang(&self, rt: &B, room: f32, near: (f32, f32)) -> f32 {
+        let w = match rt.st.ruby_over {
+            1 => 0.0,
+            2 => near.1,
+            _ => (rt.st.font_size / 2.0).min(near.0 / 2.0),
+        };
+        cq(w.min(room).max(0.0))
+    }
+    /// Ascendante et descendante ramenées au cadratin.
+    pub fn em(&self, st: &Style) -> (f32, f32) {
+        if central(st) {
+            return (st.font_size / 2.0, st.font_size / 2.0);
+        }
+        let p = self.f.primary(st);
+        let a = (p.face.em.0 * p.size - 0.001).ceil();
+        (a, p.size - a)
+    }
+    /// Étendue du texte d'une boîte, du dessus de la ligne vers le dessous.
+    fn em_box(&self, f: &Frag, wm: Wm, at: f32, o: &mut Option<(f32, f32)>) {
+        for k in &f.kids {
+            let y = at + match wm {
+                Wm::Htb => k.y,
+                Wm::Slr => k.x,
+                _ => f.w - k.x - k.f.w,
+            };
+            let (a, z) = match &k.f.k {
+                FK::Line | FK::Inline(..) => {
+                    self.em_box(&k.f, wm, y, o);
+                    continue;
+                }
+                FK::Text(t) => {
+                    let e = self.em(&k.f.st);
+                    (y + t.asc - e.0, y + t.asc + e.1)
+                }
+                _ => (y, y + k.f.bs(wm)),
+            };
+            *o = Some(o.map_or((a, z), |o| (o.0.min(a), o.1.max(z))))
+        }
     }
 
     // ------------------------------------------------------------ construction d'une ligne
@@ -2105,6 +2420,7 @@ impl L<'_> {
                 hyph = Some((n, h))
             }
         }
+        let (cols, exp) = if f.ruby { self.rubies(f, &mut li) } else { (vec![], Default::default()) };
         let total: f32 = li.iter().map(|x| x.w).sum();
         let avail = br.r - br.l;
         let last = br.next.is_none() || br.forced;
@@ -2139,30 +2455,7 @@ impl L<'_> {
             if s > end {
                 end = s
             }
-            for (n, x) in li.iter().enumerate().take(end).skip(s) {
-                if let LK::Text(_) = x.k {
-                    let st = &f.it[x.it].st;
-                    if st.combine || st.tjustify == TJustify::None {
-                        continue;
-                    }
-                    for c in x.a..x.b {
-                        let ch = f.tx[c];
-                        let nx = (c + 1..x.b).find(|i| !invisible(f.tx[*i])).map(|i| f.tx[i]);
-                        if matches!(ch, ' ' | '\u{a0}') {
-                            ops.push((n, c))
-                        } else if !invisible(ch) && f.gb[c + 1] {
-                            let far = nx.is_some() || n + 1 < end;
-                            if far && (inter || root.tjustify != TJustify::InterWord && (cjk(ch) || nx.is_some_and(cjk))) && nx != Some(' ') {
-                                ops.push((n, c))
-                            }
-                        }
-                    }
-                } else if let LK::Atom(..) = x.k {
-                    if inter && li.get(n + 1).is_some_and(|x| matches!(x.k, LK::Text(_))) {
-                        ops.push((n, x.a))
-                    }
-                }
-            }
+            self.stretch(f, &li, s, end, inter, root.tjustify != TJustify::InterWord, &mut ops);
             // Les espaces pendants ne s'étirent pas
             if hang > 0.0 {
                 while let Some(o) = ops.last() {
@@ -2177,7 +2470,26 @@ impl L<'_> {
                 extra = ops.iter().map(|o| (f.tx[o.1], o.1 as f32)).collect()
             }
         }
-        let ops: std::collections::HashSet<usize> = extra.iter().map(|e| e.1 as usize).collect();
+        let mut lead = 0.0;
+        if b.st.display == Disp::RubyText && free > 0.0 {
+            // Texte d'une annotation plus étroite que sa base
+            let mut ops = vec![];
+            let end = li.iter().rposition(|x| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..))).map_or(0, |p| p + 1);
+            self.stretch(f, &li, 0, end, false, true, &mut ops);
+            let (a, _, e) = spread(b.st.ruby_align, free, ops.len());
+            al = TAlign::Start;
+            lead = if ltr { a } else { -a };
+            each = e;
+            extra.clear();
+            if e > 0.0 {
+                widths_extra.fill(0.0);
+                for o in &ops {
+                    widths_extra[o.0] += e
+                }
+                extra = ops.iter().map(|o| (f.tx[o.1], o.1 as f32)).collect()
+            }
+        }
+        let mut ops: HashMap<usize, f32> = extra.iter().map(|e| (e.1 as usize, each)).collect();
         for (n, x) in li.iter_mut().enumerate() {
             x.w += widths_extra[n]
         }
@@ -2189,7 +2501,10 @@ impl L<'_> {
             TAlign::End => if ltr { free.max(0.0) } else if free >= 0.0 { 0.0 } else { free },
             _ => if ltr { 0.0 } else { free },
         };
-        let mut x = br.l - x0 + shift + if ltr { ind } else { 0.0 };
+        for (c, e) in exp {
+            *ops.entry(c).or_insert(0.0) += e
+        }
+        let mut x = br.l - x0 + shift + lead + if ltr { ind } else { 0.0 };
         if !ltr {
             x -= hang
         }
@@ -2462,7 +2777,7 @@ impl L<'_> {
                 }
             }
         }
-        let content = br.content || li.iter().any(|x| matches!(x.k, LK::Open | LK::Close) && x.w != 0.0) || li.iter().any(|x| matches!(x.k, LK::Open | LK::Close) && { let s = &f.it[x.it].st; let ax = Ax::of(s); (0..4).any(|i| (i == ax.is && f.it[x.it].bx.edges.0 && matches!(x.k, LK::Open) || i == ax.ie && f.it[x.it].bx.edges.1 && matches!(x.k, LK::Close)) && (s.border[i].width() != 0.0 || !s.padding[i].is_zero() || matches!(&s.margin[i], Size::Len(l) if !l.is_zero()))) });
+        let content = br.content || !cols.is_empty() || li.iter().any(|x| matches!(x.k, LK::Open | LK::Close) && x.w != 0.0) || li.iter().any(|x| matches!(x.k, LK::Open | LK::Close) && { let s = &f.it[x.it].st; let ax = Ax::of(s); (0..4).any(|i| (i == ax.is && f.it[x.it].bx.edges.0 && matches!(x.k, LK::Open) || i == ax.ie && f.it[x.it].bx.edges.1 && matches!(x.k, LK::Close)) && (s.border[i].width() != 0.0 || !s.padding[i].is_zero() || matches!(&s.margin[i], Size::Len(l) if !l.is_zero()))) });
         let none = ext[0].is_none();
         let (mut a, mut d) = ext[0].unwrap_or((0.0, 0.0));
         for t in &top {
@@ -2498,6 +2813,7 @@ impl L<'_> {
             let it = &f.it[x.it];
             let nd = par[*n];
             let s = sides(wm);
+            let mut em = None;
             let (y, hh, fr, dx, fw) = match &x.k {
                 LK::Text(hy) => {
                     if x.b <= x.a && !*hy {
@@ -2510,8 +2826,8 @@ impl L<'_> {
                         let mut starts: Vec<usize> = g.iter().map(|g| g.cl as usize).collect();
                         starts.sort_unstable();
                         // Un groupe peut couvrir plusieurs caractères : chacun compte
-                        let ops: crate::hash::HashMap<usize, f32> = (x.a..x.b).filter(|c| ops.contains(c)).fold(Default::default(), |mut o, c| {
-                            *o.entry(starts[starts.partition_point(|s| *s <= c).max(1) - 1]).or_insert(0.0) += each;
+                        let ops: crate::hash::HashMap<usize, f32> = (x.a..x.b).filter(|c| ops.contains_key(c)).fold(Default::default(), |mut o, c| {
+                            *o.entry(starts[starts.partition_point(|s| *s <= c).max(1) - 1]).or_insert(0.0) += ops[&c];
                             o
                         });
                         for i in 0..m {
@@ -2554,6 +2870,10 @@ impl L<'_> {
                     let tm = self.fmet(&it.st);
                     let t = Txt { gl, pos: Rc::new(pos), asc: tm.0, desc: tm.1, text: tx.map(|t| Rc::new(Words { tx: t, map: f.rtx.map.clone() })).unwrap_or_else(|| f.rtx.clone()), at: (x.a as u32, x.b as u32), rtl: it.lev % 2 == 1, sym: None };
                     let fr = Frag::new(Some(it.bx.clone()), it.st.clone(), FK::Text(t));
+                    if f.ruby {
+                        let e = self.em(&it.st);
+                        em = Some((a + nodes[nd].by - e.0, a + nodes[nd].by + e.1))
+                    }
                     (nodes[nd].by - tm.0, tm.0 + tm.1, Some(Rc::new(fr)), 0.0, x.w)
                 }
                 LK::Atom(fr, ma) => {
@@ -2561,6 +2881,7 @@ impl L<'_> {
                     let by = arel[*n] + if topa.contains(n) { 0.0 } else { nodes[nd].by };
                     let hh = fr.bs(wm);
                     let y = if let K::Sym(_) = it.bx.k { by - self.fmet(&it.bx.st).0 } else { by - e.0 + ma[s[0]] };
+                    em = Some((a + by - e.0, a + by + e.1));
                     (y, hh, Some(dup(fr)), ma[s[3]], fr.is(wm))
                 }
                 LK::Oof => {
@@ -2608,8 +2929,65 @@ impl L<'_> {
                 u = nodes[u].up
             }
             path.reverse();
-            leaves.push(Leaf { x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: matches!(x.k, LK::Open), close: matches!(x.k, LK::Close) })
+            leaves.push(Leaf { em, free: false, x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: matches!(x.k, LK::Open), close: matches!(x.k, LK::Close) })
         }
+        let mut ann: Option<(f32, f32)> = None;
+        // Les annotations d'un même étage partagent leur ligne de base
+        let mut deep: Vec<usize> = vec![];
+        for (i, c) in cols.iter().enumerate() {
+            deep.push((0..i).filter(|j| cols[*j].o > c.o).map(|j| deep[j] + 1).max().unwrap_or(0))
+        }
+        let sd = sides(wm);
+        for level in 0..=deep.iter().max().copied().unwrap_or(0) {
+            // (nœud, position, boîte, étendue au-dessus et au-dessous de sa ligne de base), étendue des bases
+            let mut row = vec![];
+            for (_, c) in cols.iter().enumerate().filter(|c| deep[c.0] == level) {
+                let rt = annot(&f.it[li[c.c].it].bx).unwrap();
+                let nd = par[c.c];
+                let mut e: Option<(f32, f32)> = None;
+                let mut text = false;
+                for l in leaves.iter().filter(|l| l.path.contains(&nd)) {
+                    text |= l.free || l.f.as_ref().is_some_and(|f| matches!(f.k, FK::Text(_)));
+                    if let Some(m) = l.em {
+                        e = Some(e.map_or(m, |e| (e.0.min(m.0), e.1.max(m.1))))
+                    }
+                }
+                // Sans texte, la base a la hauteur de la ligne
+                let e = e.filter(|_| text);
+                let (x0, x1) = (c.o..=c.c).fold((f32::MAX, f32::MIN), |r, i| (r.0.min(xs[i]), r.1.max(xs[i] + li[i].w)));
+                let (l, r) = if lev[c.o] % 2 == 1 { (c.ov.1, c.ov.0) } else { c.ov };
+                let ma = self.margin(&rt.st, 0.0);
+                let x = x0 - l + ma[sd[3]];
+                let w = (x1 + r - ma[sd[1]] - x).max(0.0);
+                let fr = self.layout_new(rt, &Cs { fw: Some(w), ..Cs::new(w, None) });
+                let hh = fr.bs(wm);
+                let zb = fr.base.map_or(hh, |z| if wm == Wm::Vlr { hh - z.0 } else { z.0 });
+                let mut m = None;
+                self.em_box(&fr, wm, 0.0, &mut m);
+                let ext = m.map_or((zb + ma[sd[0]], hh - zb + ma[sd[2]]), |m: (f32, f32)| (zb - m.0 + fr.bor[sd[0]] + fr.pad[sd[0]] + ma[sd[0]], m.1 - zb + fr.bor[sd[2]] + fr.pad[sd[2]] + ma[sd[2]]));
+                row.push((nd, x, zb, ext, rt.st.ruby_under, e.unwrap_or((0.0, h)), fr))
+            }
+            for under in [false, true] {
+                let r = || row.iter().filter(|r| r.4 == under);
+                let y = if under {
+                    r().map(|r| r.5.1).fold(f32::MIN, f32::max) + r().map(|r| r.3.0).fold(f32::MIN, f32::max)
+                } else {
+                    r().map(|r| r.5.0).fold(f32::MAX, f32::min) - r().map(|r| r.3.1).fold(f32::MIN, f32::max)
+                };
+                // Un nombre entier de pixels sépare les lignes de base
+                let y = a + (y - a).round();
+                for (nd, x, zb, e, _, _, fr) in r() {
+                    let m = (y - e.0, y + e.1);
+                    ann = Some(ann.map_or(m, |a| (a.0.min(m.0), a.1.max(m.1))));
+                    let Some(at) = leaves.iter().rposition(|l| l.path.contains(nd)) else { continue };
+                    let mut path = leaves[at].path.clone();
+                    path.truncate(path.iter().position(|p| p == nd).unwrap() + 1);
+                    leaves.insert(at + 1, Leaf { em: Some(m), free: true, x: *x, w: fr.is(wm), y: y - zb, h: fr.bs(wm), f: Some(dup(fr)), path, open: false, close: false })
+                }
+            }
+        }
+        let e = self.em(root);
+        let em = leaves.iter().filter(|l| !l.free).filter_map(|l| l.em).fold((a - e.0, a + e.1), |r, m| (r.0.min(m.0), r.1.max(m.1)));
         let (kids, _) = self.nest(&leaves, 0, &nodes, a, cw, h, wm, 0.0, 0.0);
         let mut fr = Frag::new(None, root.clone(), FK::Line);
         fr.base = Some((a, a));
@@ -2625,7 +3003,7 @@ impl L<'_> {
         }
         fr.kids = kids;
         let oof = oof.into_iter().map(|(x, below, blk, bx, inl)| (if blk { 0.0 } else { x }, blk && (below || true) && blk, bx, inl)).collect();
-        Line { f: fr, h, asc: if wm == Wm::Vlr { d } else { a }, w: total - hang, oof, before }
+        Line { ann, em, f: fr, h, asc: if wm == Wm::Vlr { d } else { a }, w: total - hang, oof, before }
     }
     #[allow(clippy::too_many_arguments)]
     fn nest(&self, v: &[Leaf], d: usize, nodes: &[Node], a: f32, lw: f32, lh: f32, wm: Wm, ox: f32, oy: f32) -> (Vec<Kid>, ()) {
@@ -2655,8 +3033,9 @@ impl L<'_> {
             let st = &n.st;
             let mine = |x: &&Leaf| x.path.len() == d + 1;
             let (open, close) = (g.iter().filter(mine).any(|x| x.open), g.iter().filter(mine).any(|x| x.close));
-            let x0 = g.iter().map(|x| x.x).fold(f32::MAX, f32::min);
-            let x1 = g.iter().map(|x| x.x + x.w).fold(f32::MIN, f32::max);
+            let full = g.iter().filter(|x| !x.free);
+            let x0 = full.clone().map(|x| x.x).fold(f32::MAX, f32::min);
+            let x1 = full.map(|x| x.x + x.w).fold(f32::MIN, f32::max);
             let s = sides(wm);
             let cbw = if wm.vertical() { self.vh } else { lw };
             let pad: [f32; 4] = std::array::from_fn(|k| st.padding[k].get(cbw).max(0.0));
@@ -2855,117 +3234,34 @@ impl L<'_> {
             x += w
         }
     }
-
-    // ------------------------------------------------------------ ruby
-    fn ruby_parts(&self, b: &Bx) -> Vec<(Option<B>, Vec<B>)> {
-        let mut v: Vec<(Vec<B>, Vec<B>)> = vec![(vec![], vec![])];
-        for k in &b.kids {
-            if k.st.display == Disp::RubyText {
-                v.last_mut().unwrap().1.push(k.clone())
-            } else {
-                if !v.last().unwrap().1.is_empty() {
-                    v.push((vec![], vec![]))
-                }
-                v.last_mut().unwrap().0.push(k.clone())
-            }
+}
+/// Colonne de ruby sur une ligne : morceaux d'ouverture et de fermeture, débordements au début et à la fin.
+struct Col {
+    o: usize,
+    c: usize,
+    ov: (f32, f32),
+}
+/// L'annotation d'une colonne de ruby.
+pub fn annot(b: &Bx) -> Option<&B> {
+    if b.anon && b.st.display == Disp::Ruby { b.kids.last().filter(|k| k.st.display == Disp::RubyText) } else { None }
+}
+/// `ruby-align` : place au début, à la fin, et après chacun des `n` endroits qui s'étirent.
+fn spread(al: u8, d: f32, n: usize) -> (f32, f32, f32) {
+    match al {
+        1 => (0.0, d, 0.0),
+        3 if n > 0 => (0.0, 0.0, d / n as f32),
+        0 if n > 0 => {
+            let e = d / (n + 1) as f32;
+            (e / 2.0, e / 2.0, e)
         }
-        let n = v.len();
-        v.into_iter()
-            .enumerate()
-            .filter(|(_, x)| !x.0.is_empty() || !x.1.is_empty())
-            .map(|(i, (base, rt))| {
-                let bs = if base.is_empty() {
-                    None
-                } else {
-                    let mut x = crate::boxes::clone(&share(b));
-                    x.id = (b.id | 1 << 44) + (i << 46) % (1 << 62);
-                    let mut s = Style::child_of(&b.st, &self.c.init);
-                    s.display = Disp::FlowRoot;
-                    s.indent = (LP::ZERO, false, false);
-                    s.nowrap = s.nowrap || n > 0;
-                    x.st = Rc::new(s);
-                    x.kids = base;
-                    x.marker = None;
-                    x.node = None;
-                    Some(Rc::new(x))
-                };
-                (bs, rt)
-            })
-            .collect()
-    }
-    pub fn mm_ruby(&self, b: &Bx) -> (f32, f32) {
-        let mut r = (0f32, 0f32);
-        for (bs, rt) in self.ruby_parts(b) {
-            let mut w = bs.map(|x| self.mm(&x).1).unwrap_or(0.0);
-            for t in rt {
-                w = w.max(self.mm(&t).1)
-            }
-            r.0 += w;
-            r.1 += w
-        }
-        r
-    }
-    pub fn ruby(&self, b: &Bx, cs: &Cs) -> Frag {
-        let st = &b.st;
-        let wm = st.wm;
-        let mut asm = Asm::new(st);
-        let mut x = 0f32;
-        let (a, d) = self.lead(st);
-        let tm = self.fmet(st);
-        let mut h = a + d;
-        let mut base = a;
-        let mut parts = vec![];
-        for (bs, rt) in self.ruby_parts(b) {
-            let bf = bs.map(|k| self.layout_new(&k, &Cs { shrink: true, ..Cs::new(1e6, None) }));
-            if let Some(f) = &bf {
-                if let Some(z) = f.base {
-                    base = base.max(z.0);
-                    h = h.max(f.bs(wm))
-                }
-            }
-            let rf: Vec<_> = rt.iter().map(|k| (k.clone(), self.mm(k).1)).collect();
-            parts.push((bf, rf))
-        }
-        let mut over = 0f32;
-        for (bf, rf) in parts {
-            let bw = bf.as_ref().map(|f| f.is(wm)).unwrap_or(0.0);
-            let w = rf.iter().fold(bw, |m, r| m.max(r.1));
-            let mut up = 0f32;
-            let mut dn = 0f32;
-            for (k, rw) in rf {
-                // Annotation : occupe toute la largeur, texte réparti
-                let f = self.layout_new(&k, &Cs { fw: Some(rw), ..Cs::new(rw, None) });
-                let fh = f.bs(wm);
-                let i = x + (w - rw) / 2.0;
-                let y = if k.st.ruby_under {
-                    let y = base + tm.1 + dn;
-                    dn += fh;
-                    y
-                } else {
-                    up += fh;
-                    base - tm.0 - up
-                };
-                over = over.max(-y);
-                asm.v.push((i, y, f))
-            }
-            if let Some(f) = bf {
-                let z = f.base.map(|z| z.0).unwrap_or(base);
-                asm.v.push((x + (w - bw) / 2.0, base - z, bare(f)))
-            }
-            x += w
-        }
-        // L'annotation qui dépasse agrandit la ligne
-        if over > 0.0 {
-            for k in asm.v.iter_mut() {
-                k.1 += over
-            }
-            h += over;
-            base += over
-        }
-        self.make(b, FK::Box, cs.fw.unwrap_or(x), h, asm, cs, Some((base, base)))
+        _ => (d / 2.0, d / 2.0, 0.0),
     }
 }
 struct Leaf {
+    /// Étendue du texte, au cadratin
+    em: Option<(f32, f32)>,
+    /// Annotation : ne compte pas dans la largeur de sa boîte
+    free: bool,
     x: f32,
     w: f32,
     y: f32,
@@ -2976,6 +3272,9 @@ struct Leaf {
     close: bool,
 }
 pub struct Line {
+    /// Haut et bas des annotations, puis du texte
+    ann: Option<(f32, f32)>,
+    em: (f32, f32),
     f: Frag,
     h: f32,
     asc: f32,
@@ -2985,6 +3284,17 @@ pub struct Line {
     before: bool,
 }
 
+impl Line {
+    /// Ce dont la ligne descend pour que ses annotations ne touchent pas ce qui est au-dessus.
+    fn sink(&self, over: (f32, Option<f32>), at: f32) -> f32 {
+        let s = match (self.ann, over.1) {
+            (Some(a), z) => z.map_or(over.0, |z| z.max(over.0)) - (at + a.0.min(self.em.0)),
+            (None, Some(z)) => z - (at + self.em.0),
+            _ => 0.0,
+        };
+        s.round().max(0.0)
+    }
+}
 fn collect(f: &Frag, x: f32, y: f32, to: &Frag) {
     for o in f.oof.take().into_iter() {
         to.oof.borrow_mut().push(Oof { x: o.x + x, y: o.y + y, ..o })

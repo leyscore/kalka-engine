@@ -2580,6 +2580,15 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
             st.display = st.display.blockify()
         } else if st.display == Disp::Inline && st.wm != parent.wm {
             st.display = Disp::InlineBlock
+        } else {
+            if st.display == Disp::RubyText && !matches!(parent.display, Disp::Ruby | Disp::BlockRuby) {
+                st.display = Disp::Inline
+            }
+            // Rien de ce qui est en ligne dans un ruby ne contient de bloc
+            st.in_ruby = matches!(parent.display, Disp::Ruby | Disp::BlockRuby | Disp::RubyText) || parent.in_ruby && matches!(parent.display, Disp::Inline | Disp::Contents);
+            if st.in_ruby {
+                st.display = st.display.inlinify()
+            }
         }
         if st.is_abs() {
             st.float = FloatK::None

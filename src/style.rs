@@ -230,6 +230,20 @@ impl Disp {
         use Disp::*;
         matches!(self, Inline | InlineBlock | InlineFlex | InlineGrid | InlineGridLanes | InlineTable | Ruby | RubyText | WebkitInlineBox | InlineListItem | Math)
     }
+    pub fn inlinify(self) -> Disp {
+        use Disp::*;
+        match self {
+            Block | FlowRoot => InlineBlock,
+            ListItem => InlineListItem,
+            Flex => InlineFlex,
+            Grid => InlineGrid,
+            Table => InlineTable,
+            WebkitBox => WebkitInlineBox,
+            BlockRuby => Ruby,
+            BlockMath => Math,
+            d => d,
+        }
+    }
     pub fn blockify(self) -> Disp {
         use Disp::*;
         match self {
@@ -989,6 +1003,8 @@ pub struct Inh {
     pub hanging: u8,
     pub ruby_under: bool,
     pub ruby_align: u8,
+    pub ruby_over: u8,
+    pub in_ruby: bool,
     pub text_box_edge: (u8, u8),
     pub autospace: bool,
     pub spacing_trim: u8,
@@ -1143,6 +1159,8 @@ impl Default for Style {
             hanging: 0,
             ruby_under: false,
             ruby_align: 0,
+            ruby_over: 0,
+            in_ruby: false,
             text_box_edge: (0, 0),
             autospace: false,
             spacing_trim: 0,
@@ -1301,7 +1319,7 @@ impl Style {
             synth_caps, size_adjust, line_height, letter, word, ws, nowrap, wrap_style, word_break, ov_wrap, line_break, hyphens, hyphen_char,
             hyph_lim, tab_size, talign, talign_last, tjustify, indent, ttransform, dir, wm, orient, combine, vis, lst, lst_in, lst_img, quotes,
             bcollapse, bspacing, caption_bottom, empty_hide, fill_color, text_stroke, emphasis, emph_under, under_pos, under_off, skip_ink,
-            img_render, dark, accent, orphans, widows, hanging, ruby_under, ruby_align, text_box_edge, autospace, spacing_trim, zoom, pointer_none,
+            img_render, dark, accent, orphans, widows, hanging, ruby_under, ruby_align, ruby_over, text_box_edge, autospace, spacing_trim, zoom, pointer_none,
             fill, fill_op, fill_even, stroke, stroke_op, stroke_w, line_cap, line_join, miter, dash_off, clip_even, marker, paint_order, anchor,
             dom_base, cif_linear, ci_linear
             )
@@ -1317,7 +1335,7 @@ impl Style {
             static LAST: std::cell::RefCell<Option<(Cold<Own>, Cold<Own>)>> = const { std::cell::RefCell::new(None) };
         }
         macro_rules! r { ($($f:ident),*) => { $( self.$f = i.$f.clone(); )* } }
-        r!(display, orig_inline, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
+        r!(display, in_ruby, orig_inline, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
         let inh = &self.own.0.inh;
         if Rc::ptr_eq(&inh.0, &i.own.0.inh.0) {
             self.own = i.own.clone();

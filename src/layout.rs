@@ -259,6 +259,8 @@ pub struct Fl {
 pub struct Bfc {
     pub fl: Vec<Fl>,
     pub top: f32,
+    /// Jusqu'où descendent le texte déjà posé et ses annotations : une annotation ne monte pas plus haut
+    pub ann: (f32, Option<f32>),
 }
 impl Bfc {
     /// Bornes gauche et droite libres sur [y, y+h).
@@ -1202,14 +1204,11 @@ impl<'a> L<'a> {
         if st.display.is_grid() {
             return self.mm_grid(b);
         }
-        if matches!(st.display, Disp::Table | Disp::InlineTable | Disp::Ruby | Disp::BlockRuby) {
+        if matches!(st.display, Disp::Table | Disp::InlineTable) {
             self.mm_ph.set(None)
         }
         if matches!(st.display, Disp::Table | Disp::InlineTable) {
             return self.mm_table(b);
-        }
-        if matches!(st.display, Disp::Ruby | Disp::BlockRuby) {
-            return self.mm_ruby(b);
         }
         let spans = multicol(st) && !b.has_lines() && b.kids.iter().any(|k| k.st.col_span || k.legend);
         let mut r = self.mm_flow2(b, spans);
@@ -1616,7 +1615,6 @@ impl<'a> L<'a> {
             _ if st.display.is_flex() => self.flex(b, cs),
             _ if st.display.is_grid() => self.grid(b, cs),
             Table | InlineTable => self.table(b, cs),
-            Ruby | BlockRuby => self.ruby(b, cs),
             _ if is_fieldset(b) => self.fieldset(b, cs),
             _ if multicol(st) => self.columns(b, cs),
             _ => self.block(b, cs, bfc, bx, by),
@@ -1677,6 +1675,9 @@ impl<'a> L<'a> {
         let ll = if a.is == 3 || (a.is == 0 && st.wm != Wm::Slr) || (st.wm == Wm::Slr && a.is == 2) { bo[a.is] + pa[a.is] } else { bo[a.ie] + pa[a.ie] };
         let (x0, y0) = (bx + ll, by + top);
         let start = bo[a.is] + pa[a.is];
+        if top > 0.0 {
+            bfc.ann.0 = bfc.ann.0.max(by + bo[a.bs])
+        }
         let frag = cs.frag.filter(|_| !(st.scrolls() && root) && st.contain & 1 == 0);
         let mut end = Strut::default();
         let mut base = None;

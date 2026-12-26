@@ -762,7 +762,10 @@ impl<'a> Builder<'a> {
         if st.display == Inline {
             return self.inline_box(node, st, kids, fl);
         }
-        if st.display == Ruby || st.display == BlockRuby || st.display == RubyText {
+        if matches!(st.display, Ruby | BlockRuby) {
+            return self.ruby(node, st, kids, fl);
+        }
+        if st.display == RubyText {
             let kids = self.block_kids(&st, kids);
             let mut b = self.bx(node, st, K::Box, kids);
             b.fl = fl;
@@ -832,6 +835,41 @@ impl<'a> Builder<'a> {
         };
         let mut b = self.bx(node, st, K::Box, kids);
         b.marker = marker;
+        b.fl = fl;
+        vec![Rc::new(b)]
+    }
+    /// `<ruby>` : une boîte en ligne avec une colonne par annotation. Le texte sans annotation reste tel quel.
+    fn ruby(&self, node: Option<NodeId>, st: Rc<Style>, kids: Vec<B>, fl: Option<Rc<Style>>) -> Vec<B> {
+        let mut o: Vec<B> = vec![];
+        let mut run: Vec<B> = vec![];
+        for k in kids {
+            if k.st.display == Disp::RubyText && matches!(k.k, K::Box) && !k.oof() && !k.floating() {
+                let cs = self.anon_style(&st, Disp::Ruby);
+                let mut base = self.fix_parts(&self.anon_style(&st, Disp::Inline), std::mem::take(&mut run));
+                let mut rt = clone(&k);
+                let s = Rc::make_mut(&mut rt.st);
+                s.indent = (LP::ZERO, false, false);
+                s.line_height = Lh::Normal;
+                base.push(Rc::new(rt));
+                let mut c = self.bx(None, cs, K::Inline, base);
+                c.anon = true;
+                c.fl = fl.as_ref().map(|f| self.anon_style(f, Disp::Ruby));
+                o.push(Rc::new(c))
+            } else {
+                run.push(k)
+            }
+        }
+        o.extend(self.fix_parts(&self.anon_style(&st, Disp::Inline), run));
+        if st.display == Disp::BlockRuby {
+            let mut s = (*st).clone();
+            s.display = Disp::Block;
+            let st = Rc::new(s);
+            let kids = self.block_kids(&st, o);
+            let mut b = self.bx(node, st, K::Box, kids);
+            b.fl = fl;
+            return vec![Rc::new(b)];
+        }
+        let mut b = self.bx(node, st, K::Inline, o);
         b.fl = fl;
         vec![Rc::new(b)]
     }
