@@ -3639,7 +3639,7 @@ pub fn reorder(lev: &[u8]) -> Vec<usize> {
 fn strips(v: &mut [(f32, f32, Rc<Frag>)], wm: Wm, dir: Dir) {
     let asks = |f: &Frag| {
         let st = &f.st;
-        matches!(f.k, FK::Inline(..)) && !matches!(f.k, FK::Inline(true, true)) && !st.box_deco_clone && (st.bg.iter().chain(st.mask.iter()).any(|l| l.image != Img::None) || *st.clip_path != ClipPath::None)
+        matches!(f.k, FK::Inline(..)) && !matches!(f.k, FK::Inline(true, true)) && !st.box_deco_clone && (st.bg.iter().chain(st.mask.iter()).any(|l| l.image != Img::None) || st.bimage.src != Img::None || *st.clip_path != ClipPath::None)
     };
     type Found = Vec<(usize, Rect)>;
     fn find(f: &Frag, x: f32, y: f32, asks: &dyn Fn(&Frag) -> bool, o: &mut Found) {

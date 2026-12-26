@@ -2637,7 +2637,9 @@ impl<'a> Painter<'a> {
                     self.background(&mut l, m, &k, st, &r, bor, f.pad, Some(RRect::rect(rr.r)), false);
                     self.inset_shadows(&mut l, m, &k, st, &rr, bor);
                     let e = RRect { r: rr.r, ..rr };
-                    self.borders(&mut l, m, &k, st, &e, bor, collapsed);
+                    if !collapsed {
+                        self.borders(&mut l, m, &k, st, &e, bor, None)
+                    }
                     out.compose(&l, &c, 1.0, Blend::Normal)
                 }
                 self.inside.set(None);
@@ -2667,9 +2669,9 @@ impl<'a> Painter<'a> {
             };
             RRect::rect(h).add(&mut p);
             let c = clip.path(m, &p, true);
-            return self.borders(out, m, &c, st, &rr, bor, false);
+            return self.borders(out, m, &c, st, &rr, bor, strip(f, &r));
         }
-        self.borders(out, m, clip, st, &rr, bor, false)
+        self.borders(out, m, clip, st, &rr, bor, strip(f, &r))
     }
     fn inset_shadows(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Style, rr: &RRect, bor: [f32; 4]) {
         for h in st.bshadow.iter().rev().filter(|h| h.inset) {
@@ -2784,9 +2786,17 @@ impl<'a> Painter<'a> {
         st.border[i].c.unwrap_or(if matches!(st.border[i].s, BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge) && !st.display.table_part() && !matches!(st.display, Disp::Table | Disp::InlineTable) { Color::rgb8(238, 238, 238) } else { st.color })
     }
     #[allow(clippy::too_many_arguments)]
-    fn borders(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Style, rr: &RRect, bor: [f32; 4], none: bool) {
-        if none {
-            return;
+    fn borders(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Style, rr: &RRect, bor: [f32; 4], row: Option<Rect>) {
+        if let Some(z) = row.filter(|_| st.bimage.src != Img::None) {
+            // Coupée en plusieurs lignes, l'image fait le tour des lignes mises bout à bout
+            let bor = std::array::from_fn(|i| st.border[i].width());
+            let o: [f32; 4] = std::array::from_fn(|i| match &st.bimage.outset[i] {
+                Ok(l) => -l.get(0.0),
+                Err(k) => -k * bor[i],
+            });
+            if self.border_image(out, m, &clip.rect(m, &rr.r.inset(o)), st, &st.bimage.clone(), &snap(&z), bor) {
+                return;
+            }
         }
         if st.bimage.src != Img::None && self.border_image(out, m, clip, st, &st.bimage.clone(), &rr.r, bor) {
             return;
@@ -3096,7 +3106,7 @@ impl<'a> Painter<'a> {
         // Un seul carreau couvre tout : ses bords ne se mélangent pas à ceux d'en face
         let one = a.x >= x - 1e-3 && a.y >= y - 1e-3 && a.r() <= x + tw + 1e-3 && a.b() <= y + th + 1e-3;
         let (sx, sy) = if one { (None, None) } else { (sx, sy) };
-        let t = Tile { src, inv, x, y, w: tw, h: th, sx, sy };
+        let t = Tile { src, inv, x, y, w: tw, h: th, sx, sy }.cells(&m, ((0.0, 0.0), (1.0, 1.0)));
         let p = tile::paint(&t);
         match shape {
             // Le tracé seul donne le bord : le couper aussi par le rectangle compterait deux fois les pixels partiels
@@ -3209,7 +3219,7 @@ impl<'a> Painter<'a> {
         }
         let s: [f32; 4] = std::array::from_fn(|i| {
             let d = if i % 2 == 0 { nh } else { nw };
-            b.slice[i].raw(d).clamp(0.0, d)
+            crate::style::q(b.slice[i].raw(d)).clamp(0.0, d)
         });
         let mut w: [f32; 4] = std::array::from_fn(|i| {
             let d = if i % 2 == 0 { a.h } else { a.w };
@@ -3262,6 +3272,10 @@ impl<'a> Painter<'a> {
             }
             let (kx, ky) = (tw / src.w, th / src.h);
             let Some(im) = self.src(&b.src, nw, nh, &m.mul(&H::sc(kx, ky)), st) else { return };
+            if matches!(im, Src::Grad(_)) && (sx.is_some() || sy.is_some()) {
+                let t = Tile { src: im, inv, x: dst.x + x0, y: dst.y + y0, w: tw, h: th, sx, sy }.cells(m, ((src.x, src.y), (1.0 / kx, 1.0 / ky)));
+                return out.frect(m, &dst, clip, &tile::paint(&t), Blend::Normal);
+            }
             let q = Slice { src: im, inv, dst: (dst.x + x0, dst.y + y0), tw, th, sx, sy, k: (kx, ky), s: src, near: st.img_render == ImgRender::Pixelated, crisp };
             out.frect(m, &dst, clip, &Paint::Sh(&q), Blend::Normal)
         };
@@ -3739,11 +3753,12 @@ impl<'a> Painter<'a> {
                 DecoStyle::Dotted | DecoStyle::Dashed => {
                     let mut s = Stroke::new(d.th);
                     let sty = if d.st == DecoStyle::Dotted { BStyle::Dotted } else { BStyle::Dashed };
-                    let round = sty == BStyle::Dotted && d.th >= 3.0;
+                    let round = sty == BStyle::Dotted && d.th > 3.0;
                     let y = d.y + d.th / 2.0;
                     let i = if round { d.th / 2.0 } else { 0.0 };
-                    if let Some((v, cap)) = border::dashes(sty, d.th, d.w, false) {
-                        s.dash = v;
+                    if let Some((v, cap)) = border::dashes(sty, d.th, d.w.floor(), false) {
+                        // Les petits points carrés gardent un espacement exact, coupés au bout du texte
+                        s.dash = if sty == BStyle::Dotted && !round { vec![d.th; 2] } else { v };
                         s.cap = cap
                     }
                     out.stroke(h, &vec![Seg::M(d.a + i, y), Seg::L(d.a + d.w - i, y)], &s, &cl, &p, Blend::Normal)
@@ -3828,6 +3843,7 @@ impl Shader for Slice {
         }
         let (u, v) = (u / self.k.0 + self.s.x, v / self.k.1 + self.s.y);
         match &self.src {
+            Src::Cell { .. } => [0; 4],
             Src::Color(c) => *c,
             Src::Grad(g) => tile::to8(g.at(u, v)),
             Src::Bmp(b, kx, ky, _) => {

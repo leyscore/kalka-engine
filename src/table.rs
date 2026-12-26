@@ -59,10 +59,9 @@ fn better(a: &Edge, b: &Edge) -> bool {
         BStyle::Solid => 7,
         BStyle::Dashed => 6,
         BStyle::Dotted => 5,
-        BStyle::Ridge => 4,
-        BStyle::Outset => 3,
-        BStyle::Groove => 2,
-        BStyle::Inset => 1,
+        // « inset » se dessine comme « ridge », « outset » comme « groove »
+        BStyle::Ridge | BStyle::Inset => 4,
+        BStyle::Groove | BStyle::Outset => 2,
         _ => 0,
     };
     if o(a.1) != o(b.1) {
@@ -1061,7 +1060,7 @@ impl L<'_> {
     fn edges(&self, i: &Info, cx: &[f32], ry: &[f32], w: f32, h: f32, st: &Style, g: &mut Frag) {
         let wm = st.wm;
         let (nr, n) = (i.rows.len(), i.n);
-        let mut out: Vec<(u8, f32, (f32, f32, f32, f32), Edge, bool)> = vec![];
+        let mut out: Vec<((usize, usize, u8), (f32, f32, f32, f32), Edge, bool)> = vec![];
         let ok = |e: &Edge| e.0 > 0.0 && !matches!(e.1, BStyle::None | BStyle::Hidden);
         // À un croisement, une seule bordure passe : la plus large, puis la plus marquée, puis celle du premier élément
         let vert = |r: isize, x: usize| if r < 0 || r as usize >= nr { NONE } else { i.vb[r as usize][x] };
@@ -1077,6 +1076,11 @@ impl L<'_> {
             }
             w
         };
+        // À égalité (deux côtés d'une même cellule), les deux traits couvrent le croisement
+        let top = |e: &Edge, r: usize, x: usize| {
+            let v = [hori(r, x as isize), vert(r as isize, x), hori(r, x as isize - 1), vert(r as isize - 1, x)];
+            !better(e, &v[win(r, x)])
+        };
         let same = |a: &Edge, b: &Edge| a.0 == b.0 && a.1 == b.1 && a.2 == b.2;
         for r in 0..=nr {
             let mut x = 0;
@@ -1087,13 +1091,11 @@ impl L<'_> {
                     continue;
                 }
                 let s = x;
-                while x < n && same(&i.hb[r][x], &e) && (x == s || win(r, x) % 2 == 0) {
-                    x += 1
-                }
+                x += 1;
                 let half = |c: usize| vert(r as isize - 1, c).0.max(vert(r as isize, c).0) / 2.0;
-                let a = if win(r, s) == 0 { half(s) } else { -half(s) };
-                let b = if win(r, x) == 2 { half(x) } else { -half(x) };
-                out.push((0, e.0, (cx[s] - a, ry[r] - e.0 / 2.0, cx[x] - cx[s] + a + b, e.0), e, true))
+                let a = if top(&e, r, s) { half(s) } else { -half(s) };
+                let b = if top(&i.hb[r][x - 1], r, x) { half(x) } else { -half(x) };
+                out.push(((r, s, 1), (cx[s] - a, ry[r] - e.0 / 2.0, cx[x] - cx[s] + a + b, e.0), e, true))
             }
         }
         for x in 0..=n {
@@ -1105,17 +1107,16 @@ impl L<'_> {
                     continue;
                 }
                 let s = r;
-                while r < nr && same(&i.vb[r][x], &e) && (r == s || win(r, x) % 2 == 1) {
-                    r += 1
-                }
+                r += 1;
                 let half = |c: usize| hori(c, x as isize - 1).0.max(hori(c, x as isize).0) / 2.0;
-                let a = if win(s, x) == 1 { half(s) } else { -half(s) };
-                let b = if win(r, x) == 3 { half(r) } else { -half(r) };
-                out.push((1, e.0, (cx[x] - e.0 / 2.0, ry[s] - a, e.0, ry[r] - ry[s] + a + b), e, false))
+                let a = if top(&e, s, x) { half(s) } else { -half(s) };
+                let b = if top(&i.vb[r - 1][x], r, x) { half(r) } else { -half(r) };
+                out.push(((s, x, 0), (cx[x] - e.0 / 2.0, ry[s] - a, e.0, ry[r] - ry[s] + a + b), e, false))
             }
         }
-        out.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-        for (_, _, r, e, hz) in out {
+// Ligne par ligne, colonne par colonne : le trait vertical puis l'horizontal
+        out.sort_by_key(|x| x.0);
+        for (_, r, e, hz) in out {
             let (px, py) = Asm::phys(wm, st.dir, r.0, r.1, r.2, r.3, w, h);
             let rc = if wm.vertical() { Rect::new(px, py, r.3, r.2) } else { Rect::new(px, py, r.2, r.3) };
             g.cborders.push((rc, Border { w: e.0, s: e.1, c: None }, e.2, hz != wm.vertical()))

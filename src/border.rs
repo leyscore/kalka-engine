@@ -73,7 +73,7 @@ pub fn dashes(st: BStyle, w: f32, len: f32, closed: bool) -> Option<(Vec<f32>, u
         let g = if len <= 2.0 * d + g && !closed { len - 2.0 * d } else { gap(len, d, g, closed) };
         return Some((vec![d, g.max(0.0)], 0));
     }
-    if w < 3.0 {
+    if w <= 3.0 {
         // Points carrés
         let g = gap(len, w, w, closed);
         return Some((vec![w, if g.is_finite() { g } else { w }], 0));
@@ -81,6 +81,45 @@ pub fn dashes(st: BStyle, w: f32, len: f32, closed: bool) -> Option<(Vec<f32>, u
     // Points ronds : tirets de longueur nulle à bouts ronds
     let g = gap(len, w, w, closed) + w - 0.01;
     Some((vec![0.0, if g.is_finite() { g } else { len + w }], 1))
+}
+
+/// Petits points carrés (3 px au plus) d'un trait droit : un à chaque bout, posé net sur la grille, et entre eux des
+/// points espacés d'exactement leur largeur ; le reste de la longueur passe dans les premiers et derniers vides.
+fn specks(l: &mut Layer, m: &H, r: &Rect, p: &Paint, horiz: bool, clip: &Clip, blend: Blend) {
+    let (t, len) = if horiz { (r.h, r.w) } else { (r.w, r.h) };
+    let w = t.round().max(1.0);
+    let at = |a: f32, n: f32| if horiz { Rect::new(r.x + a, r.y, n, t) } else { Rect::new(r.x, r.y + a, t, n) };
+    let mid = len.round() - 2.0 * w;
+    let rest = mid.rem_euclid(2.0 * w);
+    // Un pixel de plus aux bouts quand rien ne tombe juste
+    let more = if rest == 0.0 && w != 2.0 { 1.0 } else { 0.0 };
+    let first = match (w as i32, rest as i32) {
+        (1, r) => if r == 0 { 2.0 } else { 1.0 },
+        (2, r) => r.max(1) as f32,
+        (_, 0 | 4 | 5) => 4.0,
+        (_, r) => r.max(2) as f32,
+    };
+    let crisp = |l: &mut Layer, q: Rect| {
+        if !m.axis() {
+            return l.frect(m, &q, clip, p, blend);
+        }
+        let q = q.map(m);
+        let (x, y) = (q.x.round(), q.y.round());
+        l.frect(&H::ID, &Rect::new(x, y, (q.r().round() - x).max(1.0), (q.b().round() - y).max(1.0)), clip, p, blend)
+    };
+    let head = (w + more).min(len);
+    crisp(l, at(0.0, head));
+    if len > w {
+        crisp(l, at(len - w.min(len - w), w.min(len - w)))
+    }
+    if more > 0.0 && w > 1.0 && mid > 0.0 {
+        l.frect(m, &at(len - w - 1.0, 1.0), clip, p, blend)
+    }
+    let mut a = w + first;
+    while a + w <= len - w + 0.01 {
+        l.frect(m, &at(a, w), clip, p, blend);
+        a += 2.0 * w
+    }
 }
 
 /// Trait droit d'une bordure ou d'un filet, dans le rectangle donné.
@@ -94,8 +133,11 @@ pub fn bar(l: &mut Layer, m: &H, r: &Rect, st: BStyle, c: &Color, horiz: bool, s
     match st {
         BStyle::None | BStyle::Hidden => {}
         BStyle::Dotted | BStyle::Dashed => {
-            let round = st == BStyle::Dotted && t >= 3.0;
+            let round = st == BStyle::Dotted && t > 3.0;
             let len = if horiz { r.w } else { r.h };
+            if st == BStyle::Dotted && !round {
+                return specks(l, m, r, &p, horiz, clip, blend);
+            }
             let d = dashes(st, t, len, false);
             let (a, b) = if horiz { ((r.x, r.y + t / 2.0), (r.r(), r.y + t / 2.0)) } else { ((r.x + t / 2.0, r.y), (r.x + t / 2.0, r.b())) };
             let (a, b) = if round { if horiz { ((a.0 + t / 2.0, a.1), (b.0 - t / 2.0, b.1)) } else { ((a.0, a.1 + t / 2.0), (b.0, b.1 - t / 2.0)) } } else { (a, b) };
@@ -117,6 +159,8 @@ pub fn bar(l: &mut Layer, m: &H, r: &Rect, st: BStyle, c: &Color, horiz: bool, s
                 l.frect(m, &q, clip, &p, blend)
             }
         }
+        // Trop fin pour deux tons : la couleur telle quelle
+        BStyle::Groove | BStyle::Ridge if t <= 1.0 => l.frect(m, r, clip, &p, blend),
         BStyle::Groove | BStyle::Ridge => {
             let (a, b) = if st == BStyle::Groove { (BStyle::Inset, BStyle::Outset) } else { (BStyle::Outset, BStyle::Inset) };
             let h = (t / 2.0).ceil();
@@ -161,9 +205,38 @@ fn band(l: &mut Layer, m: &H, o: &RRect, i: &RRect, clip: &Clip, p: &Paint, blen
     }
     l.fill(m, &ring(o, i), true, clip, p, blend)
 }
+/// Tour d'une boîte arrondie tel que le navigateur le mesure : chaque coin y vaut une, deux ou quatre cordes ou plus,
+/// et le nombre de tirets en dépend.
+fn around(b: &RRect) -> f32 {
+    if b.shape != [2.0; 4] {
+        return path_len(&b.path());
+    }
+    // Point du quart de cercle, comme conique de poids √½
+    fn at(t: f32) -> (f32, f32) {
+        let (u, w) = (1.0 - t, std::f32::consts::FRAC_1_SQRT_2);
+        let d = u * u + 2.0 * w * u * t + t * t;
+        ((2.0 * w * u * t + t * t) / d, (u * u + 2.0 * w * u * t) / d)
+    }
+    fn arc(r: (f32, f32), a: f32, b: f32) -> f32 {
+        let f = |t: f32| (at(t).0 * r.0, at(t).1 * r.1);
+        let (p, m, q) = (f(a), f((a + b) / 2.0), f(b));
+        let off = (m.0 - (p.0 + q.0) / 2.0).abs().max((m.1 - (p.1 + q.1) / 2.0).abs());
+        if off > 0.5 && b - a > 1e-3 { arc(r, a, (a + b) / 2.0) + arc(r, (a + b) / 2.0, b) } else { (q.0 - p.0).hypot(q.1 - p.1) }
+    }
+    let r = &b.rad;
+    let flat = |l: f32, x: f32, y: f32| (l - x - y).max(0.0);
+    let sides = flat(b.r.w, r[0].0, r[1].0) + flat(b.r.w, r[2].0, r[3].0) + flat(b.r.h, r[0].1, r[3].1) + flat(b.r.h, r[1].1, r[2].1);
+    sides + r.iter().map(|r| arc(*r, 0.0, 1.0)).sum::<f32>()
+}
 /// Bordure complète autour d'une boîte.
 #[allow(clippy::too_many_arguments)]
 pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [Color; 4], clip: &Clip, blend: Blend) {
+    // Trop fins pour leur dessin, ces styles deviennent un trait plein
+    let st: [BStyle; 4] = std::array::from_fn(|i| match st[i] {
+        BStyle::Double if w[i] < 3.0 => BStyle::Solid,
+        BStyle::Groove | BStyle::Ridge if w[i] < 2.0 => BStyle::Solid,
+        s => s,
+    });
     let vis: Vec<usize> = (0..4).filter(|i| w[*i] > 0.0 && !matches!(st[*i], BStyle::None | BStyle::Hidden) && !c[*i].is_clear()).collect();
     if vis.is_empty() {
         return;
@@ -174,7 +247,7 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
     let sq = o.square();
     if same && (st[0] == BStyle::Solid || (st[0] == BStyle::Double)) {
         let p = solid(&c[0]);
-        if st[0] == BStyle::Solid || w.iter().any(|x| *x < 3.0) {
+        if st[0] == BStyle::Solid {
             if sq && st[0] == BStyle::Solid || sq {
                 let (a, b) = (&o.r, &i.r);
                 if i.r.empty() {
@@ -280,7 +353,7 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
                     _ => v[2].1 = oa.y,
                 }
             }
-            let same_c = |j: usize| w[j] > 0.0 && c[j].srgb() == c[k].srgb() && c[k].srgb()[3] == 1.0 && st[j] == st[k];
+            let same_c = |j: usize| w[j] > 0.0 && c[j].srgb() == c[k].srgb() && c[k].srgb()[3] == 1.0 && st[j] == st[k] && (matches!(j, 0 | 3) == matches!(k, 0 | 3) || !matches!(st[k], BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge));
             // Pas de couture entre deux côtés identiques et opaques
             if same_c(p) || w[p] == 0.0 && !sq {
                 let e = 1.0f32;
@@ -301,13 +374,19 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
         match st[k] {
             BStyle::Dotted | BStyle::Dashed => {
                 let cl = cl.path(m, &ring(o, &i), true);
-                let mid = o.inset(w.map(|x| x / 2.0));
+                // Tirets et petits points carrés suivent le bord extérieur, d'un trait assez large pour remplir la
+                // bordure ; les points ronds suivent son milieu
+                let flat = st[k] == BStyle::Dashed || w[k] <= 3.0;
+                // Le milieu, ramené au pixel entier inférieur
+                let mid = o.inset(w.map(|x| (x / 2.0).floor()));
                 let pth = mid.path();
-                let len = path_len(&pth);
-                let mut s = Stroke::new(w[k]);
-                if let Some((d, cap)) = dashes(st[k], w[k], len, true) {
+                let mut s = Stroke::new(if flat { w[k].max(w[p]).max(w[n]) * 2.2 } else { w[k] });
+                if let Some((d, cap)) = dashes(st[k], w[k], around(&mid).floor(), true) {
                     s.dash = d;
-                    s.cap = cap
+                    s.cap = cap;
+                    if st[k] == BStyle::Dotted && w[k] <= 3.0 {
+                        s.dash = vec![w[k], w[k]]
+                    }
                 }
                 l.stroke(m, &pth, &s, &cl, &solid(&c[k]), blend)
             }
@@ -320,8 +399,10 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
             }
             BStyle::Groove | BStyle::Ridge => {
                 let (x, y) = if st[k] == BStyle::Groove { (BStyle::Inset, BStyle::Outset) } else { (BStyle::Outset, BStyle::Inset) };
-                let h = o.inset(w.map(|x| x / 2.0));
-                l.fill(m, &ring(o, &h), true, &cl, &solid(&relief(x, k, &c[k])), blend);
+                let h = o.inset(w.map(|x| (x / 2.0).floor()));
+                // Le second ton se pose sur le premier, sans couture entre eux
+                let base = if p_opaque(&c[k]) { ring(o, &i) } else { ring(o, &h) };
+                l.fill(m, &base, true, &cl, &solid(&relief(x, k, &c[k])), blend);
                 l.fill(m, &ring(&h, &i), true, &cl, &solid(&relief(y, k, &c[k])), blend)
             }
             s => {
