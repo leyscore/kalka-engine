@@ -266,7 +266,7 @@ pub struct Pick {
 }
 impl Pick {
     fn covers(&self, c: u32) -> bool {
-        (self.ranges.is_empty() || self.ranges.iter().any(|r| r.0 <= c && c <= r.1)) && (self.f.face.gid(c).is_some() || c == 0xa0 && self.f.face.gid(32).is_some())
+        (self.ranges.is_empty() || self.ranges.iter().any(|r| r.0 <= c && c <= r.1)) && (self.f.face.gid(c).is_some() || c == 0xa0 && self.f.face.gid(32).is_some() || c == 0x2011 && self.f.face.gid(0x2010).is_some())
     }
 }
 
@@ -1198,7 +1198,7 @@ impl Fonts {
                 let r = runs.last_mut().unwrap();
                 // La police a peut-être la lettre déjà accentuée
                 let whole = !r.low && unicode_normalization::char::compose(tx[i - 1], tx[i]).is_some_and(|p| r.f.face.gid(p as u32).is_some());
-                if (0x300..0x370).contains(&c) && r.f.face.gid(c).is_none() && !whole {
+                if (0x300..0x370).contains(&c) && c != 0x34f && r.f.face.gid(c).is_none() && !whole {
                     // La marque manque : une autre police peut avoir le couple entier
                     let base = tx[i - 1] as u32;
                     if let Some(p) = l.iter().find(|p| p.covers(c) && p.covers(base)).map(|p| (p.f.clone(), p.feats.clone())) {
@@ -1341,6 +1341,7 @@ impl Fonts {
                         '\u{ad}' => '\u{200b}',
                         '\u{c}' if st.ws != WsCollapse::Collapse => '\u{200b}',
                         '\u{2028}' | '\u{2029}' => ' ',
+                        '\u{2011}' if f.face.gid(0x2011).is_none() && f.face.gid(0x2010).is_some() => '\u{2010}',
                         '\u{2010}' | '\u{2011}' if f.face.gid(tx[i] as u32).is_none() => '-',
                         c => c,
                     };
@@ -1348,8 +1349,11 @@ impl Fonts {
                 }
             }
             let ctx = |x: usize, y: usize| tx[x..y].iter().map(|c| *c as u32).collect::<Vec<_>>();
-            buf.set_pre_context_codepoints(&ctx(a.max(r.a.saturating_sub(5)).min(r.a), r.a));
-            buf.set_post_context_codepoints(&ctx(r.b, (r.b + 5).min(b)));
+            // Une lettre arabe se lie à sa voisine même dans un autre élément ou sur une autre ligne
+            let mut before = ctx(r.a.saturating_sub(5), r.a);
+            before.reverse();
+            buf.set_pre_context_codepoints(&before);
+            buf.set_post_context_codepoints(&ctx(r.b, (r.b + 5).min(tx.len())));
             buf.set_direction(if r.up { Direction::TopToBottom } else if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
             let sn = r.sc.short_name().as_bytes();
             let tag = Tag::new(&[sn[0], sn[1], sn[2], sn[3]]);

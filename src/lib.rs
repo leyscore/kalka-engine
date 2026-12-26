@@ -35,6 +35,7 @@ mod page;
 mod jpeg;
 mod photos;
 mod paint;
+mod phrase;
 mod props;
 mod fill;
 mod raster;

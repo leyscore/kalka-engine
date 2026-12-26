@@ -37,7 +37,10 @@ pub struct Ifc {
     map: Vec<(u32, u32)>,
     pub it: Vec<It>,
     /// Coupure possible avant le caractère : 1 oui, 2 avec un trait d'union
+    /// Coupes permises avant chaque caractère : 1 oui, 2 avec un trait d'union, 3 et 4 : pareil, seulement si le groupe de mots ne tient pas (`loose`)
     pub brk: Vec<u8>,
+    pub loose: std::cell::Cell<bool>,
+    pub phrase: bool,
     /// Limites de graphèmes
     gb: Vec<bool>,
     /// Avances cumulées
@@ -55,6 +58,12 @@ pub struct Ifc {
     asp: Vec<(usize, f32)>,
 }
 impl Ifc {
+    pub fn bk(&self, i: usize) -> u8 {
+        match self.brk[i] {
+            v @ (3 | 4) => if self.loose.get() { v - 2 } else { 0 },
+            v => v,
+        }
+    }
     pub fn empty(&self) -> bool {
         self.empty
     }
@@ -103,6 +112,20 @@ fn ascii_break(prev2: Option<char>, a: char, b: char) -> bool {
         _ => false,
     }
 }
+/// Coupe entre deux signes ASCII sous `word-break: break-all`.
+fn ascii_break_all(a: char, b: char) -> bool {
+    match a {
+        '$' | '\'' | '(' | '[' | '{' => false,
+        '"' | '\\' => matches!(b, '(' | '<' | '[' | '{') || a == '\\' && b == '%',
+        _ => {
+            !(matches!(b, '!' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}')
+                || matches!(b, '"' | '\'') && a != '-'
+                || b == '%' && !matches!(a, '!' | '%' | '?' | '-')
+                || b == '$' && matches!(a, ',' | '.' | ':' | ';' | '-')
+                || b == '\\' && matches!(a, ',' | '.' | ':' | ';'))
+        }
+    }
+}
 fn wide(c: char) -> bool {
     matches!(c as u32, 0x2E80..=0x312F | 0x3190..=0xA4CF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
 }
@@ -136,10 +159,10 @@ fn soft(st: &Style, c: char) -> bool {
 /// Majuscule de début de mot : une seule lettre capitale, même pour une ligature.
 fn title(c: char, o: &mut Vec<char>) {
     match c {
-        'ǆ' | 'Ǆ' => o.push('ǅ'),
-        'ǉ' | 'Ǉ' => o.push('ǈ'),
-        'ǌ' | 'Ǌ' => o.push('ǋ'),
-        'ǳ' | 'Ǳ' => o.push('ǲ'),
+        'ǆ' | 'ǅ' | 'Ǆ' => o.push('ǅ'),
+        'ǉ' | 'ǈ' | 'Ǉ' => o.push('ǈ'),
+        'ǌ' | 'ǋ' | 'Ǌ' => o.push('ǋ'),
+        'ǳ' | 'ǲ' | 'Ǳ' => o.push('ǲ'),
         'ŉ' => o.extend("ʼN".chars()),
         '\u{10d0}'..='\u{10ff}' => o.push(c),
         '\u{1f80}'..='\u{1faf}' => o.push(char::from_u32(c as u32 | 8).unwrap()),
@@ -220,6 +243,7 @@ pub fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
     let mut o: Vec<char> = Vec::with_capacity(t.len());
     let tr = st.lang.starts_with("tr") || st.lang.starts_with("az");
     let lt = st.lang.starts_with("lt");
+    let nl = st.lang.starts_with("nl");
     let above = |i: usize| t.get(i).is_some_and(|c| matches!(c, '\u{300}' | '\u{301}' | '\u{303}'));
     if k == 2 && st.lang.starts_with("el") {
         o = greek_upper(t)
@@ -254,6 +278,9 @@ pub fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
                     let l = c.is_alphanumeric();
                     if l && !*prev_word {
                         if tr && c == 'i' { o.push('İ') } else { title(c, &mut o) }
+                    } else if c == 'j' && nl && i > 0 && matches!(t[i - 1], 'i' | 'I') && (i < 2 || !t[i - 2].is_alphanumeric()) {
+                        // Le « ij » néerlandais est une seule lettre
+                        o.push('J')
                     } else {
                         o.push(c)
                     }
@@ -718,7 +745,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, fl, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, fl, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -781,7 +808,12 @@ impl L<'_> {
                     a = e
                 }
             } else {
-                let lev = lv.get(it.a).copied().unwrap_or(base);
+                let mut lev = lv.get(it.a).copied().unwrap_or(base);
+                if it.k == IK::Oof {
+                    // Sans caractère à lui, il suit ses voisins s'ils sont d'accord, sinon le paragraphe
+                    let prev = if it.a > 0 { lv[it.a - 1] } else { base };
+                    lev = if it.a < lv.len() { lev.min(prev) } else { base }
+                }
                 out.push(It { lev, up, ..it })
             }
         }
@@ -1062,8 +1094,8 @@ impl L<'_> {
                 true
             } else if sp(c) {
                 st.ws == WsCollapse::BreakSpaces && st.line_break == LineBreak::Anywhere
-            } else if st.line_break != LineBreak::Anywhere && st.word_break != WordBreak::BreakAll && ('!'..='~').contains(&p) && ('!'..='~').contains(&c) {
-                ascii_break(i.checked_sub(2).map(|j| tx[j]), p, c)
+            } else if st.line_break != LineBreak::Anywhere && ('!'..='~').contains(&p) && ('!'..='~').contains(&c) {
+                if st.word_break == WordBreak::BreakAll { ascii_break_all(p, c) } else { ascii_break(i.checked_sub(2).map(|j| tx[j]), p, c) }
             } else if atom(i - 1) || atom(i) {
                 // Une boîte se sépare de tout, sauf des caractères qui collent
                 let o = if atom(i) { p } else { c };
@@ -1128,7 +1160,21 @@ impl L<'_> {
                 }
             }
         }
-        f.brk[n] = 1
+        // Japonais coupé par groupes de mots : les autres coupes ne servent que si un groupe ne tient pas
+        let phrase = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Text && f.it[ci[i]].st.word_break == WordBreak::AutoPhrase;
+        if (0..n).any(phrase) {
+            let ja = (0..n).any(|i| phrase(i) && f.it[ci[i]].st.lang.starts_with("ja"));
+            let map = if ja { crate::phrase::breaks(&tx) } else { vec![] };
+            for i in 1..n {
+                if f.brk[i] == 2 && phrase(i - 1) {
+                    f.brk[i] = 4
+                } else if f.brk[i] == 1 && ja && phrase(i - 1) && phrase(i) && map[i] == Some(false) && tx[i - 1] != '\u{200b}' {
+                    f.brk[i] = 3
+                }
+            }
+        }
+        f.brk[n] = 1;
+        f.phrase = f.brk.iter().any(|b| *b > 2)
     }
 
     /// Glyphes et largeur d'un morceau de texte coupé en a et b.
@@ -1206,6 +1252,7 @@ impl L<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>, fixed: &[(f32, f32, Rc<Frag>, usize)]) -> Broken {
+        let before = (f.phrase && !f.loose.get()).then(|| bfc.clone());
         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
         let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false };
         // La limite (text-wrap: balance) rétrécit le bloc, flottants compris
@@ -1286,7 +1333,7 @@ impl L<'_> {
                     if let (true, Some(rt)) = (f.ruby, annot(&it.bx)) {
                         if let Some((n, w0)) = cols.pop() {
                             let d = self.annot_w(rt) - (w - w0);
-                            if n + 2 == o.li.len() && o.content && f.brk[it.a] > 0 {
+                            if n + 2 == o.li.len() && o.content && f.bk(it.a) > 0 {
                                 best = Some(cand.clone())
                             }
                             if d > 0.0 {
@@ -1318,7 +1365,7 @@ impl L<'_> {
                 IK::Oof => {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Oof });
                     // Après une coupe possible, il reste sur sa ligne avec les boîtes qui l'entourent
-                    if o.content && f.brk[it.a] == 1 && !edged {
+                    if o.content && f.bk(it.a) == 1 && !edged {
                         opened = false
                     }
                     if !opened {
@@ -1373,7 +1420,7 @@ impl L<'_> {
                     return o;
                 }
                 IK::Atom => {
-                    if o.content && f.brk[it.a] > 0 {
+                    if o.content && f.bk(it.a) > 0 {
                         best = Some(cand.clone());
                         if over {
                             return done(o, best.unwrap(), bfc, self);
@@ -1394,7 +1441,7 @@ impl L<'_> {
                     cand = snap!(Pt { it: i + 1, off: 0 })
                 }
                 IK::Tab => {
-                    if o.content && f.brk[it.a] > 0 {
+                    if o.content && f.bk(it.a) > 0 {
                         best = Some(cand.clone());
                         if over {
                             return done(o, best.unwrap(), bfc, self);
@@ -1429,9 +1476,9 @@ impl L<'_> {
                             continue;
                         }
                     }
-                    if o.content && f.brk[a] > 0 {
+                    if o.content && f.bk(a) > 0 {
                         let mut s = cand.clone();
-                        s.hy = f.brk[a] == 2;
+                        s.hy = f.bk(a) == 2;
                         if !s.hy || s.w + self.hyphen(st).2 <= lim(&o) || best.is_none() {
                             best = Some(s)
                         }
@@ -1443,7 +1490,7 @@ impl L<'_> {
                     let mut cur = a;
                     loop {
                         let mut e = cur + 1;
-                        while e < it.b && f.brk[e] == 0 {
+                        while e < it.b && f.bk(e) == 0 {
                             e += 1
                         }
                         let mut te = e;
@@ -1458,6 +1505,14 @@ impl L<'_> {
                         if w + tw > av && !over && (te > cur || !hang) {
                             if let Some(s) = best.take() {
                                 return done(o, s, bfc, self);
+                            }
+                            if let Some(z) = before {
+                                // Un groupe de mots ne tient pas : la ligne reprend avec les coupes ordinaires
+                                *bfc = z;
+                                f.loose.set(true);
+                                let o = self.brkline(b, f, start, indent, cw, hdef, bfc, x0, y, h, limit, fixed);
+                                f.loose.set(false);
+                                return o;
                             }
                             let any = !st.nowrap && (st.ov_wrap != OvWrap::Normal || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
                             if any {
@@ -1494,7 +1549,7 @@ impl L<'_> {
                         if e >= it.b {
                             break;
                         }
-                        let hy = f.brk[e] == 2;
+                        let hy = f.bk(e) == 2;
                         let sw = w + cq(f.px[e] - f.px[a]);
                         if !hy || sw + self.hyphen(st).2 <= av || best.is_none() {
                             best = Some(Snap { cut: Some((i, a, e)), w: sw, hy, pt: Pt { it: i, off: e }, ..snap!(start) })
@@ -2075,7 +2130,7 @@ impl L<'_> {
             let mut w = ind(i, start) + r.li.iter().map(|x| x.w).sum::<f32>();
             if let Some(x) = r.li.iter().rev().find(|x| !matches!(x.k, LK::Close | LK::Oof | LK::Br)) {
                 if matches!(x.k, LK::Text(_)) {
-                    if x.b < f.it[x.it].b && f.brk[x.b] == 0 {
+                    if x.b < f.it[x.it].b && f.bk(x.b) == 0 {
                         // Coupé au milieu d'un mot : rien de plus court à essayer
                         return (0.0, false);
                     }
@@ -2093,14 +2148,14 @@ impl L<'_> {
                 match x.k {
                     LK::Text(_) => {
                         for p in x.a..x.b {
-                            if some && f.brk[p] == 1 {
+                            if some && f.bk(p) == 1 {
                                 one = false
                             }
                             some = true
                         }
                     }
                     LK::Atom(..) | LK::Tab => {
-                        one &= !(some && f.brk[x.a] > 0);
+                        one &= !(some && f.bk(x.a) > 0);
                         some = true
                     }
                     _ => {}
@@ -2218,7 +2273,7 @@ impl L<'_> {
                             let o = self.overhang(rt, z, self.ahead(b, &f, i, 0, line));
                             tab += o;
                             line -= o;
-                            if f.brk[it.a] == 0 {
+                            if f.bk(it.a) == 0 {
                                 cur -= o
                             }
                         }
@@ -2249,7 +2304,7 @@ impl L<'_> {
                     if let (true, Some(rt)) = (f.ruby, annot(&it.bx)) {
                         if it.k == IK::Open {
                             tail = None;
-                            if content && f.brk[it.a] > 0 {
+                            if content && f.bk(it.a) > 0 {
                                 brk!()
                             }
                             cols.push((i, cur, line))
@@ -2263,7 +2318,7 @@ impl L<'_> {
                                 let (a, z, _) = spread(rt.st.ruby_align, d, ops.len());
                                 let o = self.overhang(rt, a, self.near(&f, seen.iter().rev().skip_while(|x| x.it >= n), true));
                                 line += d - o;
-                                cur += d - if f.brk[f.it[n].a] == 0 { o } else { 0.0 };
+                                cur += d - if f.bk(f.it[n].a) == 0 { o } else { 0.0 };
                                 tail = Some((rt, z));
                                 tl = 0.0;
                                 tc = 0.0
@@ -2302,7 +2357,7 @@ impl L<'_> {
                     }
                 }
                 IK::Atom => {
-                    if content && f.brk[it.a] > 0 {
+                    if content && f.bk(it.a) > 0 {
                         brk!()
                     }
                     let c = if let K::Sym(s) = it.bx.k {
@@ -2326,7 +2381,7 @@ impl L<'_> {
                     if f.ruby {
                         seen.push(Li { it: i, a: it.a, b: it.b, w, k: LK::Tab })
                     }
-                    if content && f.brk[it.a] > 0 {
+                    if content && f.bk(it.a) > 0 {
                         brk!()
                     }
                     line += w;
@@ -2349,8 +2404,8 @@ impl L<'_> {
                         continue;
                     }
                     let any = !st.nowrap && (st.ov_wrap == OvWrap::Anywhere || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
-                    if content && (f.brk[a] > 0 || any && f.gb[a]) {
-                        if f.brk[a] == 2 {
+                    if content && (f.bk(a) > 0 || any && f.gb[a]) {
+                        if f.bk(a) == 2 {
                             cur += self.hyphen(st).2
                         }
                         brk!()
@@ -2359,7 +2414,7 @@ impl L<'_> {
                     let (mut c, l0) = (a, line);
                     while c < it.b {
                         let mut e = c + 1;
-                        while e < it.b && f.brk[e] == 0 && !(any && f.gb[e]) {
+                        while e < it.b && f.bk(e) == 0 && !(any && f.gb[e]) {
                             e += 1
                         }
                         let mut t = e;
@@ -2378,7 +2433,7 @@ impl L<'_> {
                         if t > c { tl = 0.0 }
                         if soft(st, ' ') { tl += sp } else { tl = 0.0 }
                         if e < it.b {
-                            if f.brk[e] == 2 {
+                            if f.bk(e) == 2 {
                                 cur += self.hyphen(st).2
                             }
                             brk!()
