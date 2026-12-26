@@ -1415,17 +1415,20 @@ pub struct ImgSh {
 impl ImgSh {
     /// `m` : repère de l'image (1 unité = 1 pixel de l'image) vers l'écran.
     pub fn new(b: &Bitmap, m: &H, near: bool, tile: (bool, bool)) -> Option<ImgSh> {
+        let v = &m.0;
+        let n = if near || !m.affine() { b.full() } else { b.fit((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt()) };
+        ImgSh::of(b, n, m, near, tile)
+    }
+    /// Lettre en image.
+    pub fn glyph(b: &Bitmap, m: &H) -> Option<ImgSh> {
+        ImgSh::of(b, if m.affine() { b.fit_glyph(m.scale_of()) } else { b.full() }, m, false, (false, false))
+    }
+    fn of(b: &Bitmap, n: std::sync::Arc<crate::photos::Pixels>, m: &H, near: bool, tile: (bool, bool)) -> Option<ImgSh> {
         let mut m = *m;
-        let b = if near || !m.affine() {
-            b.full()
-        } else {
-            let v = &m.0;
-            let n = b.fit((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
-            if (n.w, n.h) != (b.w, b.h) {
-                m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32))
-            }
-            n
-        };
+        if (n.w, n.h) != (b.w, b.h) {
+            m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32))
+        }
+        let b = n;
         let whole = m.is_tr() && m.0[2].fract() == 0.0 && m.0[5].fract() == 0.0;
         Some(ImgSh { inv: m.inv()?, b, near: near || whole, tile })
     }

@@ -150,9 +150,16 @@ impl Bitmap {
             From::File(p) => p.at(0),
         }
     }
+    /// Image à lire pour une lettre : autant de moitiés entières que l'échelle le demande.
+    pub fn fit_glyph(&self, s: f32) -> Arc<Pixels> {
+        use crate::maths::Maths;
+        self.level(((-s.log2_()).floor().max(0.0) as usize).min((31 - self.w.min(self.h).max(1).leading_zeros()) as usize))
+    }
     /// Image à lire pour un dessin de `sx` × `sy` pixels par texel.
     pub fn fit(&self, sx: f32, sy: f32) -> Arc<Pixels> {
-        let l = crate::photos::level(self.w, self.h, sx, sy);
+        self.level(crate::photos::level(self.w, self.h, sx, sy))
+    }
+    fn level(&self, l: usize) -> Arc<Pixels> {
         match &self.from {
             From::File(p) => p.at(l),
             From::Own(p, _) if l == 0 => p.clone(),

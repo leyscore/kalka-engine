@@ -158,10 +158,7 @@ impl Glyphs {
     }
     #[allow(clippy::too_many_arguments)]
     pub fn glyph(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, fg: &Color, blend: Blend) {
-        if f.face.bitmap && self.bitmap(l, m, f, id, x, y, c, p, blend) {
-            return;
-        }
-        if f.face.color {
+        if f.face.bitmap || f.face.color {
             // Mêmes places que les autres lettres : quart de pixel le long d'une ligne droite, ligne de base sur un pixel entier
             let v = &m.0;
             let (qx, qy) = if m.scale_of() * f.size <= 256.0 && v[1] == 0.0 && v[3] == 0.0 && v[0] != 0.0 && v[4] != 0.0 && m.affine() {
@@ -170,7 +167,10 @@ impl Glyphs {
             } else {
                 (x, y)
             };
-            if crate::colr::draw(l, m, f, id, qx, qy, c, fg, blend) {
+            if f.face.bitmap && self.bitmap(l, m, f, id, qx, qy, c, p, blend) {
+                return;
+            }
+            if f.face.color && crate::colr::draw(l, m, f, id, qx, qy, c, fg, blend) {
                 return;
             }
         }
@@ -227,8 +227,17 @@ impl Glyphs {
         let Some(b) = b else { return false };
         let k = f.size / b.3;
         let t = m.mul(&H::tr(x + b.1 * k, y - b.2 * k)).mul(&H::sc(k, k));
-        if let Some(s) = ImgSh::new(&b.0, &t, false, (false, false)) {
+        if let Some(s) = ImgSh::glyph(&b.0, &t) {
             let r = Rect::new(0.0, 0.0, b.0.w as f32, b.0.h as f32);
+            // Droite, l'image remplit des pixels entiers, sans bord adouci
+            let v = &t.0;
+            let (t, r) = if t.affine() && v[1] == 0.0 && v[3] == 0.0 {
+                let ((x, y), (z, w)) = (t.at(0.0, 0.0), t.at(r.w, r.h));
+                let (x, z, y, w) = (x.min(z).round(), x.max(z).round(), y.min(w).round(), y.max(w).round());
+                (H::ID, Rect::new(x, y, z - x, w - y))
+            } else {
+                (t, r)
+            };
             match p {
                 Paint::Solid(q) if q[3] < 255 => {
                     let mut tmp = Layer::new(c.cut(l.bounds()).r);

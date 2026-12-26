@@ -199,6 +199,12 @@ impl Face {
     pub fn vadv(&self, g: u32) -> Option<f32> {
         Some(self.fref.vmtx().ok()?.advance(GlyphId::new(g))? as f32 / self.upem)
     }
+    /// Avance d'une lettre en image, à l'échelle de la taille demandée
+    fn picture_adv(&self, id: u32, size: f32) -> Option<f32> {
+        use skrifa::bitmap::*;
+        let g = self.fref.bitmap_strikes().glyph_for_size(skrifa::instance::Size::new(size), GlyphId::new(id))?;
+        Some(g.advance? * size / g.ppem_x)
+    }
     /// Hauteur de l'origine verticale d'un glyphe debout, en pixels, à la taille donnée.
     fn vtop(&self, g: u32, size: f32) -> Option<f32> {
         let g = GlyphId::new(g);
@@ -1439,7 +1445,7 @@ impl Fonts {
             }
             let k = 1.0 / one;
             let plain = (r.up && f.face.fref.vmtx().is_err()).then(|| f.upright());
-            // Une lettre en image avance d'un nombre entier de pixels
+            // Une lettre en image avance de la largeur notée avec son image
             for (g, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
                 // Debout, Chromium place le haut du dessin sur un pixel entier et suit la table des hauteurs ;
                 // sans cette table, toutes les lettres partagent la même ligne de base
@@ -1448,7 +1454,7 @@ impl Fonts {
                 out.push(Glyph {
                     id: g.glyph_id,
                     font: f.clone(),
-                    adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else if f.face.bitmap { (p.x_advance as f32 * k).round() } else { p.x_advance as f32 * k },
+                    adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else if f.face.bitmap { f.face.picture_adv(g.glyph_id, f.size).filter(|_| p.x_advance != 0).unwrap_or(p.x_advance as f32 * k) } else { p.x_advance as f32 * k },
                     xo: p.x_offset as f32 * k,
                     yo: -p.y_offset as f32 * k + lift,
                     cl: g.cluster,

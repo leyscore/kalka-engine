@@ -2625,6 +2625,10 @@ impl<'a> Cascade<'a> {
         if !pseudo && st.appearance && !st.bare_sel && self.dom.is_html(n, "select") && !self.open_list(n) {
             st.line_height = Lh::Normal
         }
+        // Un tableau ne transmet pas le centrage de `center` ou de `align`
+        if !pseudo && matches!(st.talign, TAlign::WLeft | TAlign::WRight | TAlign::WCenter) && self.dom.is_html(n, "table") {
+            st.talign = TAlign::Start
+        }
         adjust(&mut st, parent, is_root);
         // Dans un espace 3D, une face cachée de dos se peint à part
         if st.backface_hidden && parent.preserve3d {
