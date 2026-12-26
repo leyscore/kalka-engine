@@ -251,7 +251,18 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
     let i = o.inset(w);
     let same = vis.len() == 4 && st.iter().all(|s| *s == st[0]) && c.iter().all(|x| x.srgb() == c[0].srgb());
     let sq = o.square();
-    let far = &if spill && !sq { RRect::rect(o.r.grow(2.0)) } else { o.clone() };
+    // Il ne la dépasse que là où elle existe : un coin entre deux côtés absents garde son arrondi
+    let far = &if spill && !sq {
+        let mut q = RRect { r: o.r.inset(w.map(|x| if x > 0.0 { -2.0 } else { 0.0 })), ..o.clone() };
+        for k in 0..4 {
+            if w[k] > 0.0 || w[(k + 3) % 4] > 0.0 {
+                q.rad[k] = (0.0, 0.0)
+            }
+        }
+        q
+    } else {
+        o.clone()
+    };
     if same && (st[0] == BStyle::Solid || (st[0] == BStyle::Double)) {
         let p = solid(&c[0]);
         if st[0] == BStyle::Solid {

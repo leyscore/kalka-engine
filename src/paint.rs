@@ -3220,6 +3220,21 @@ impl<'a> Painter<'a> {
             out.compose(&l, &c2, 1.0, Blend::Normal);
             return;
         }
+        // Plusieurs couches aux coins ronds : peintes ensemble, découpées une seule fois
+        let k = st.bg.last().map_or(BoxRef::Border, |l| l.clip);
+        let n = st.bg.iter().filter(|l| l.image != Img::None).count() + !st.bgc.is_clear() as usize;
+        if n > 1 && matches!(k, BoxRef::Border | BoxRef::Padding | BoxRef::Content) && self.inside.get().is_none() && self.strip.get().is_none() && st.bg.iter().all(|l| l.clip == k) {
+            let q = clipped(k);
+            let c = if q.square() { Clip { r: [0; 4], m: None } } else { clip.path(m, &q.path(), false).cut(out.bounds()) };
+            if !q.square() {
+                if !c.empty() {
+                    let mut l = Layer::new(c.r);
+                    self.bg_layers(&mut l, m, &Clip { r: c.r, m: None }, st, r, bor, pad, &|_| RRect::rect(q.r));
+                    out.compose(&l, &c, 1.0, Blend::Normal)
+                }
+                return;
+            }
+        }
         self.bg_layers(out, m, clip, st, r, bor, pad, &clipped)
     }
     /// Page très réduite : une boîte de moins de deux pixels se peint d'une seule couleur, sans tracer son contour.
