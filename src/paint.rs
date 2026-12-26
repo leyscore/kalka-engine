@@ -2908,9 +2908,12 @@ impl<'a> Painter<'a> {
             let k = cover(m, &p, false, b);
             // Tout sauf le trou
             let mut z = Mask { x: b[0], y: b[1], w: b[2] - b[0], h: b[3] - b[1], a: vec![255; ((b[2] - b[0]) * (b[3] - b[1])) as usize] };
-            for y in 0..k.h {
-                for x in 0..k.w {
-                    z.a[((y + k.y - z.y) * z.w + x + k.x - z.x) as usize] = 255 - k.a[(y * k.w + x) as usize]
+            if k.w > 0 {
+                for (y, k_row) in k.a.chunks_exact(k.w as usize).enumerate() {
+                    let i = ((y as i32 + k.y - z.y) * z.w + k.x - z.x) as usize;
+                    for (z, k) in z.a[i..].iter_mut().zip(k_row) {
+                        *z = 255 - k
+                    }
                 }
             }
             out.mask(&blur_mask(&z, sg, sg), &c, &solid(&h.color), Blend::Normal)

@@ -284,6 +284,22 @@ pub fn to8(c: [f32; 4]) -> [u8; 4] {
     // La conversion borne déjà entre 0 et 255
     c.map(|x| (x * 255.0 + 0.5) as u8)
 }
+/// `to8` pour toute une ligne : les couleurs par paquets, pour que le processeur en convertisse plusieurs à la fois.
+fn row8(o: &mut [[u8; 4]], mut f: impl FnMut(usize) -> [f32; 4]) {
+    let mut buf = [[0f32; 4]; 64];
+    for (n, o) in o.chunks_mut(64).enumerate() {
+        for (i, b) in buf[..o.len()].iter_mut().enumerate() {
+            *b = f(n * 64 + i)
+        }
+        for (o, x) in o.as_flattened_mut().iter_mut().zip(buf.as_flattened()) {
+            let v = x * 255.0 + 0.5;
+            let v = if v > 0.0 { v } else { 0.0 };
+            let v = if v < 255.0 { v } else { 255.0 };
+            // Entre 0 et 255 : la conversion directe est sûre
+            *o = unsafe { v.to_int_unchecked::<i32>() } as u8
+        }
+    }
+}
 
 /// Position entre deux texels : le premier, puis l'avance vers le second en seizièmes, comme les images de Chromium.
 #[inline]
@@ -373,6 +389,26 @@ impl Tile {
         self.src = Src::Cell { g, w, h, px, of };
         self
     }
+    /// Une ligne d'un carreau dont la couleur ne change que de haut en bas. Faux : à lire pixel par pixel.
+    fn bands(&self, x: f32, y: f32, o: &mut [[u8; 4]]) -> bool {
+        let Src::Cell { g: GradF { k: GK::Lin(0.0, ..), .. }, w, .. } = &self.src else { return false };
+        let m = &self.inv.0;
+        let sx = self.sx.unwrap_or(self.w);
+        let k = *w as f32 / sx;
+        // Un texel par pixel, sans décalage entre eux : seul le rang du texel change
+        if !(self.inv.affine() && m[1] == 0.0 && m[3] == 0.0 && m[0] == 1.0 && k == 1.0 && self.w == sx) || o.is_empty() {
+            return false;
+        }
+        let part = |i: usize| {
+            let s = (self.inv.at(x + i as f32, y).0 - self.x) - 0.5;
+            s - s.floor()
+        };
+        if part(0) != part(o.len() - 1) || part(0) != part(o.len() / 2) || part(0).fract() * 256.0 % 1.0 != 0.0 {
+            return false;
+        }
+        o.fill(self.cell(x, y));
+        true
+    }
     fn cell(&self, x: f32, y: f32) -> [u8; 4] {
         let Src::Cell { g, w, h, px, of } = &self.src else { return [0; 4] };
         let (sx, sy) = (self.sx.unwrap_or(self.w), self.sy.unwrap_or(self.h));
@@ -398,6 +434,9 @@ impl Tile {
     }
 }
 impl Shader for Tile {
+    fn shared(&self) -> Option<&(dyn Shader + Sync)> {
+        Some(self)
+    }
     fn row(&self, x: f32, y: f32, o: &mut [[u8; 4]]) {
         let m = &self.inv.0;
         if let (Src::Grad(GradF { k: GK::Lin(a, b, c), .. }), None, None, true) = (&self.src, self.sx, self.sy, self.inv.affine()) {
@@ -410,10 +449,7 @@ impl Shader for Tile {
                 return o.fill(to8(g.color(base)));
             }
             let mut near = 0;
-            for (k, o) in o.iter_mut().enumerate() {
-                *o = to8(g.color_near(sums(kx, x + k as f32, base, 1.0), &mut near))
-            }
-            return;
+            return row8(o, |k| g.color_near(sums(kx, x + k as f32, base, 1.0), &mut near));
         }
         if self.inv.affine() && m[3] == 0.0 {
             // Droit : toute la ligne lit la même hauteur
@@ -429,10 +465,7 @@ impl Shader for Tile {
                 Src::Color(c) if self.sx.is_none() => return o.fill(*c),
                 Src::Grad(g) if self.sx.is_none() && !matches!(g.k, GK::Lin(..)) => {
                     let mut near = 0;
-                    for (k, o) in o.iter_mut().enumerate() {
-                        *o = to8(g.near(u(k), v, &mut near))
-                    }
-                    return;
+                    return row8(o, |k| g.near(u(k), v, &mut near));
                 }
                 Src::Bmp(b, kx, ky, false) if self.sx.is_none() && self.sy.is_none() => {
                     let (w, h, d) = (b.w as usize, b.h as usize, b.px());
@@ -449,6 +482,9 @@ impl Shader for Tile {
                 }
                 _ => {}
             }
+        }
+        if self.bands(x, y, o) {
+            return;
         }
         for (k, o) in o.iter_mut().enumerate() {
             *o = self.at(x + k as f32, y)
