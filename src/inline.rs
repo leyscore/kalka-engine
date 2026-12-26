@@ -1434,7 +1434,7 @@ impl L<'_> {
 
     /// Met en page toutes les lignes d'un bloc. Rend (hauteur, lignes de base).
     #[allow(clippy::too_many_arguments)]
-    pub fn lines(&self, b: &Bx, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y0: f32, frag: Option<(f32, f32)>, start: f32, top: f32, trim: (bool, bool), asm: &mut Asm) -> (f32, Option<(f32, f32)>) {
+    pub fn lines(&self, b: &Bx, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y0: f32, frag: Option<(f32, f32)>, start: f32, top: f32, trim: (bool, bool), ctrim: (bool, bool), asm: &mut Asm) -> (f32, Option<(f32, f32)>) {
         let f0 = self.ifc(b);
         let f1 = b.fl.as_ref().map(|_| Rc::new(self.build_ifc(b, true)));
         let st = &b.st;
@@ -1454,6 +1454,7 @@ impl L<'_> {
         let pretty = if matches!(st.wrap_style, WrapStyle::Pretty) && !st.nowrap { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first) } else { vec![] };
         let mut turn = 0;
         let mut last_trim = 0.0;
+        let mut clr = f32::MIN;
         let mut stop = None;
         let mut lines = 0;
         // Lettrine qui dépasse au-dessus de la première ligne : le texte descend
@@ -1556,7 +1557,15 @@ impl L<'_> {
                     bfc.ann.1 = Some(at + a.1)
                 }
             }
+            // Rognage du haut et du bas de cette ligne
+            let (hi, lo) = (line.asc - self.trim_edge(&lst, wm != Wm::Vlr), line.h - line.asc - self.trim_edge(st, wm == Wm::Vlr));
+            let mut cut = trim.0 && base.is_none() && lh > 0.0;
+            let mut z = f32::MAX;
             if let Some(fr) = frag {
+                let head = |y: f32| cut || ctrim.0 && fr.1 + y > 0.02 && crate::brk::within(fr, y) == 0.0;
+                let tail = if ctrim.1 || trim.1 && br.next.is_none() { lo } else { 0.0 };
+                let all = lh;
+                let lh = lh - tail - if head(y) { hi } else { 0.0 };
                 let mut lb = self.line_brk.borrow_mut();
                 if br.content || lh > 0.0 {
                     let n = lb.1.len();
@@ -1564,7 +1573,11 @@ impl L<'_> {
                     let y1 = y;
                     let push = lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh);
                     if push || must {
-                        y = if push { Self::push(fr, y, lh) } else { Self::next_col(fr, y) }
+                        y = if push { Self::push(fr, y, if ctrim.0 { all - tail - hi } else { lh }) } else { Self::next_col(fr, y) }
+                    }
+                    cut = all > 0.0 && head(y);
+                    if ctrim.1 {
+                        z = Self::next_col(fr, y)
                     }
                     let at = crate::brk::within(fr, y) == 0.0 && (n > 0 || y > y1);
                     lb.1.push(at)
@@ -1578,19 +1591,29 @@ impl L<'_> {
                     f.y1 += sunk
                 }
             }
+            // Les flottants suivent le texte rogné
+            let up = if cut { hi } else if trim.1 && !br.content && br.next.is_none() { last_trim } else { 0.0 };
+            if up != 0.0 {
+                let n = bfc.fl.len();
+                for f in &mut bfc.fl[n - br.placed.len().min(n)..] {
+                    f.y0 -= up;
+                    f.y1 -= up
+                }
+            }
+            let sunk = sunk - up;
             for (x, fy, fr, _) in fixed.iter().chain(&br.placed) {
-                let fy = fy + if fr.bx.as_ref().is_some_and(|b| b.letter) { sunk } else { 0.0 };
+                let fy = fy + if fr.bx.as_ref().is_some_and(|b| b.letter) { sunk } else { -up };
                 let i = if st.rtl() { cw - (x - x0) - fr.is(wm) } else { x - x0 };
                 asm.v.push((start + i, top + fy - y0, fr.clone()))
             }
             // Rognage du haut de la première ligne
             let mut shift = 0.0;
-            if trim.0 && base.is_none() && lh > 0.0 {
-                shift = line.asc - self.trim_edge(&lst, true);
+            if cut {
+                shift = hi;
                 lh -= shift
             }
-            if trim.1 {
-                last_trim = (line.h - line.asc) - self.trim_edge(st, false)
+            if trim.1 && (lh > 0.0 || br.content) {
+                last_trim = lo
             }
             for (x, blk, bx, inl) in line.oof {
                 let ax0 = Ax::of(st);
@@ -1622,7 +1645,7 @@ impl L<'_> {
             } else if !line_f.kids.is_empty() {
                 asm.v.push((start, top + y, Rc::new(line_f)))
             }
-            y += frag.map(|fr| crate::brk::taken(fr, y, lh)).unwrap_or(lh);
+            y = (y + frag.map(|fr| crate::brk::taken(fr, y, lh)).unwrap_or(lh)).min(z);
             // Flottants qui ne tenaient pas sur la ligne
             for p in &br.pend {
                 let k = &f.it[*p].bx;
@@ -1635,7 +1658,8 @@ impl L<'_> {
                     let c = self.clear_bits(f.it[l.it].bx.st.clear, st);
                     if matches!(f.it[l.it].bx.k, K::Br) {
                         if let Some(c) = bfc.clear(c) {
-                            y = y.max(c - y0)
+                            y = y.max(c - y0);
+                            clr = c - y0
                         }
                     }
                 }
@@ -1659,7 +1683,7 @@ impl L<'_> {
                                 asm.v.push((l.0, l.1, Rc::new(fr)))
                             }
                         }
-                        stop = Some((y, base))
+                        stop = Some((if trim.1 || self.clamp_trim.get() { y - lo } else { y }, base))
                     }
                 }
             }
@@ -1669,7 +1693,7 @@ impl L<'_> {
             }
         }
         if trim.1 && base.is_some() {
-            y -= last_trim
+            y = (y - last_trim).max(clr)
         }
         if let (Some(z), true) = (bfc.ann.1, f0.ruby && bfc_root(b)) {
             // Annotation sous la dernière ligne : elle prend d'abord la marge intérieure
@@ -1746,6 +1770,10 @@ impl L<'_> {
     }
     fn trim_edge(&self, st: &Style, over: bool) -> f32 {
         let f = self.f.primary(st);
+        if central(st) {
+            let e = base_of(st, f.asc, f.desc);
+            return if over { e.0 } else { e.1 };
+        }
         let k = if over { st.text_box_edge.0 } else { st.text_box_edge.1 };
         match (over, k) {
             (true, 2) => (f.face.m[4] * f.size).round(),

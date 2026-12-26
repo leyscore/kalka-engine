@@ -65,6 +65,8 @@ pub struct Cs {
     pub hstretch: bool,
     /// Rognage demandé par un parent : première et dernière lignes
     pub trim: (bool, bool),
+    /// Le même rognage au début et à la fin de chaque colonne
+    pub ctrim: (bool, bool),
     /// Coupure voulue avant le dernier enfant
     pub tail: bool,
     /// Nouveau contexte de blocs
@@ -72,7 +74,7 @@ pub struct Cs {
 }
 impl Cs {
     pub fn new(aw: f32, ah: Option<f32>) -> Cs {
-        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), tail: false, root: false }
+        Cs { aw, ah, pw: aw, ph: ah, mp: aw, fw: None, fh: None, fdef: true, shrink: false, stretch: false, frag: None, hstretch: false, trim: (false, false), ctrim: (false, false), tail: false, root: false }
     }
 }
 
@@ -453,6 +455,8 @@ pub struct L<'a> {
     /// Du contenu suit la dernière ligne permise ; dessiner les points de suspension
     pub clamp_more: std::cell::Cell<bool>,
     pub clamp_dots: std::cell::Cell<bool>,
+    /// La dernière ligne gardée est rognée
+    pub clamp_trim: std::cell::Cell<bool>,
     pub tables: RefCell<HashMap<usize, Rc<crate::table::Info>>>,
     pub cbor: RefCell<HashMap<usize, [f32; 4]>>,
     /// Ligne de base de la rangée, pour la cellule en cours
@@ -496,6 +500,15 @@ pub fn sz_min(st: &Style, v: bool) -> &Size {
 pub fn sz_max(st: &Style, v: bool) -> &Size {
     if v { &st.max_h } else { &st.max_w }
 }
+/// Rognage au bord des colonnes : une boîte qui demande le sien ne suit plus celui du conteneur.
+fn ctrim_of(cs: &Cs, st: &Style) -> (bool, bool) {
+    let (t, c) = (st.box_trim, st.box_deco_clone);
+    (if t.0 { c } else { cs.ctrim.0 }, if t.1 { c } else { cs.ctrim.1 })
+}
+/// Ligne vide autour d'un bloc posé dans une boîte en ligne.
+fn hollow(b: &Bx) -> bool {
+    b.kids.iter().all(|k| crate::boxes::blank(k) || matches!(k.k, K::Inline) && k.shell.is_some() && hollow(k))
+}
 pub fn bfc_root(b: &Bx) -> bool {
     use Disp::*;
     let s = &b.st;
@@ -530,6 +543,7 @@ impl<'a> L<'a> {
             clamp: Default::default(),
             clamp_more: Default::default(),
             clamp_dots: Default::default(),
+            clamp_trim: Default::default(),
             tables: Default::default(),
             cbor: Default::default(),
             cell_asc: Default::default(),
@@ -1556,7 +1570,7 @@ impl<'a> L<'a> {
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);
         let fr = cs.frag.unwrap_or((0.0, 0.0));
-        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7;
+        let flags = cs.fdef as u32 | (cs.shrink as u32) << 1 | (cs.stretch as u32) << 2 | (cs.hstretch as u32) << 3 | (cs.frag.is_some() as u32) << 4 | (cs.trim.0 as u32) << 5 | (cs.trim.1 as u32) << 6 | (cs.tail as u32) << 7 | (cs.ctrim.0 as u32) << 8 | (cs.ctrim.1 as u32) << 9;
         let key: BKey = [cs.aw.to_bits(), o(cs.ah), cs.pw.to_bits(), o(cs.ph), cs.mp.to_bits(), o(cs.fw), o(cs.fh), flags, fr.0.to_bits(), if cs.frag.is_none() { 0 } else if fr.0 < 0.0 { fr.1.to_bits() } else { fr.1.rem_euclid(fr.0.max(1.0)).to_bits() ^ if fr.1 > 0.01 { 1 << 31 } else { 0 } }, self.grid_sub.borrow().get(&b.id).map(|s| s.ver).unwrap_or(0), if b.st.display == Disp::Cell { o(self.cell_asc.get()) } else { 0 }];
         if let Some(f) = self.cache.borrow().get(&b.id).and_then(|l| l.iter().find(|x| x.0 == key)) {
             return reuse(&f.1);
@@ -1598,6 +1612,7 @@ impl<'a> L<'a> {
         match st.display {
             FlowRoot | InlineBlock if st.line_clamp.is_some() && st.box_orient_v => {
                 let o = (self.clamp.replace(st.line_clamp), self.clamp_more.replace(false), self.clamp_dots.replace(false));
+                let ot = self.clamp_trim.replace(st.box_trim.1);
                 let save = bfc.clone();
                 let mut f = self.block(b, cs, bfc, bx, by);
                 if self.clamp_more.get() {
@@ -1610,6 +1625,7 @@ impl<'a> L<'a> {
                 self.clamp.set(o.0);
                 self.clamp_more.set(o.1);
                 self.clamp_dots.set(o.2);
+                self.clamp_trim.set(ot);
                 f
             }
             _ if st.display.is_flex() => self.flex(b, cs),
@@ -1693,7 +1709,7 @@ impl<'a> L<'a> {
                 let mut early: Vec<usize> = vec![];
                 let r = loop {
                     let old = self.line_brk.replace((early.clone(), vec![]));
-                    let r = self.lines(b, cw, hpct, bfc, x0, y0, fr, start, top, (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1), asm);
+                    let r = self.lines(b, cw, hpct, bfc, x0, y0, fr, start, top, (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1), ctrim_of(cs, st), asm);
                     let log = self.line_brk.replace(old).1;
                     let Some(fr) = fr else { break r };
                     let top_ = crate::brk::within(fr, 0.0) == 0.0;
@@ -1977,7 +1993,7 @@ impl<'a> L<'a> {
         let mut after_clr = false;
         // Rognage transmis au premier et au dernier enfant dans le flux
         let trim = (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1);
-        let flow = |k: &&B| !k.oof() && !k.floating();
+        let flow = |k: &&B| !k.oof() && !k.floating() && !(k.anon && hollow(k));
         let (tf, tl) = if trim.0 || trim.1 { (b.kids.iter().find(flow).map(|k| k.id), b.kids.iter().rev().find(flow).map(|k| k.id)) } else { (None, None) };
         let mut at_first = true;
         let mut quirky = self.quirky(b);
@@ -2027,6 +2043,7 @@ impl<'a> L<'a> {
                 kcs.ph = Some(0.0)
             }
             if !k.is_repl() && matches!(ks.display, Disp::Block | Disp::FlowRoot | Disp::ListItem) {
+                kcs.ctrim = ctrim_of(cs, st);
                 let e = |s: usize| ks.border[s].width() == 0.0 && ks.padding[s].get(cw) == 0.0;
                 kcs.trim = (trim.0 && tf == Some(k.id) && e(a.bs), trim.1 && tl == Some(k.id) && e(a.be))
             }
@@ -2833,7 +2850,7 @@ impl<'a> L<'a> {
                 let nn = n as usize;
                 let y1 = y;
                 let run = |h: Option<f32>| -> Rc<Frag> {
-                    let c = Cs { trim: ((st.box_trim.0 || cs.trim.0) && si == 0, (st.box_trim.1 || cs.trim.1) && si + 1 == ns), fw: Some(colw), frag: h.map(|h| (h, 0.0)), ph: hdef, ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y1).max(0.0)) } else { None }) };
+                    let c = Cs { ctrim: (st.box_trim.0 || cs.ctrim.0, st.box_trim.1 || cs.ctrim.1), trim: ((st.box_trim.0 || cs.trim.0) && si == 0, (st.box_trim.1 || cs.trim.1) && si + 1 == ns), fw: Some(colw), frag: h.map(|h| (h, 0.0)), ph: hdef, ..Cs::new(colw, if hdef.is_some() { hdef.map(|h| (h - y1).max(0.0)) } else { None }) };
                     self.layout_new(&inner, &c)
                 };
                 let count = |f: &Frag, h: f32, abs: bool| -> usize {
