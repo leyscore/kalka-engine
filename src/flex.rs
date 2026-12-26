@@ -385,6 +385,14 @@ impl L<'_> {
                 Size::Auto | Size::Content => None,
                 s => msize(s),
             };
+            // Un tableau compte sa légende en plus de sa hauteur écrite
+            let base = if !d.row && same && matches!(ks.display, Disp::Table) && base.is_some() && k.kids.iter().any(|x| x.st.display == Disp::Caption) {
+                let f = self.lay_item(st, &k, cw, hd, cdef, None, false, false);
+                let caption: f32 = f.kids.iter().filter(|x| x.f.st.display == Disp::Caption).map(|x| x.f.bs(wm)).sum();
+                base.map(|b| b + caption)
+            } else {
+                base
+            };
             let known = base.is_some() && !matches!(basis, Size::Min | Size::Max | Size::Fit) || cdef.is_some() && ratio.is_some();
             let base = base.unwrap_or_else(|| {
                 if let (Some(c), Some(_)) = (cdef, ratio) {
@@ -497,7 +505,7 @@ impl L<'_> {
                 self.lay_item(st, k, if cz.is_auto() { cw1 } else { cw }, hd, None, Some(t.main), col_def || t.known, str_)
             };
             t.cross = if d.row { f.bs(wm) } else { f.is(wm) };
-            t.asc = self.item_base(&f, k, st, d.row, false);
+            t.asc = if d.row { self.item_base(&f, k, st, true, false) } else if st.rtl() { t.cross } else { 0.0 };
             t.f = Some(f)
         }
         // Hauteur de chaque ligne
@@ -583,6 +591,18 @@ impl L<'_> {
                     }
                 }
             }
+            // Colonnes repliées : un enfant ajusté à son contenu se remesure dans la largeur de sa ligne
+            if !d.row && !single && (c - cw).abs() > 0.005 {
+                for t in items[l.clone()].iter_mut() {
+                    let k = &t.b;
+                    let stretched = t.al.k == Al::Stretch && !t.auto[2] && !t.auto[3];
+                    if !stretched && sz(&k.st, !(d.row == v)).is_auto() && k.st.wm.vertical() == v && !k.is_repl() {
+                        let f = self.lay_item(st, k, c, hd, None, Some(t.main), true, false);
+                        t.cross = f.is(wm);
+                        t.f = Some(f)
+                    }
+                }
+            }
             // Marges automatiques et répartition
             let its = &mut items[l.clone()];
             let used: f32 = its.iter().map(|t| t.main + t.m[0] + t.m[1]).sum::<f32>() + gm * (its.len() as f32 - 1.0);
@@ -613,6 +633,7 @@ impl L<'_> {
             }
             let (mut x, gx) = spread(jc, free, its.len(), d.rev, true);
             let up = its.iter().filter(|t| t.al.k == Al::Baseline).map(|t| t.asc + t.m[2]).fold(0f32, f32::max);
+            let dn = its.iter().filter(|t| t.al.k == Al::Baseline).map(|t| t.cross + t.m[3] - t.asc).fold(f32::MIN, f32::max);
             let dnl = its.iter().filter(|t| t.al.k == Al::LastBaseline).map(|t| t.cross + t.m[3] - self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true)).fold(0f32, f32::max);
             let mut first_b: Option<f32> = None;
             let mut any_b: Option<f32> = None;
@@ -644,8 +665,9 @@ impl L<'_> {
                             let s0 = if ka.is == e[2] || ka.bs == e[2] { 0.0 } else { room };
                             if k == Al::SelfStart { s0 } else { room - s0 }
                         }
-                        Al::Baseline if d.row => {
-                            up - t.asc - t.m[2]
+                        Al::Baseline if d.row || !rev_c && st.rtl() => {
+                            // Début et fin échangés : le groupe se cale sur l'autre bord
+                            up - t.asc - t.m[2] + if rev_c { c - up - dn } else { 0.0 }
                         }
                         Al::LastBaseline if d.row => {
                             let bl = self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true);
@@ -878,6 +900,8 @@ impl L<'_> {
     /// Ligne de base d'un enfant sur l'axe des blocs du conteneur, depuis son bord de bordure.
     pub fn item_base(&self, f: &Frag, k: &Bx, p: &Style, _row: bool, last: bool) -> f32 {
         let h = f.bs(p.wm);
+        // Sans ligne de base, le bord d'en dessous, ou le milieu quand les lettres sont centrées
+        let h = if crate::inline::central(p) { h / 2.0 } else if p.wm == Wm::Vlr { 0.0 } else { h };
         if k.st.wm.vertical() != p.wm.vertical() || k.is_repl() {
             return h;
         }

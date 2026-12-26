@@ -71,6 +71,8 @@ pub struct Bx {
     pub ctl: Option<(Ctl, f32, Option<f32>)>,
     pub marker: Option<B>,
     pub legend: bool,
+    /// Body dont le débordement est devenu celui de la fenêtre
+    pub lent: bool,
     /// Lettrine
     pub letter: bool,
     /// Racine du document
@@ -130,6 +132,8 @@ pub struct Builder<'a> {
     /// Styles des boîtes anonymes, par style du parent
     anons: RefCell<Anons>,
     pub depth: u32,
+    /// Body dont le débordement est devenu celui de la fenêtre
+    lent: Option<NodeId>,
     /// Boîtes gardées d'une version à l'autre de la page, et éléments à refaire
     keep: Option<(RefCell<Vec<Option<Made>>>, Vec<bool>)>,
     /// Emplois des compteurs et des guillemets : `list-item`, puis les autres
@@ -159,7 +163,10 @@ const QUOTES: &[(&str, [&str; 4])] = &[
 
 impl<'a> Builder<'a> {
     pub fn new(c: &'a Cascade<'a>, res: &'a Res, depth: u32) -> Builder<'a> {
-        Builder { c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), anons: RefCell::default(), depth, keep: None, used: Default::default() }
+        let st = |n: usize| c.styles.get(n).and_then(|s| s.as_ref());
+        let root = c.dom.root().filter(|r| c.dom.is_html(*r, "html") && st(*r).is_some_and(|s| s.ovx == Overflow::Visible && s.ovy == Overflow::Visible && s.contain == 0));
+        let lent = root.and_then(|r| c.dom.nodes[r].children.iter().copied().find(|k| c.dom.is_html(*k, "body"))).filter(|b| st(*b).is_some_and(|s| s.scrolls() && s.contain == 0));
+        Builder { lent, c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), anons: RefCell::default(), depth, keep: None, used: Default::default() }
     }
     /// Reprend les boîtes d'une version précédente, sauf celles des éléments de `dirty`.
     pub fn resume(&mut self, mut o: Carry, dirty: Vec<bool>) {
@@ -178,7 +185,7 @@ impl<'a> Builder<'a> {
     fn bx(&self, node: Option<NodeId>, st: Rc<Style>, k: K, kids: Vec<B>) -> Bx {
         let mut n = self.next.borrow_mut();
         *n += 1;
-        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: Default::default(), ctl: None, marker: None, legend: false, letter: false, root: false, of: None, shell: None, mark: false, ifc: Default::default(), src: (u32::MAX, 0) }
+        Bx { id: *n, node, anon: node.is_none(), st, fl: None, k, kids, edges: (true, true), wrap: Default::default(), ctl: None, marker: None, legend: false, lent: node.is_some() && node == self.lent, letter: false, root: false, of: None, shell: None, mark: false, ifc: Default::default(), src: (u32::MAX, 0) }
     }
     fn anon_style(&self, p: &Rc<Style>, d: Disp) -> Rc<Style> {
         self.anons
@@ -1631,6 +1638,7 @@ pub fn clone(b: &B) -> Bx {
         ctl: b.ctl,
         marker: b.marker.clone(),
         legend: b.legend,
+        lent: b.lent,
         letter: b.letter,
         root: b.root, of: b.of, shell: b.shell, mark: b.mark,
         ifc: Default::default(),

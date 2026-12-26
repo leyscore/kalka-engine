@@ -454,7 +454,7 @@ pub fn sz_max(st: &Style, v: bool) -> &Size {
 pub fn bfc_root(b: &Bx) -> bool {
     use Disp::*;
     let s = &b.st;
-    b.root || s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || s.col_height.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
+    b.root || s.float != FloatK::None || s.is_abs() || !matches!(s.display, Block | ListItem) || s.scrolls() && !b.lent || s.contain & (2 | 4) != 0 || s.col_count.is_some() || s.col_width.is_some() || s.col_height.is_some() || b.is_repl() || b.ctl.is_some() || b.legend || s.ac.k != Al::Normal
         || s.col_span || s.line_clamp.is_some() || is_fieldset(b) || s.ctype != 0
 }
 pub fn is_fieldset(b: &Bx) -> bool {
@@ -3224,6 +3224,7 @@ pub fn share(b: &Bx) -> B {
         ctl: b.ctl,
         marker: None,
         legend: b.legend,
+        lent: b.lent,
         letter: b.letter,
         root: b.root, of: b.of, shell: b.shell, mark: b.mark,
         ifc: Default::default(),
