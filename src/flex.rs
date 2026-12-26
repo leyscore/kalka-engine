@@ -238,8 +238,14 @@ impl L<'_> {
         let pb = if inline { sum(&bo, a.is, a.ie) + sum(&pa, a.is, a.ie) } else { sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be) };
         let bx = |v: f32| if k.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
         let same = p.wm.vertical() == k.st.wm.vertical();
+        // Un dessin sans taille, seulement des proportions : sa largeur naturelle est la place offerte
+        let bare = || matches!(&k.k, crate::boxes::K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
         match s {
             Size::Len(l) => l.opt(base).map(bx),
+            Size::Min | Size::Max | Size::Fit | Size::Content if same && inline && bare() => {
+                let ma = self.margin(&k.st, w);
+                Some((avail.unwrap_or(w) - sum(&ma, a.is, a.ie)).max(pb))
+            }
             Size::Min if same && inline => Some(self.mm(k).0 + pb),
             Size::Max | Size::Content if same && inline => Some(self.mm(k).1 + pb),
             Size::Fit if same && inline => {
@@ -437,7 +443,8 @@ impl L<'_> {
                     if scroll || (old && false) {
                         0.0
                     } else {
-                        let spec = msize(ms).filter(|_| !matches!(ms, Size::Auto));
+                        let drawn = matches!(&k.k, crate::boxes::K::Repl(r) if r.w.is_none() && r.h.is_none()) && matches!(ms, Size::Min | Size::Max | Size::Fit | Size::Content);
+                        let spec = msize(ms).filter(|_| !matches!(ms, Size::Auto) && !drawn);
                         let trans = if ratio.is_some() { cdef.filter(|_| csize(cz).is_some() || k.is_repl()).and_then(via) } else { None };
                         let mut c = match cdef.filter(|_| k.is_repl() && ratio.is_some()).and_then(via) {
                             Some(c) => c,
@@ -515,7 +522,7 @@ impl L<'_> {
             }
         };
         // Hauteur tirée du rapport de forme : le contenu en reste le minimum automatique
-        let roomy = ratio_h.is_some() && cs.fh.is_none() && sz_min(st, !v).is_auto() && !st.clips();
+        let roomy = ratio_h.is_some() && cs.fh.is_none() && sz_min(st, !v).is_auto() && !st.scrolls();
         if !d.row && roomy {
             for l in &lines {
                 let t: f32 = items[l.clone()].iter().map(|t| t.hypo + t.m[0] + t.m[1]).sum::<f32>() + gm * (l.len() as f32 - 1.0).max(0.0);

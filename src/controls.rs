@@ -219,15 +219,18 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let c = if st.dark { rgb(255, 255, 255) } else { rgb(0, 0, 0) };
             sink.borrow_mut().fill(m, &icon(d, cx - s / 2.0, cy - s / 2.0, s / 24.0), true, clip, &solid(&c), n)
         }
-        Ctl::Area if st.resize => {
+        Ctl::Area if st.resize && st.ovy != Overflow::Clip => {
             // Poignée de redimensionnement
             let (a, b) = (r.r() - f.bor[1], r.b() - f.bor[2]);
-            let c = rgb(102, 102, 102);
+            // Un trait sombre, puis un clair un pixel plus bas
             let mut out = sink.borrow_mut();
-            for (n0, k0) in [(3, 7), (3, 3)] {
-                for i in 0..k0 {
-                    let q = Rect::new(a - (n0 + i) as f32, b - (k0 + 2 - i) as f32, 1.0, 1.0);
-                    out.frect(m, &q, clip, &solid(&c), n)
+            for (v, d) in [(0, 0.0), (255, 1.0)] {
+                let c = Color { a: 0.6, ..rgb(v, v, v) };
+                for (n0, k0) in [(3, 7), (3, 3)] {
+                    for i in 0..k0 {
+                        let q = Rect::new(a - (n0 + i) as f32, b - (k0 + 2 - i) as f32 + d, 1.0, 1.0);
+                        out.frect(m, &q, clip, &solid(&c), n)
+                    }
                 }
             }
         }

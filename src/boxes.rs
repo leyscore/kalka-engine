@@ -1823,7 +1823,11 @@ impl<'a> Builder<'a> {
                 let dims = if st.field_content {
                     (t.split('\n').map(|l| self.width(&s, l)).fold(0.0, f32::max).ceil(), None)
                 } else {
-                    ((cols * avg).ceil() + 15.0 * z, Some(rows * lh))
+                    // Place des barres de défilement
+                    let bar = [15.0, 10.0, 0.0][st.sb_width.min(2) as usize] * z;
+                    let (ox, oy) = if st.wm.vertical() { (st.ovy, st.ovx) } else { (st.ovx, st.ovy) };
+                    let side = if matches!(oy, Overflow::Hidden | Overflow::Clip) { 0.0 } else { bar };
+                    ((cols * avg).ceil() + side, Some(rows * lh + if ox == Overflow::Scroll { bar } else { 0.0 }))
                 };
                 let mut v = make(Ctl::Area, dims.0, dims.1, vec![line(&s, &t)])?;
                 // Un champ ne se met pas en colonnes
@@ -1881,6 +1885,9 @@ impl<'a> Builder<'a> {
                 if let Lh::Normal = st.line_height {
                     s.line_height = Lh::Px(f.asc + f.desc)
                 }
+                // Le texte trop long s'arrête avant la flèche
+                (s.ovx, s.ovy) = (Overflow::Clip, Overflow::Clip);
+                s.ov_clip_margin = (BoxRef::Content, 0.0);
                 make(Ctl::Select, w.ceil() + extra, None, vec![line(&Rc::new(s), &sel.map(label).unwrap_or_default())])
             }
             "progress" | "meter" => {
@@ -1927,14 +1934,23 @@ impl<'a> Builder<'a> {
                         Some(self.wrap(Some(n), n, self.control_style(st), k, None))
                     }
                     "checkbox" | "radio" => {
-                        // 13 px marges intérieures et bordures comprises, rien sans l'apparence du système
+                        // 13 px, sans marge intérieure ni bordure : l'apparence du système les efface. Rien sans elle
                         let c = if st.appearance { 13.0 * z } else { 0.0 };
-                        let pad = |i: usize| st.padding[i].get(0.0) + st.border[i].width();
-                        let (mut w, mut h) = ((c - pad(1) - pad(3)).max(0.0), (c - pad(0) - pad(2)).max(0.0));
-                        if st.wm.vertical() {
-                            std::mem::swap(&mut w, &mut h)
+                        let v = make(if t == "radio" { Ctl::Radio } else { Ctl::Check }, c, Some(c), vec![]);
+                        if st.padding.iter().all(|p| *p == LP::ZERO) && st.border.iter().all(|b| b.width() == 0.0) {
+                            return v;
                         }
-                        make(if t == "radio" { Ctl::Radio } else { Ctl::Check }, w, Some(h), vec![])
+                        v.map(|v| {
+                            v.iter()
+                                .map(|b| {
+                                    let mut b = clone(b);
+                                    let s = Rc::make_mut(&mut b.st);
+                                    s.padding = [LP::ZERO; 4];
+                                    s.border.iter_mut().for_each(|b| b.s = BStyle::None);
+                                    Rc::new(b)
+                                })
+                                .collect()
+                        })
                     }
                     "range" => {
                         let get = |k: &str| self.c.pseudo.get(&(n, k.into())).cloned();
@@ -1996,18 +2012,16 @@ impl<'a> Builder<'a> {
                         let v = if e.attr("value").is_some() { v } else { d };
                         let ist = self.anon_style(st, Disp::Inline);
                         let mut k = vec![];
-                        if !v.is_empty() {
-                            k.push(self.text(&ist, v))
-                        }
+                        k.push(self.text(&ist, if v.is_empty() { "\u{200b}" } else { v }));
                         if st.display.is_flex() || st.display.is_grid() {
                             // Le texte d'un bouton input ne devient pas un enfant de grille
                             let mut s = (**st).clone();
                             s.display = if st.inline_block() { Disp::InlineBlock } else { Disp::Block };
                             let mut b = self.bx(Some(n), Rc::new(s), K::Box, k);
-                            b.ctl = Some((Ctl::Button, 0.0, v.is_empty().then_some(lh)));
+                            b.ctl = Some((Ctl::Button, 0.0, None));
                             return Some(vec![Rc::new(b)]);
                         }
-                        make(Ctl::Button, 0.0, if v.is_empty() { Some(lh) } else { None }, k)
+                        make(Ctl::Button, 0.0, None, k)
                     }
                     "file" => {
                         let s = block(st, true, false);

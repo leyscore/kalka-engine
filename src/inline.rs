@@ -2443,8 +2443,14 @@ impl L<'_> {
                             t -= 1
                         }
                         let full = f.px[e] - f.px[c];
-                        // Sans l'espace, la dernière lettre perd son crénage avec lui
-                        let sp = if t > c && t < e && (f.uns[t] || f.uns[c]) { full - self.piece(&f, it, c, t).1 } else { f.px[e] - f.px[t] };
+                        // Coupée là, la dernière lettre garde son crénage avec l'espace ; en fin de texte elle le perd
+                        let last = st.ws == WsCollapse::Collapse && e == it.b && (e >= f.tx.len() || f.tx[e] == '\n');
+                        let sp = if t > c && t < e && (f.uns[t] && last || f.uns[c]) {
+                            let g = self.piece(&f, it, c, if last { t } else { e }).0;
+                            full - g.iter().filter(|g| (g.cl as usize) < t).map(|g| g.adv).sum::<f32>()
+                        } else {
+                            f.px[e] - f.px[t]
+                        };
                         cur += cq(full);
                         // Ce qui pend s'ôte d'une largeur déjà arrondie : le reste s'arrondit donc à part
                         let hang = |w: f32| cq(w) - cq(w - sp);
@@ -2976,6 +2982,8 @@ impl L<'_> {
                                 let v = if bx.st.scrolls() { v.clamp(0.0, h) } else { v };
                                 if wm == Wm::Vlr { h - v } else { v }
                             }
+                            // Un bouton sans texte pose le bas de son contenu sur la ligne
+                            None if !ortho && !central(&b.st) && wm == Wm::Htb && matches!(bx.ctl, Some((crate::boxes::Ctl::Button, ..))) => h - fr.bor[2] - fr.pad[2],
                             _ => none,
                         }
                     };

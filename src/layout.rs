@@ -569,7 +569,7 @@ pub fn gutter(st: &Style) -> [f32; 4] {
         return [0.0; 4];
     }
     let (v, two) = (st.wm.vertical(), st.gutter > 1);
-    let one = |on: bool| if on || two { if st.sb_width == 1 { 11.0 } else { 15.0 } } else { 0.0 };
+    let one = |on: bool| if on || two { if st.sb_width == 1 { 10.0 } else { 15.0 } } else { 0.0 };
     if v { [one(false), 0.0, one(true), 0.0] } else { [0.0, one(!st.rtl()), 0.0, one(st.rtl())] }
 }
 /// La même boîte sans enfant ni confinement de taille.
@@ -911,7 +911,7 @@ impl<'a> L<'a> {
                     if !stretchy {
                         w = Some(self.ratio_is(b, h, r, bb, &bo, &pa));
                         tied = true;
-                        if matches!(sz_min(st, v), Size::Auto) && !st.clips() {
+                        if matches!(sz_min(st, v), Size::Auto) && !st.scrolls() {
                             w = w.map(|x| x.max(self.mm_raw(b).0 + pb))
                         }
                     }
@@ -934,7 +934,7 @@ impl<'a> L<'a> {
             _ => w,
         };
         // Largeur tirée de la hauteur par un mot-clé : le minimum automatique reste le contenu
-        let w = if matches!(sz(st, v), Size::Min | Size::Max | Size::Fit) && matches!(sz_min(st, v), Size::Auto) && !st.clips() && !b.is_repl() && self.ratio(b).is_some() && self.bsize_def(b, cs).is_some() {
+        let w = if matches!(sz(st, v), Size::Min | Size::Max | Size::Fit) && matches!(sz_min(st, v), Size::Auto) && !st.scrolls() && !b.is_repl() && self.ratio(b).is_some() && self.bsize_def(b, cs).is_some() {
             w.max(self.mm_raw(b).0 + pb)
         } else {
             w
@@ -974,7 +974,7 @@ impl<'a> L<'a> {
         let least = match sz_min(&b.st, v) {
             // Le minimum automatique d'une boîte à rapport de forme est son contenu
             Size::CalcSize(k, e) if k.is_auto() => {
-                let x = if self.ratio(b).is_some() && !b.st.clips() && !b.is_repl() { self.mm_raw(b).0 + pb } else { 0.0 };
+                let x = if self.ratio(b).is_some() && !b.st.scrolls() && !b.is_repl() { self.mm_raw(b).0 + pb } else { 0.0 };
                 Some(self.resized(b, e, x, pb, Some(cs.pw)))
             }
             s => self.is_of(b, s, cs, pb, m),
@@ -1090,7 +1090,7 @@ impl<'a> L<'a> {
             (Size::CalcSize(k, e), Some((r, bb))) if k.is_auto() => {
                 let (a, bo, pa) = (Ax::of(&b.st), self.border(b), self.padding(b, cs.mp));
                 let x = self.ratio_bs(b, w, r, bb, &bo, &pa);
-                let x = if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.clips() && !b.is_repl() { x.max(content) } else { x };
+                let x = if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.scrolls() && !b.is_repl() { x.max(content) } else { x };
                 Some(self.resized(b, e, x, sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be), cs.ph))
             }
             (Size::Min | Size::Max | Size::Fit | Size::Content, Some(_)) if !b.is_repl() => None,
@@ -1110,7 +1110,7 @@ impl<'a> L<'a> {
                 if !matches!(sz_min(&b.st, !v), Size::CalcSize(..)) {
                     c = Some(x)
                 }
-                return if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.clips() && !b.is_repl() { x.max(content) } else { x };
+                return if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.scrolls() && !b.is_repl() { x.max(content) } else { x };
             }
             content
         });
@@ -1162,7 +1162,7 @@ impl<'a> L<'a> {
         let intr = |s: &Size| matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content | Size::FitLen(_));
         let ws = sz(st, v);
         let hs = sz(st, !v);
-        let w0 = if intr(ws) { None } else { cs.fw.or_else(|| self.is_of(b, ws, cs, pi, mi)) };
+        let w0 = cs.fw.or_else(|| if intr(ws) { None } else { self.is_of(b, ws, cs, pi, mi) });
         let h0 = cs.fh.or_else(|| if intr(hs) { None } else { self.bs_of(b, hs, cs, None) }).or_else(|| if cs.hstretch { self.bs_of(b, &Size::Stretch, cs, None) } else { None });
         let natw = nw.map(|w| w + pi);
         let nath = nh.map(|h| h + pbk);
@@ -1296,11 +1296,11 @@ impl<'a> L<'a> {
         }
         if let Some((k, w, _)) = b.ctl {
             match k {
-                Ctl::Text | Ctl::Area | Ctl::File => {
+                Ctl::Text | Ctl::Area | Ctl::File | Ctl::Select => {
                     let min = if matches!(sz(st, st.wm.vertical()), Size::Len(l) if l.has_pct()) { 0.0 } else { w };
                     return (min, w);
                 }
-                Ctl::Select | Ctl::Check | Ctl::Radio => return (w, w),
+                Ctl::Check | Ctl::Radio => return (w, w),
                 Ctl::Range => {
                     let min = if matches!(sz(st, st.wm.vertical()), Size::Len(l) if l.has_pct()) { 0.0 } else { w };
                     return (min, w);
@@ -1440,7 +1440,7 @@ impl<'a> L<'a> {
                         if !k.is_repl() {
                             if let Some(h) = self.bsize_def(k, &up) {
                                 let w = self.ratio_is(k, h, r, bb, &bo, &pa);
-                                let lo = if matches!(mn, Size::Auto) && !st.clips() { self.mm_in(k, kh).0 + pb } else { 0.0 };
+                                let lo = if matches!(mn, Size::Auto) && !st.scrolls() { self.mm_in(k, kh).0 + pb } else { 0.0 };
                                 via = Some((w.max(lo), w.max(lo)))
                             }
                         }
@@ -1469,19 +1469,19 @@ impl<'a> L<'a> {
                             };
                             (self.resized(k0, e, c.0, pb, None), self.resized(k0, e, c.1, pb, None))
                         }
-                        Size::Len(l) if l.has_pct() && (k.is_repl() || matches!(k.ctl, Some((Ctl::Text | Ctl::Area | Ctl::File, ..)))) => (pb, c.1),
+                        Size::Len(l) if l.has_pct() && (k.is_repl() || matches!(k.ctl, Some((Ctl::Text | Ctl::Area | Ctl::File | Ctl::Select, ..)))) => (pb, c.1),
                         _ => c,
                     }
                 }
             }
         };
-        if (k.is_repl() || matches!(k.ctl, Some((Ctl::Text | Ctl::Area | Ctl::File, ..)))) && matches!(mx, Size::Len(l) if l.has_pct()) {
+        if k.is_repl() && matches!(mx, Size::Len(l) if l.has_pct()) {
             r.0 = pb
         }
         let lim = |s: &Size| match s {
             Size::CalcSize(z, e) if !ortho => {
                 let x = match &**z {
-                    Size::Auto if self.ratio(k).is_some() && !st.clips() => self.mm_in(k, kh).0 + pb,
+                    Size::Auto if self.ratio(k).is_some() && !st.scrolls() => self.mm_in(k, kh).0 + pb,
                     Size::Auto => 0.0,
                     Size::Min => self.mm_in(k, kh).0 + pb,
                     Size::Len(_) => size(z)?,
@@ -1839,8 +1839,8 @@ impl<'a> L<'a> {
                 self.clamp_trim.set(ot);
                 f
             }
-            _ if st.display.is_flex() => self.flex(b, cs),
-            _ if st.display.is_grid() => self.grid(b, cs),
+            _ if st.display.is_flex() => self.footed(b, cs, self.flex(b, cs)),
+            _ if st.display.is_grid() => self.footed(b, cs, self.grid(b, cs)),
             Table | InlineTable => self.table(b, cs),
             _ if is_fieldset(b) => self.fieldset(b, cs),
             _ if multicol(st) => self.columns(b, cs),
@@ -1888,7 +1888,7 @@ impl<'a> L<'a> {
         let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0)).or_else(|| {
             // Rapport de forme : hauteur connue
             let (r, bb) = self.ratio(b)?;
-            (st.clips() || !matches!(sz_min(st, !st.wm.vertical()), Size::Auto)).then(|| (self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
+            (st.scrolls() || !matches!(sz_min(st, !st.wm.vertical()), Size::Auto)).then(|| (self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
         });
         // En mode ancien, un pourcentage de hauteur remonte au-delà des blocs à hauteur auto
         let hpct = hdef.or_else(|| {
@@ -2142,6 +2142,23 @@ impl<'a> L<'a> {
         f.end = end;
         // Coupée, elle n'a pas ses quatre bords dans la même colonne
         f.cut = if foot == 0.0 && frag.is_some_and(|f| h > Self::next_col(f, 0.0) + 0.02) { -1.0 } else { foot };
+        f
+    }
+    /// Bord bas d'un flex ou d'une grille entre des colonnes : entier, comme celui d'un bloc.
+    fn footed(&self, b: &Bx, cs: &Cs, mut f: Frag) -> Frag {
+        let st = &b.st;
+        let Some(fr) = cs.frag.filter(|_| cs.fh.is_none() && !st.box_deco_clone && !st.scrolls() && st.contain & 1 == 0 && b.ctl.is_none()) else { return f };
+        let a = Ax::of(st);
+        let (bot, h) = (f.bor[a.be] + f.pad[a.be], f.bs(st.wm));
+        let c = h - bot;
+        let e = Self::next_col(fr, (c - 0.03).max(0.0));
+        if bot > 0.0 && c > 0.02 && h > e + 0.02 {
+            self.short.set(self.short.get().min(h - e));
+            self.tied.set(true);
+            let to = e + crate::brk::taken(fr, e, bot);
+            if st.wm.vertical() { f.w = to } else { f.h = to }
+            f.cut = c
+        }
         f
     }
     /// Puce extérieure, posée sur la première ligne de base.
@@ -3556,7 +3573,7 @@ impl<'a> L<'a> {
         fn go(l: &L, f: &Frag, wm: Wm, o: f32, m: &mut f32, depth: u32, abs: bool, band: Option<f32>) {
             let tall = depth > 0 && (matches!(f.k, FK::Line) || f.bx.as_ref().is_some_and(|b| l.mono(b, wm)));
             let e = o + band.filter(|_| tall).map(|b| crate::brk::taken((b, 0.0), o, f.bs(wm))).unwrap_or(f.bs(wm));
-            if !matches!(f.k, FK::Bare | FK::Line) || depth == 0 {
+            if !matches!(f.k, FK::Bare) || depth == 0 {
                 *m = m.max(e)
             }
             if tall && band.is_some() || (if wm.vertical() { f.st.ovx } else { f.st.ovy } != Overflow::Visible && depth > 0 && matches!(f.k, FK::Box)) || matches!(f.k, FK::Col(..)) || depth > 40 {

@@ -967,11 +967,11 @@ pub(crate) fn family(f: &SFont) -> String {
     [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME].iter().find_map(|i| f.face.fref.localized_strings(*i).english_or_first()).map(|s| s.to_string()).unwrap_or_default()
 }
 pub(crate) fn letter(f: &Rc<SFont>, id: u32, g: &Glyphs) -> Option<Forme> {
-    let unit = SFont { size: 1000.0, key: usize::MAX, ..(**f).clone() };
+    let unit = SFont { size: 1000.0, fine: 1000.0, key: usize::MAX, ..(**f).clone() };
     if f.face.bitmap || f.face.color {
         // Dessinée une fois en grand, puis rognée
         let s = 128.0;
-        let big = Rc::new(SFont { size: s, key: f.key | 1 << 40, ..unit.clone() });
+        let big = Rc::new(SFont { size: s, fine: s, key: f.key | 1 << 40, ..unit.clone() });
         let mut l = Layer::new([-64, -192, 320, 128]);
         let c = Clip { r: l.bounds(), m: None };
         let k = Color::BLACK;

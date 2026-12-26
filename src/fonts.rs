@@ -214,6 +214,8 @@ impl Face {
 pub struct SFont {
     pub face: Rc<Face>,
     pub size: f32,
+    /// Taille avant la coupe au 64e : elle sert au crénage, pas aux avances
+    pub fine: f32,
     pub bold: bool,
     pub skew: f32,
     pub asc: f32,
@@ -879,7 +881,7 @@ impl Fonts {
             .sized
             .borrow_mut()
             .entry(k)
-            .or_insert_with(|| Rc::new(SFont { asc: r(face.m[0]), desc: r(face.m[1]), gap: face.m[2] * near, face, size, bold, skew, key: self.store.next() }))
+            .or_insert_with(|| Rc::new(SFont { asc: r(face.m[0]), desc: r(face.m[1]), gap: face.m[2] * near, face, size, fine: near, bold, skew, key: self.store.next() }))
             .clone()
     }
     fn primary_raw(&self, st: &Style) -> Option<Rc<SFont>> {
@@ -1378,14 +1380,13 @@ impl Fonts {
             }
             // Les places sortent en 65536es de pixel : les corrections d'une police variable gardent leurs fractions
             let one = if f.size < 16000.0 { 65536.0 } else { 16.0 };
-            let mut sf = ShaperFont::new(&f.face.font).with_scale((f.size * one).round() as i32);
+            let mut sf = ShaperFont::new(&f.face.font).with_scale((f.fine * one).round() as i32);
             let k = f.size / f.face.upem;
             // Les avances passent par une échelle à virgule fixe (16.16, en 64es de pixel) : à 16 px, une police de 1 000 unités avance d'un cheveu de plus
             let ka = (((k as f64 * 64.0 * 65536.0).round() / 65536.0 / 64.0) as f32).max(k);
-            // La largeur d'une lettre variable tombe d'abord sur une unité entière de la police, pas son crénage
+            // La largeur d'une lettre suit la taille coupée au 64e et tombe d'abord sur une unité entière de la police, pas son crénage
             let whole = Whole { font: ShaperFont::new(&f.face.font), k: ka * one };
-            let varies = !f.face.coords.is_empty();
-            if varies {
+            if !f.face.bitmap {
                 sf.set_font_funcs(Some(&whole))
             }
             let (sc, dir) = (buf.script(), buf.direction());
@@ -1401,7 +1402,6 @@ impl Fonts {
             if harfrust::shape(&sf, &mut buf, ShapeOptions::new().features(&fl).plan(Some(&plans[i]))).is_err() {
                 continue;
             }
-            let ka = if k > 0.0 && !varies { ka / k / one } else { 1.0 / one };
             let k = 1.0 / one;
             let plain = (r.up && f.face.fref.vmtx().is_err()).then(|| f.upright());
             // Une lettre en image avance d'un nombre entier de pixels
@@ -1411,7 +1411,7 @@ impl Fonts {
                 out.push(Glyph {
                     id: g.glyph_id,
                     font: f.clone(),
-                    adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else if f.face.bitmap { (p.x_advance as f32 * ka).round() } else { p.x_advance as f32 * ka },
+                    adv: if r.up { plain.filter(|_| p.y_advance != 0).unwrap_or(-p.y_advance as f32 * k) } else if f.face.bitmap { (p.x_advance as f32 * k).round() } else { p.x_advance as f32 * k },
                     xo: p.x_offset as f32 * k,
                     yo: -p.y_offset as f32 * k + lift,
                     cl: g.cluster,
@@ -1424,7 +1424,7 @@ impl Fonts {
     }
 }
 
-/// Largeurs des lettres d'une police variable, arrondies à l'unité avant la mise à l'échelle.
+/// Largeurs des lettres : arrondies à l'unité dans une police variable, puis à la taille coupée au 64e.
 struct Whole<'a> {
     font: ShaperFont<'a, 'a>,
     k: f32,

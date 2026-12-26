@@ -87,7 +87,7 @@ impl Env {
             self.clip = self.base.clone();
             return;
         }
-        self.clip = self.cols.iter().fold(self.base.clone(), |c, r| c.rect(m, &r.0))
+        self.clip = self.cols.iter().fold(self.base.clone(), |c, r| c.rect(m, &edges(&r.0)))
     }
     fn shift(&mut self, m: &H, o: (f32, f32), dry: bool) {
         if self.cols.is_empty() || o == (0.0, 0.0) {
@@ -1391,7 +1391,8 @@ impl<'a> Painter<'a> {
                         r.w = 1e6 - r.x
                     }
                 }
-                env.clip = self.clip_rect(&env.clip, &r);
+                // Le bord d'un morceau tombe sur un pixel entier, comme celui d'une boîte
+                env.clip = self.clip_rect(&env.clip, &edges(&r));
                 let t = if v { Rect::new(x, -1e6, f.w, 2e6) } else { Rect::new(-1e6, y, 2e6, f.h) };
                 env.cols = Rc::new(env.cols.iter().copied().chain([(r, t)]).collect())
             }
@@ -3587,7 +3588,12 @@ impl<'a> Painter<'a> {
                     }
                 }
             }
-            RK::Svg(n) => crate::svg::inline(self, out, *n, st, &c, m, &clip),
+            RK::Svg(n) => {
+                // Dessiné à sa taille exacte, puis posé sur les pixels entiers
+                let d = snap(&r);
+                let m = if d == r || d.empty() || r.empty() { *m } else { m.mul(&H::tr(d.x, d.y)).mul(&H::sc(d.w / r.w, d.h / r.h)).mul(&H::tr(-r.x, -r.y)) };
+                crate::svg::inline(self, out, *n, st, &c, &m, &clip)
+            }
             RK::Frame(p) => p.draw(self, out, m, &clip, &snap(&c)),
             RK::Paint(i) => self.draw_img(out, m, i, &snap(&c), &clip, st),
             RK::Empty => {}
@@ -4152,6 +4158,12 @@ fn blur_mirror(l: &Layer, s: f32) -> Layer {
 pub const HALO: Color = Color::WHITE;
 pub fn snap(r: &Rect) -> Rect {
     if r.w.abs() > 1e5 { *r } else { r.snap() }
+}
+/// Bords d'une colonne posés sur des pixels entiers ; les côtés ouverts restent au loin.
+fn edges(r: &Rect) -> Rect {
+    let f = |v: f32| if v.abs() > 9e5 { v } else { (v + 0.5).floor() };
+    let (x, y) = (f(r.x), f(r.y));
+    Rect::new(x, y, f(r.r()) - x, f(r.b()) - y)
 }
 /// Rectangle arrondi d'une boîte.
 pub fn rrect(st: &Style, r: &Rect) -> RRect {
