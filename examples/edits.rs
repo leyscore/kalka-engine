@@ -112,7 +112,7 @@ fn run() {
         println!("prepare {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
         let all = p.query_all("body *");
         let texts: Vec<usize> = all.iter().flat_map(|&n| p.children(n).to_vec()).filter(|&c| p.name(c).is_empty() && p.text(c).trim().len() > 3).collect();
-        let mut lap = |p: &mut kalka_engine::Page, name: &str, f: &dyn Fn(&mut kalka_engine::Page, usize)| {
+        let lap = |p: &mut kalka_engine::Page, name: &str, f: &dyn Fn(&mut kalka_engine::Page, usize)| {
             let mut v = vec![];
             let mut z = vec![];
             for i in 0..15 {
