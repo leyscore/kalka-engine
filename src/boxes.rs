@@ -1535,7 +1535,11 @@ impl<'a> Builder<'a> {
                 return nothing();
             }
             let mut s = (*self.control_style(st)).clone();
-            (s.ovx, s.ovy) = (Overflow::Hidden, Overflow::Hidden);
+            // Un côté libre, tenu par `aspect-ratio` : la vignette compte alors dans la hauteur
+            let free = st.width.is_auto() || st.height.is_auto();
+            if !free {
+                (s.ovx, s.ovy) = (Overflow::Hidden, Overflow::Hidden)
+            }
             let s = Rc::new(s);
             let mut bs = Style::child_of(&s, &self.c.init);
             bs.display = Disp::Block;
@@ -1546,8 +1550,12 @@ impl<'a> Builder<'a> {
                 bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
             }
             bs.border_box = true;
-            // Avec un côté libre, tenu par `aspect-ratio`, le cadre reprend les tailles écrites
-            (bs.width, bs.height) = if st.width.is_auto() || st.height.is_auto() { (st.width.clone(), st.height.clone()) } else { (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0))) };
+            (bs.ovx, bs.ovy) = (Overflow::Hidden, Overflow::Hidden);
+            (bs.width, bs.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)));
+            if free {
+                // Le cadre reprend les tailles écrites
+                (bs.width, bs.height, bs.min_w, bs.max_w, bs.min_h, bs.max_h) = (st.width.clone(), st.height.clone(), st.min_w.clone(), st.max_w.clone(), st.min_h.clone(), st.max_h.clone())
+            }
             let bs = Rc::new(bs);
             let mut kids = vec![];
             if !bare && (src || !alt.is_empty()) {
