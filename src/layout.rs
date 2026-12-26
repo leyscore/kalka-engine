@@ -528,6 +528,8 @@ pub struct L<'a> {
     pub guess: RefCell<Option<(usize, Vec<f32>, f32)>>,
     /// Colonnes de la ligne en cours, pour les flottants qu'elle contient
     pub line_fr: std::cell::Cell<Option<(f32, f32)>>,
+    /// Annotation coupée en cours de mise en page : sa boîte, et le morceau à poser
+    pub rt_part: std::cell::Cell<Option<(usize, usize, usize)>>,
     /// Une ligne orpheline est restée faute de place avant elle
     pub viol: std::cell::Cell<bool>,
     /// Coupure faite là où elle était à éviter
@@ -634,6 +636,7 @@ impl<'a> L<'a> {
             guess: RefCell::new(None),
             rows1: Default::default(),
             line_fr: Default::default(),
+            rt_part: Default::default(),
             viol: Default::default(),
             tied: Default::default(),
             loose: Default::default(),
@@ -1814,7 +1817,7 @@ impl<'a> L<'a> {
     }
     /// Met en page une boîte qui ouvre son propre contexte.
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
-        if cs.reach.is_some() {
+        if cs.reach.is_some() || self.rt_part.get().is_some_and(|p| p.0 == b.id) {
             return Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut Bfc::default(), 0.0, 0.0));
         }
         let o = |v: Option<f32>| v.map(|x| x.to_bits()).unwrap_or(0x7fc0_1234);

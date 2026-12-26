@@ -54,6 +54,8 @@ pub struct Ifc {
     empty: bool,
     /// Au moins une annotation
     ruby: bool,
+    /// Colonnes de ruby qui peuvent passer à la ligne : morceaux d'ouverture et de fermeture, coupes dans la base
+    rcut: Vec<(usize, usize, Vec<usize>)>,
     /// Au style de la première ligne
     fl: bool,
     /// Blancs ajoutés avant ces caractères, perdus si la ligne coupe là
@@ -667,6 +669,8 @@ struct Li {
 struct Pt {
     it: usize,
     off: usize,
+    /// Début de la suite d'une annotation coupée
+    rt: usize,
 }
 #[derive(Clone)]
 struct Snap {
@@ -680,6 +684,8 @@ struct Snap {
     top: f32,
     pend: usize,
     placed: usize,
+    /// Coupe dans la colonne de ruby qui précède : (rang, premier caractère, début de l'annotation, morceau)
+    ruby: Option<(usize, usize, usize, usize)>,
 }
 struct Broken {
     li: Vec<Li>,
@@ -691,6 +697,10 @@ struct Broken {
     placed: Vec<(f32, f32, Rc<Frag>, usize)>,
     pend: Vec<usize>,
     content: bool,
+    /// Morceaux d'annotation de cette ligne : (ouverture de la colonne, début, fin)
+    rts: Vec<(usize, usize, usize)>,
+    /// Colonnes sans ouverture ou sans fermeture sur cette ligne : premier et dernier morceaux
+    rcol: Vec<(usize, usize, usize)>,
 }
 struct Node {
     bx: Option<B>,
@@ -758,7 +768,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], opens: vec![], loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, fl, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], opens: vec![], loose: Default::default(), phrase: false, gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, rcut: vec![], fl, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -1178,6 +1188,22 @@ impl L<'_> {
             // Une base ne se sépare pas de son annotation
             for j in 0..f.it.len() {
                 if f.it[j].k == IK::Close && annot(&f.it[j].bx).is_some() {
+                    let n = f.it[j].up;
+                    let plain = |f: &Ifc, a: usize, z: usize| f.it[a..z].iter().all(|t| match t.k {
+                        IK::Open | IK::Close => annot(&t.bx).is_none(),
+                        k => k == IK::Text,
+                    });
+                    let mut up = f.it[n].up;
+                    while up != NO && annot(&f.it[up].bx).is_none() {
+                        up = f.it[up].up
+                    }
+                    if up == NO && plain(&f, n + 1, j) {
+                        let c: Vec<usize> = (f.it[n].a + 1..f.it[j].a).filter(|i| f.brk[*i] == 1).collect();
+                        let rt = self.ifc(annot(&f.it[j].bx).unwrap());
+                        if !c.is_empty() && plain(&rt, 0, rt.it.len()) {
+                            f.rcut.push((n, j, c))
+                        }
+                    }
                     for i in f.it[f.it[j].up].a + 1..f.it[j].a {
                         f.brk[i] = 0
                     }
@@ -1285,7 +1311,7 @@ impl L<'_> {
     fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>, fixed: &[(f32, f32, Rc<Frag>, usize)]) -> Broken {
         let before = (f.phrase && !f.loose.get()).then(|| bfc.clone());
         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
-        let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false };
+        let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false, rts: vec![], rcol: vec![] };
         // La limite (text-wrap: balance) rétrécit le bloc, flottants compris
         let lim = |o: &Broken| o.r - o.l - limit.map_or(0.0, |w| (cw - w).max(0.0)) - indent + 0.0158;
         let mut w = 0f32;
@@ -1298,12 +1324,16 @@ impl L<'_> {
         let mut edged = false;
         macro_rules! snap {
             ($pt:expr) => {
-                Snap { n: o.li.len(), w, pt: $pt, cut: None, hy: false, fl: bfc.fl.len(), top: bfc.top, pend: o.pend.len(), placed: o.placed.len() }
+                Snap { n: o.li.len(), w, pt: $pt, cut: None, hy: false, fl: bfc.fl.len(), top: bfc.top, pend: o.pend.len(), placed: o.placed.len(), ruby: None }
             };
         }
         let mut cand = snap!(start);
         let done = |mut o: Broken, s: Snap, bfc: &mut Bfc, me: &Self| -> Broken {
             o.li.truncate(s.n);
+            if let Some((c, p, r, i)) = s.ruby {
+                o.rcol.retain(|c| c.2 < s.n);
+                me.ruby_cut(f, &f.rcut[c], p, r, i, f32::NAN, true, &mut o);
+            }
             if let Some((it, a, e)) = s.cut {
                 let (_, w) = me.piece(f, &f.it[it], a, e);
                 o.li.push(Li { it, a, b: e, w: cq(w), k: LK::Text(s.hy) })
@@ -1315,21 +1345,56 @@ impl L<'_> {
             o.content = o.li.iter().any(|x| matches!(x.k, LK::Atom(..) | LK::Tab | LK::Br) || matches!(x.k, LK::Text(_)) && x.b > x.a || f.ruby && matches!(x.k, LK::Close) && annot(&f.it[x.it].bx).is_some());
             bfc.fl.truncate(s.fl);
             bfc.top = s.top;
+            if s.ruby.is_none() {
+                o.rcol.retain(|c| c.2 < s.n)
+            }
             o.pend.truncate(s.pend);
             o.placed.truncate(s.placed);
-            o.next = Some(s.pt);
+            if s.ruby.is_none() {
+                o.next = Some(s.pt)
+            }
             o
         };
         // Colonnes de ruby ouvertes (rang sur la ligne, largeur avant), et place à la fin de la dernière
         let mut cols: Vec<(usize, f32)> = vec![];
         let mut tail: Option<(&B, f32)> = None;
         let mut tab = 0.0;
+        // Colonne de ruby entière sur cette ligne, mais qui peut se couper si la suite ne tient pas
+        let mut whole: Option<Snap> = None;
+        // Suite d'une colonne coupée à la ligne d'avant
+        if let Some(c) = f.rcut.iter().find(|c| c.0 < i && i <= c.1) {
+            let e = self.ifc(annot(&f.it[c.0].bx).unwrap()).tx.len();
+            o.rts.push((c.0, start.rt, e));
+            o.li.push(Li { it: i, a: off, b: off, w: 0.0, k: LK::Text(false) });
+            cols.push((0, 0.0));
+            let l = lim(&o);
+            if self.ruby_cut(f, c, off.max(f.it[i].a), start.rt, i, l, true, &mut o) {
+                return o;
+            }
+            whole = Some(Snap { ruby: f.rcut.iter().position(|x| x.0 == c.0).map(|n| (n, off.max(f.it[i].a), start.rt, i)), ..snap!(start) })
+        }
+        // Seulement un morceau de cette annotation
+        let stop = self.rt_part.get().filter(|p| p.0 == b.id).map_or(usize::MAX, |p| p.2);
         while i < f.it.len() {
             let it = &f.it[i];
             let from = if off > it.a { off } else { it.a };
+            if stop < usize::MAX && it.k == IK::Text && from < stop && it.b >= stop {
+                let e = (from..stop).rev().find(|c| f.tx[*c] != ' ').map_or(from, |c| c + 1);
+                o.li.push(Li { it: i, a: from, b: e, w: cq(self.piece_w(f, it, from, e)), k: LK::Text(false) });
+                o.content = true;
+                break;
+            }
             if f.ruby {
                 match it.k {
                     IK::Open if annot(&it.bx).is_some() => {
+                        if let Some(c) = f.rcut.iter().find(|c| c.0 == i) {
+                            let back = best.is_some() || o.content && f.bk(it.a) > 0;
+                            let l = lim(&o) - w;
+                            if self.ruby_cut(f, c, it.a, 0, i, l, !back, &mut o) {
+                                return o;
+                            }
+                            whole = Some(Snap { ruby: f.rcut.iter().position(|x| x.0 == c.0).map(|n| (n, it.a, 0, i)), ..snap!(start) })
+                        }
                         cols.push((o.li.len(), w));
                         tail = None
                     }
@@ -1363,7 +1428,11 @@ impl L<'_> {
                     }
                     if let (true, Some(rt)) = (f.ruby, annot(&it.bx)) {
                         if let Some((n, w0)) = cols.pop() {
-                            let d = self.annot_w(rt) - (w - w0);
+                            let part = o.rts.iter().find(|r| r.0 == it.up).copied();
+                            if part.is_some() {
+                                o.rcol.push((it.up, n, o.li.len() - 1))
+                            }
+                            let d = self.part_w(rt, part) - (w - w0);
                             if n + 2 == o.li.len() && o.content && f.bk(it.a) > 0 {
                                 best = Some(cand.clone())
                             }
@@ -1386,11 +1455,18 @@ impl L<'_> {
                             }
                             o.content = true;
                             opened = false;
-                            edged = false
+                            edged = false;
+                            if let Some(s) = whole.take().filter(|_| f.bk(it.a) == 0) {
+                                let (c, p, r, _) = s.ruby.unwrap();
+                                let c = &f.rcut[c];
+                                if c.1 == i && (it.a - p > 4 || self.ifc(rt).tx.len() - r > 8) && c.2.iter().any(|e| *e > p) {
+                                    best = Some(s)
+                                }
+                            }
                         }
                     }
                     if !opened {
-                        cand = snap!(Pt { it: i + 1, off: 0 })
+                        cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                     }
                 }
                 IK::Oof => {
@@ -1400,7 +1476,7 @@ impl L<'_> {
                         opened = false
                     }
                     if !opened {
-                        cand = snap!(Pt { it: i + 1, off: 0 })
+                        cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                     }
                 }
                 IK::Float if fixed.iter().any(|p| p.3 == i) => {}
@@ -1432,7 +1508,7 @@ impl L<'_> {
                         o.pend.push(i)
                     }
                     if !opened {
-                        cand = Snap { pt: Pt { it: i + 1, off: 0 }, ..snap!(start) }
+                        cand = Snap { pt: Pt { it: i + 1, off: 0, rt: 0 }, ..snap!(start) }
                     }
                 }
                 IK::Br => {
@@ -1446,7 +1522,7 @@ impl L<'_> {
                         i += 1
                     }
                     if i < f.it.len() {
-                        o.next = Some(Pt { it: i, off: 0 })
+                        o.next = Some(Pt { it: i, off: 0, rt: 0 })
                     }
                     return o;
                 }
@@ -1469,7 +1545,7 @@ impl L<'_> {
                     o.content = true;
                     opened = false;
                     edged = false;
-                    cand = snap!(Pt { it: i + 1, off: 0 })
+                    cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
                 IK::Tab => {
                     if o.content && f.bk(it.a) > 0 {
@@ -1489,7 +1565,7 @@ impl L<'_> {
                     o.content = true;
                     opened = false;
                     edged = false;
-                    cand = snap!(Pt { it: i + 1, off: 0 })
+                    cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
                 IK::Text => {
                     let st = &it.st;
@@ -1500,7 +1576,7 @@ impl L<'_> {
                         }
                         if a == it.b {
                             if !opened {
-                                cand = snap!(Pt { it: i + 1, off: 0 })
+                                cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                             }
                             i += 1;
                             off = 0;
@@ -1570,7 +1646,7 @@ impl L<'_> {
                                     c = (cur + 1..=it.b).find(|p| f.gb[*p]).unwrap_or(it.b)
                                 }
                                 if c < it.b {
-                                    let s = Snap { cut: Some((i, a, c)), pt: Pt { it: i, off: c }, ..snap!(start) };
+                                    let s = Snap { cut: Some((i, a, c)), pt: Pt { it: i, off: c, rt: 0 }, ..snap!(start) };
                                     return done(o, s, bfc, self);
                                 }
                             }
@@ -1583,7 +1659,7 @@ impl L<'_> {
                         let hy = f.bk(e) == 2;
                         let sw = w + cq(f.px[e] - f.px[a]);
                         if !hy || sw + self.hyphen(st).2 <= av || best.is_none() {
-                            best = Some(Snap { cut: Some((i, a, e)), w: sw, hy, pt: Pt { it: i, off: e }, ..snap!(start) })
+                            best = Some(Snap { cut: Some((i, a, e)), w: sw, hy, pt: Pt { it: i, off: e, rt: 0 }, ..snap!(start) })
                         }
                         if over {
                             return done(o, best.unwrap(), bfc, self);
@@ -1595,7 +1671,7 @@ impl L<'_> {
                     o.content = true;
                     opened = false;
                     edged = false;
-                    cand = snap!(Pt { it: i + 1, off: 0 })
+                    cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
             }
             i += 1;
@@ -1613,7 +1689,12 @@ impl L<'_> {
         let wm = st.wm;
         let mut y = 0f32;
         let mut base: Option<(f32, f32)> = None;
-        let mut pt = Pt { it: 0, off: 0 };
+        let mut pt = Pt { it: 0, off: 0, rt: 0 };
+        let part = self.rt_part.get().filter(|p| p.0 == b.id);
+        if let Some((_, a, _)) = part {
+            pt.it = f0.it.iter().position(|t| t.k == IK::Text && t.b > a).unwrap_or(0);
+            pt.off = a
+        }
         // La suite d'une boîte en ligne coupée par un bloc n'est plus la première ligne
         let cont = b.anon && b.kids.first().is_some_and(|k| k.shell.is_some() && !k.edges.0);
         let mut first = !cont;
@@ -2122,7 +2203,7 @@ impl L<'_> {
         let count = |w: f32| -> usize {
             let mut n = 0;
             let mut bfc = bfc.clone();
-            let mut p = Pt { it: 0, off: 0 };
+            let mut p = Pt { it: 0, off: 0, rt: 0 };
             loop {
                 let f = if n == 0 { f1.unwrap_or(f0) } else { f0 };
                 let i = if (n == 0) != *hanging { ind } else { 0.0 };
@@ -2210,7 +2291,7 @@ impl L<'_> {
         };
         // Lignes telles qu'elles viennent
         let mut all: Vec<(Pt, bool, f32)> = vec![];
-        let mut p = Pt { it: 0, off: 0 };
+        let mut p = Pt { it: 0, off: 0, rt: 0 };
         let mut start = true;
         let mut para = 0;
         loop {
@@ -2294,6 +2375,10 @@ impl L<'_> {
         cur += ind;
         line += ind;
         let mut cols: Vec<(usize, f32, f32)> = vec![];
+        // Texte collé à ce qui précède : il ne passe pas seul à la ligne
+        let (mut glue, mut held) = (false, false);
+        // Débordement après une colonne, pour la largeur minimale
+        let mut thin_z: Option<f32> = None;
         let mut tail: Option<(&B, f32)> = None;
         // Ce qui est déjà posé, pour mesurer le texte avant une annotation
         let mut seen: Vec<Li> = vec![];
@@ -2318,7 +2403,9 @@ impl L<'_> {
                             let o = self.overhang(rt, z, self.ahead(b, &f, i, 0, line));
                             tab += o;
                             line -= o;
-                            if f.bk(it.a) == 0 {
+                            if let Some(z) = thin_z.take() {
+                                cur -= self.overhang(rt, z, self.ahead(b, &f, i, 0, line))
+                            } else if f.bk(it.a) == 0 {
                                 cur -= o
                             }
                         }
@@ -2349,12 +2436,40 @@ impl L<'_> {
                     if let (true, Some(rt)) = (f.ruby, annot(&it.bx)) {
                         if it.k == IK::Open {
                             tail = None;
-                            if content && f.bk(it.a) > 0 {
+                            // Le texte juste avant reste avec elle, sauf après une espace
+                            glue = content && tc == 0.0;
+                            if content && f.bk(it.a) > 0 && !glue {
                                 brk!()
                             }
-                            cols.push((i, cur, line))
+                            cols.push((i, cur, line));
+                            held = glue
                         } else if let Some((n, _, l0)) = cols.pop() {
                             let bw = line - l0;
+                            // Une colonne qui peut passer à la ligne ne compte que son plus grand morceau de base
+                            let cut = f.rcut.iter().find(|c| c.0 == n && (it.a - f.it[n].a > 4 || self.ifc(rt).tx.len() > 8));
+                            let mut thin = 0f32;
+                            thin_z = None;
+                            if let Some(c) = cut {
+                                let mut p = f.it[n].a;
+                                let mut seg = 0f32;
+                                for e in c.2.iter().copied().chain([it.a]) {
+                                    seg = seg.max(cq(f.px[(p..e).rev().find(|x| f.tx[*x] != ' ').map_or(p, |x| x + 1)] - f.px[p]));
+                                    p = e
+                                }
+                                // L'annotation déborde alors autour de ce morceau
+                                let aw = self.annot_w(rt);
+                                thin = bw - seg.max(aw);
+                                if aw > seg {
+                                    let (a, z, _) = spread(rt.st.ruby_align, aw - seg, 0);
+                                    if held {
+                                        cur -= self.overhang(rt, a, self.near(&f, seen.iter().rev().skip_while(|x| x.it >= n), true))
+                                    }
+                                    thin_z = Some(z);
+                                    tail = Some((rt, 0.0))
+                                }
+                            }
+                            cur -= thin;
+                            glue = cut.is_some();
                             let d = self.annot_w(rt) - bw;
                             if d > 0.0 {
                                 let li: Vec<Li> = f.it[n..i].iter().enumerate().filter(|t| t.1.k == IK::Text).map(|(k, t)| Li { it: n + k, a: t.a, b: t.b, w: 0.0, k: LK::Text(false) }).collect();
@@ -2363,7 +2478,9 @@ impl L<'_> {
                                 let (a, z, _) = spread(rt.st.ruby_align, d, ops.len());
                                 let o = self.overhang(rt, a, self.near(&f, seen.iter().rev().skip_while(|x| x.it >= n), true));
                                 line += d - o;
-                                cur += d - if f.bk(f.it[n].a) == 0 { o } else { 0.0 };
+                                if cut.is_none() {
+                                    cur += d - if held { o } else { 0.0 }
+                                }
                                 tail = Some((rt, z));
                                 tl = 0.0;
                                 tc = 0.0
@@ -2449,7 +2566,7 @@ impl L<'_> {
                         continue;
                     }
                     let any = !st.nowrap && (st.ov_wrap == OvWrap::Anywhere || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
-                    if content && (f.bk(a) > 0 || any && f.gb[a]) {
+                    if content && !std::mem::take(&mut glue) && (f.bk(a) > 0 || any && f.gb[a]) {
                         if f.bk(a) == 2 {
                             cur += self.hyphen(st).2
                         }
@@ -2530,22 +2647,32 @@ impl L<'_> {
         }
     }
     /// Annotations d'une ligne : les bases plus étroites s'écartent. Rend les colonnes et l'écart après chaque caractère.
-    fn rubies(&self, f: &Ifc, li: &mut [Li]) -> (Vec<Col>, HashMap<usize, f32>) {
+    fn rubies(&self, f: &Ifc, br: &Broken, li: &mut [Li]) -> (Vec<Col>, HashMap<usize, f32>) {
         let mut cols: Vec<Col> = vec![];
         let mut exp: HashMap<usize, f32> = Default::default();
         let mut open = vec![];
+        // Des morceaux ont pu s'ajouter à la fin (blancs mis à part) : la dernière colonne va jusqu'au bout
+        let end = |c: &(usize, usize, usize)| if c.2 + 1 == br.li.len() { li.len() - 1 } else { c.2 };
+        let part: Vec<_> = br.rcol.iter().map(|c| (c.0, c.1, end(c))).collect();
         for n in 0..li.len() {
-            if annot(&f.it[li[n].it].bx).is_none() {
+            let cut = part.iter().find(|c| c.2 == n);
+            if annot(&f.it[li[n].it].bx).is_none() && cut.is_none() {
                 continue;
             }
             match li[n].k {
                 LK::Open => open.push(n),
-                LK::Close => {
-                    let Some(o) = open.pop() else { continue };
-                    let rt = annot(&f.it[li[n].it].bx).unwrap();
+                LK::Close | LK::Text(_) => {
+                    let (o, it, rt) = if let Some(c) = cut {
+                        (c.1, c.0, br.rts.iter().find(|r| r.0 == c.0).copied())
+                    } else {
+                        let Some(o) = open.pop() else { continue };
+                        (o, f.it[li[n].it].up, None)
+                    };
+                    let part = rt;
+                    let rt = annot(&f.it[it].bx).unwrap();
                     let bw: f32 = li[o..n].iter().map(|x| x.w).sum();
-                    let d = self.annot_w(rt) - bw;
-                    let mut c = Col { o, c: n, ov: (0.0, 0.0) };
+                    let d = self.part_w(rt, part) - bw;
+                    let mut c = Col { o, c: n, ov: (0.0, 0.0), it, part };
                     if d > 0.0 {
                         let mut ops = vec![];
                         self.stretch(f, li, o, n, false, true, &mut ops);
@@ -2564,6 +2691,111 @@ impl L<'_> {
             }
         }
         (cols, exp)
+    }
+    /// Largeur d'une base de ruby à partir du caractère `p`, dans le morceau `i`.
+    fn base_w(&self, f: &Ifc, c: &(usize, usize, Vec<usize>), p: usize, i: usize) -> f32 {
+        f.it[i..=c.1].iter().map(|t| if t.k == IK::Text { cq(f.px[t.b] - f.px[p.max(t.a)]) } else { self.edge(t, 0.0) }).sum()
+    }
+    /// Largeur d'un morceau d'annotation.
+    fn part_w(&self, rt: &B, part: Option<(usize, usize, usize)>) -> f32 {
+        let Some((_, a, z)) = part else { return self.annot_w(rt) };
+        let f = self.ifc(rt);
+        if a == 0 && z >= f.tx.len() {
+            return self.annot_w(rt);
+        }
+        let mut e = z;
+        while e > a && f.tx[e - 1] == ' ' {
+            e -= 1
+        }
+        cq(f.px[e] - f.px[a])
+    }
+    /// Une base trop large passe à la ligne avec son annotation : la place se partage selon leurs largeurs.
+    /// `must` : rien d'autre ne peut passer à la ligne. Rend vrai si la ligne finit là.
+    #[allow(clippy::too_many_arguments)]
+    fn ruby_cut(&self, f: &Ifc, c: &(usize, usize, Vec<usize>), p: usize, r0: usize, i: usize, room: f32, must: bool, o: &mut Broken) -> bool {
+        let rt = annot(&f.it[c.0].bx).unwrap();
+        let rf = self.ifc(rt);
+        let rn = rf.tx.len();
+        let bw = self.base_w(f, c, p, i);
+        let aw = self.part_w(rt, Some((c.0, r0, rn)));
+        let total = bw.max(aw);
+        // Une colonne courte reste d'un seul tenant
+        // NaN : coupe demandée pour laisser passer la suite
+        let force = room.is_nan();
+        if total <= room || f.it[c.1].a - p <= 4 && rn - r0 <= 8 {
+            return false;
+        }
+        // Largeur de la base jusqu'à une coupe, sans l'espace de fin
+        let trim = |f: &Ifc, a: usize, mut e: usize| {
+            while e > a && f.tx[e - 1] == ' ' {
+                e -= 1
+            }
+            e
+        };
+        let wid = |e: usize| -> f32 { f.it[i..c.1].iter().take_while(|t| t.a < e).map(|t| if t.k == IK::Text { cq(f.px[trim(f, p.max(t.a), e.min(t.b))] - f.px[p.max(t.a)]) } else { self.edge(t, 0.0) }).sum() };
+        let lb = room * bw / total + 0.0158;
+        let cuts: Vec<usize> = c.2.iter().copied().filter(|e| *e > p).collect();
+        let Some(&least) = cuts.first() else { return false };
+        // Fin de l'annotation posée avec la base coupée là
+        let end = |cut: usize| {
+            let la = if force { aw * wid(cut) / bw } else { room * aw / total } + 0.0158;
+            let mut rs = (r0 + 1..rn).filter(|e| rf.bk(*e) == 1).chain([rn]).filter(|e| *e > r0);
+            let first = rs.next().unwrap_or(rn);
+            rs.filter(|e| self.part_w(rt, Some((c.0, r0, *e))) <= la).max().unwrap_or(first)
+        };
+        // Tient-elle, avec ce qui déborde de chaque côté ?
+        let fits = |cut: usize| {
+            let (w, r) = (wid(cut), self.part_w(rt, Some((c.0, r0, end(cut)))));
+            if r <= w {
+                return true;
+            }
+            let li: Vec<Li> = f.it[i..c.1].iter().enumerate().filter(|t| t.1.k == IK::Text && t.1.a < cut && t.1.b > p).map(|(k, t)| Li { it: i + k, a: p.max(t.a), b: cut.min(t.b), w: 0.0, k: LK::Text(false) }).collect();
+            let mut ops = vec![];
+            self.stretch(f, &li, 0, li.len(), false, true, &mut ops);
+            let (a, z, _) = spread(rt.st.ruby_align, r - w, ops.len());
+            let far = (f32::MAX, 0.0);
+            let near = if o.li.is_empty() { (0.0, 0.0) } else { self.near(f, o.li.iter().rev(), true) };
+            r - self.overhang(rt, a, near) - self.overhang(rt, z, far) <= room + 0.0158
+        };
+        let cut = if force {
+            *cuts.last().unwrap()
+        } else {
+            let tight = |e: &usize| wid(*e) <= lb;
+            match cuts.iter().copied().rev().find(|e| tight(e) && fits(*e)) {
+                Some(e) => e,
+                None if must => cuts.iter().copied().rev().find(tight).unwrap_or(least),
+                None => return false,
+            }
+        };
+        let end = end(cut);
+        let s = if o.rts.is_empty() { o.li.len() } else { 0 };
+        let mut k = i;
+        while k < c.1 {
+            let t = &f.it[k];
+            match t.k {
+                IK::Text if t.a < cut => {
+                    let a = p.max(t.a);
+                    let e = trim(f, a, cut.min(t.b));
+                    let w = if a == t.a && e == t.b { f.px[e] - f.px[a] } else { self.piece_w(f, t, a, e) };
+                    o.li.push(Li { it: k, a, b: e, w: cq(w), k: LK::Text(false) });
+                    if t.b > cut {
+                        break;
+                    }
+                }
+                IK::Open if t.a < cut => o.li.push(Li { it: k, a: t.a, b: t.b, w: self.edge(t, 0.0), k: LK::Open }),
+                IK::Close => o.li.push(Li { it: k, a: t.a, b: t.b, w: self.edge(t, 0.0), k: LK::Close }),
+                _ => break,
+            }
+            k += 1
+        }
+        let last = o.li.last().map_or(i, |l| l.it);
+        o.li.push(Li { it: last, a: cut, b: cut, w: 0.0, k: LK::Text(false) });
+        o.rts.clear();
+        o.rts.push((c.0, r0, end));
+        o.rcol.push((c.0, s, o.li.len() - 1));
+        o.content = true;
+        o.next = Some(Pt { it: k, off: if cut > f.it[k].a { cut } else { 0 }, rt: end });
+        true
     }
     fn annot_w(&self, rt: &B) -> f32 {
         let ma = self.margin(&rt.st, 0.0);
@@ -2749,7 +2981,7 @@ impl L<'_> {
                 hyph = Some((n, h))
             }
         }
-        let (cols, exp) = if f.ruby { self.rubies(f, &mut li) } else { (vec![], Default::default()) };
+        let (cols, exp) = if f.ruby { self.rubies(f, br, &mut li) } else { (vec![], Default::default()) };
         let total: f32 = li.iter().map(|x| x.w).sum();
         let avail = br.r - br.l;
         let last = br.next.is_none() || br.forced;
@@ -3289,7 +3521,10 @@ impl L<'_> {
             // (nœud, position, boîte, étendue au-dessus et au-dessous de sa ligne de base), étendue des bases
             let mut row = vec![];
             for (_, c) in cols.iter().enumerate().filter(|c| deep[c.0] == level) {
-                let rt = annot(&f.it[li[c.c].it].bx).unwrap();
+                let rt = annot(&f.it[c.it].bx).unwrap();
+                if c.part.is_some_and(|p| p.1 > 0 && p.1 >= p.2) {
+                    continue;
+                }
                 // Hors de la première ligne, elle n'en prend pas le style
                 let bare = (!f.fl && rt.fl.is_some()).then(|| {
                     let mut r = crate::boxes::clone(rt);
@@ -3298,7 +3533,10 @@ impl L<'_> {
                 });
                 let rt = bare.as_ref().unwrap_or(rt);
                 let under = rt.fl.as_ref().unwrap_or(&rt.st).ruby_under;
-                let nd = par[c.c];
+                let mut nd = par[c.c];
+                while nd != 0 && !nodes[nd].bx.as_ref().is_some_and(|x| Rc::ptr_eq(x, &f.it[c.it].bx)) {
+                    nd = nodes[nd].up
+                }
                 let mut e: Option<(f32, f32)> = None;
                 let mut text = false;
                 for l in leaves.iter().filter(|l| l.path.contains(&nd)) {
@@ -3314,7 +3552,9 @@ impl L<'_> {
                 let ma = self.margin(&rt.st, 0.0);
                 let x = x0 - l + ma[sd[3]];
                 let w = (x1 + r - ma[sd[1]] - x).max(0.0);
+                let old = self.rt_part.replace(c.part.map(|p| (rt.id, p.1, p.2)));
                 let fr = self.layout_new(rt, &Cs { fw: Some(w), ..Cs::new(w, None) });
+                self.rt_part.set(old);
                 let hh = fr.bs(wm);
                 let zb = fr.base.map_or(hh, |z| if wm == Wm::Vlr { hh - z.0 } else { z.0 });
                 let mut m = None;
@@ -3622,6 +3862,10 @@ fn lay_down(f: &mut Frag, slr: bool, back: bool) {
 }
 /// Colonne de ruby sur une ligne : morceaux d'ouverture et de fermeture, débordements au début et à la fin.
 struct Col {
+    /// Morceau d'ouverture dans le texte
+    it: usize,
+    /// Morceau d'annotation, si elle est coupée
+    part: Option<(usize, usize, usize)>,
     o: usize,
     c: usize,
     ov: (f32, f32),
