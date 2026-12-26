@@ -292,6 +292,8 @@ pub struct Probe {
     looks: Option<RefCell<Vec<Look>>>,
     /// Ne rien noter sur les fragments
     pub still: bool,
+    /// Fragments peints par un contexte qui n'est pas leur parent
+    runaway: RefCell<HashMap<usize, Vec<Rc<Frag>>>>,
     /// Garder aussi le fragment de chaque morceau de `placed`
     pub parts: Option<RefCell<Vec<Rc<Frag>>>>,
     pub before: Option<Before>,
@@ -1008,6 +1010,9 @@ impl<'a> Painter<'a> {
                             let mut z = vec![];
                             self.item(f, x, y, env, Some(ctx), &mut z);
                             self.fled.set(true);
+                            if let Some(b) = &self.probe {
+                                b.runaway.borrow_mut().entry(s).or_default().push(f.clone())
+                            }
                             self.escaped.borrow_mut().entry(s).or_default().extend(z);
                             return;
                         }
@@ -1038,6 +1043,9 @@ impl<'a> Painter<'a> {
                     let mut z = vec![];
                     self.item(f, x, y, env, Some(false), &mut z);
                     self.fled.set(true);
+                    if let Some(b) = &self.probe {
+                        b.runaway.borrow_mut().entry(*q).or_default().push(f.clone())
+                    }
                     self.escaped.borrow_mut().entry(*q).or_default().extend(z);
                     return;
                 }
@@ -2166,6 +2174,7 @@ impl<'a> Painter<'a> {
         let h = m.h();
         CUR.with(|c| c.borrow_mut().push(h));
         let bg = if f.bx.as_ref().is_some_and(|b| b.root) { self.root_bg.borrow_mut().take() } else { None };
+        let sheet = bg.is_some();
         if let Some((bm, bs, br, bf)) = bg {
             self.canvas_bg(out, &bm, &clip, &bs, &br, &bf)
         }
@@ -2177,10 +2186,12 @@ impl<'a> Painter<'a> {
         let mut s = Sub::default();
         let mut z = vec![];
         self.collect(f, x, y, &env, &mut s, &mut z, false);
+        let mut far: Vec<Rc<Frag>> = vec![];
         if let Some(b) = &f.bx {
             if let Some(e) = self.escaped.borrow_mut().remove(&b.id) {
                 z.extend(e)
             }
+            far.extend(self.probe.as_ref().and_then(|p| p.runaway.borrow_mut().remove(&b.id)).into_iter().flatten())
         }
         self.bind(&mut z);
         let (neg, pos): (Vec<ZItem>, Vec<ZItem>) = z.into_iter().partition(|i| i.z < 0);
@@ -2189,6 +2200,15 @@ impl<'a> Painter<'a> {
         // Le contour de la racine du contexte passe après ses enfants
         self.body(out, &s, &h);
         self.zs(out, pos, m, &|_| true);
+        if let Some(b) = &self.probe {
+            // Peints avec ce contexte, ils comptent dans sa zone ; le fond de page n'a pas de bord
+            for k in far {
+                b.add(Rc::as_ptr(f), k.ink.get())
+            }
+            if sheet {
+                b.add(Rc::as_ptr(f), Rect::new(-1e7, -1e7, 2e7, 2e7))
+            }
+        }
         CUR.with(|c| c.borrow_mut().pop());
     }
 

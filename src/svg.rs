@@ -1220,10 +1220,31 @@ impl S<'_> {
                 self.k.set(m.scale_of());
                 let runs = self.text(n, st, e);
                 let bb = runs.iter().fold(None, |a, r| uni(a, Some(r.bounds())));
-                for r in &runs {
-                    if r.st.vis == Vis::Visible {
-                        self.run(out, r, &bb, m, clip, e)
+                let mut a = 0;
+                while a < runs.len() {
+                    // Lettres à la suite, de même style : un seul trait de décoration
+                    let r = &runs[a];
+                    let mut b = a + 1;
+                    let mut w = r.g.adv;
+                    if !r.decos.is_empty() {
+                        while let Some(q) = runs.get(b) {
+                            let (o, p) = (r.m.at(w - r.g.xo, -r.g.yo), q.m.at(-q.g.xo, -q.g.yo));
+                            if !Rc::ptr_eq(&q.st, &r.st) || q.on || (o.0 - p.0).abs() > 0.01 || (o.1 - p.1).abs() > 0.01 || q.m.0[..2] != r.m.0[..2] {
+                                break;
+                            }
+                            w += q.g.adv;
+                            b += 1
+                        }
                     }
+                    if r.st.vis == Vis::Visible {
+                        self.deco(out, r, w, 0, &bb, m, clip, e);
+                        self.deco(out, r, w, 1, &bb, m, clip, e);
+                        for r in &runs[a..b] {
+                            self.run(out, r, &bb, m, clip, e)
+                        }
+                        self.deco(out, r, w, 2, &bb, m, clip, e)
+                    }
+                    a = b
                 }
             }
             "image" if vis => self.image(out, n, st, m, clip, e),
@@ -1535,15 +1556,16 @@ impl S<'_> {
         let (pw, ph) = (px(r.w, sx), px(r.h, sy));
         let k = H::sc(pw as f32 / r.w, ph as f32 / r.h);
         let mut e2 = Env { inst: false, ctx: e.ctx.clone(), ..e.clone() };
-        let mut cm = k.mul(&H::tr(-r.x, -r.y));
+        // Le contenu part du coin du carreau
+        let mut cm = k;
         if let Some(vb) = vbox(a("viewBox")) {
             if vb[2] == 0.0 || vb[3] == 0.0 {
                 return Pt::None;
             }
-            cm = cm.mul(&H::tr(r.x, r.y)).mul(&par(a("preserveAspectRatio"), vb, r.w, r.h));
+            cm = cm.mul(&par(a("preserveAspectRatio"), vb, r.w, r.h));
             e2.vp = (vb[2], vb[3])
         } else if a("patternContentUnits") == Some("objectBoundingBox") {
-            cm = cm.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y))
+            cm = cm.mul(&H::sc(b.w, b.h))
         }
         let mut l = Layer::new([0, 0, pw, ph]);
         let c = Clip { r: l.bounds(), m: None };
@@ -1859,26 +1881,6 @@ impl S<'_> {
     fn run(&self, out: &mut Layer, r: &Run, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         let t = m.mul(&r.m);
         let st = &r.st;
-        let (o, w) = (r.asc, r.g.adv);
-        let deco = |out: &mut Layer, k: u8| {
-            for d in r.decos.iter() {
-                let th = (d.font_size / 10.0).max(0.1);
-                let y = match k {
-                    0 if d.deco.under => (th / 2.0).max(1.0),
-                    1 if d.deco.over => -o,
-                    2 if d.deco.through => -o / 3.0 - th / 2.0,
-                    _ => continue,
-                };
-                let c = match self.server(&d.fill, d, d.fill_op, bb, m, e) {
-                    Pt::Solid(c) => c,
-                    _ => continue,
-                };
-                let c = d.deco.color.unwrap_or(c);
-                out.fill(&t, &rect_path(&Rect::new(0.0, y, w + 0.02, th)), false, clip, &crate::raster::solid(&c), Blend::Normal)
-            }
-        };
-        deco(out, 0);
-        deco(out, 1);
         for k in st.paint_order {
             match k {
                 0 => {
@@ -1902,7 +1904,45 @@ impl S<'_> {
                 _ => {}
             }
         }
-        deco(out, 2)
+    }
+    /// Traits de décoration (0 dessous, 1 dessus, 2 en travers) d'une suite de lettres large de `w`.
+    #[allow(clippy::too_many_arguments)]
+    fn deco(&self, out: &mut Layer, r: &Run, w: f32, k: u8, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
+        if w <= 0.0 {
+            return;
+        }
+        let t = m.mul(&r.m).mul(&H::tr(-r.g.xo, -r.g.yo));
+        let z = self.k.get().clamp(1e-3, 1e4);
+        for d in r.decos.iter() {
+            let raw = (d.font_size * z / 10.0).max(1.0);
+            let th = raw.floor();
+            let y = match k {
+                0 if d.deco.under => (raw / 2.0).ceil().max(1.0),
+                1 if d.deco.over => (-r.asc * z).round() - th,
+                2 if d.deco.through => (-r.asc * z / 3.0 - raw / 2.0).round(),
+                _ => continue,
+            };
+            let p = rect_path(&Rect::new(0.0, y / z, w, th / z));
+            for j in d.paint_order {
+                match j {
+                    0 => match (&d.deco.color, self.server(&d.fill, d, d.fill_op, bb, m, e)) {
+                        (_, Pt::None | Pt::Bad) => {}
+                        (Some(c), _) => out.fill(&t, &p, false, clip, &crate::raster::solid(c), Blend::Normal),
+                        (_, Pt::Solid(c)) => out.fill(&t, &p, false, clip, &crate::raster::solid(&c), Blend::Normal),
+                        (_, Pt::Sh(s)) => out.fill(&t, &p, false, clip, &Paint::Sh(&*s), Blend::Normal),
+                    },
+                    1 => {
+                        let w = d.stroke_w.raw(e.diag());
+                        if d.stroke == SvgPaint::None || w <= 0.0 {
+                            continue;
+                        }
+                        let s = Stroke { w, cap: d.line_cap, join: d.line_join, miter: d.miter, dash: d.dash.iter().map(|l| l.raw(e.diag())).collect(), off: d.dash_off.raw(e.diag()) };
+                        self.strok(out, &map(&p, &r.m.mul(&H::tr(-r.g.xo, -r.g.yo))), &s, d, bb, m, clip, e)
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
     fn gather(&self, n: NodeId, st: &Rc<Style>, e: &Env, tp: Option<usize>, decos: &Rc<Vec<Rc<Style>>>, t: &mut Txt) {
         if st.display == Disp::None || !self.fits(n) {
@@ -2063,20 +2103,25 @@ impl S<'_> {
                 self.c.dom.attr(*k, nm).map(|v| v.split([' ', ',', '\n', '\t', '\r']).filter(|x| !x.is_empty()).map_while(|x| self.len(x, s, base)).collect()).unwrap_or_default()
             };
             // Un accent combiné suit sa lettre : il n'a pas de place à lui
-            let at: Vec<usize> = (*a..b).filter(|i| *i == *a || !unicode_normalization::char::is_combining_mark(t.ch[*i].c)).collect();
+            let bare = |i: &usize| *i == *a || !unicode_normalization::char::is_combining_mark(t.ch[*i].c);
+            let at: Vec<Option<usize>> = (*a..b).map(|i| Some(i).filter(bare)).collect();
             for (i, v) in l("x", e.vp.0).into_iter().enumerate().take(at.len()) {
-                t.ch[at[i]].x = Some(v)
+                let Some(at) = at[i] else { continue };
+                t.ch[at].x = Some(v)
             }
             for (i, v) in l("y", e.vp.1).into_iter().enumerate().take(at.len()) {
-                t.ch[at[i]].y = Some(v)
+                let Some(at) = at[i] else { continue };
+                t.ch[at].y = Some(v)
             }
             for (i, v) in l("dx", e.vp.0).into_iter().enumerate().take(at.len()) {
-                t.ch[at[i]].dx = v;
-                t.ch[at[i]].pos = true
+                let Some(at) = at[i] else { continue };
+                t.ch[at].dx = v;
+                t.ch[at].pos = true
             }
             for (i, v) in l("dy", e.vp.1).into_iter().enumerate().take(at.len()) {
-                t.ch[at[i]].dy = v;
-                t.ch[at[i]].pos = true
+                let Some(at) = at[i] else { continue };
+                t.ch[at].dy = v;
+                t.ch[at].pos = true
             }
             let r = nums(self.c.dom.attr(*k, "rotate").unwrap_or(""));
             if let Some(z) = r.last() {

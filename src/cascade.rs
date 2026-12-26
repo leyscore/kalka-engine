@@ -2190,8 +2190,11 @@ impl<'a> Cascade<'a> {
             let mut r = Reach::default();
             for x in self.trees.values().flat_map(|t| &t.rules) {
                 r.all |= x.scope.is_some();
-                r.selector(&x.sel)
+                r.selector(&x.sel);
+                r.kin |= x.decls.iter().any(|d| d.has_var && crate::css::has_place(&d.value))
             }
+            // Une place parmi les frères écrite dans un attribut
+            r.kin |= self.dom.nodes.iter().any(|n| matches!(&n.kind, Kind::Element(e) if e.attr("style").is_some_and(|s| s.contains("sibling-"))));
             r
         })
     }

@@ -62,7 +62,7 @@ pub fn ramp(st: &[(f32, Color)], sp: Sp, hue: Hue) -> Vec<(f32, [f32; 4])> {
             let p = &st[i - 1];
             let direct = matches!(sp, Sp::Srgb | Sp::Legacy) && [p.1, s.1].iter().all(|c| c.is_legacy() || (c.s == Sp::Srgb && c.c.iter().all(|x| !x.is_nan()))) && !p.1.a.is_nan() && !s.1.a.is_nan();
             if !direct {
-                let n = 48;
+                let n = if matches!(sp, Sp::Hsl | Sp::Hwb | Sp::Lch | Sp::Oklch) { 240 } else { 48 };
                 // Les couleurs aux bornes suivent aussi l'espace (composantes « none »)
                 o.push((p.0, pmf(&mix(&p.1, &s.1, 0.0, sp, hue))));
                 for k in 1..n {
