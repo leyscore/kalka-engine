@@ -236,6 +236,11 @@ impl L<'_> {
         }
         let room = col_at(fr, y).2 - r;
         let a = Ax::new(wm, Dir::Ltr);
+        // Le bord haut d'une boîte ne se coupe pas
+        let e = f.bor[a.bs] + f.pad[a.bs];
+        if matches!(f.k, FK::Box) && !f.st.scrolls() && e > room + 0.02 {
+            return true;
+        }
         let (mut f, mut o, mut edge) = (f, 0f32, 0f32);
         for _ in 0..60 {
             if matches!(f.k, FK::Line | FK::Repl | FK::Col(..)) || f.kids.is_empty() {

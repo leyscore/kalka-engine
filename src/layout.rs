@@ -1520,7 +1520,14 @@ impl<'a> L<'a> {
                     if top_ && (1..log.len()).find(|i| log[*i]).is_some_and(|i| i < st.orphans as usize) {
                         self.viol.set(true)
                     }
-                    match crate::brk::lonely(&log, st.orphans as usize, st.widows as usize, crate::brk::within(fr, 0.0) == 0.0) {
+                    // Un bord bas qui ne tient pas sous la dernière ligne l'emmène avec lui
+                    let tail = || {
+                        let (n, k) = (log.len(), (st.widows as usize).max(1));
+                        let e = Self::next_col(fr, (r.0 - 0.03).max(0.0));
+                        let ok = bot > 0.0 && cs.fh.is_none() && hdef.is_none() && n > k && n - k >= (st.orphans as usize).max(1) && !log[n - k..].iter().any(|b| *b);
+                        (ok && r.0 <= e + 0.02 && r.0 + bot > e + 0.02).then_some(n - k)
+                    };
+                    match crate::brk::lonely(&log, st.orphans as usize, st.widows as usize, crate::brk::within(fr, 0.0) == 0.0).or_else(tail) {
                         Some(i) if !early.contains(&i) && early.len() < 6 => {
                             // Ce qui manquait à la première ligne repoussée, avant de déplacer les autres
                             let lines: Vec<(f32, f32)> = asm.v.iter().filter(|v| matches!(v.2.k, FK::Line)).map(|v| (v.1, v.2.bs(st.wm))).collect();
