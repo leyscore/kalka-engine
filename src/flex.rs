@@ -929,6 +929,7 @@ impl L<'_> {
             }
         }
         let ih = if cs.frag.is_some() && hdef.is_none() && cs.fh.is_none() { (h - top - bot).max(0.0) } else { ih };
+        let place: Vec<(f32, f32)> = if cs.frag.is_some() && crate::gaps::any(st) { asm.v.iter().take(put.len()).map(|k| (k.1 - top, k.2.bs(wm))).collect() } else { vec![] };
         // Positionnés : place statique selon les alignements
         for k in b.kids.iter().filter(|k| k.oof()) {
             let ks = &k.st;
@@ -967,7 +968,15 @@ impl L<'_> {
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base.map(|x| (x, lastb.unwrap_or(x))));
         if crate::gaps::any(st) {
-            let l = crate::gaps::flex(st, d.row, inner, &marks, &crate::gaps::cut(cs.frag.map(|f| (f.0, f.1 + top))));
+            let mut spans: Vec<Vec<(f32, f32, bool)>> = vec![];
+            if cs.frag.is_some() && d.row {
+                spans = vec![vec![]; marks.len()];
+                for (z, p) in put.iter().enumerate() {
+                    let (y, f) = &place[z];
+                    spans[p.0].push((*y, y + f, self.solid2(&items[p.1].b, wm)))
+                }
+            }
+            let l = crate::gaps::flex(st, d.row, inner, &marks, cs.frag.map(|f| (f.0, f.1 + top)), &spans);
             self.put_bars(&mut f, st, l, start, top)
         }
         f

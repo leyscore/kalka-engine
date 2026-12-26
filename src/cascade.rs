@@ -1434,6 +1434,12 @@ impl<'a> Cascade<'a> {
         if keep && let Some(a) = d.iter().rfind(|d| &*d.name == "all") {
             v.splice(0..0, OK.iter().map(|k| Decl { name: (*k).into(), ..a.clone() }));
         }
+        if keep {
+            // Une liste de couleurs ne passe pas par :visited
+            for d in v.iter_mut().filter(|d| &*d.name == "column-rule-color" && format!("{:?}", d.value).contains("Comma")) {
+                d.value = Rc::new(crate::css::tokenize("currentcolor"))
+            }
+        }
         Rc::new(v)
     }
     fn visited(&self, e: &Elem) -> bool {

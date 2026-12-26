@@ -89,6 +89,8 @@ pub struct Line {
     pub x: Vec<Cross>,
     /// Croisements aux deux bouts (boîte souple)
     pub ends: [Option<Cross>; 2],
+    /// Coupé pour une seule colonne, dont il peut déborder
+    pub own: bool,
 }
 /// Filet prêt à peindre, en coordonnées logiques : le long de l'axe, position, sens.
 pub struct Bar {
@@ -97,6 +99,7 @@ pub struct Bar {
     pub b: f32,
     pub pos: f32,
     pub st: Border,
+    pub own: bool,
 }
 /// Limite de colonne qui tombe dans l'espace [a, b], s'il y en a une.
 pub fn cut(fr: Option<(f32, f32)>) -> impl Fn(f32, f32) -> Option<f32> {
@@ -145,17 +148,20 @@ pub fn bars(st: &Style, ax: usize, l: &[Line]) -> Vec<Bar> {
             let off = |x: Option<Cross>, k: usize| {
                 let c = x.filter(|x| x.deco);
                 match (&g.inset[if c.is_some() { k + 2 } else { k }], c) {
-                    (Some(v), c) => v.raw(c.map(|c| c.w).unwrap_or(0.0)),
+                    (Some(v), _) => v.raw(x.map_or(0.0, |c| c.w)),
                     (None, Some(c)) => -(c.w + c.rw) / 2.0,
                     _ => 0.0,
                 }
             };
             // Bout qui donne sur une coupure de colonne : le filet va jusqu'à elle
             let end = if j + 1 < n { l.x[j].at } else { None };
-            let a = l.segs[i].a + off(if i > 0 { Some(l.x[i - 1]) } else { l.ends[0] }, 0);
+            let a = match i.checked_sub(1).and_then(|k| l.x[k].at) {
+                Some(e) => e + off(Some(Cross { deco: false, ..l.x[i - 1] }), 0),
+                None => l.segs[i].a + off(if i > 0 { Some(l.x[i - 1]) } else { l.ends[0] }, 0),
+            };
             let z = end.unwrap_or(l.segs[j].b) - off(if j + 1 < n { Some(l.x[j]) } else { l.ends[1] }, 1);
             if z > a {
-                out.push(Bar { ax, a, b: z, pos: l.pos, st: b.clone() })
+                out.push(Bar { ax, a, b: z, pos: l.pos, st: b.clone(), own: l.own })
             }
             i = j + 1
         }
@@ -174,7 +180,7 @@ pub fn both(st: &Style, l: [Vec<Line>; 2]) -> Vec<Bar> {
 }
 /// Grille : pistes (début, taille) par axe, éléments (début et nombre de pistes par axe).
 /// `cols` et `rows` sont les pistes ; un élément est (colonne, nb, rangée, nb).
-pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2], items: &[(usize, usize, usize, usize)], cut: &dyn Fn(f32, f32) -> Option<f32>) -> Vec<Bar> {
+pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2], items: &[(usize, usize, usize, usize)], cut: &dyn Fn(f32, f32) -> Option<f32>, tall: Option<f32>) -> Vec<Bar> {
     // Pistes repliées : leurs espaces n'en font qu'un
     let keep = |t: &[(f32, f32)], g: f32| -> Vec<usize> {
         let ok = |k: usize| t[k].1 > 0.0 || g <= 0.0 || !((k > 0 && (t[k].0 - t[k - 1].0 - t[k - 1].1).abs() < 0.01) || (k == 0 && t.len() > 1 && (t[1].0 - t[0].0 - t[0].1).abs() < 0.01) || (k + 1 < t.len() && (t[k + 1].0 - t[k].0).abs() < 0.01));
@@ -219,7 +225,24 @@ pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2],
                     Seg { a: o[ok[j]].0, b: o[ok[j]].0 + o[ok[j]].1, show, shut: shut[ax][k][j] }
                 })
                 .collect();
-            l[ax].push(Line { pos: (p.0 + p.1 + q.0) / 2.0, i: k, n: tk.len() - 1, segs, cut: ax == 1 && cut(p.0 + p.1, q.0).is_some(), x: vec![], ends: [None, None] })
+            l[ax].push(Line { pos: (p.0 + p.1 + q.0) / 2.0, i: k, n: tk.len() - 1, segs, cut: ax == 1 && cut(p.0 + p.1, q.0).is_some(), x: vec![], ends: [None, None], own: false })
+        }
+    }
+    if let Some(tall) = tall {
+        // Une rangée de colonnes coupée en deux n'a pas d'espace entre ses morceaux
+        let mut done = 0.0;
+        let real: Vec<bool> = (0..l[1].len()).map(|k| {
+            let r = rows[rk[k]];
+            done += r.1;
+            let real = rows[rk[k + 1]].0 - r.0 - r.1 > 0.02 || done > tall - 0.02;
+            if real { done = 0.0 }
+            real
+        }).collect();
+        let n = real.iter().filter(|r| **r).count().max(1);
+        let mut i = 0;
+        for (x, r) in l[1].iter_mut().zip(real) {
+            (x.i, x.n) = (i.min(n - 1), n);
+            i += r as usize
         }
     }
     // Croisements : ce que montre l'autre sens de part et d'autre
@@ -238,10 +261,31 @@ pub fn grid(st: &Style, cols: &[(f32, f32)], rows: &[(f32, f32)], gap: [f32; 2],
                 .collect()
         }
     }
-    both(st, l)
+    let mut v = both(st, l);
+    let cap = |k: usize| st.gaps.ax[0].inset[k].as_ref().map_or(0.0, |v| v.raw(0.0));
+    let (c0, c1) = (cap(0), cap(1));
+    if tall.is_none() && (c0 != 0.0 || c1 != 0.0) {
+        // Un filet coupé par une colonne a un bout de chaque côté
+        let mut out = vec![];
+        for b in v {
+            let (mut hi, mut end) = (b.b, b.b);
+            while let Some(e) = cut(b.a, hi - 0.05).filter(|e| b.ax == 0 && *e > b.a + 0.02) {
+                if end > e + c0 {
+                    out.push(Bar { ax: 0, a: e + c0, b: end, pos: b.pos, st: b.st.clone(), own: b.own })
+                }
+                (hi, end) = (e, e - c1)
+            }
+            if end > b.a {
+                out.push(Bar { b: end, ..b })
+            }
+        }
+        v = out
+    }
+    v
 }
 /// Boîte souple : une ligne = (début, fin sur l'axe transversal, éléments (début, fin) dans l'ordre de placement).
-pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32)>)], cut: &dyn Fn(f32, f32) -> Option<f32>) -> Vec<Bar> {
+pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32)>)], fr: Option<(f32, f32)>, spans: &[Vec<(f32, f32, bool)>]) -> Vec<Bar> {
+    let cut = &cut(fr);
     let (ia, la) = if row { (0, 1) } else { (1, 0) };
     let nl = lines.len();
     let ng: usize = lines.iter().map(|l| l.2.len().saturating_sub(1)).sum();
@@ -274,12 +318,40 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
                 }
             }
         }
+        if let Some(fr) = fr.filter(|_| row && !spans.is_empty()) {
+            // Colonne par colonne : un filet avant chaque élément qui s'y trouve, sauf le premier de la ligne à l'écran
+            let back = l.2.len() > 1 && l.2[0].0 > l.2[1].0;
+            let (c0, c1) = (crate::brk::col_at(fr, l.0).0, crate::brk::col_at(fr, (l.1 - 0.03).max(l.0)).0);
+            for c in c0..=c1 {
+                let (s, h) = crate::brk::col_n(fr.0, c);
+                let (s, e) = (s - fr.1, s + h - fr.1);
+                let mut z = l.1.min(e);
+                let here: Vec<usize> = (0..spans[k].len())
+                    .filter(|i| {
+                        let v = spans[k][*i];
+                        let top = crate::brk::col_at(fr, v.0).0;
+                        if v.2 && top == c {
+                            z = z.max(v.1)
+                        }
+                        if v.2 { top == c } else { v.0 < e - 0.02 && v.1 > s + 0.02 }
+                    })
+                    .collect();
+                for i in here.iter().filter_map(|i| if back { Some(*i) } else { i.checked_sub(1) }).filter(|i| *i < gaps[k].len()) {
+                    let (a, b) = gaps[k][i];
+                    let ends = [if c == c0 { p } else { None }.filter(|x| x.deco), if c == c1 { n } else { None }.filter(|x| x.deco)];
+                    out[ia].push(Line { pos: (a + b) / 2.0, i: g + i, n: ng, segs: vec![Seg { a: l.0.max(s), b: z, show: true, shut: false }], cut: false, x: vec![], ends, own: true })
+                }
+            }
+            g += gaps[k].len();
+            continue;
+        }
         for (a, b) in &gaps[k] {
-            out[ia].push(Line { pos: (a + b) / 2.0, i: g, n: ng, segs: vec![Seg { a: l0, b: l1, show: true, shut: false }], cut: !row && cut(*a, *b).is_some(), x: vec![], ends: [p, n] });
+            out[ia].push(Line { pos: (a + b) / 2.0, i: g, n: ng, segs: vec![Seg { a: l0, b: l1, show: true, shut: false }], cut: !row && cut(*a, *b).is_some(), x: vec![], ends: [p, n], own: false });
             g += 1
         }
     }
-    let brk = st.gaps.ax[la].brk == 2;
+    // Des morceaux qui se rejoignent aux croisements ne font qu'un filet
+    let brk = st.gaps.ax[la].brk == 2 && !(st.gaps.ax[la].inset[2].is_none() && st.gaps.ax[la].inset[3].is_none());
     for k in 0..nl.saturating_sub(1) {
         let (a, b) = cross(k, k + 1);
         let mut segs = vec![];
@@ -303,7 +375,7 @@ pub fn flex(st: &Style, row: bool, inner: f32, lines: &[(f32, f32, Vec<(f32, f32
             }
         }
         segs.push(Seg { a: at, b: inner, show: true, shut: false });
-        out[la].push(Line { pos: (a + b) / 2.0, i: k, n: nl - 1, segs, cut: row && cut(a, b).is_some(), x, ends: [None, None] })
+        out[la].push(Line { pos: (a + b) / 2.0, i: k, n: nl - 1, segs, cut: row && cut(a, b).is_some(), x, ends: [None, None], own: false })
     }
     both(st, out)
 }

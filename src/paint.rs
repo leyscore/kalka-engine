@@ -108,7 +108,8 @@ enum Op {
     Deco(Rc<Frag>, f32, f32, Clip),
     Cells(Rc<Frag>, f32, f32, Clip),
     Collapsed(Rc<Frag>, f32, f32, Clip),
-    Rules(Rc<Frag>, f32, f32, Clip),
+    /// Filets ; découpe de chacun quand certains débordent de leur colonne
+    Rules(Rc<Frag>, f32, f32, Clip, Option<Box<Vec<Option<Clip>>>>),
     Text(Rc<Frag>, f32, f32, Clip, Rc<Vec<Deco1>>, f32, usize),
     Repl(Rc<Frag>, f32, f32, Clip),
     Ctl(Rc<Frag>, f32, f32, Clip),
@@ -1482,7 +1483,21 @@ impl<'a> Painter<'a> {
             }
         }
         if vis && (own || !f.bars.is_empty()) && (!f.bars.is_empty() || !f.rules.is_empty() && !matches!(f.k, FK::Inline(..)) && !is_fieldset(f.bx.as_ref().unwrap())) {
-            sub.bgs.push(Op::Rules(f.clone(), x, y, env.clip.clone()))
+            // Un filet propre à une colonne en déborde ; les autres s'y coupent
+            let own = (!env.cols.is_empty() && f.bars.iter().any(|b| b.2 & 2 != 0)).then(|| {
+                Box::new(
+                    f.bars
+                        .iter()
+                        .map(|(r, _, k)| {
+                            let r = r.off(x, y);
+                            let v = st.wm.vertical();
+                            let r = if *k & 2 == 0 { r } else if v { Rect::new(r.x + if st.wm.flipped() { r.w - 0.5 } else { 0.0 }, r.y, 0.5, r.h) } else { Rect::new(r.x, r.y, r.w, 0.5) };
+                            if *k & 2 == 0 { Some(env.clip.clone()) } else { env.whole(&r, v) }
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            });
+            sub.bgs.push(Op::Rules(f.clone(), x, y, env.clip.clone(), own))
         }
         env.cur = id;
         for k in &f.kids {
@@ -1745,7 +1760,7 @@ impl<'a> Painter<'a> {
                 }
                 Op::Cells(f, x, y, c) => (f, *x, *y, c, f.cellbg.iter().fold(Rect::new(*x, *y, f.w, f.h), |a, z| a.union(&z.1.off(*x, *y))), 2.0),
                 Op::Collapsed(f, x, y, c) => (f, *x, *y, c, f.cborders.iter().fold(Rect::new(*x, *y, f.w, f.h), |a, z| a.union(&z.0.off(*x, *y))), 2.0),
-                Op::Rules(f, x, y, c) => {
+                Op::Rules(f, x, y, c, _) => {
                     let r = f.bars.iter().map(|b| b.0).chain(f.rules.iter().map(|r| r.0)).fold(Rect::new(*x, *y, f.w, f.h), |a, z| a.union(&z.off(*x, *y)));
                     (f, *x, *y, c, r, 20.0)
                 }
@@ -1862,14 +1877,22 @@ impl<'a> Painter<'a> {
                         border::bar(out, m, &r, s, col, *hz, if *hz { 0 } else { 3 }, c, Blend::Normal)
                     }
                 }
-                Op::Rules(f, x, y, c) => {
+                Op::Rules(f, x, y, c, own) => {
                     let tone = |s| match s {
                         BStyle::Inset => BStyle::Ridge,
                         BStyle::Outset => BStyle::Groove,
                         s => s,
                     };
-                    for (r, b, v) in &f.bars {
-                        border::bar(out, m, &snap(&r.off(*x, *y)), tone(b.s), &b.c.unwrap_or(f.st.color), !*v, if *v { 3 } else { 0 }, c, Blend::Normal)
+                    for (i, (r, b, v)) in f.bars.iter().enumerate() {
+                        let c = match own {
+                            Some(w) => match &w[i] {
+                                Some(c) => c,
+                                None => continue,
+                            },
+                            None => c,
+                        };
+                        let v = *v & 1 != 0;
+                        border::bar(out, m, &snap(&r.off(*x, *y)), tone(b.s), &b.c.unwrap_or(f.st.color), !v, if v { 3 } else { 0 }, c, Blend::Normal)
                     }
                     for (r, v) in &f.rules {
                         let b = if *v == !f.st.wm.vertical() { &f.st.col_rule } else { &f.st.row_rule };

@@ -1784,6 +1784,12 @@ impl L<'_> {
                     let y1 = y;
                     let push = lh > 0.0 && Self::crosses((fr.0, fr.1), y, lh);
                     if push || must {
+                        if push {
+                            let need = y + lh - Self::next_col(fr, y);
+                            if need > 0.0 {
+                                self.short.set(self.short.get().min(need))
+                            }
+                        }
                         y = if push { Self::push(fr, y, if ctrim.0 { all - tail - hi } else { lh }) } else { Self::next_col(fr, y) }
                     }
                     cut = all > 0.0 && head(y);

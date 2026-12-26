@@ -1262,7 +1262,12 @@ impl L<'_> {
                 let s0 = rp0[r].0;
                 let g0 = if r > 0 { (s0 - rp0[r - 1].0 - rp0[r - 1].1).max(0.0).min(if sub.ax[0].is_some() { f32::MAX } else { gap[0] }) } else { 0.0 };
                 // Un élément à cheval sur cet espace le porte jusque dans la colonne suivante
-                let g0 = if pl.items.iter().any(|g| (g.s[0] as usize) < r && r < (g.s[0] + g.n[0]) as usize) { 0.0 } else { g0 };
+                let subg = |k: &Bx| k.st.display.is_grid() && k.st.trows.subgrid;
+                let over = |sub: bool| pl.items.iter().any(|g| subg(&g.b) == sub && (g.s[0] as usize) < r && r < (g.s[0] + g.n[0]) as usize);
+                // Les voisins d’un élément à cheval montent jusqu’à la coupure, les pistes restent
+                let p = s0 + dl - g0;
+                let lift = if g0 > 0.0 && (over(true) || over(false)) && crate::brk::within(fr, p) == 0.0 && fr.1 + p > 0.01 { g0 } else { 0.0 };
+                let g0 = if over(true) || over(false) { 0.0 } else { g0 };
                 let mut dl_ = dl;
                 crate::brk::skip_gap(fr, s0, g0, must, false, &mut dl_);
                 dl = dl_;
@@ -1274,13 +1279,13 @@ impl L<'_> {
                         let (_, aw) = area(&cp, g.s[1] as usize, g.n[1] as usize);
                         let (_, ah) = area(&rp0, g.s[0] as usize, g.n[0] as usize);
                         let old = orig[*z].1.clone();
-                        let y0 = orig[*z].0 - top + dl;
+                        let y0 = orig[*z].0 - top + dl - lift;
                         let sub_ = k.st.display.is_grid() && k.st.trows.subgrid;
                         let auto = sz(&k.st, !v).is_auto() && !sub_;
                         let hard = (g.s[0]..g.s[0] + g.n[0]).all(|r| !soft(r as usize));
                         let auto = auto && !(hard && self_al(k, false).k == Al::Stretch);
                         let str_ = self_al(k, false).k == Al::Stretch && !k.st.margin[a.bs].is_auto() && !k.st.margin[a.be].is_auto();
-                        let (fw, fh) = (old.is(wm), old.bs(wm));
+                        let (fw, fh) = (old.is(wm), old.bs(wm) + if str_ && sz(&k.st, !v).is_auto() && !sub_ { lift } else { 0.0 });
                         let (y, f) = self.lay_brk(k, wm, fr, y0, fh, auto, str_, &old, &|b, at| {
                             self.item_frag.set(at);
                             self.lay_item(st, k, aw, Some(ah), Some(fw), b, true, false)
@@ -1497,7 +1502,7 @@ impl L<'_> {
         // Filets entre les pistes
         if crate::gaps::any(st) {
             let it: Vec<_> = pl.items.iter().map(|g| (g.s[1] as usize, g.n[1] as usize, g.s[0] as usize, g.n[0] as usize)).collect();
-            let l = crate::gaps::grid(st, &cp, &rp, [gap[1], gap[0]], &it, &crate::gaps::cut(cs.frag.map(|f| (f.0, f.1 + top))));
+            let l = crate::gaps::grid(st, &cp, &rp, [gap[1], gap[0]], &it, &crate::gaps::cut(cs.frag.map(|f| (f.0, f.1 + top))), None);
             self.put_bars(&mut f, st, l, start, top)
         }
         f

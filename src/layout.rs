@@ -183,7 +183,8 @@ pub struct Frag {
     /// Filets entre colonnes : (rectangle, vertical ?)
     pub rules: Thin<(Rect, bool)>,
     /// Filets des espaces : rectangle, trait, vertical
-    pub bars: Thin<(Rect, Border, bool)>,
+    /// Rectangle, trait, bits : 1 vertical, 2 propre à une colonne
+    pub bars: Thin<(Rect, Border, u8)>,
     /// Bordures fusionnées d'un tableau : (rectangle, bordure, couleur, horizontal)
     pub cborders: Thin<(Rect, Border, crate::color::Color, bool)>,
     /// Bandes de fond des rangées et colonnes d'un tableau : (rectangle du fond, zone peinte, style)
@@ -2968,7 +2969,7 @@ impl<'a> L<'a> {
         // Hauteur imposée des colonnes, et rangées de colonnes
         let rowh = st.col_height.or(if st.col_wrap == 1 { hdef } else { None });
         let wrap = (st.col_wrap == 1 || (st.col_wrap == 0 && rowh.is_some())) && rowh.is_some();
-        let rgap = if wrap { st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size) } else { 0.0 };
+        let rgap = if wrap || st.col_wrap == 1 { st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size) } else { 0.0 };
         // Dans des colonnes : une rangée par colonne du dehors
         let ofr2 = cs.frag.map(|f| (f.0, f.1 + top));
         let ofr = cs.frag.filter(|_| rowh.is_none() && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + top));
@@ -3243,10 +3244,37 @@ impl<'a> L<'a> {
                     v.push(h);
                     crate::brk::band(&v)
                 };
+                // Rangées aux coupures imposées : chacune a la hauteur de ses propres colonnes
+                let rows = wrap || st.col_wrap == 1 && !bounded;
+                let mut plan: Vec<(f32, f32)> = vec![];
+                if rows && balance && rfr.is_none() && ofr.is_none() && inner.kids.iter().any(|k| has_forced(k, 0)) {
+                    let big = crate::brk::band(&[1e6]);
+                    let v = self.fills(&run(Some(big)), wm, big);
+                    let most = rowh.unwrap_or(1e6);
+                    if v.len() > nn && v.iter().take((v.len() - 1) / nn * nn).all(|h| *h <= most + 0.01) {
+                        let mut t = y;
+                        for c in v.chunks(nn) {
+                            let mut n = vec![1f32; c.len()];
+                            for _ in c.len()..nn {
+                                let i = (0..c.len()).max_by(|a, b| (c[*a] / n[*a]).total_cmp(&(c[*b] / n[*b])).then(b.cmp(a))).unwrap();
+                                n[i] += 1.0
+                            }
+                            let x = c.iter().zip(&n).map(|(c, n)| c / n).fold(1.0, f32::max).min(most.max(1.0));
+                            plan.push((t, x));
+                            t += rowh.unwrap_or(x) + rgap
+                        }
+                        k = plan.len() - 1;
+                        let hs: Vec<f32> = plan.iter().enumerate().flat_map(|(r, p)| std::iter::repeat_n(p.1, if r < k { nn } else { 1 })).collect();
+                        hb = crate::brk::band(&hs);
+                        f = run(Some(hb))
+                    }
+                }
+                let wrap = wrap || !plan.is_empty();
+                let row_at = |y0: f32, r: usize| plan.get(r).map_or_else(|| row_at(y0, r), |p| (p.0, p.1, false));
                 let lastr = row_at(y, k);
                 let avail = bounded.then_some(lastr.1);
                 let mut h = if solo > 0.0 { solo } else { lastr.1 };
-                if balance {
+                if balance && plan.is_empty() {
                     let done = if k > 0 { crate::brk::col_n(hb, k * nn).0 } else { 0.0 };
                     let (tot, tall) = if k > 0 {
                         ((self.extent(&f, wm, true, Some(hb)) - done).max(0.0), self.tallest(&f, wm, done))
@@ -3286,13 +3314,12 @@ impl<'a> L<'a> {
                     self.tied.set(false);
                     f = run(Some(hb));
                     let mut tries = 0;
-                    while (self.tied.replace(false) || count(&f, hb, true) > most
+                    while tot > 0.0 && (self.tied.replace(false) || count(&f, hb, true) > most
                         // Rien ne permet de couper avant le tout premier contenu
                         || k == 0 && self.head_at(&f, wm).is_some_and(|l| l >= h - 0.02)) && avail.is_none_or(|m| h < m) && tries < 400 {
                         let top = self.short_top.replace(f32::MAX);
                         let step = self.shortage(&f, wm, hb, k * nn).map_or(f32::MAX, |s| s.min(top)).min(self.short.replace(f32::MAX));
-                        let step = if step < 1e6 { step.max(1.0) } else { 1.0 };
-                        let mut next = (h + step - 0.03).ceil();
+                        let mut next = if step < 1e6 { up(h + step.max(1.0 / 64.0)) } else { (h + 0.97).ceil() };
                         if let Some(m) = avail {
                             next = next.min(m.max(1.0))
                         }
@@ -3316,7 +3343,7 @@ impl<'a> L<'a> {
                 let endc = used.max(kr * nn + 1);
                 let rest = (self.extent(&f, wm, true, Some(hb)) - col(kr * nn).0).max(0.0).min(h);
                 let one = endc <= kr * nn + 1;
-                let last_h = if rowh.is_some() && (wrap || !balance) && si + 1 == ns { if rowh.is_some_and(|h| h < 1.0) { 0.0 } else { lastr.1 } } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
+                let last_h = if rowh.is_some() && (wrap || !balance) && si + 1 == ns { if rowh.is_some_and(|h| h < 1.0) { 0.0 } else if plan.is_empty() { lastr.1 } else { rowh.unwrap_or(0.0) } } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
                 let seg_h = row_at(y, kr).0 - y + last_h;
                 if base.is_none() {
                     // Ramenée à la colonne où elle tombe
@@ -3422,6 +3449,7 @@ impl<'a> L<'a> {
         y += s.sum();
         // Filets de tous les espaces : autant que dans la partie qui a le plus de colonnes
         let most = parts.iter().map(|s| s.0).max().filter(|_| st.gaps.ax[0].vis == 1);
+        let mut last: Option<f32> = None;
         for (nc, rows, it) in parts {
             let cols: Vec<(f32, f32)> = (0..most.unwrap_or(nc)).map(|i| (i as f32 * (colw + gap), colw)).collect();
             let mut gs = (**st).clone();
@@ -3429,17 +3457,24 @@ impl<'a> L<'a> {
             if g.ax[0].brk == 0 {
                 g.ax[0].brk = 2
             }
-            if g.ax[1].brk == 0 {
+            // Des morceaux qui se rejoignent aux croisements ne font qu'un filet
+            if g.ax[1].brk == 0 || g.ax[1].inset[2].is_none() && g.ax[1].inset[3].is_none() {
                 g.ax[1].brk = 1
             }
             if g.ax[0].vis == 0 {
                 g.ax[0].vis = 3
             }
-            let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2));
+            let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2), Some(rowh.unwrap_or(0.0)));
             if gs.gaps.ax[0].brk == 1 {
                 // Filets sans interruption : ils traversent les éléments qui couvrent toutes les colonnes
                 l.retain(|b| b.ax == 1);
                 thru.push((nc, rows, it))
+            } else if most.is_some() {
+                // Au-delà des colonnes de la boîte, aucun titre n'interrompt les filets
+                if let (Some(e), Some(t)) = (last, rows.first().map(|r| r.0)) {
+                    l.iter_mut().filter(|b| b.ax == 0 && b.pos > cw && (b.a - t).abs() < 0.02).for_each(|b| b.a = e)
+                }
+                last = rows.last().map(|r| r.0 + r.1)
             }
             bars.extend(l)
         }
@@ -3455,7 +3490,7 @@ impl<'a> L<'a> {
             if g.ax[0].vis == 0 {
                 g.ax[0].vis = 3
             }
-            let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2));
+            let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2), Some(rowh.unwrap_or(0.0)));
             for b in &mut l {
                 if let Some(k) = rows.iter().position(|r| r.0 == b.a).filter(|k| *k > 0) {
                     b.a = rows[k - 1].0 + rows[k - 1].1
@@ -3599,7 +3634,8 @@ impl<'a> L<'a> {
                             *best = best.min(need)
                         }
                     } else if e > c.1 + c.2 && c.0 >= from {
-                        *best = best.min(1f32.max((e - c.1 - c.2) / 16.0))
+                        let need = e - c.1 - c.2;
+                        *best = best.min(if b - c.1 > 0.02 { need } else { 1f32.max(need / 16.0) })
                     }
                     *prev = prev.max(e)
                 } else {
@@ -3841,7 +3877,7 @@ impl<'a> L<'a> {
             let rw = b.st.width();
             let (i, bb, wi, wb) = if b.ax == 0 { (start + b.pos - rw / 2.0, top + b.a, rw, b.b - b.a) } else { (start + b.a, top + b.pos - rw / 2.0, b.b - b.a, rw) };
             let (x, y) = Asm::phys(st.wm, st.dir, i, bb, wi, wb, w, h);
-            f.bars.push((if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }, b.st, (b.ax == 0) != v))
+            f.bars.push((if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }, b.st, ((b.ax == 0) != v) as u8 | (b.own as u8) << 1))
         }
     }
     /// None quand l'élément ne doit pas se voir (position-visibility).

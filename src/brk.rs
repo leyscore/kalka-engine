@@ -327,6 +327,10 @@ impl L<'_> {
             let flow = |k: &&Kid| !k.f.st.is_abs() && !matches!(k.f.k, FK::Text(_)) && k.f.bx.as_ref().is_none_or(|b| !b.floating());
             let Some(k) = f.kids.iter().filter(flow).min_by(|a, b| pos(a).total_cmp(&pos(b))) else { return false };
             o += pos(k);
+            // Posé après une rangée vide : la grille a déjà commencé
+            if f.st.display.is_grid() && !matches!(k.f.st.gline[0].n, 0 | 1) && !k.f.st.gline[0].span {
+                return false;
+            }
             // Dans un flex ou une grille, une grande marge l'amène là sans qu'il ait été poussé
             if f.st.display.is_flex() || f.st.display.is_grid() {
                 if let Size::Len(l) = &k.f.st.margin[a.bs] {
