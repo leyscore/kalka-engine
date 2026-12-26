@@ -1,4 +1,5 @@
 //! Polices : recherche, choix, mesures et mise en forme du texte.
+use crate::css::{no_ws, split_comma, tokenize, T};
 use crate::style::*;
 use harfrust::{Buffer, Direction, Feature, Font, Script, ShapeOptions, ShaperFont, Tag};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size as FSize};
@@ -239,6 +240,8 @@ struct Entry {
     over: [Option<f32>; 3],
     size_adj: f32,
     web: bool,
+    /// Nom donné par @font-face
+    fam: Arc<str>,
     /// Régions demandées par @font-face
     vars: Arc<Vec<([u8; 4], f32)>>,
     feats: Arc<Vec<([u8; 4], u32)>>,
@@ -250,6 +253,7 @@ pub struct Pick {
     pub f: Rc<SFont>,
     ranges: Arc<Vec<(u32, u32)>>,
     pub feats: Arc<Vec<([u8; 4], u32)>>,
+    web: bool,
 }
 impl Pick {
     fn covers(&self, c: u32) -> bool {
@@ -339,6 +343,47 @@ fn scan(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+type Palette = Option<(u16, Vec<(u16, [f32; 4])>)>;
+/// Couleurs d'une palette de police, celles de la page par-dessus.
+pub fn colors(f: &FontRef, p: &Palette) -> Vec<[f32; 4]> {
+    let mut o = vec![];
+    if let Ok(cp) = f.cpal() {
+        let base = p.as_ref().map_or(0, |p| p.0) as usize;
+        let start = cp.color_record_indices().get(base).or(cp.color_record_indices().first()).map_or(0, |v| v.get() as usize);
+        if let Some(Ok(r)) = cp.color_records_array() {
+            o = r.iter().skip(start).take(cp.num_palette_entries() as usize).map(|c| [c.red, c.green, c.blue, c.alpha].map(|v| v as f32 / 255.0)).collect()
+        }
+        for (i, v) in p.iter().flat_map(|p| &p.1) {
+            if let Some(z) = o.get_mut(*i as usize) {
+                *z = *v
+            }
+        }
+    }
+    o
+}
+/// palette-mix() : chaque couleur mêlée à celle du même rang.
+fn mixed(f: &FontRef, t: &T, named: &dyn Fn(&str) -> Palette) -> Option<Vec<[f32; 4]>> {
+    let a = match t {
+        T::Func(n, a) if &**n == "palette-mix" => a,
+        t => return Some(colors(f, &named(t.ident()?))),
+    };
+    let p: Vec<Vec<T>> = split_comma(a).iter().map(|x| no_ws(x)).collect();
+    let (s, h, _) = crate::color::interp(p.first()?)?;
+    let one = |v: &Vec<T>| -> Option<(Vec<[f32; 4]>, Option<f32>)> {
+        let pc = v.iter().find_map(|t| if let T::Pct(p) = t { Some(*p) } else { None });
+        Some((mixed(f, v.iter().find(|t| !matches!(t, T::Pct(_)))?, named)?, pc))
+    };
+    let ((a, pa), (b, pb)) = (one(p.get(1)?)?, one(p.get(2)?)?);
+    let (pa, pb) = match (pa, pb) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, 100.0 - a),
+        (None, Some(b)) => (100.0 - b, b),
+        _ => (50.0, 50.0),
+    };
+    let k = pb / (pa + pb).max(1e-6);
+    let of = |c: &[f32; 4]| crate::color::Color { s: crate::color::Sp::Srgb, c: [c[0], c[1], c[2]], a: c[3] };
+    Some(a.iter().zip(&b).map(|(a, b)| crate::color::mix(&of(a), &of(b), k, s, h).srgb()).collect())
+}
 fn describe(data: &'static [u8], index: u32) -> Option<(Vec<String>, Entry)> {
     let f = FontRef::from_index(data, index).ok()?;
     let mut n = vec![];
@@ -369,6 +414,7 @@ fn describe(data: &'static [u8], index: u32) -> Option<(Vec<String>, Entry)> {
             over: [None; 3],
             size_adj: 1.0,
             web: false,
+            fam: "".into(),
             vars: Arc::default(),
             feats: Arc::default(),
         },
@@ -379,7 +425,22 @@ fn describe(data: &'static [u8], index: u32) -> Option<(Vec<String>, Entry)> {
 fn aliases(n: &str) -> &'static [&'static str] {
     match n {
         "arial" | "helvetica" | "sans-serif" => &["arial", "helvetica", "liberation sans", "arimo"],
-        "times new roman" | "times" | "serif" | "cursive" | "fantasy" | "math" => &["times new roman", "times", "liberation serif", "tinos"],
+        // Sous Linux, ces noms ne désignent rien : la police suivante de la liste sert
+        #[cfg(not(any(target_os = "macos", windows)))]
+        "cursive" | "fantasy" | "math" => &[],
+        #[cfg(target_os = "macos")]
+        "cursive" => &["apple chancery"],
+        #[cfg(target_os = "macos")]
+        "fantasy" => &["papyrus"],
+        #[cfg(windows)]
+        "cursive" => &["comic sans ms"],
+        #[cfg(windows)]
+        "fantasy" => &["impact"],
+        #[cfg(target_os = "macos")]
+        "math" => &["stix two math"],
+        #[cfg(windows)]
+        "math" => &["cambria math"],
+        "times new roman" | "times" | "serif" => &["times new roman", "times", "liberation serif", "tinos"],
         "courier new" | "courier" => &["courier new", "courier", "liberation mono", "cousine"],
         "calibri" => &["calibri", "carlito"],
         "cambria" => &["cambria", "caladea"],
@@ -579,6 +640,10 @@ impl Fonts {
         let Some((data, index, own)) = data else { return };
         let Some((_, mut e)) = describe(data, index) else { return };
         e.web = true;
+        e.fam = name.as_str().into();
+        // « auto » : ce que la police variable sait faire
+        let axes = FontRef::from_index(data, index).ok().map(|f| f.axes().iter().map(|x| (x.tag(), x.min_value(), x.max_value())).collect::<Vec<_>>()).unwrap_or_default();
+        let auto = |t: &[u8; 4], d: f32| axes.iter().find(|x| x.0 == Tag::new(t)).map_or((d, d), |x| (x.1, x.2));
         e.own = own;
         let num = |t: &T| match t {
             T::Num(v, _) => Some(*v),
@@ -590,7 +655,7 @@ impl Fonts {
         e.weight = match find("font-weight").map(|v| no_ws(v).iter().filter_map(num).collect::<Vec<_>>()).as_deref() {
             Some([a]) => (*a, *a),
             Some([a, b]) => (a.min(*b), a.max(*b)),
-            _ => (400.0, 400.0),
+            _ => auto(b"wght", 400.0),
         };
         let st = |t: &T| match t.ident() {
             Some(k) => ["ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"]
@@ -602,12 +667,11 @@ impl Fonts {
         e.stretch = match find("font-stretch").or(find("font-width")).map(|v| no_ws(v).iter().filter_map(st).collect::<Vec<_>>()).as_deref() {
             Some([a]) => (*a, *a),
             Some([a, b]) => (a.min(*b), a.max(*b)),
-            _ => (100.0, 100.0),
+            _ => auto(b"wdth", 100.0),
         };
         e.italic = false;
         e.oblique = None;
-        if let Some(v) = find("font-style") {
-            let v = no_ws(v);
+        if let Some(v) = find("font-style").map(|v| no_ws(v)).filter(|v| !v.is_empty() && !v[0].is("auto")) {
             if v[0].is("italic") {
                 e.italic = true
             } else if v[0].is("oblique") {
@@ -618,6 +682,8 @@ impl Fonts {
                     _ => (14.0, 14.0),
                 })
             }
+        } else if let Some(x) = axes.iter().find(|x| x.0 == Tag::new(b"slnt")) {
+            e.oblique = Some((-x.2, -x.1))
         }
         let pct = |n: &str| find(n).and_then(|v| if let Some(T::Pct(p)) = v.first() { Some(p / 100.0) } else { None });
         e.over = [pct("ascent-override"), pct("descent-override"), pct("line-gap-override")];
@@ -688,7 +754,8 @@ impl Fonts {
         let fr = FontRef::from_index(e.data, e.index).ok()?;
         let ax = fr.axes();
         let has = |t: &[u8; 4]| ax.iter().find(|x| x.tag() == Tag::new(t));
-        let mut size = size * e.size_adj;
+        // font-size-adjust passe avant size-adjust
+        let mut size = if st.size_adjust.is_some() { size } else { size * e.size_adj };
         let want_it = st.fstyle != FontStyle::Normal;
         let mut skew = 0.0;
         let is_it = e.italic || e.oblique.is_some_and(|o| o.1 != 0.0);
@@ -730,27 +797,33 @@ impl Fonts {
                 _ => 0.25,
             }
         }
-        let bold = st.weight >= 600.0 && e.weight.1 < 600.0 && st.synth_weight && !(e.web && (has(b"wght").is_some() || fr.attributes().weight.value() >= 600.0));
+        let bold = st.weight >= 600.0 && e.weight.1 < 600.0 && st.synth_weight && !(e.web && has(b"wght").is_none() && fr.attributes().weight.value() >= 600.0);
         let pal = if &*st.palette == "normal" {
             None
         } else {
             let base = |b: u16| Some((b, vec![]));
+            let count = fr.color_palettes().len() as u16;
             let kind = |want: u32| {
                 let cp = fr.color_palettes();
                 (0..cp.len()).find(|i| cp.get(*i).and_then(|p| p.palette_type()).is_some_and(|t| t.bits() & want != 0))
             };
-            match &*st.palette {
-                "light" | "dark" => {
-                    kind(if &*st.palette == "light" { 1 } else { 2 }).and_then(base)
-                }
+            let named = |n: &str| match n {
+                "normal" => None,
+                "light" | "dark" => kind(if n == "light" { 1 } else { 2 }).and_then(base),
                 n => {
                     let p = self.palettes.borrow();
-                    st.family.iter().find_map(|f| match f {
-                        Family::Name(x) => p.get(&(n.to_string(), x.to_lowercase())).cloned(),
-                        _ => None,
-                    })
-                    .map(|(b, o)| (if b >= 0x8000 { kind(b as u32 & 3).unwrap_or(0) } else { b }, o))
+                    let of = |x: &str| p.get(&(n.to_string(), x.to_string())).cloned();
+                    let r = if e.web { of(&e.fam) } else {
+                        st.family.iter().find_map(|f| if let Family::Name(x) = f { of(&x.to_lowercase()) } else { None })
+                    };
+                    r.map(|(b, o)| (if b >= 0x8000 { kind(b as u32 & 3).unwrap_or(0) } else if b < count { b } else { 0 }, o))
                 }
+            };
+            if st.palette.starts_with("palette-mix(") {
+                let t = tokenize(&st.palette);
+                t.first().and_then(|t| mixed(&fr, t, &named)).map(|c| (0, c.into_iter().enumerate().map(|(i, c)| (i as u16, c)).collect()))
+            } else {
+                named(&st.palette)
             }
         };
         let face = self.face(e, &vars, pal)?;
@@ -870,7 +943,7 @@ impl Fonts {
         let add = |out: &mut Vec<Pick>, v: Vec<Entry>| {
             for e in v {
                 if let Some(f) = self.sized(&e, st, st.font_size) {
-                    out.push(Pick { f, ranges: e.ranges.clone(), feats: e.feats.clone() })
+                    out.push(Pick { f, ranges: e.ranges.clone(), feats: e.feats.clone(), web: e.web })
                 }
             }
         };
@@ -893,7 +966,12 @@ impl Fonts {
                 }
             }
             let n = gen_.unwrap_or(n);
-            let al = aliases(n);
+            let al = match n {
+                // Entre guillemets, c'est le système qui répond, pas la page
+                "sans-serif" | "sans" | "ui-sans-serif" if gen_.is_none() && cfg!(not(any(target_os = "macos", windows))) => aliases("system-ui"),
+                "serif" if gen_.is_none() && cfg!(not(any(target_os = "macos", windows))) => &["dejavu serif", "liberation serif"],
+                n => aliases(n),
+            };
             let e = self.sys(|m| {
                 if al.is_empty() || gen_.is_none() {
                     if let Some(v) = m.get(n) {
@@ -935,6 +1013,10 @@ impl Fonts {
         if let Some(f) = self.store.fall.borrow().get(&k) {
             return f.clone();
         }
+        // Usage privé : aucune police de secours, seulement la case de l'absent
+        if matches!(c, 0xE000..=0xF8FF | 0xF0000..) {
+            return None;
+        }
         let mono = st.family.iter().any(|f| matches!(f, Family::Generic("monospace")));
         let mut names: Vec<&str> = vec![];
         if emoji {
@@ -970,7 +1052,9 @@ impl Fonts {
     }
     pub fn pick(&self, l: &[Pick], c: u32, st: &Style, emoji: bool) -> (Rc<SFont>, Arc<Vec<([u8; 4], u32)>>) {
         if emoji {
-            if let Some(p) = l.iter().find(|p| p.covers(c) && (p.f.face.color || p.f.face.bitmap)) {
+            // La page peut donner son propre dessin, même sans couleur
+            let web = |p: &&Pick| p.web && st.emoji_variant == 0;
+            if let Some(p) = l.iter().find(|p| p.covers(c) && (p.f.face.color || p.f.face.bitmap)).or_else(|| l.iter().find(|p| p.covers(c)).filter(web)) {
                 return (p.f.clone(), p.feats.clone());
             }
             if let Some(f) = self.fallback(c, st, true) {
@@ -1010,11 +1094,16 @@ impl Fonts {
         use unicode_script::{Script as Us, UnicodeScript};
         for i in a..b {
             let c = tx[i] as u32;
-            let sc = tx[i].script();
+            // Hiragana et katakana : une seule écriture pour les polices
+            let sc = match tx[i].script() {
+                Us::Katakana => Us::Hiragana,
+                s => s,
+            };
             if sticky(c) && i > a {
                 let r = runs.last_mut().unwrap();
                 // Un emoji voulu en couleur, ou l'inverse
-                if (c == 0xFE0F || c == 0x20E3) && !r.f.face.bitmap && r.b == i {
+                let keycap = c == 0x20E3 && (st.emoji_variant & 1 == 0 || tx[i - 1] == '\u{fe0f}') && tx[i - 1] != '\u{fe0e}';
+                if (c == 0xFE0F || keycap) && !r.f.face.bitmap && r.b == i {
                     let prev = tx[i - 1] as u32;
                     if prev > 0x7f || tx[i..b].contains(&'\u{20e3}') {
                         let (f, fe) = self.pick(&l, prev, st, true);
@@ -1029,7 +1118,9 @@ impl Fonts {
                     }
                 }
                 let r = runs.last_mut().unwrap();
-                if (0x300..0x370).contains(&c) && r.f.face.gid(c).is_none() && !matches!(c, 0x200B..=0x200F) {
+                // La police a peut-être la lettre déjà accentuée
+                let whole = !r.low && unicode_normalization::char::compose(tx[i - 1], tx[i]).is_some_and(|p| r.f.face.gid(p as u32).is_some());
+                if (0x300..0x370).contains(&c) && r.f.face.gid(c).is_none() && !whole {
                     // La marque manque : une autre police peut avoir le couple entier
                     let base = tx[i - 1] as u32;
                     if let Some(p) = l.iter().find(|p| p.covers(c) && p.covers(base)).map(|p| (p.f.clone(), p.feats.clone())) {
@@ -1053,10 +1144,16 @@ impl Fonts {
             let next = tx.get(i + 1).copied().unwrap_or(' ') as u32;
             let em = match st.emoji_variant {
                 1 => next == 0xFE0F,
+                3 => (is_emoji(c) || next == 0xFE0F) && next != 0xFE0E,
                 2 => (is_emoji(c) || (c > 0x200 && matches!(c, 0x203C..=0x3299))) && next != 0xFE0E,
                 _ => is_emoji(c) && next != 0xFE0E,
             };
-            let (f, fe) = self.pick(&l, c, st, em);
+            // Dessin au trait voulu : une police sans couleur d'abord
+            let line = !em && (next == 0xFE0E || st.emoji_variant & 1 != 0 && c > 0x7f) && (is_emoji(c) || matches!(c, 0xa9 | 0xae | 0x203C..=0x3299));
+            let (f, fe) = match l.iter().find(|p| line && p.covers(c) && !p.f.face.color && !p.f.face.bitmap) {
+                Some(p) => (p.f.clone(), p.feats.clone()),
+                None => self.pick(&l, c, st, em),
+            };
             let up = vert && match st.orient {
                 TextOrient::Upright => true,
                 TextOrient::Sideways => false,
@@ -1164,6 +1261,7 @@ impl Fonts {
                         '\t' | '\n' | '\r' | '\u{a0}' if f.face.gid(tx[i] as u32).is_none() || tx[i] < ' ' => ' ',
                         '\u{fe0e}' | '\u{fe0f}' if !f.face.bitmap && !f.face.color => '\u{200d}',
                         '\u{ad}' => '\u{200b}',
+                        '\u{2028}' | '\u{2029}' => ' ',
                         '\u{2010}' | '\u{2011}' if f.face.gid(tx[i] as u32).is_none() => '-',
                         c => c,
                     };

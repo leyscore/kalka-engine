@@ -2079,7 +2079,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                         ab = true;
                         *v
                     } else {
-                        ab = cx.parent.fabs || !matches!(one?, T::Pct(..)) && !matches!(one?, T::Dim(_, u, ..) if matches!(&*u.to_ascii_lowercase(), "em" | "ex" | "ch" | "rem" | "ic" | "cap" | "lh" | "rlh"));
+                        ab = cx.parent.fabs || !matches!(one?, T::Pct(..)) && !matches!(one?, T::Dim(_, u, ..) if matches!(&*u.to_ascii_lowercase(), "em" | "ex" | "ch" | "ic" | "cap" | "lh"));
                         nonneg(cx.len_(&base, one?, true)?)?.raw(p)
                     }
                 }
@@ -2363,7 +2363,16 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             };
             set!(lang_ov = v)
         }
-        "font-palette" => set!(palette = one?.ident()?.into()),
+        "font-palette" => set!(palette = match one? {
+            t @ T::Func(f, a) if &**f == "palette-mix" => {
+                let p = split_comma(a);
+                if p.len() != 3 || crate::color::interp(&no_ws(p[0])).is_none() {
+                    return None;
+                }
+                to_text(std::slice::from_ref(t)).into()
+            }
+            t => t.ident()?.into(),
+        }),
         "letter-spacing" => {
             let l = if ids == Some("normal") { LP::ZERO } else { cx.len_(s, one?, true)? };
             set!(letter = l)
@@ -4421,9 +4430,11 @@ pub fn parse_family(v: &[T]) -> Option<Vec<Family>> {
                     "monospace" => "monospace",
                     "cursive" => "cursive",
                     "fantasy" => "fantasy",
-                    "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" | "ui-rounded" => "system-ui",
-                    "ui-serif" => "serif",
-                    "ui-monospace" => "monospace",
+                    "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => "system-ui",
+                    // Chromium ne connaît ces trois noms que sur Mac
+                    "ui-rounded" if cfg!(target_os = "macos") => "system-ui",
+                    "ui-serif" if cfg!(target_os = "macos") => "serif",
+                    "ui-monospace" if cfg!(target_os = "macos") => "monospace",
                     "math" => "math",
                     _ => {
                         l.push(Family::Name(i.clone()));

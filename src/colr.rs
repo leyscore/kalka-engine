@@ -165,22 +165,7 @@ impl ColorPainter for P<'_> {
 #[allow(clippy::too_many_arguments)]
 pub fn draw(l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, fg: &Color, blend: Blend) -> bool {
     let Some(g) = f.face.fref.color_glyphs().get(GlyphId::new(id)) else { return false };
-    let mut colors: Vec<[f32; 4]> = vec![];
-    if let Ok(cp) = f.face.fref.cpal() {
-        let base = f.face.palette.as_ref().map(|p| p.0).unwrap_or(0) as usize;
-        let n = cp.num_palette_entries() as usize;
-        let start = cp.color_record_indices().get(base).or(cp.color_record_indices().first()).map(|v| v.get() as usize).unwrap_or(0);
-        if let Some(Ok(r)) = cp.color_records_array() {
-            colors = r.iter().skip(start).take(n).map(|c| [c.red as f32 / 255.0, c.green as f32 / 255.0, c.blue as f32 / 255.0, c.alpha as f32 / 255.0]).collect()
-        }
-        if let Some((_, o)) = &f.face.palette {
-            for (i, v) in o {
-                if let Some(z) = colors.get_mut(*i as usize) {
-                    *z = *v
-                }
-            }
-        }
-    }
+    let colors = crate::fonts::colors(&f.face.fref, &f.face.palette);
     let k = f.size / f.face.upem;
     let t = m.mul(&H::tr(x, y)).mul(&H::sc(k, -k));
     // Zone touchée : large autour du cadratin

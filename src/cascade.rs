@@ -701,7 +701,7 @@ impl<'a> Cascade<'a> {
             .filter_map(|x| if let Family::Name(n) = x { Some(n.to_string()) } else { None })
             .collect();
         let base = match f("base-palette").and_then(|v| trim(&v).first().cloned()) {
-            Some(T::Num(v, _)) => v as u16,
+            Some(T::Num(v, _)) => (v as u16).min(0x7fff),
             Some(t) if t.is("light") => 0x8001,
             Some(t) if t.is("dark") => 0x8002,
             _ => 0,
@@ -712,8 +712,8 @@ impl<'a> Cascade<'a> {
             let cx = Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false };
             for p in split_comma(&v) {
                 let p = no_ws(p);
-                if let (Some(T::Num(i, _)), Some(c)) = (p.first(), p.get(1).and_then(|t| cx.color(&st, t))) {
-                    over.push((*i as u16, c.srgb()))
+                if let (Some(i), Some(c)) = (p.first().and_then(|t| cx.num(&st, t)), p.get(1).and_then(|t| cx.color(&st, t))) {
+                    over.push((i.round() as u16, c.srgb()))
                 }
             }
         }
