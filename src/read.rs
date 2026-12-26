@@ -541,6 +541,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         "pointer-events" => if st.pointer_none { "none" } else { "auto" }.into(),
         // Enfants alignés
         "flex-direction" => st.fdir.name().into(),
+        "flex-line-count" => st.flines.to_string(),
         "flex-wrap" => st.fwrap.name().into(),
         "flex-grow" => num(st.grow),
         "flex-shrink" => num(st.shrink),

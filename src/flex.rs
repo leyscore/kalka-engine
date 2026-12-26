@@ -32,6 +32,74 @@ struct Dirs {
     wrap: FlexWrap,
     jc: Align,
     ai: Align,
+    /// Lignes demandées, dans un flex équilibré
+    lines: Option<usize>,
+}
+/// Nombre de lignes sans équilibrage : on remplit chacune.
+fn filled(v: &[f32], gap: f32, limit: f32) -> usize {
+    let (mut n, mut x) = (0, f32::INFINITY);
+    for o in v {
+        x += gap + o;
+        if x > limit + 0.01 {
+            n += 1;
+            x = *o
+        }
+    }
+    n
+}
+/// Plus petite longueur de ligne qui tient en `n` lignes.
+fn tightest(v: &[f32], gap: f32, n: usize) -> f32 {
+    let mut lo = v.iter().copied().fold(0.0, f32::max);
+    let mut hi = v.iter().sum::<f32>() + gap * v.len().saturating_sub(1) as f32;
+    if filled(v, gap, lo) <= n {
+        return lo;
+    }
+    while hi - lo > 0.004 {
+        let m = (lo + hi) / 2.0;
+        if filled(v, gap, m) <= n { hi = m } else { lo = m }
+    }
+    // La plus longue ligne ainsi formée, sans l'erreur de la recherche
+    let (mut x, mut max) = (f32::INFINITY, 0f32);
+    for o in v {
+        x += gap + o;
+        if x > hi + 0.01 {
+            x = *o
+        }
+        max = max.max(x)
+    }
+    max
+}
+/// Lignes équilibrées : la plus petite somme des carrés des places libres ; à égalité, les premières lignes les plus pleines.
+fn balanced(v: &[f32], gap: f32, limit: f32, n: usize) -> Vec<std::ops::Range<usize>> {
+    let k = v.len();
+    let n = n.min(k);
+    // best[l][i] : coût des éléments à partir de i en l lignes, et fin de la première
+    let mut best = vec![vec![(f64::INFINITY, k); k + 1]; n + 1];
+    best[0][k].0 = 0.0;
+    for l in 1..=n {
+        for i in (0..k).rev() {
+            let mut x = -gap;
+            let mut b = (f64::INFINITY, k);
+            for j in i..k {
+                x += gap + v[j];
+                if j > i && x > limit + 0.01 {
+                    break;
+                }
+                let c = best[l - 1][j + 1].0 + ((limit - x) as f64).powi(2);
+                if c <= b.0 + 1e-3 && c.is_finite() {
+                    b = (c.min(b.0), j + 1)
+                }
+            }
+            best[l][i] = b
+        }
+    }
+    let (mut o, mut i) = (vec![], 0);
+    for l in (1..=n).rev() {
+        let e = best[l][i].1;
+        o.push(i..e);
+        i = e
+    }
+    o
 }
 impl L<'_> {
     fn flex_dirs(&self, st: &Style) -> Dirs {
@@ -41,10 +109,11 @@ impl L<'_> {
                 rev: st.box_reverse,
                 wrap: FlexWrap::No,
                 jc: al([Al::Start, Al::Center, Al::End, Al::Between][st.box_pack as usize & 3]),
+                lines: None,
                 ai: al([Al::Stretch, Al::Start, Al::Center, Al::End, Al::Baseline][st.box_align.min(4) as usize]),
             };
         }
-        Dirs { row: matches!(st.fdir, FlexDir::Row | FlexDir::RowRev), rev: matches!(st.fdir, FlexDir::RowRev | FlexDir::ColRev), wrap: st.fwrap, jc: st.jc, ai: st.ai }
+        Dirs { row: matches!(st.fdir, FlexDir::Row | FlexDir::RowRev), rev: matches!(st.fdir, FlexDir::RowRev | FlexDir::ColRev), wrap: st.fwrap, jc: st.jc, ai: st.ai, lines: st.fwrap.balanced().then_some(st.flines as usize) }
     }
     /// Enfants dans l'ordre d'affichage.
     pub fn ordered(&self, b: &Bx) -> Vec<B> {
@@ -59,6 +128,7 @@ impl L<'_> {
         let gap = st.gap.1.as_ref().map(|g| g.get(0.0)).unwrap_or(0.0);
         let ax = Ax::of(st);
         let mut r = (0f32, 0f32);
+        let mut each = vec![];
         if !d.row {
             for k in &v {
                 let c = self.mm_signed(k, st);
@@ -67,7 +137,9 @@ impl L<'_> {
             if d.wrap != FlexWrap::No && v.len() > 1 {
                 // Plusieurs colonnes : on les forme à la largeur du plus grand enfant
                 let (bo, pa) = (self.border(b), self.padding(b, 0.0));
-                let w = r.1 + sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie);
+                // Équilibré : la place de chaque colonne est une part de la largeur
+                let n = d.lines.unwrap_or(1).min(v.len()) as f32;
+                let w = r.1 * n + gap * (n - 1.0) + sum(&bo, ax.is, ax.ie) + sum(&pa, ax.is, ax.ie);
                 self.flex(b, &Cs { fw: Some(w), ph: None, ..Cs::new(w, None) });
                 r.1 = r.1.max(self.lines_w.get())
             }
@@ -127,7 +199,11 @@ impl L<'_> {
             }
             let g = if i > 0 { gap } else { 0.0 };
             r.1 += c.1 + g;
+            each.push(c.1.max(0.0));
             if d.wrap == FlexWrap::No { r.0 += c.0 + g } else { r.0 = r.0.max(c.0) }
+        }
+        if let Some(n) = d.lines.filter(|n| *n > 1) {
+            r.1 = tightest(&each, gap, n)
         }
         (r.0.max(0.0), r.1.max(0.0))
     }
@@ -209,7 +285,14 @@ impl L<'_> {
         let main_avail = if d.row { Some(cw) } else { hd };
         let cross_def = if d.row { hd } else { Some(cw) };
         let mut items: Vec<It> = vec![];
-        for k in self.ordered(b) {
+        let kids = self.ordered(b);
+        // Équilibré : chaque enfant se mesure dans la part d'une ligne
+        let share = |v: f32| match d.lines.map(|n| n.min(kids.len()).max(1) as f32) {
+            Some(n) if n > 1.0 => ((v - gc * (n - 1.0)) / n).max(0.0),
+            _ => v,
+        };
+        let (cw1, hd1) = if d.row { (cw, hd.map(share)) } else { (share(cw), hd) };
+        for k in kids.iter().cloned() {
             let ks = &k.st;
             let ma = self.margin(ks, cw);
             let (kb, kp) = (self.border(&k), self.padding(&k, cw));
@@ -268,7 +351,7 @@ impl L<'_> {
                         let r = self.mm(&k);
                         return if min { r.0 } else { r.1 } + pb;
                     }
-                    let f = self.lay_item(st, &k, cw, hd, None, cdef, true, false);
+                    let f = self.lay_item(st, &k, cw, hd1, None, cdef, true, false);
                     return f.is(wm);
                 }
                 // Colonne : hauteur du contenu à la largeur transversale
@@ -295,7 +378,7 @@ impl L<'_> {
                     let r = self.mm(&kk);
                     return if min { r.0 } else { r.1 } + pb;
                 }
-                self.lay_item(st, &kk, cw, hd, cdef, None, false, false).bs(wm)
+                self.lay_item(st, &kk, if cdef.is_some() { cw } else { cw1 }, hd, cdef, None, false, false).bs(wm)
             };
             let base = match &basis {
                 Size::Len(l) if l.has_pct() && main_avail.is_none() => None,
@@ -361,6 +444,10 @@ impl L<'_> {
             if !items.is_empty() {
                 lines.push(0..items.len())
             }
+        } else if let Some(n) = d.lines.filter(|_| !items.is_empty() && items.len() < 2000) {
+            let v: Vec<f32> = items.iter().map(|t| (t.hypo + t.m[0] + t.m[1]).max(0.0)).collect();
+            let n = filled(&v, gm, limit).max(n).min(v.len());
+            lines = balanced(&v, gm, if limit > 1e7 { tightest(&v, gm, n) } else { limit }, n)
         } else {
             let mut s = 0;
             let mut x = 0f32;
@@ -403,11 +490,11 @@ impl L<'_> {
             let mv = d.row == v;
             let cz = sz(&k.st, !mv);
             let f = if d.row {
-                self.lay_item(st, k, cw, hd, Some(t.main), None, true, false)
+                self.lay_item(st, k, cw, if v == k.st.wm.vertical() { hd } else { hd1 }, Some(t.main), None, true, false)
             } else {
                 // Largeur : ajustée au contenu (l'étirement vient ensuite)
                 let str_ = t.al.k == Al::Stretch && cz.is_auto() && !t.auto[2] && !t.auto[3] && d.wrap == FlexWrap::No;
-                self.lay_item(st, k, cw, hd, None, Some(t.main), col_def || t.known, str_)
+                self.lay_item(st, k, if cz.is_auto() { cw1 } else { cw }, hd, None, Some(t.main), col_def || t.known, str_)
             };
             t.cross = if d.row { f.bs(wm) } else { f.is(wm) };
             t.asc = self.item_base(&f, k, st, d.row, false);
@@ -463,7 +550,7 @@ impl L<'_> {
             }
             free = 0.0
         }
-        let rev_c = d.wrap == FlexWrap::Rev;
+        let rev_c = d.wrap.rev();
         let (mut y, gapx) = if single { (0.0, 0.0) } else { spread(ac, free, lines.len(), rev_c, false) };
         let mut asm = Asm::new(st);
         let mut base = None;

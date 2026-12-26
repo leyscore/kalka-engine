@@ -3035,16 +3035,18 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             set!(aspect = if auto && l.is_empty() { None } else if ratio.is_none() { None } else { Some((auto, ratio)) })
         }
         "flex-direction" | "-webkit-flex-direction" => set!(fdir = kwf!(FlexDir)),
-        "flex-wrap" | "-webkit-flex-wrap" => set!(fwrap = kwf!(FlexWrap)),
+        "flex-wrap" | "-webkit-flex-wrap" => set!(fwrap = FlexWrap::words(&nw.iter().map(|x| x.ident().unwrap_or("")).collect::<Vec<_>>())?),
+        "flex-line-count" => set!(flines = cx.int(s, one?).filter(|n| *n > 0)? as u32),
         "flex-flow" | "-webkit-flex-flow" => {
-            let (mut d, mut w) = (FlexDir::Row, FlexWrap::No);
+            let (mut d, mut w) = (FlexDir::Row, vec![]);
             for x in &nw {
                 if let Some(k) = FlexDir::parse(x) {
                     d = k
                 } else {
-                    w = FlexWrap::parse(x)?
+                    w.push(x.ident()?)
                 }
             }
+            let w = if w.is_empty() { FlexWrap::No } else { FlexWrap::words(&w)? };
             st.fdir = d;
             st.fwrap = w;
             Some(())

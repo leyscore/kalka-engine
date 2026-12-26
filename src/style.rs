@@ -275,7 +275,25 @@ kw!(TAlign { Start="start", End="end", Left="left", Right="right", Center="cente
 kw!(TJustify { Auto="auto", None="none", InterWord="inter-word", InterChar="inter-character"|"distribute" });
 kw!(BorderCollapse { Separate="separate", Collapse="collapse" });
 kw!(FlexDir { Row="row", RowRev="row-reverse", Col="column", ColRev="column-reverse" });
-kw!(FlexWrap { No="nowrap", Wrap="wrap", Rev="wrap-reverse" });
+kw!(FlexWrap { No="nowrap", Wrap="wrap", Rev="wrap-reverse", Bal="balance", BalRev="wrap-reverse balance" });
+impl FlexWrap {
+    pub fn rev(self) -> bool {
+        matches!(self, FlexWrap::Rev | FlexWrap::BalRev)
+    }
+    pub fn balanced(self) -> bool {
+        matches!(self, FlexWrap::Bal | FlexWrap::BalRev)
+    }
+    /// Mots de la propriété, dans n'importe quel ordre.
+    pub fn words(v: &[&str]) -> Option<FlexWrap> {
+        let v: Vec<String> = v.iter().map(|w| w.to_ascii_lowercase()).collect();
+        match &v.iter().map(|w| &**w).collect::<Vec<_>>()[..] {
+            [w] if *w != "wrap-reverse balance" => FlexWrap::of(w),
+            ["wrap", "balance"] | ["balance", "wrap"] => Some(FlexWrap::Bal),
+            ["wrap-reverse", "balance"] | ["balance", "wrap-reverse"] => Some(FlexWrap::BalRev),
+            _ => None,
+        }
+    }
+}
 kw!(Blend { Normal="normal", Multiply="multiply", Screen="screen", Overlay="overlay", Darken="darken", Lighten="lighten", ColorDodge="color-dodge", ColorBurn="color-burn", HardLight="hard-light", SoftLight="soft-light", Difference="difference", Exclusion="exclusion", Hue="hue", Saturation="saturation", Color="color", Luminosity="luminosity", PlusLighter="plus-lighter", PlusDarker="plus-darker" });
 kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", NoClip="no-clip" });
 kw!(Fit { Fill="fill", Contain="contain", Cover="cover", None="none", ScaleDown="scale-down" });
@@ -752,6 +770,8 @@ pub struct Style {
     pub border_box: bool,
     pub fdir: FlexDir,
     pub fwrap: FlexWrap,
+    /// Nombre minimal de lignes d'un flex équilibré
+    pub flines: u32,
     pub grow: f32,
     pub shrink: f32,
     pub basis: Size,
@@ -1055,6 +1075,7 @@ impl Default for Style {
             border_box: false,
             fdir: FlexDir::Row,
             fwrap: FlexWrap::No,
+            flines: 1,
             grow: 0.0,
             shrink: 1.0,
             basis: Size::Auto,
@@ -1280,7 +1301,7 @@ impl Style {
             static LAST: std::cell::RefCell<Option<(Cold<Own>, Cold<Own>)>> = const { std::cell::RefCell::new(None) };
         }
         macro_rules! r { ($($f:ident),*) => { $( self.$f = i.$f.clone(); )* } }
-        r!(display, orig_inline, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
+        r!(display, orig_inline, pos, float, clear, ovx, ovy, inset, margin, padding, border, radius, width, height, min_w, min_h, max_w, max_h, border_box, fdir, fwrap, flines, grow, shrink, basis, order, jc, ac, ji, ai, js, as_, gap, z, opacity, transform, bg, bgc, bshadow, valign, contain, ctype);
         let inh = &self.own.0.inh;
         if Rc::ptr_eq(&inh.0, &i.own.0.inh.0) {
             self.own = i.own.clone();
