@@ -77,7 +77,9 @@ impl M4 {
     /// Homographie du plan z = 0.
     pub fn h(&self) -> H {
         let m = &self.0;
-        H([m[0], m[4], m[12], m[1], m[5], m[13], m[3], m[7], m[15]])
+        // Une perspective vue de face n'est qu'une échelle
+        let k = if m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0 && m[15] != 1.0 { 1.0 / m[15] } else { 1.0 };
+        H([m[0] * k, m[4] * k, m[12] * k, m[1] * k, m[5] * k, m[13] * k, m[3], m[7], if k != 1.0 { 1.0 } else { m[15] }])
     }
     pub fn det(&self) -> f32 {
         let m = self.0.map(|x| x as f64);

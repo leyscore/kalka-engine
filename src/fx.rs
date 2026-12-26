@@ -157,7 +157,7 @@ pub fn simple(mut l: Layer, f: &Filter, h: &H) -> Layer {
 
 /// Applique un élément filter à un calque.
 #[allow(clippy::too_many_arguments)]
-pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, st: &Style, e: &Env) -> Layer {
+pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Option<Rect>, st: &Style, e: &Env) -> Layer {
     let dom = s.c.dom;
     let empty = |l: &Layer| Layer::new(l.bounds());
     let Some(fst) = s.c.styles[n].clone() else { return src };
@@ -206,7 +206,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, 
         }
         any = true;
         let Some(ps) = s.c.styles[p].clone() else { continue };
-        let lin = ps.cif_linear;
+        let lin = ps.cif_linear && !raw;
         let at = |k: &str| dom.attr(p, k);
         let num = |k: &str, d: f32| at(k).and_then(|v| nums(v).first().copied()).unwrap_or(d);
         let two = |k: &str, d: f32| {
@@ -230,17 +230,6 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, 
                 Some("BackgroundImage" | "BackgroundAlpha") => {
                     std_in = true;
                     clear()
-                }
-                Some("FillPaint" | "StrokePaint") => {
-                    std_in = true;
-                    let c = if v == Some("FillPaint") { &st.fill } else { &st.stroke };
-                    let c = match c {
-                        SvgPaint::Color(c) => *c,
-                        SvgPaint::Current => st.color,
-                        _ => Color { a: 0.0, ..Color::BLACK },
-                    };
-                    let c = pm(&c).map(|v| v as f32 / 255.0);
-                    Buf { px: Rc::new(vec![c; w * h]), lin: false, r: full, taint: true }
                 }
                 Some(k) if named.contains_key(k) => named[k].clone(),
                 _ => match &last {
@@ -285,9 +274,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, 
                 let i = input(at("in"));
                 let (a, b) = two("stdDeviation", 0.0);
                 let mut px = (*i.px).clone();
-                if a >= 0.0 && b >= 0.0 {
-                    blur_f(&mut px, w, h, a * ux, b * uy)
-                }
+                blur_f(&mut px, w, h, a.max(0.0) * ux, b.max(0.0) * uy);
                 px
             }
             "feOffset" => {
@@ -300,8 +287,8 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, 
                 let (a, b2) = two("stdDeviation", 2.0);
                 let c = flood(&ps.flood, ps.flood_op);
                 let mut px: Vec<Px> = i.px.iter().map(|p| c.map(|v| v * p[3])).collect();
-                if a >= 0.0 && b2 >= 0.0 {
-                    blur_f(&mut px, w, h, a * ux, b2 * uy)
+                {
+                    blur_f(&mut px, w, h, a.max(0.0) * ux, b2.max(0.0) * uy)
                 }
                 let (dx, dy) = (num("dx", 2.0) * if bu { b.w } else { 1.0 }, num("dy", 2.0) * if bu { b.h } else { 1.0 });
                 let sh = shift(&px, fnum(v[0] * dx + v[1] * dy), fnum(v[3] * dx + v[4] * dy));
@@ -447,8 +434,10 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, 
                     // Le noyau vaut pour un pixel CSS : on lit la source à cet écart
                     let (kx, ky) = (sx.round().max(1.0) as i32, sy.round().max(1.0) as i32);
                     let un: Vec<Px> = if keep { i.px.iter().map(|p| if p[3] > 0.0 { [p[0] / p[3], p[1] / p[3], p[2] / p[3], p[3]] } else { [0.0; 4] }).collect() } else { (*i.px).clone() };
-                    let (r0, r1) = ((i.r.x.round() as i32 - wb[0]).max(0), (i.r.r().round() as i32 - wb[0]).min(w as i32));
-                    let (c0, c1) = ((i.r.y.round() as i32 - wb[1]).max(0), (i.r.b().round() as i32 - wb[1]).min(h as i32));
+                    // Les bords prolongés sont ceux de la zone de cette primitive
+                    let q = sub(s, p, &ps, &reg, bu, &b, e).filter(|_| ["x", "y", "width", "height"].iter().any(|k| at(k).is_some())).map_or(i.r, |z| dev(&z).inter(&full));
+                    let (r0, r1) = ((q.x.round() as i32 - wb[0]).max(0), (q.r().round() as i32 - wb[0]).min(w as i32));
+                    let (c0, c1) = ((q.y.round() as i32 - wb[1]).max(0), (q.b().round() as i32 - wb[1]).min(h as i32));
                     let get = |x: i32, y: i32| -> Px {
                         if x >= r0 && y >= c0 && x < r1 && y < c1 {
                             return un[y as usize * w + x as usize];
@@ -568,7 +557,7 @@ pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, m: &H, bb: &Option<Rect>, 
                         if s.depth.get() < 20 {
                             if let Some(st) = k.c.styles[q].clone() {
                                 k.depth.set(k.depth.get() + 6);
-                                let mm = if bu { m.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y)) } else if at("x").is_some() || at("y").is_some() { m.mul(&H::tr(z.x, z.y)) } else { *m };
+                                let mm = if bu { m.mul(&H::new(b.w, 0.0, 0.0, b.h, b.x, b.y)) } else { m.mul(&H::tr(z.x, z.y)) };
                                 k.node(&mut l, q, &st, &mm, &c, e);
                                 k.depth.set(k.depth.get() - 6)
                             }

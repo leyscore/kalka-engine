@@ -457,7 +457,25 @@ impl Doc {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some([0.0, 0.0, w, h]),
                 _ => None,
             };
-            s.root(out, n, &st, r.w, r.h, &m, &k, view, syn);
+            if st.filter.is_empty() && st.opacity >= 1.0 {
+                s.root(out, n, &st, r.w, r.h, &m, &k, view, syn)
+            } else {
+                // Effets de la racine : l'image entière, bornée à son cadre
+                let mut l = Layer::new(k.cut(out.bounds()).r);
+                s.root(&mut l, n, &st, r.w, r.h, &m, &k, view, syn);
+                let e = Env::new(r.w, r.h);
+                for f in st.filter.iter() {
+                    l = match f {
+                        Filter::Url(u) => {
+                            let mut o = Some(l);
+                            let z = s.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), false, false, &m, &Some(Rect::new(0.0, 0.0, r.w, r.h)), &st, &e)) } else { None });
+                            z.flatten().or(o).unwrap()
+                        }
+                        f => crate::fx::simple(l, f, &m),
+                    }
+                }
+                out.compose(&l, &k, st.opacity, Blend::Normal)
+            }
             if let Some(l) = own {
                 dst.compose(&l, clip, 1.0, Blend::Normal)
             }
@@ -527,11 +545,12 @@ pub fn mask(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Option<(
     let e = Env::new(p.vw, p.vh);
     s.at(u, |s, n| s.mask(n, &Some(Rect::new(0.0, 0.0, r.w / z, r.h / z)), &m.mul(&H::new(z, 0.0, 0.0, z, r.x, r.y)), c, &e)).flatten()
 }
-pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, st: &Style) -> Layer {
+pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, st: &Style, raw: bool, taint: bool) -> Layer {
     let s = of(p);
-    let e = Env::new(p.vw, p.vh);
+    // Les pourcentages se comptent sur la boîte filtrée
+    let e = Env::new(r.w, r.h);
     let mut l = Some(l);
-    let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), false, &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), st, &e)) } else { None });
+    let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), taint, raw, &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), st, &e)) } else { None });
     o.flatten().or(l).unwrap()
 }
 
@@ -1055,7 +1074,7 @@ impl S<'_> {
             l = match f {
                 Filter::Url(u) => {
                     let mut o = Some(l);
-                    let r = self.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), taint, &m, &bb, st, e)) } else { None });
+                    let r = self.at(u, |s, z| if s.c.dom.name(z) == "filter" { Some(crate::fx::run(s, z, o.take().unwrap(), taint, false, &m, &bb, st, e)) } else { None });
                     r.flatten().or(o).unwrap()
                 }
                 f => crate::fx::simple(l, f, &m),
@@ -1254,6 +1273,11 @@ impl S<'_> {
         l.res = Some(self.res);
         let (x, y, f) = l.root(&root, r.w, r.h);
         let p = Painter::new(&l, self.res, self.g, &root, self.depth.get());
+        if !st.backdrop.is_empty() {
+            if let Some((l, c)) = p.backdrop(out, None, st, &Rect::new(0.0, 0.0, r.w, r.h), &m, &k) {
+                out.compose(&l, &c, 1.0, Blend::Normal)
+            }
+        }
         p.page(out, &f, x, y, &m, &k)
     }
 

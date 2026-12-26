@@ -843,7 +843,8 @@ impl std::ops::DerefMut for Own {
 #[derive(Clone, Debug)]
 pub struct Own {
     pub inh: Cold<Inh>,
-    pub ov_clip_margin: f32,
+    /// Boîte de référence de « overflow: clip » et marge autour d'elle
+    pub ov_clip_margin: (BoxRef, f32),
     pub corner: [f32; 4],
     pub bimage: Rc<BorderImage>,
     /// (auto ?, rapport)
@@ -1187,7 +1188,7 @@ impl Default for Style {
             cif_linear: true,
             ci_linear: false,
             })),
-            ov_clip_margin: 0.0,
+            ov_clip_margin: (BoxRef::Padding, 0.0),
             corner: [2.0; 4],
             bimage: Rc::default(),
             aspect: None,

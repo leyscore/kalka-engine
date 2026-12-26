@@ -2827,7 +2827,26 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             st.ovy = b;
             Some(())
         }
-        "overflow-clip-margin" => set!(ov_clip_margin = nw.iter().find_map(|t| cx.px(s, t)).unwrap_or(0.0)),
+        "overflow-clip-margin" => {
+            let (mut b, mut m) = (None, None);
+            for t in nw.iter() {
+                let k = match t {
+                    T::Ident(i) => Some(match i.to_ascii_lowercase().as_str() {
+                        "content-box" => BoxRef::Content,
+                        "padding-box" => BoxRef::Padding,
+                        "border-box" => BoxRef::Border,
+                        _ => return None,
+                    }),
+                    _ => None,
+                };
+                match k {
+                    Some(k) if b.is_none() => b = Some(k),
+                    None if m.is_none() => m = Some(cx.px(s, t)?),
+                    _ => return None,
+                }
+            }
+            set!(ov_clip_margin = (b.unwrap_or(BoxRef::Padding), m.unwrap_or(0.0)))
+        }
         "top" | "right" | "bottom" | "left" => {
             let z = cx.size(s, one?, true)?;
             if !matches!(z, Size::Auto | Size::Len(_)) {

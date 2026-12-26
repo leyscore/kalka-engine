@@ -199,6 +199,8 @@ struct Ctx {
     x: f32,
     y: f32,
     env: Env,
+    /// Les autres lignes du même élément, peintes avec la première
+    more: Vec<Ctx>,
 }
 /// Masque de calques : l'élément et ce qu'il laisse voir de ses frères suivants.
 struct Masked {
@@ -522,6 +524,8 @@ pub struct Painter<'a> {
     /// Rangs des positionnés dont le bloc conteneur est plus haut que leur parent
     jumps: RefCell<Vec<u32>>,
     escaped: RefCell<HashMap<usize, Vec<ZItem>>>,
+    /// Boîtes des positionnés rencontrés, pendant une mesure
+    sizes: RefCell<Option<Vec<Rect>>>,
     /// Un positionné a changé de contexte : les souvenirs ne valent plus
     pub fled: std::cell::Cell<bool>,
     /// Boîte dont le fond couvre toute la page
@@ -637,6 +641,30 @@ fn bold(o: &Op) -> Option<Op> {
     })
 }
 
+/// Du bord de la bordure à celui de la boîte demandée.
+fn inset_of(f: &Frag, b: BoxRef) -> [f32; 4] {
+    match b {
+        BoxRef::Border => [0.0; 4],
+        BoxRef::Content => std::array::from_fn(|i| f.bor[i] + f.pad[i]),
+        _ => f.bor,
+    }
+}
+/// Réunit les lignes d'un même élément filtré : le filtre les voit ensemble.
+fn lines(v: Vec<ZItem>) -> Vec<ZItem> {
+    let mut o: Vec<ZItem> = Vec::with_capacity(v.len());
+    for i in v {
+        if let (Z::Ctx(c), Some(Z::Ctx(p))) = (&i.w, o.last().map(|p| &p.w)) {
+            let id = |c: &Ctx| c.f.bx.as_ref().map(|b| b.id).filter(|_| matches!(c.f.k, FK::Inline(..)) && (!c.f.st.filter.is_empty() || c.f.st.opacity < 1.0));
+            if id(c).is_some() && id(c) == id(p) {
+                let (Z::Ctx(c), Some(Z::Ctx(p))) = (i.w, o.last_mut().map(|p| &mut p.w)) else { continue };
+                p.more.push(*c);
+                continue;
+            }
+        }
+        o.push(i)
+    }
+    o
+}
 pub fn is_ctx(st: &Style, item: bool, inline: bool) -> bool {
     (st.z != ZIndex::Auto && (st.pos != Pos::Static || item))
         || st.opacity < 1.0
@@ -777,7 +805,7 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), strip: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
+        Painter { l, res, g, tree, jumps: RefCell::default(), escaped: RefCell::default(), sizes: RefCell::default(), fled: Default::default(), canvas, view, vw: l.vw, vh: l.vh, svgs: RefCell::default(), depth: depth.into(), tmask: RefCell::default(), strip: Default::default(), runs: RefCell::default(), root_bg: RefCell::default(), blends, backs, probe: None, zone: Default::default(), back_blur, solo: None, masks: if masks { masked(l.c) } else { HashMap::default() }, base: H::ID.into(), holes: Default::default(), until: None.into(), halted: false.into(), sheet }
     }
 
     /// Le fond de la page a-t-il des images ?
@@ -974,6 +1002,20 @@ impl<'a> Painter<'a> {
         }
         if b.floating() && !item {
             env.decos = Rc::default();
+            // Les effets de la boîte en ligne qui le contient valent pour lui aussi
+            let mut id = b.id;
+            while let Some((q, _, _)) = self.up(id) {
+                let Some((_, s, _)) = self.up(*q).filter(|u| u.1.display == Disp::Inline) else { break };
+                if is_ctx(s, false, true) {
+                    self.jumps.borrow_mut().push(self.rank(f).0);
+                    let mut z = vec![];
+                    self.item(f, x, y, env, Some(false), &mut z);
+                    self.fled.set(true);
+                    self.escaped.borrow_mut().entry(*q).or_default().extend(z);
+                    return;
+                }
+                id = *q
+            }
             sub.floats.push(self.gather(f, x, y, env, zs));
             return;
         }
@@ -1009,8 +1051,11 @@ impl<'a> Painter<'a> {
         let z = if let ZIndex::N(n) = f.st.z { n } else { 0 };
         let o = self.rank(f).0 as usize;
         if ctx.unwrap_or(true) {
-            zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, env })) });
+            zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, env, more: vec![] })) });
             return;
+        }
+        if let Some(v) = self.sizes.borrow_mut().as_mut() {
+            v.push(Rect::new(x, y, f.w, f.h))
         }
         let i = zs.len();
         zs.push(ZItem { z, o, w: Z::Hole });
@@ -1100,7 +1145,9 @@ impl<'a> Painter<'a> {
         }
         match &f.k {
             FK::Repl => {
-                if vis {
+                // Un dessin SVG caché peut contenir des formes visibles
+                let draw = env.inside && !f.hide && f.bx.as_ref().is_some_and(|b| matches!(&b.k, K::Repl(r) if matches!(r.k, RK::Svg(_))));
+                if vis || draw {
                     sub.inl.push(Op::Repl(f.clone(), x, y, env.clip.clone()))
                 }
                 return;
@@ -1214,11 +1261,12 @@ impl<'a> Painter<'a> {
             let paint_c = st.contain & 4 != 0;
             let (cx, cy) = (st.ovx != Overflow::Visible, st.ovy != Overflow::Visible);
             if (cx || cy || paint_c || ctl.is_some_and(|c| matches!(c.0, Ctl::Text | Ctl::Area | Ctl::Select | Ctl::List | Ctl::File))) && !self.view.contains(&id) && !(st.display.table_part() && st.display != Disp::Cell) {
-                let e = f.bor;
+                let (rf, mg) = if (st.ovx == Overflow::Clip || !cx) && (st.ovy == Overflow::Clip || !cy) { st.ov_clip_margin } else { (BoxRef::Padding, 0.0) };
+                // Une marge plus petite que le retrait le réduit, et l'arrondi suit
+                let e = inset_of(f, rf);
+                let (e, mg) = if e.iter().all(|v| *v >= mg) { (e.map(|v| v - mg), 0.0) } else { (e, mg) };
                 let rr = rrect(st, &snap(&r)).inset(e);
-                let mut pr = rr.r;
-                let mg = if (st.ovx == Overflow::Clip || !cx) && (st.ovy == Overflow::Clip || !cy) { st.ov_clip_margin } else { 0.0 };
-                pr = pr.grow(mg);
+                let mut pr = rr.r.grow(mg);
                 if !paint_c && !cx && cy {
                     pr.x = -1e6;
                     pr.w = 2e6
@@ -1277,6 +1325,9 @@ impl<'a> Painter<'a> {
             })
         }
         v.sort_by_key(|i| (i.z, i.o));
+        if self.probe.is_none() {
+            v = lines(v)
+        }
         self.bind(&mut v);
         for i in v {
             match i.w {
@@ -1509,8 +1560,8 @@ impl<'a> Painter<'a> {
                     (f, *x, *y, c, e, st.font_size * 2.0 + 20.0 + line)
                 }
                 Op::Repl(f, x, y, c) => {
-                    let free = f.st.ovx == Overflow::Visible && matches!(&f.bx.as_ref().unwrap().k, K::Repl(r) if matches!(r.k, RK::Svg(_)));
-                    (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h), if free { 1e9 } else { 2.0 })
+                    let free = (f.st.ovx == Overflow::Visible || f.st.ovy == Overflow::Visible) && matches!(&f.bx.as_ref().unwrap().k, K::Repl(r) if matches!(r.k, RK::Svg(_)) || matches!(r.k, RK::Img(_)) && f.st.fit != Fit::Fill);
+                    (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h), if free { 1e9 } else { 2.0 + f.st.ov_clip_margin.1 })
                 }
                 Op::Ctl(f, x, y, c) => (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h), 24.0),
                 Op::Outline(f, x, y, c) => {
@@ -1680,7 +1731,7 @@ impl<'a> Painter<'a> {
         Some(M4::translate(px - ax, py - ay, 0.0).mul(&M4::rotate(0.0, 0.0, 1.0, a)))
     }
     fn ctx(&self, out: &mut Layer, c: Ctx, pm: &M4) {
-        let Ctx { f, x, y, mut env } = c;
+        let Ctx { f, x, y, mut env, more } = c;
         let st = f.st.clone();
         if let Some(s) = self.solo.as_ref().filter(|_| !env.inside) {
             env.clip = s.clip.clone();
@@ -1808,13 +1859,46 @@ impl<'a> Painter<'a> {
                 let e = blur.ceil().min(2000.0) as i32;
                 b = [b[0] - e, b[1] - e, b[2] + e, b[3] + e]
             }
-            if !st.backdrop.is_empty() {
-                self.backdrop(out, self.shaped(&f, r.x, r.y), &st, &r, &h, &clip)
+            // Filtré, l'élément emporte le fond relu avec lui
+            let mut under = None;
+            // La racine n'a rien derrière elle
+            if !st.backdrop.is_empty() && !f.bx.as_ref().is_some_and(|b| b.root) {
+                let k = self.backdrop(out, self.shaped(&f, r.x, r.y), &st, &r, &h, &clip);
+                if st.filter.is_empty() {
+                    if let Some((l, c)) = k {
+                        out.compose(&l, &c, st.opacity, Blend::Normal)
+                    }
+                } else {
+                    under = k
+                }
+            }
+            if !h.affine() && !st.filter.is_empty() {
+                // En perspective, l'effet se calcule à plat puis suit l'élément
+                let l = Layer::new(whole.cut(out.bounds()).r);
+                if let Some(mut l) = self.flat(l, &f, x, y, &env, &h, &whole) {
+                    if mask {
+                        self.mask(&mut l, &f, &st, &r, &h)
+                    }
+                    out.compose(&l, &whole, op, st.blend)
+                }
+                self.depth.set(self.depth.get() - 1);
+                return;
             }
             let mut l = Layer::new(b);
-            self.inside(&mut l, &f, x, y, &env, &m, env.cols.iter().fold(Clip { r: b, m: None }, |k, c| k.rect(&h, &c.0)), Clip { r: b, m: None });
+            let put = |l: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env| self.inside(l, f, x, y, env, &m, env.cols.iter().fold(Clip { r: b, m: None }, |k, c| k.rect(&h, &c.0)), Clip { r: b, m: None });
+            // La boîte d'un filtre SVG couvre aussi les calques posés dans l'élément
+            let size = st.filter.iter().any(|z| matches!(z, Filter::Url(_))).then(|| more.iter().fold(self.sized(&f, x, y, &env), |r, c| r.union(&self.sized(&c.f, c.x, c.y, &c.env)))).unwrap_or(r);
+            if let Some((k, c)) = under {
+                l.compose(&k, &c, 1.0, Blend::Normal)
+            }
+            put(&mut l, &f, x, y, &env);
+            for c in &more {
+                put(&mut l, &c.f, c.x, c.y, &c.env)
+            }
+            let mut taint = false;
             for z in st.filter.iter() {
-                l = self.filter(l, z, &h, &r, &st)
+                l = self.filter(l, z, &h, &size, &st, taint);
+                taint |= matches!(z, Filter::Drop(_))
             }
             if mask {
                 self.mask(&mut l, &f, &st, &r, &h)
@@ -1822,6 +1906,58 @@ impl<'a> Painter<'a> {
             out.compose(&l, &whole, op, st.blend)
         }
         self.depth.set(self.depth.get() - 1)
+    }
+    /// Peint un élément filtré sans sa transformation, puis projette l'image obtenue.
+    #[allow(clippy::too_many_arguments)]
+    fn flat(&self, mut out: Layer, f: &Rc<Frag>, x: f32, y: f32, env: &Env, h: &H, clip: &Clip) -> Option<Layer> {
+        let st = &f.st;
+        let size = self.sized(f, x, y, env);
+        let e = st.filter.iter().fold(2f32, |a, z| a + match z {
+            Filter::Blur(s) => s * 3.0,
+            Filter::Drop(s) => s.blur * 3.0 + s.x.abs().max(s.y.abs()),
+            Filter::Url(_) => 200.0,
+            _ => 0.0,
+        });
+        // Netteté : l'échelle au milieu de l'élément
+        let (cx, cy) = (x + f.w / 2.0, y + f.h / 2.0);
+        let (o, a, b) = (h.at(cx, cy), h.at(cx + 1.0, cy), h.at(cx, cy + 1.0));
+        let d = ((a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)).abs().sqrt();
+        let r = size.grow(e).inter(&Rect::new(x, y, f.w, f.h).grow(1500.0));
+        let s = if d.is_finite() { d.clamp(0.5, 4.0) } else { 1.0 }.min(4096.0 / r.w.max(r.h).max(1.0));
+        let q = H::sc(s, s);
+        let g = r.map(&q);
+        let mut l = Layer::new([g.x.floor() as i32, g.y.floor() as i32, g.r().ceil() as i32, g.b().ceil() as i32]);
+        let c = Clip { r: l.bounds(), m: None };
+        self.inside(&mut l, f, x, y, env, &M4_of(&q), c.clone(), c);
+        for z in st.filter.iter() {
+            l = self.filter(l, z, &q, &size, st, false)
+        }
+        let m = h.mul(&H::sc(1.0 / s, 1.0 / s)).mul(&H::tr(l.x as f32, l.y as f32));
+        let r = Rect::new(0.0, 0.0, l.w as f32, l.h as f32);
+        let i = crate::raster::ImgSh::new(&Rc::new(l.bitmap()), &m, false, (false, false))?;
+        out.frect(&m, &r, clip, &Paint::Sh(&i), Blend::Normal);
+        Some(out)
+    }
+    /// Boîte d'un élément réunie à celles des calques qu'il contient, avant sa transformation.
+    fn sized(&self, f: &Rc<Frag>, x: f32, y: f32, env: &Env) -> Rect {
+        let zone = self.zone.replace(None);
+        let kept = self.escaped.take();
+        let old = self.sizes.replace(Some(vec![]));
+        let (mut s, mut z) = (Sub::default(), vec![]);
+        self.collect(f, x, y, env, &mut s, &mut z, false);
+        let mut r = self.sizes.replace(old).unwrap_or_default().iter().fold(Rect::new(x, y, f.w, f.h), |r, k| r.union(k));
+        self.escaped.replace(kept);
+        for i in z {
+            if let Z::Ctx(c) = i.w {
+                let mut k = self.sized(&c.f, c.x, c.y, &c.env);
+                if !matches!(c.f.k, FK::Inline(..)) {
+                    k = k.map(&self.tf(&c.f, &c.env.piece(Rect::new(c.x, c.y, c.f.w, c.f.h))).h())
+                }
+                r = r.union(&k)
+            }
+        }
+        self.zone.set(zone);
+        r
     }
     /// Contenu d'un contexte d'empilement.
     #[allow(clippy::too_many_arguments)]
@@ -1937,7 +2073,7 @@ impl<'a> Painter<'a> {
                     }
                     let rr = rrect(s, &snap(&q.rect)).inset(std::array::from_fn(|i| s.border[i].width()));
                     if !rr.square() && (s.ovx == s.ovy || s.contain & 4 != 0) {
-                        if round.is_some() || !plain(s) || s.ov_clip_margin != 0.0 {
+                        if round.is_some() || !plain(s) || s.ovx == Overflow::Clip && s.ov_clip_margin != (BoxRef::Padding, 0.0) {
                             return None;
                         }
                         round = Some(Arrondi { rect: rr.r.arr(), radii: rr.rad.map(|r| [r.0, r.1]), matrix: q.m.0 })
@@ -1952,11 +2088,12 @@ impl<'a> Painter<'a> {
     }
 
     // ------------------------------------------------------------ effets
-    fn backdrop(&self, out: &mut Layer, form: Option<crate::bshape::Shaped>, st: &Style, r: &Rect, h: &H, clip: &Clip) {
+    /// Le fond déjà peint sous une boîte, filtré, et la forme où le poser.
+    pub fn backdrop(&self, out: &Layer, form: Option<crate::bshape::Shaped>, st: &Style, r: &Rect, h: &H, clip: &Clip) -> Option<(Layer, Clip)> {
         let rr = rrect(st, &snap(r));
         let c = if let Some(s) = &form { self.shaped_outer(s, h, &clip.cut(out.bounds())) } else if rr.square() { clip.rect(h, &rr.r) } else { clip.path(h, &rr.path(), false) }.cut(out.bounds());
         if c.empty() {
-            return;
+            return None;
         }
         let mut l = Layer::new(c.r);
         // Bords répétés en miroir, comme Chromium
@@ -1969,20 +2106,16 @@ impl<'a> Painter<'a> {
         for f in st.backdrop.iter() {
             l = match f {
                 Filter::Blur(s) => blur_mirror(&l, s * h.scale_of()),
-                f => self.filter(l, f, h, r, st),
+                // Le fond relu reste en sRGB
+                Filter::Url(u) => crate::svg::filter(self, u, l, h, r, st, true, false),
+                f => crate::fx::simple(l, f, h),
             }
         }
-        // Remplace le fond sous la boîte
-        let c2 = c.clone();
-        let mut full_l = l;
-        for p in full_l.px.chunks_exact_mut(4) {
-            let _ = p;
-        }
-        out.compose(&full_l, &c2, st.opacity, Blend::Normal)
+        Some((l, c))
     }
-    pub fn filter(&self, l: Layer, f: &Filter, h: &H, r: &Rect, st: &Style) -> Layer {
+    pub fn filter(&self, l: Layer, f: &Filter, h: &H, r: &Rect, st: &Style, taint: bool) -> Layer {
         match f {
-            Filter::Url(u) => crate::svg::filter(self, u, l, h, r, st),
+            Filter::Url(u) => crate::svg::filter(self, u, l, h, r, st, false, taint),
             f => crate::fx::simple(l, f, h),
         }
     }
@@ -2723,12 +2856,30 @@ impl<'a> Painter<'a> {
         let r = Rect::new(x, y, f.w, f.h);
         let c = r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]));
         let rr = rrect(st, &snap(&r)).inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]));
-        let clips = st.ovx != Overflow::Visible || !matches!(rp.k, RK::Svg(_));
+        // Un cadre et une image peinte par le moteur restent dans leur boîte ; une image ou un dessin suivent « overflow »
+        let paint_c = st.contain & 4 != 0;
+        let (cx, cy) = (st.ovx != Overflow::Visible, st.ovy != Overflow::Visible);
+        let free = matches!(rp.k, RK::Svg(_) | RK::Img(_)) && !(cx && cy) && !paint_c;
         let mut clip = clip.clone();
         if let Some(s) = self.shaped(f, x, y).filter(|_| st.ovx != Overflow::Visible) {
             clip = self.shaped_clip(&s, m, &clip)
         }
-        if clips {
+        if free {
+            if cx || cy {
+                let mut c = snap(&c);
+                if !cx {
+                    (c.x, c.w) = (-1e6, 2e6)
+                }
+                if !cy {
+                    (c.y, c.h) = (-1e6, 2e6)
+                }
+                clip = clip.rect(m, &c)
+            }
+        } else if (matches!(rp.k, RK::Svg(_)) || (st.ovx == Overflow::Clip || !cx) && (st.ovy == Overflow::Clip || !cy)) && st.ov_clip_margin != (BoxRef::Content, 0.0) && matches!(rp.k, RK::Svg(_) | RK::Img(_)) {
+            let (b, g) = st.ov_clip_margin;
+            let rr = rrect(st, &snap(&r)).inset(inset_of(f, b));
+            clip = if rr.square() { clip.rect(m, &rr.r.grow(g)) } else { clip.path(m, &rr.outset(g).path(), false) }
+        } else {
             clip = if rr.square() { clip.rect(m, &snap(&c)) } else { clip.path(m, &rr.path(), false) }
         }
         if clip.empty() {

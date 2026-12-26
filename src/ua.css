@@ -58,6 +58,7 @@ caption{display:table-caption;text-align:-webkit-center}
 address,blockquote,center,dialog,div,figure,figcaption,footer,form,header,hr,legend,listing,main,p,plaintext,pre,search,summary,xmp,article,aside,h1,h2,h3,h4,h5,h6,hgroup,nav,section,dir,dd,dl,dt,menu,ol,ul,li,fieldset,details,table,caption,colgroup,col,thead,tbody,tfoot,tr,td,th,input,select,button,textarea,output,optgroup,option,[dir=ltr i],[dir=rtl i],[dir=auto i],bdi{unicode-bidi:isolate}
 bdo,bdo[dir]{unicode-bidi:isolate-override}
 textarea[dir=auto i],pre[dir=auto i]{unicode-bidi:plaintext}
+img,video,canvas,input[type=image i]{overflow:clip;overflow-clip-margin:content-box}
 video{object-fit:contain}
 iframe{border:2px inset}
 audio{width:300px;height:54px}

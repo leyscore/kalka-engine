@@ -1,5 +1,6 @@
 @namespace url(http://www.w3.org/2000/svg);
 svg:not(:root),symbol,image,marker,pattern,foreignObject{overflow:hidden}
+svg:not(:root){overflow-clip-margin:content-box}
 text,foreignObject{display:block}
 text{white-space-collapse:collapse}
 foreignObject{unicode-bidi:isolate}
