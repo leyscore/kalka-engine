@@ -941,6 +941,8 @@ pub struct Own {
     /// Fond ou bordure choisis par la page : le champ perd son dessin d'origine
     pub themed: bool,
     pub field_content: bool,
+    /// baseline-source : première (1) ou dernière (2) ligne de base
+    pub base_src: u8,
     pub initial_letter: Option<(f32, f32)>,
     pub anchor_name: Rc<Vec<Rc<str>>>,
     pub pos_anchor: Option<Rc<str>>,
@@ -1018,6 +1020,8 @@ pub struct Inh {
     pub orphans: i32,
     pub widows: i32,
     pub hanging: u8,
+    /// -webkit-text-security : signe qui cache chaque lettre
+    pub veil: Option<char>,
     pub ruby_under: bool,
     pub ruby_align: u8,
     pub ruby_over: u8,
@@ -1176,6 +1180,7 @@ impl Default for Style {
             orphans: 2,
             widows: 2,
             hanging: 0,
+            veil: None,
             ruby_under: false,
             ruby_align: 0,
             ruby_over: 0,
@@ -1280,6 +1285,7 @@ impl Default for Style {
             appearance: false,
             themed: false,
             field_content: false,
+            base_src: 0,
             initial_letter: None,
             anchor_name: Rc::default(),
             pos_anchor: None,
@@ -1374,7 +1380,7 @@ impl Style {
             synth_caps, size_adjust, line_height, letter, word, ws, nowrap, wrap_style, word_break, ov_wrap, line_break, hyphens, hyphen_char,
             hyph_lim, tab_size, talign, talign_last, tjustify, indent, ttransform, dir, wm, orient, combine, vis, lst, lst_in, lst_img, quotes,
             bcollapse, bspacing, caption_bottom, empty_hide, fill_color, text_stroke, emphasis, emph_under, under_pos, under_off, skip_ink,
-            img_render, dark, accent, orphans, widows, hanging, ruby_under, ruby_align, ruby_over, text_box_edge, autospace, spacing_trim, zoom, pointer_none,
+            img_render, dark, accent, orphans, widows, hanging, veil, ruby_under, ruby_align, ruby_over, text_box_edge, autospace, spacing_trim, zoom, pointer_none,
             fill, fill_op, fill_even, stroke, stroke_op, stroke_w, line_cap, line_join, miter, dash_off, clip_even, marker, paint_order, anchor,
             dom_base, cif_linear, ci_linear
             )

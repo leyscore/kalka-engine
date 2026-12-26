@@ -356,6 +356,14 @@ impl Bld<'_, '_> {
                         self.word = t.last().is_some_and(|c| c.is_alphanumeric());
                         t
                     };
+                    let hid: Vec<char>;
+                    let t = match st.veil {
+                        Some(v) if t.iter().any(|c| !c.is_whitespace()) => {
+                            hid = t.iter().map(|c| if *c == '\n' { '\n' } else { v }).collect();
+                            &hid[..]
+                        }
+                        _ => t,
+                    };
                     let from = if t.len() == k.text().unwrap().len() { None } else { Some(origins(&st, k.text().unwrap(), t.len())) };
                     self.text(k, st, t, from)
                 }
@@ -2751,8 +2759,8 @@ impl L<'_> {
                         let none = if central(&b.st) { let t = h + o + u; t - (t / 2.0) - o } else { h + u };
                         let ortho = bx.st.wm.vertical() != wm.vertical();
                         match fr.base {
-                            Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && bx.ctl.is_none()) && bx.st.contain & 2 == 0 && !(central(&b.st) && matches!(bx.ctl, Some((crate::boxes::Ctl::Check | crate::boxes::Ctl::Radio, ..)))) => {
-                                let v = if matches!(bx.st.display, Disp::InlineBlock | Disp::InlineRootListItem) { z.1 } else { z.0 };
+                            Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && bx.ctl.is_none() && bx.st.base_src == 0) && bx.st.contain & 2 == 0 && !(central(&b.st) && matches!(bx.ctl, Some((crate::boxes::Ctl::Check | crate::boxes::Ctl::Radio, ..)))) => {
+                                let v = if bx.st.base_src == 2 || bx.st.base_src == 0 && matches!(bx.st.display, Disp::InlineBlock | Disp::InlineRootListItem) { z.1 } else { z.0 };
                                 // Une boîte défilante garde la sienne dans ses bords
                                 let v = if bx.st.scrolls() { v.clamp(0.0, h) } else { v };
                                 if wm == Wm::Vlr { h - v } else { v }

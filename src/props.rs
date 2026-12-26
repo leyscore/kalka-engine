@@ -4081,6 +4081,19 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             _ => return None,
         }),
         "appearance" | "-webkit-appearance" | "-moz-appearance" => set!(appearance = ids? != "none"),
+        "-webkit-text-security" => set!(veil = match ids? {
+            "none" => None,
+            "disc" => Some('•'),
+            "circle" => Some('◦'),
+            "square" => Some('■'),
+            _ => return None,
+        }),
+        "baseline-source" => set!(base_src = match ids? {
+            "auto" => 0,
+            "first" => 1,
+            "last" => 2,
+            _ => return None,
+        }),
         "field-sizing" => set!(field_content = ids? == "content"),
         "initial-letter" => {
             if ids == Some("normal") {

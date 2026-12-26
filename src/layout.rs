@@ -816,8 +816,22 @@ impl<'a> L<'a> {
             None => nat.map(|n| (n, false)),
         }
     }
+    /// Vrai si la boîte vient d'un enfant direct du bloc, et pas d'un élément en ligne qu'elle coupe.
+    fn own_kid(&self, b: &Bx, k: &Bx) -> bool {
+        let Some(mut n) = k.node else { return !k.anon };
+        while let Some(p) = self.c.flat_parent(n) {
+            if Some(p) == b.node {
+                return true;
+            }
+            if self.c.styles[p].as_ref().is_none_or(|s| s.display != Disp::Contents) {
+                return b.node.is_none();
+            }
+            n = p
+        }
+        true
+    }
     /// Taille en ligne (boîte de bordure) pour une taille intrinsèque ou une longueur.
-    fn is_of(&self, b: &Bx, s: &Size, cs: &Cs, pb: f32, m: f32) -> Option<f32> {
+    pub fn is_of(&self, b: &Bx, s: &Size, cs: &Cs, pb: f32, m: f32) -> Option<f32> {
         let box_ = |v: f32| if b.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
         // Une hauteur connue donne les tailles intrinsèques par le rapport de forme
         let mm = || match self.ratio(b).filter(|_| !b.is_repl()).and_then(|r| Some((r, self.bsize_def(b, cs)?))) {
@@ -896,7 +910,7 @@ impl<'a> L<'a> {
         let w = w.unwrap_or_else(|| {
             let fit = cs.shrink || (!cs.stretch && (st.inline_block() || matches!(st.display, Disp::Table | Disp::InlineTable) || st.float != FloatK::None || b.ctl.is_some() || b.legend));
             if fit {
-                let (n, x) = self.mm_in(b, self.known_h(b, cs));
+                let (n, x) = self.grid_lim(b, cs, pb, m, true).unwrap_or_else(|| self.mm_in(b, self.known_h(b, cs)));
                 (cs.aw - m).max(n + pb).min(x + pb)
             } else {
                 (cs.aw - m).max(pb)
@@ -979,7 +993,7 @@ impl<'a> L<'a> {
         q((w - ib).max(0.0) / r) + hb
     }
     /// Hauteur (boîte de bordure) connue avant la mise en page, sans les bornes min et max.
-    fn bs_of(&self, b: &Bx, s: &Size, cs: &Cs, content: Option<f32>) -> Option<f32> {
+    pub fn bs_of(&self, b: &Bx, s: &Size, cs: &Cs, content: Option<f32>) -> Option<f32> {
         let a = Ax::of(&b.st);
         let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
         let pb = sum(&bo, a.bs, a.be) + sum(&pa, a.bs, a.be);
@@ -1227,7 +1241,7 @@ impl<'a> L<'a> {
         r
     }
     /// Contient-elle un élément à rapport de forme dont la hauteur est une part de la sienne ?
-    fn tall(&self, b: &Bx, top: bool) -> bool {
+    pub fn tall(&self, b: &Bx, top: bool) -> bool {
         let v = b.st.wm.vertical();
         let pct = |s: &Size| matches!(s, Size::Len(l) if l.has_pct());
         if b.is_repl() || b.st.aspect.is_some() && !top {
@@ -1417,7 +1431,7 @@ impl<'a> L<'a> {
                             }
                         }
                     }
-                    let c = self.mm_in(k, kh);
+                    let c = up.ph.and_then(|_| self.grid_lim(k, &up, pb, 0.0, false)).unwrap_or_else(|| self.mm_in(k, kh));
                     let mut c = via.unwrap_or((c.0 + pb, c.1 + pb));
                     if let (None, Some((r, bb)), false) = (via, self.ratio(k), k.is_repl()) {
                         // Hauteurs min et max écrites, reportées sur la largeur
@@ -1447,7 +1461,7 @@ impl<'a> L<'a> {
                 }
             }
         };
-        if (k.is_repl() || matches!(k.ctl, Some((Ctl::Range | Ctl::Text | Ctl::Area | Ctl::File, ..)))) && matches!(mx, Size::Len(l) if l.has_pct()) {
+        if (k.is_repl() || matches!(k.ctl, Some((Ctl::Text | Ctl::Area | Ctl::File, ..)))) && matches!(mx, Size::Len(l) if l.has_pct()) {
             r.0 = pb
         }
         let lim = |s: &Size| match s {
@@ -2018,7 +2032,9 @@ impl<'a> L<'a> {
                 base = Some((z, z))
             }
             Some((Ctl::Color, ..)) => {
-                let z = h - bot - 4.0 * st.zoom;
+                // La pastille pose sa ligne de base
+                let foot = b.kids.first().map_or(4.0 * st.zoom, |k| k.st.padding[2].get(0.0));
+                let z = h - bot - foot;
                 base = Some((z, z))
             }
             _ => {}
@@ -2316,6 +2332,7 @@ impl<'a> L<'a> {
             let kis = |f: &Frag| f.is(wm);
             let (mis, mie) = (&ks.margin[kax.is], &ks.margin[kax.ie]);
             // Position en ligne d'un bloc de largeur w dans [l, l+aw]
+            let js = if ks.js.k == Al::Auto && st.ji.k != Al::Normal && self.own_kid(b, k) { st.ji } else { ks.js };
             let place_i = |w: f32, l: f32, aw: f32| -> f32 {
                 let free = aw - w - ma[kax.is] - ma[kax.ie];
                 match (mis.is_auto(), mie.is_auto()) {
@@ -2324,12 +2341,12 @@ impl<'a> L<'a> {
                     (false, true) => l + ma[kax.is],
                     _ => {
                         let r = free;
-                        let k0 = ks.js.k;
+                        let k0 = js.k;
                         let al = match k0 {
-                            Al::Center if r > 0.0 || !ks.js.safe => return l + ma[kax.is] + q(r / 2.0),
+                            Al::Center if r > 0.0 || !js.safe => return l + ma[kax.is] + q(r / 2.0),
                             k if !matches!(k, Al::Normal | Al::Auto | Al::Stretch) => {
-                                let side = static_side(ks.js, ks, kax.is, rtl);
-                                return l + ma[kax.is] + if side == 2 && (r > 0.0 || !ks.js.safe) { r } else { 0.0 };
+                                let side = static_side(js, ks, kax.is, rtl);
+                                return l + ma[kax.is] + if side == 2 && (r > 0.0 || !js.safe) { r } else { 0.0 };
                             }
                             _ => match st.talign {
                                 TAlign::WCenter => 1,
@@ -2346,10 +2363,10 @@ impl<'a> L<'a> {
                     }
                 }
             };
-            if !matches!(ks.js.k, Al::Normal | Al::Auto | Al::Stretch) {
+            if !matches!(js.k, Al::Normal | Al::Auto | Al::Stretch) {
                 kcs.shrink = true
             }
-            if ks.js.k == Al::Stretch && k.ctl.is_some() && matches!(ks.display, Disp::Block) {
+            if js.k == Al::Stretch && k.ctl.is_some() && matches!(ks.display, Disp::Block) {
                 kcs.stretch = true
             }
             let mut f;

@@ -40,9 +40,35 @@ fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
         })
         .collect()
 }
+/// Part d'une réglette parcourue par son curseur.
+pub fn slide(e: &crate::dom::Elem) -> f32 {
+    let num = |k: &str| e.attr(k).and_then(|v| v.trim().parse::<f32>().ok());
+    let lo = num("min").unwrap_or(0.0);
+    let hi = num("max").unwrap_or(100.0).max(lo);
+    let v = num("value").unwrap_or((lo + hi) / 2.0).clamp(lo, hi);
+    if hi > lo { (v - lo) / (hi - lo) } else { 0.0 }
+}
+/// Part remplie d'une barre ou d'une jauge (aucune : durée inconnue), et sa zone : bonne, moyenne, mauvaise.
+pub fn gauge(e: &crate::dom::Elem, bar: bool) -> (Option<f32>, usize) {
+    let num = |k: &str| e.attr(k).and_then(|v| v.trim().parse::<f32>().ok());
+    let (lo, hi) = (if bar { 0.0 } else { num("min").unwrap_or(0.0) }, num("max").filter(|v| !bar || *v > 0.0).unwrap_or(1.0));
+    let hi = hi.max(lo);
+    let Some(v) = num("value").or((!bar).then_some(0.0)) else { return (None, 0) };
+    let v = v.clamp(lo, hi);
+    let t = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
+    let l = num("low").unwrap_or(lo).clamp(lo, hi);
+    let g = num("high").unwrap_or(hi).clamp(l, hi);
+    let o = num("optimum").unwrap_or((lo + hi) / 2.0).clamp(lo, hi);
+    let zone = |x: f32| if x < l { 0i32 } else if x > g { 2 } else { 1 };
+    (Some(t), (zone(v) - zone(o)).unsigned_abs() as usize)
+}
 /// Cadre d'origine d'un champ dont la page n'a changé ni le fond ni la bordure. Faux : dessin CSS ordinaire.
 pub fn frame(p: &Painter, out: &mut Layer, f: &Rc<Frag>, r: &Rect, m: &H, clip: &Clip) -> bool {
     let st = &f.st;
+    // Ces champs gardent l'aspect du système quels que soient leur fond et leur bordure
+    if st.appearance && matches!(f.k, FK::Box) && matches!(f.bx.as_ref().and_then(|b| b.ctl), Some((Ctl::Check | Ctl::Radio | Ctl::Range | Ctl::Thumb, ..))) {
+        return true;
+    }
     let Some((k, ..)) = f.bx.as_ref().and_then(|b| b.ctl).filter(|_| matches!(f.k, FK::Box) && st.appearance && !st.themed) else { return false };
     let off = f.bx.as_ref().and_then(|b| b.node).is_some_and(|n| p.l.c.disabled(n)) || k == Ctl::Button && st.color.a < 0.5 && f.bx.as_ref().is_some_and(|b| b.of.is_some());
     let g = |v: u8| Color::rgb8(v, v, v);
@@ -63,8 +89,6 @@ pub fn frame(p: &Painter, out: &mut Layer, f: &Rc<Frag>, r: &Rect, m: &H, clip: 
             }
             true
         }
-        // Le rail du système remplace le fond
-        Ctl::Range => true,
         _ => false,
     }
 }
@@ -92,7 +116,6 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
         let v = RRect { r: *q, rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit();
         sink.borrow_mut().fill(m, &v.path(), false, clip, &solid(c), n)
     };
-    let num = |s: Option<&str>| s.and_then(|v| v.trim().parse::<f32>().ok());
     if !st.appearance && k != Ctl::Range {
         return;
     }
@@ -122,10 +145,9 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             }
         }
         Ctl::Range => {
-            let (lo, hi) = (num(at("min")).unwrap_or(0.0), num(at("max")).unwrap_or(100.0));
-            let hi = hi.max(lo);
-            let v = num(at("value")).unwrap_or((lo + hi) / 2.0).clamp(lo, hi);
-            let t = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
+            let t = b.node.and_then(|n| dom.elem(n)).map_or(0.5, slide);
+            // Le curseur est alors une boîte à part
+            let knob = b.kids.is_empty();
             let v = st.wm.vertical();
             let d = 16.0 * z;
             if v {
@@ -137,7 +159,9 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                     rr(&Rect { h: y + d / 2.0 - r.y, ..q }, 4.0 * z, &accent);
                     edge(&q, 4.0 * z, &half);
                 }
-                rr(&Rect::new(c - d / 2.0, y, d, d), d, &accent);
+                if knob {
+                    rr(&Rect::new(c - d / 2.0, y, d, d).inset([0.5; 4]), d, &accent)
+                }
                 return;
             }
             let c = r.y + r.h / 2.0;
@@ -150,29 +174,19 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             rr(&e, 4.0 * z, &accent);
             edge(&q, 4.0 * z, &half);
             }
-            rr(&Rect::new(x, (c - d / 2.0).round(), d, d), d, &accent)
+            if knob {
+                rr(&Rect::new(x, (c - d / 2.0).round(), d, d).inset([0.5; 4]), d, &accent)
+            }
         }
+        Ctl::Thumb => rr(&r.inset([0.5; 4]), r.w, &accent),
+        Ctl::Progress | Ctl::Meter | Ctl::Color if !b.kids.is_empty() => {}
         Ctl::Progress | Ctl::Meter => {
             let h = if k == Ctl::Progress { (r.h * 0.5).round().max(1.0) } else { (r.h * 0.5).round().max(1.0) };
             let q = Rect::new(r.x, r.y + ((r.h - h) / 2.0).round(), r.w, h);
-            let (lo, hi) = (num(at("min")).unwrap_or(0.0), num(at("max")).unwrap_or(1.0));
-            let v = num(at("value"));
+            let (t, zone) = b.node.and_then(|n| dom.elem(n)).map_or((None, 0), |e| gauge(e, k == Ctl::Progress));
             rr(&q, 40.0, &rgb(239, 239, 239));
-            if let Some(v) = v.or((k == Ctl::Meter).then_some(0.0)) {
-                let t = if hi > lo { ((v.clamp(lo, hi)) - lo) / (hi - lo) } else { 0.0 };
-                let c = if k == Ctl::Meter {
-                    let (l, g) = (num(at("low")).unwrap_or(lo), num(at("high")).unwrap_or(hi));
-                    let o = num(at("optimum")).unwrap_or((lo + hi) / 2.0);
-                    let zone = |x: f32| if x < l { 0 } else if x > g { 2 } else { 1 };
-                    let (a, b): (i32, i32) = (zone(v), zone(o));
-                    match (a - b).abs() {
-                        0 => rgb(16, 124, 16),
-                        1 => rgb(255, 185, 0),
-                        _ => rgb(216, 59, 1),
-                    }
-                } else {
-                    accent
-                };
+            if let Some(t) = t {
+                let c = if k == Ctl::Progress { accent } else { [rgb(16, 124, 16), rgb(255, 185, 0), rgb(216, 59, 1)][zone] };
                 let w = r.w * t;
                 let e = if st.rtl() { Rect { x: r.r() - w, w, ..q } } else { Rect { w, ..q } };
                 let cl = clip.path(m, &RRect { r: q, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);

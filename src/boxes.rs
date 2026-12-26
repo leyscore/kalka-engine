@@ -39,6 +39,8 @@ pub enum Ctl {
     Check,
     Radio,
     Range,
+    /// Curseur d'une réglette dont la page habille le rail ou le curseur
+    Thumb,
     Color,
     Progress,
     Meter,
@@ -47,6 +49,8 @@ pub enum Ctl {
     Cal,
     Clock,
 }
+/// Vignette d'une image absente : une page cornée et déchirée.
+const TORN: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><clipPath id='c'><path d='M0 0H11L16 4.5V8L7 16H0ZM16 11V16H10Z'/></clipPath><g clip-path='url(%23c)'><path fill='%23c8d8f5' d='M0 0H11V4.5H16V16H0Z'/><path fill='%23fff' d='M2 6Q2 5 3.5 4.7Q4 3 5.5 3Q7 3 7.4 4.6Q8 5 8 6Z'/><path fill='%235a3' d='M1 15Q4 10 7.5 10Q10 10 12 13L13 13.5L15 15.5H1Z'/><path fill='none' stroke='%23999' d='M.5 0V15.5H15.5V4.5H10.5V.5H0M10.5 .5L15.5 4.5'/></g></svg>";
 #[derive(Clone)]
 pub enum K {
     Box,
@@ -1420,6 +1424,63 @@ impl<'a> Builder<'a> {
     }
 
     // ------------------------------------------------------------ éléments HTML particuliers
+    /// Image qui n'a pas pu être lue : une vignette et le texte de remplacement.
+    fn missing(&self, n: NodeId, st: &Rc<Style>, alt: &str, src: bool, quirks: bool) -> Option<Vec<B>> {
+        let z = st.zoom;
+        let hollow = |w: f32, h: f32| K::Repl(Rc::new(Repl { k: RK::Empty, w: Some(w), h: Some(h), ratio: None, view: None }));
+        let nothing = || Some(vec![Rc::new(self.bx(Some(n), st.clone(), hollow(0.0, 0.0), vec![]))]);
+        let icon = |p: &Rc<Style>| {
+            let mut s = Style::child_of(p, &self.c.init);
+            s.display = Disp::Block;
+            s.float = if st.rtl() { FloatK::Right } else { FloatK::Left };
+            let k = match self.res.image(TORN) {
+                Some(i) => K::Repl(Rc::new(Repl { w: Some(16.0 * z), h: Some(16.0 * z), ..repl(i) })),
+                None => hollow(16.0 * z, 16.0 * z),
+            };
+            Rc::new(self.bx(None, Rc::new(s), k, vec![]))
+        };
+        let text = |p: &Rc<Style>| (!alt.is_empty()).then(|| self.text(&self.anon_style(p, Disp::Inline), alt));
+        let whole = !st.width.is_auto() && !st.height.is_auto();
+        if whole && (quirks || alt.is_empty()) {
+            // Taille connue : un cadre, avec la vignette si elle y tient
+            let small = |s: &Size| matches!(s, Size::Len(l) if !l.has_pct() && l.get(0.0) < 18.0 * z);
+            if small(&st.width) || small(&st.height) {
+                return nothing();
+            }
+            let mut s = (*self.control_style(st)).clone();
+            (s.ovx, s.ovy) = (Overflow::Hidden, Overflow::Hidden);
+            let s = Rc::new(s);
+            let mut bs = Style::child_of(&s, &self.c.init);
+            bs.display = Disp::Block;
+            for b in bs.border.iter_mut() {
+                *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
+            }
+            bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
+            bs.border_box = true;
+            (bs.width, bs.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)));
+            let bs = Rc::new(bs);
+            let mut kids = vec![];
+            if src || !alt.is_empty() {
+                kids.push(icon(&bs))
+            }
+            kids.extend(text(&bs));
+            let inner = Rc::new(self.bx(None, bs, K::Box, kids));
+            return Some(vec![Rc::new(self.bx(Some(n), s, K::Box, vec![inner]))]);
+        }
+        let told = self.c.dom.elem(n).is_some_and(|e| e.attr("alt").is_some());
+        if alt.is_empty() && (told || !src) {
+            return nothing();
+        }
+        // Sinon un simple bout de texte précédé de la vignette
+        let mut s = (*self.control_style(st)).clone();
+        if st.display == Disp::Inline {
+            (s.width, s.height, s.aspect) = (Size::Auto, Size::Auto, None)
+        }
+        let s = Rc::new(s);
+        let mut kids = vec![icon(&s)];
+        kids.extend(text(&s));
+        Some(self.wrap(Some(n), n, s, kids, None))
+    }
     fn special(&self, n: NodeId, e: &Elem, nm: &str, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Option<Vec<B>> {
         let dom = self.c.dom;
         let z = st.zoom;
@@ -1450,6 +1511,9 @@ impl<'a> Builder<'a> {
                 // Image absente : texte de remplacement
                 let alt = e.attr("alt").unwrap_or("");
                 let sized = !st.width.is_auto() || !st.height.is_auto();
+                if nm == "img" {
+                    return self.missing(n, st, alt, src.is_some(), dom.quirks);
+                }
                 if (src.is_none() && e.attr("alt").is_none()) || (alt.is_empty() && e.attr("alt").is_some()) || !sized {
                     if alt.is_empty() && !sized && src.is_some() && e.attr("alt").is_none() {
                         return rep(empty(Some(16.0), Some(16.0), None));
@@ -1744,7 +1808,13 @@ impl<'a> Builder<'a> {
                 } else {
                     (block(st, st.ws != WsCollapse::Collapse, !st.nowrap), t)
                 };
-                let mut v = make(Ctl::Area, (cols * avg).ceil() + 15.0 * z, Some(rows * lh), vec![line(&s, &t)])?;
+                // field-sizing: content : la taille du texte
+                let dims = if st.field_content {
+                    (t.split('\n').map(|l| self.width(&s, l)).fold(0.0, f32::max).ceil(), None)
+                } else {
+                    ((cols * avg).ceil() + 15.0 * z, Some(rows * lh))
+                };
+                let mut v = make(Ctl::Area, dims.0, dims.1, vec![line(&s, &t)])?;
                 // Un champ ne se met pas en colonnes
                 if crate::layout::multicol(&v[0].st) {
                     let mut b = clone(&v[0]);
@@ -1781,7 +1851,10 @@ impl<'a> Builder<'a> {
                 if st.contain & 1 != 0 {
                     opts.clear()
                 }
-                let w = opts.iter().map(|&o| self.width(st, &label(o))).fold(0.0, f32::max);
+                let w = match sel.filter(|_| st.field_content) {
+                    Some(o) => self.width(st, &label(o)),
+                    None => opts.iter().map(|&o| self.width(st, &label(o))).fold(0.0, f32::max),
+                };
                 let mut s = (*block(st, true, false)).clone();
                 let mut extra = 0.0;
                 if st.appearance {
@@ -1796,8 +1869,39 @@ impl<'a> Builder<'a> {
                 }
                 make(Ctl::Select, w.ceil() + extra, None, vec![line(&Rc::new(s), &sel.map(label).unwrap_or_default())])
             }
-            "progress" => make(Ctl::Progress, 0.0, None, vec![]),
-            "meter" => make(Ctl::Meter, 0.0, None, vec![]),
+            "progress" | "meter" => {
+                let bar = nm == "progress";
+                let ctl = if bar { Ctl::Progress } else { Ctl::Meter };
+                if st.appearance && !st.themed {
+                    return make(ctl, 0.0, None, vec![]);
+                }
+                // Sans l'apparence du système : une barre et sa part remplie
+                let part = |k: &str, kids: Vec<B>, w: Option<f32>| {
+                    let mut s = (**self.c.pseudo.get(&(n, k.into()))?).clone();
+                    if s.display == Disp::None {
+                        return None;
+                    }
+                    if let Some(w) = w {
+                        s.width = Size::Len(LP::Pct(w * 100.0))
+                    }
+                    Some(Rc::new(self.bx(None, Rc::new(s), K::Box, kids)))
+                };
+                let (t, zone) = crate::controls::gauge(e, bar);
+                let kind = if bar { "-webkit-progress-value" } else { ["-webkit-meter-optimum-value", "-webkit-meter-suboptimum-value", "-webkit-meter-even-less-good-value"][zone] };
+                let v = part(kind, vec![], Some(t.unwrap_or(0.0)));
+                let mut kids: Vec<B> = part(if bar { "-webkit-progress-bar" } else { "-webkit-meter-bar" }, v.into_iter().collect(), None).into_iter().collect();
+                if !bar {
+                    // La jauge occupe la moitié du milieu
+                    let mut s = (*block(st, false, true)).clone();
+                    (s.width, s.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(50.0)));
+                    let mid = Rc::new(self.bx(None, Rc::new(s), K::Box, kids));
+                    let mut s = (*block(st, false, true)).clone();
+                    (s.width, s.height, s.display) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)), Disp::Flex);
+                    s.ai = Align { k: Al::Center, ..s.ai };
+                    kids = vec![Rc::new(self.bx(None, Rc::new(s), K::Box, vec![mid]))]
+                }
+                make(ctl, 0.0, None, kids)
+            }
             _ => {
                 let t = input_type(e);
                 let v = e.attr("value").unwrap_or("");
@@ -1818,8 +1922,57 @@ impl<'a> Builder<'a> {
                         }
                         make(if t == "radio" { Ctl::Radio } else { Ctl::Check }, w, Some(h), vec![])
                     }
-                    "range" => make(Ctl::Range, 129.0 * z, Some(16.0 * z), vec![]),
-                    "color" => make(Ctl::Color, 0.0, None, vec![]),
+                    "range" => {
+                        let get = |k: &str| self.c.pseudo.get(&(n, k.into())).cloned();
+                        let (Some(rail), Some(knob)) = (get("-webkit-slider-runnable-track"), get("-webkit-slider-thumb")) else {
+                            return make(Ctl::Range, 129.0 * z, Some(16.0 * z), vec![]);
+                        };
+                        let t = crate::controls::slide(e);
+                        let room = |g: f32| {
+                            let mut s = (*block(st, false, true)).clone();
+                            (s.grow, s.basis) = (g, Size::Len(LP::ZERO));
+                            Rc::new(self.bx(None, Rc::new(s), K::Box, vec![]))
+                        };
+                        let mut kids = vec![room(t)];
+                        if knob.display != Disp::None {
+                            let mut s = (*knob).clone();
+                            (s.grow, s.shrink) = (0.0, 0.0);
+                            if s.appearance || st.appearance {
+                                s.appearance = true;
+                                let d = Size::Len(LP::Px(16.0 * z));
+                                (s.width, s.height) = (d.clone(), d)
+                            }
+                            let own = s.appearance;
+                            let mut b = self.bx(None, Rc::new(s), K::Box, vec![]);
+                            if own {
+                                b.ctl = Some((Ctl::Thumb, 16.0 * z, Some(16.0 * z)))
+                            }
+                            kids.push(Rc::new(b))
+                        }
+                        kids.push(room(1.0 - t));
+                        let mut s = (*rail).clone();
+                        s.display = Disp::Flex;
+                        s.ai = Align { k: Al::Start, ..s.ai };
+                        let rail = Rc::new(self.bx(None, Rc::new(s), K::Box, kids));
+                        let mut s = (*block(st, false, true)).clone();
+                        (s.display, s.height) = (Disp::Flex, Size::Len(LP::Pct(100.0)));
+                        let row = Rc::new(self.bx(None, Rc::new(s), K::Box, vec![rail]));
+                        make(Ctl::Range, 129.0 * z, None, vec![row])
+                    }
+                    "color" => {
+                        let get = |k: &str| self.c.pseudo.get(&(n, k.into())).cloned();
+                        let kids = match (get("-webkit-color-swatch-wrapper"), get("-webkit-color-swatch")) {
+                            (Some(o), Some(i)) => {
+                                let mut s = (*i).clone();
+                                let c = v.strip_prefix('#').filter(|v| v.len() == 6).and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0);
+                                s.bgc = crate::color::Color::rgb8((c >> 16) as u8, (c >> 8) as u8, c as u8);
+                                let i = Rc::new(self.bx(None, Rc::new(s), K::Box, vec![]));
+                                vec![Rc::new(self.bx(None, o, K::Box, vec![i]))]
+                            }
+                            _ => vec![],
+                        };
+                        make(Ctl::Color, 0.0, None, kids)
+                    }
                     "submit" | "reset" | "button" => {
                         let d = match t.as_str() {
                             "submit" => "Submit",
@@ -1906,6 +2059,7 @@ impl<'a> Builder<'a> {
                         let avg = avg.max(avg.round());
                         let mx = f.face.xmax.filter(|_| f.face.avg.is_some()).map(|a| (a * f.size).round()).unwrap_or(0.0);
                         let w = (size * avg + if mx > 0.0 { mx - avg } else { 0.0 }).ceil();
+                        let w = if st.field_content { self.width(&s, &txt).ceil() + if t == "number" { 15.0 * z } else { 0.0 } } else { w };
                         make(Ctl::Text, w, Some(lh), vec![line(&s, &txt)])
                     }
                 }

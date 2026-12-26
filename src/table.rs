@@ -915,7 +915,7 @@ impl L<'_> {
         // Fragments : sections, rangées, cellules
         let rows_w = if n > 0 { cx[n] - six - cx[0] } else { (w - pbi).max(0.0) };
         let mut asm = Asm::new(st);
-        let mut base = None;
+        let mut base: Option<(f32, f32)> = None;
         let mut r = 0;
         let physr = |i: f32, b: f32, wi: f32, wb: f32, is: f32, bs: f32| {
             let (x, y) = Asm::phys(wm, st.dir, i, b, wi, wb, is, bs);
@@ -991,7 +991,14 @@ impl L<'_> {
                     rasm.oof.push((0.0, 0.0, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
                 }
                 if base.is_none() && x == 0 {
-                    base = if rbase.is_some() || st.display == Disp::InlineTable { Some(ry[x] + rbase.or(low).unwrap_or(h)) } else { None }
+                    base = if rbase.is_some() || st.display == Disp::InlineTable {
+                        let y = ry[x] + rbase.or(low).unwrap_or(h);
+                        Some((y, y))
+                    } else {
+                        None
+                    }
+                } else if let Some(b) = &mut base {
+                    b.1 = ry[x] + rbase.or(low).unwrap_or(h)
                 }
                 let mut rf = self.make(row, FK::Box, rows_w, h, rasm, &Cs { frag: frag.map(|f| (f.0, f.1 + ry[x])), ..*cs }, rbase.map(|b| (b, b)));
                 rf.cellbg = rbg.into();
@@ -1013,7 +1020,7 @@ impl L<'_> {
             let at = b.kids[..z].iter().rev().find_map(|k| i.secs.iter().position(|s| s.id == k.id)).and_then(|s| (0..nr).rev().find(|r| i.rows[*r].sec == s)).map_or(top, |r| re[r]);
             asm.oof.push((start, at, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
         }
-        let mut g = self.make(b, FK::Box, w, grid_h, asm, &Cs { frag, ..*cs }, base.map(|x| (x, x)));
+        let mut g = self.make(b, FK::Box, w, grid_h, asm, &Cs { frag, ..*cs }, base);
         g.cellbg = colbg.into();
         if i.edge.is_some() && nr > 0 {
             self.edges(&i, &cx, &ry, w, grid_h, st, &mut g)
@@ -1035,7 +1042,7 @@ impl L<'_> {
         }
         let caph = if capfr.is_some() { at - grid_h } else { caph };
         wa.v.push((0.0, cap_h[0], Rc::new(g)));
-        let mut f = self.make(b, FK::Bare, w, grid_h + caph, wa, cs, base.map(|x| (x + cap_h[0], x + cap_h[0])));
+        let mut f = self.make(b, FK::Bare, w, grid_h + caph, wa, cs, base.map(|x| (x.0 + cap_h[0], x.1 + cap_h[0])));
         f.bor = [0.0; 4];
         f.pad = [0.0; 4];
         if Self::abs_cb(st, &FK::Box, false) {

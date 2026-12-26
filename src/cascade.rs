@@ -2174,6 +2174,7 @@ impl<'a> Cascade<'a> {
         if st.marks > 0 || ms.keys().flatten().any(|k| k.starts_with("scroll-") || k.starts_with("column::")) {
             self.scroll_parts(n, ms, st)
         }
+        let dressed = |l: &[&str]| l.iter().any(|k| ms.get(&Some((*k).into())).is_some_and(|m| m.iter().any(|m| m.origin != 0)));
         for (k, m) in ms.iter() {
             if let Some(k) = k {
                 // Inutile là où ce pseudo-élément n'existe pas
@@ -2186,6 +2187,11 @@ impl<'a> Cascade<'a> {
                         "details-content" => tag != "details",
                         "first-line" | "first-letter" => false,
                         "before" | "after" => !m.iter().any(|m| m.decls.iter().any(|d| matches!(&*d.name, "content" | "all"))),
+                        "-webkit-progress-bar" | "-webkit-progress-value" => tag != "progress",
+                        "-webkit-meter-bar" | "-webkit-meter-optimum-value" | "-webkit-meter-suboptimum-value" | "-webkit-meter-even-less-good-value" => tag != "meter",
+                        // Rail, curseur et pastille : seulement si la page les habille
+                        "-webkit-slider-runnable-track" | "-webkit-slider-thumb" => tag != "input" || !dressed(&["-webkit-slider-runnable-track", "-webkit-slider-thumb"]),
+                        "-webkit-color-swatch-wrapper" | "-webkit-color-swatch" => tag != "input" || st.appearance && !dressed(&["-webkit-color-swatch-wrapper", "-webkit-color-swatch"]),
                         // Le moteur ne dessine pas les autres
                         _ => true,
                     };
