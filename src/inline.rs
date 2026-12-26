@@ -1714,7 +1714,7 @@ impl L<'_> {
                     break (br, line);
                 }
                 let narrow = br.l > x0 + 0.01 || br.r < x0 + cw - 0.01;
-                if narrow && !st.nowrap && br.content && line.w + ind > br.r - br.l + 0.02 {
+                if narrow && cw > 0.0 && !st.nowrap && br.content && line.w + ind > br.r - br.l + 0.02 {
                     // Rien ne tient à côté des flottants : descendre
                     if let Some(mut n) = bfc.next(ly) {
                         {
@@ -2976,7 +2976,7 @@ impl L<'_> {
                         let none = if central(&b.st) { let t = h + o + u; t - (t / 2.0) - o } else { h + u };
                         let ortho = bx.st.wm.vertical() != wm.vertical();
                         match fr.base {
-                            Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && bx.ctl.is_none() && bx.st.base_src == 0) && bx.st.contain & 2 == 0 && !(central(&b.st) && matches!(bx.ctl, Some((crate::boxes::Ctl::Check | crate::boxes::Ctl::Radio, ..)))) => {
+                            Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && matches!(bx.ctl, None | Some((crate::boxes::Ctl::Area, ..))) && bx.st.base_src == 0) && bx.st.contain & 2 == 0 && !(central(&b.st) && matches!(bx.ctl, Some((crate::boxes::Ctl::Check | crate::boxes::Ctl::Radio, ..)))) => {
                                 let v = if bx.st.base_src == 2 || bx.st.base_src == 0 && matches!(bx.st.display, Disp::InlineBlock | Disp::InlineRootListItem) { z.1 } else { z.0 };
                                 // Une boîte défilante garde la sienne dans ses bords
                                 let v = if bx.st.scrolls() { v.clamp(0.0, h) } else { v };

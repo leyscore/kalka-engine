@@ -1023,7 +1023,7 @@ impl L<'_> {
                 x.k = if k.is_repl() || ratio && {
                     let v = wm.vertical();
                     // Un pourcentage d'une rangée pas encore connue vaut auto
-                    let auto = |s: &Size| s.is_auto() || !known.get() && matches!(s, Size::Len(l) if l.has_pct());
+                    let auto = |s: &Size| s.is_auto() || !k.is_repl() && matches!(s, Size::Min | Size::Max | Size::Fit) || !known.get() && matches!(s, Size::Len(l) if l.has_pct());
                     !(sz(ks, v).is_auto() && auto(sz(ks, !v))) || !inline
                 } { Al::Start } else { Al::Stretch }
             }
@@ -1129,7 +1129,7 @@ impl L<'_> {
                         let pct = t.iter().any(|t| [&t.min, &t.max].iter().any(|x| matches!(x, Ts::Len(l) if l.has_pct())));
                         // Des parts dont la somme ne fait pas 1 se reprennent sur la hauteur trouvée
                         let parts: f32 = t.iter().map(|t| if let Ts::Fr(f) = t.max { f } else { 0.0 }).sum();
-                        if pct || h > tot + 0.01 || (parts > 0.0 && parts < 1.0) {
+                        if pct || h > tot + 0.01 || parts > 0.0 && (parts < 1.0 || h < tot - 0.01) {
                             rows = tracks(t, &c, Mode::Def(h), &gr, str_(st.ac), 0.0, &fit)
                         }
                     }

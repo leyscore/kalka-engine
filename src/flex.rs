@@ -426,7 +426,13 @@ impl L<'_> {
                         return x;
                     }
                 }
-                content(matches!(basis, Size::Min))
+                let x = content(matches!(basis, Size::Min));
+                if d.row || !same || k.is_repl() || ratio.is_none() {
+                    return x;
+                }
+                // Bornes de largeur reportées sur la hauteur
+                let x = csize(cx).and_then(via).map_or(x, |y| x.min(y));
+                csize(cn).and_then(via).map_or(x, |y| x.max(y))
             });
             // Un mot-clé sur l'axe de bloc de l'enfant : la hauteur de son contenu
             let block = d.row != same;
@@ -522,7 +528,7 @@ impl L<'_> {
             }
         };
         // Hauteur tirée du rapport de forme : le contenu en reste le minimum automatique
-        let roomy = ratio_h.is_some() && cs.fh.is_none() && sz_min(st, !v).is_auto() && !st.scrolls();
+        let roomy = ratio_h.is_some() && !matches!(sz(st, !v), Size::Len(l) if l.has_pct()) && cs.fh.is_none() && sz_min(st, !v).is_auto() && !st.scrolls();
         if !d.row && roomy {
             for l in &lines {
                 let t: f32 = items[l.clone()].iter().map(|t| t.hypo + t.m[0] + t.m[1]).sum::<f32>() + gm * (l.len() as f32 - 1.0).max(0.0);
@@ -568,7 +574,9 @@ impl L<'_> {
         let single = d.wrap == FlexWrap::No;
         if single && lines.len() == 1 {
             if let Some(c) = cross_def.or(cs.fh.filter(|_| d.row).map(|h| (h - top - bot).max(0.0))) {
-                lc[0] = if roomy && d.row { c.max(hmax.map_or(lc[0], |x| lc[0].min(x))) } else { c }
+                // Un enfant étiré prend cette hauteur, il ne l'agrandit pas
+                    let t = items.iter().filter(|t| t.al.k != Al::Stretch || t.auto[2] || t.auto[3] || !sz(&t.b.st, !v).is_auto()).map(|t| t.cross + t.m[2] + t.m[3]).fold(0.0, f32::max);
+                    lc[0] = if roomy && d.row { c.max(hmax.map_or(t, |x| t.min(x))) } else { c }
             } else if d.row {
                 lc[0] = lc[0].max(hmin).min(hmax.unwrap_or(f32::MAX)).max(hmin)
             }

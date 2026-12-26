@@ -341,7 +341,7 @@ impl Bfc {
             .min_by(|a, b| a.partial_cmp(b).unwrap())
     }
     pub fn place(&mut self, w: f32, h: f32, left: bool, y: f32, x0: f32, x1: f32) -> (f32, f32) {
-        let mut y = y.max(self.top);
+        let mut y = if self.fl.is_empty() { y } else { y.max(self.top) };
         loop {
             let (l, r) = self.hard(y, x0, x1);
             if r - l >= w - 0.01 || (l <= x0 && r >= x1) {
@@ -1110,7 +1110,9 @@ impl<'a> L<'a> {
                 if !matches!(sz_min(&b.st, !v), Size::CalcSize(..)) {
                     c = Some(x)
                 }
-                return if matches!(sz_min(&b.st, !v), Size::Auto) && !b.st.scrolls() && !b.is_repl() { x.max(content) } else { x };
+                // Une hauteur en pourcentage sans repère n'est pas `auto` : le contenu n'agrandit pas la boîte
+                let free = matches!(sz_min(&b.st, !v), Size::Auto) && !matches!(s, Size::Len(l) if l.has_pct());
+                return if free && !b.st.scrolls() && !b.is_repl() { x.max(content) } else { x };
             }
             content
         });
@@ -1168,8 +1170,8 @@ impl<'a> L<'a> {
         let nath = nh.map(|h| h + pbk);
         // Un mot-clé suit la hauteur donnée par le rapport de forme
         let tied = h0.and_then(to_w);
-        let maxw = if intr(sz_max(st, v)) { f32::MAX } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
-        let minw = if intr(sz_min(st, v)) { tied.unwrap_or(0.0) } else { self.is_of(b, sz_min(st, v), cs, pi, mi).unwrap_or(0.0) }.max(pi);
+        let maxw = if intr(sz_max(st, v)) { tied.or(natw).unwrap_or(f32::MAX) } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
+        let minw = if intr(sz_min(st, v)) { tied.or(natw).unwrap_or(0.0) } else { self.is_of(b, sz_min(st, v), cs, pi, mi).unwrap_or(0.0) }.max(pi);
         let own = nh.map(|h| h + pbk);
         let maxh = self.bs_of(b, sz_max(st, !v), cs, own).unwrap_or(f32::MAX);
         let minh = self.bs_of(b, sz_min(st, !v), cs, own).unwrap_or(0.0).max(pbk);
@@ -2016,9 +2018,6 @@ impl<'a> L<'a> {
                 content = h.max(if matches!(b.ctl, Some((Ctl::Area | Ctl::List | Ctl::Text, ..))) { 0.0 } else { content })
             }
         }
-        if let Some((Ctl::Area, ..)) = b.ctl {
-            base = None
-        }
         if content == 0.0 && self.typed(b) {
             content = self.lh(st)
         }
@@ -2259,6 +2258,14 @@ impl<'a> L<'a> {
         let c = crate::brk::col_at(f, y);
         let r = f.1 + y - c.1;
         r > 0.02 && r + h > c.2 + 0.02 || h > c.2 + 0.02 && crate::brk::grows(f, y)
+    }
+    /// Note ce qui manquait à la colonne pour garder ce morceau, marge du haut comprise.
+    fn lacks(&self, f: (f32, f32), y: f32, h: f32) {
+        let c = crate::brk::col_at(f, y);
+        let need = f.1 + y - c.1 + h - c.2;
+        if need > 0.0 {
+            self.short.set(self.short.get().min(need))
+        }
     }
     /// Première colonne suivante où ce morceau tient, ou la dernière qui grandit.
     pub fn push(f: (f32, f32), y: f32, h: f32) -> f32 {
@@ -2546,7 +2553,7 @@ impl<'a> L<'a> {
                         }
                         let auto2 = mis.is_auto() || mie.is_auto() || matches!(st.talign, TAlign::WCenter);
                         pos = py - y0;
-                        i = if auto2 { place_i(w, ins, cw - ins - ine) } else if ins > 0.0 { ma[kax.is].max(ins).min((cw - ine - w).max(ins)) } else { place_i(w, 0.0, cw).min((cw - ine - w).max(0.0)) };
+                        i = if auto2 { place_i(w, ins, cw - ins - ine) } else if ins > 0.0 { ma[kax.is].max(ins).min((cw - ine - w).max(ins)) } else { place_i(w, 0.0, cw).min((cw - ine - w).max(0.0)).max(0.0) };
                         break;
                     }
                     pos = py - y0;
@@ -2555,6 +2562,7 @@ impl<'a> L<'a> {
                 }
                 if let Some(fr) = fr {
                     if Self::crosses(fr, pos, f.bs(wm)) && self.solid2(k, wm) {
+                        self.lacks(fr, pos, f.bs(wm));
                         pos = Self::push(fr, pos, f.bs(wm))
                     } else if self.stuck(&f, wm, fr, pos, seen) {
                         pos = Self::next_col(fr, pos);
@@ -2575,6 +2583,9 @@ impl<'a> L<'a> {
                 if let Some(fr) = fr {
                     let push = self.solid2(k, wm) && Self::crosses(fr, pos, g.bs(wm));
                     if push || self.stuck(&g, wm, fr, pos, seen) {
+                        if push {
+                            self.lacks(fr, pos, g.bs(wm))
+                        }
                         self.tied.set(tied);
                         *bfc = save;
                         pos = if push { Self::push(fr, pos, g.bs(wm)) } else { Self::next_col(fr, pos) };
@@ -2721,6 +2732,14 @@ impl<'a> L<'a> {
                     l.y1 += g.bs(wm) - h
                 }
                 f = g
+            }
+        }
+        if let Some(fr) = frag.filter(|_| ma[ax.be] > 0.0) {
+            // Sa marge du bas s'arrête au bout de la colonne
+            let low = py + ma[ax.bs] + f.bs(wm);
+            let end = Self::next_col(fr, low - 0.03);
+            if let Some(l) = bfc.fl.last_mut().filter(|l| l.y1 > end) {
+                l.y1 = end.max(low)
             }
         }
         if !matches!(&*k.st.shape, ShapeOut::None) {
@@ -3704,6 +3723,8 @@ impl<'a> L<'a> {
             let b = if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
             let p = if matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) || k.f.kids.is_empty() || k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm)) { Some(0.0) } else { self.head_at(&k.f, wm) };
             if let Some(p) = p {
+                // Une boîte flexible ou une grille sans hauteur tient juste au bord de la colonne
+                let p = if k.f.kids.is_empty() && k.f.bs(wm) <= 0.0 && (k.f.st.display.is_flex() || k.f.st.display.is_grid()) { p - 0.05 } else { p };
                 best = Some(best.unwrap_or(f32::MAX).min(b + p))
             }
         }

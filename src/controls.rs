@@ -166,8 +166,11 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             }
             let c = r.y + r.h / 2.0;
             let t = if st.rtl() { 1.0 - t } else { t };
-            let x = (r.x + (r.w - d) * t).round();
-            let q = Rect::new(r.x + 1.0, (c - 4.0 * z).round(), r.w - 2.0, 8.0 * z);
+            // Le curseur se place dans l'intérieur exact, puis tombe sur un pixel entier
+            let (l, h) = (x + f.bor[3] + f.pad[3], f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3]);
+            let ty = (y + f.bor[0] + f.pad[0] + (f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2] - d) / 2.0 + 0.5).floor();
+            let x = (l + (h - d) * t + 0.5).floor();
+            let q = Rect::new(r.x + 1.0, c - 4.0 * z, r.w - 2.0, 8.0 * z);
             if !bare {
             rr(&q, 4.0 * z, &rgb(239, 239, 239));
             let e = if st.rtl() { Rect { x: x + d / 2.0, w: q.r() - x - d / 2.0, ..q } } else { Rect { w: x + d / 2.0 - q.x, ..q } };
@@ -175,7 +178,7 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             edge(&q, 4.0 * z, &half);
             }
             if knob {
-                rr(&Rect::new(x, (c - d / 2.0).round(), d, d).inset([0.5; 4]), d, &accent)
+                rr(&Rect::new(x, ty, d, d).inset([0.5; 4]), d, &accent)
             }
         }
         Ctl::Thumb => rr(&r.inset([0.5; 4]), r.w, &accent),

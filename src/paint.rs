@@ -3589,9 +3589,8 @@ impl<'a> Painter<'a> {
                 }
             }
             RK::Svg(n) => {
-                // Dessiné à sa taille exacte, puis posé sur les pixels entiers
-                let d = snap(&r);
-                let m = if d == r || d.empty() || r.empty() { *m } else { m.mul(&H::tr(d.x, d.y)).mul(&H::sc(d.w / r.w, d.h / r.h)).mul(&H::tr(-r.x, -r.y)) };
+                // Dessiné à sa taille exacte, depuis un coin posé sur un pixel entier
+                let m = m.mul(&H::tr((r.x + 0.5).floor() - r.x, (r.y + 0.5).floor() - r.y));
                 crate::svg::inline(self, out, *n, st, &c, &m, &clip)
             }
             RK::Frame(p) => p.draw(self, out, m, &clip, &snap(&c)),

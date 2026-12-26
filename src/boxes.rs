@@ -1311,11 +1311,22 @@ impl<'a> Builder<'a> {
         }
         let mut o: Vec<B> = vec![];
         let mut run: Vec<B> = vec![];
+        fn bare(k: &B) -> bool {
+            k.oof() || k.floating() || blank(k) || matches!(k.k, K::Inline) && k.kids.iter().all(bare)
+        }
         let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
             if run.is_empty() {
                 return;
             }
-            let r = std::mem::take(run);
+            let mut r = std::mem::take(run);
+            if r.iter().all(bare) {
+                // Pas de texte à côté des flottants : ils restent des enfants directs
+                let n = r.iter().take_while(|k| k.oof() || k.floating()).count();
+                o.extend(r.drain(..n));
+                if r.is_empty() {
+                    return;
+                }
+            }
             if r.iter().all(|k| k.oof() || k.floating() || blank(k)) {
                 o.extend(r.into_iter().filter(|k| !blank(k)))
             } else {
@@ -1333,9 +1344,10 @@ impl<'a> Builder<'a> {
             if blk(&k) {
                 flush(&mut run, &mut o);
                 o.push(k)
-            } else if run.is_empty() && (k.oof() || k.floating()) {
+            } else if run.is_empty() && k.oof() {
                 o.push(k)
             } else {
+                // Un flottant entre dans la ligne qui le suit : leurs largeurs s'ajoutent
                 run.push(k)
             }
         }
@@ -1835,6 +1847,17 @@ impl<'a> Builder<'a> {
                     let mut b = clone(&v[0]);
                     let s = Rc::make_mut(&mut b.st);
                     (s.col_count, s.col_width, s.col_height) = (None, None, None);
+                    v[0] = Rc::new(b)
+                }
+                // « visible » vaut « auto » dans un champ
+                if v[0].st.ovx == Overflow::Visible || v[0].st.ovy == Overflow::Visible {
+                    let mut b = clone(&v[0]);
+                    let s = Rc::make_mut(&mut b.st);
+                    for o in [&mut s.ovx, &mut s.ovy] {
+                        if *o == Overflow::Visible {
+                            *o = Overflow::Auto
+                        }
+                    }
                     v[0] = Rc::new(b)
                 }
                 Some(v)
