@@ -208,7 +208,7 @@ impl<'a> Builder<'a> {
     }
     /// Le style d'un champ : un bloc en ligne au moins.
     fn control_style(&self, st: &Rc<Style>) -> Rc<Style> {
-        if st.display != Disp::Inline {
+        if st.display != Disp::Inline && !(st.in_ruby && (st.display.table_part() || st.display == Disp::InlineTable)) {
             return st.clone();
         }
         let make = || {
@@ -743,7 +743,7 @@ impl<'a> Builder<'a> {
     fn first_line(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Option<Rc<Style>> {
         let block = matches!(st.display, Disp::Block | Disp::ListItem | Disp::InlineBlock | Disp::FlowRoot | Disp::Cell | Disp::Caption);
         let inh = match fl {
-            Some(f) if st.display == Disp::Inline || (block && st.display != Disp::InlineBlock && st.float == FloatK::None && !st.is_abs()) => Some(self.c.with_parent(n, None, f)),
+            Some(f) if matches!(st.display, Disp::Inline | Disp::Ruby | Disp::RubyText) || (block && st.display != Disp::InlineBlock && st.float == FloatK::None && !st.is_abs()) => Some(self.c.with_parent(n, None, f)),
             _ => None,
         };
         if block {
@@ -850,6 +850,13 @@ impl<'a> Builder<'a> {
                 let s = Rc::make_mut(&mut rt.st);
                 s.indent = (LP::ZERO, false, false);
                 s.line_height = Lh::Normal;
+                // C'est une boîte en ligne : pas de transformation
+                for p in ["transform", "translate", "rotate", "scale"] {
+                    crate::copy::copy(s, &self.c.init, p);
+                }
+                if let Some(f) = &mut rt.fl {
+                    Rc::make_mut(f).line_height = Lh::Normal
+                }
                 base.push(Rc::new(rt));
                 let mut c = self.bx(None, cs, K::Inline, base);
                 c.anon = true;

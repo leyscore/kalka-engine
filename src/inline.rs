@@ -49,6 +49,8 @@ pub struct Ifc {
     empty: bool,
     /// Au moins une annotation
     ruby: bool,
+    /// Au style de la première ligne
+    fl: bool,
     /// Blancs ajoutés avant ces caractères, perdus si la ligne coupe là
     asp: Vec<(usize, f32)>,
 }
@@ -636,7 +638,7 @@ impl L<'_> {
         b.ifc.get_or_init(|| Rc::new(self.build_ifc(b, false)))
     }
     fn build_ifc(&self, b: &Bx, fl: bool) -> Ifc {
-        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, asp: vec![] };
+        let f = Ifc { map: vec![], tx: vec![], rtx: Rc::default(), it: vec![], brk: vec![], gb: vec![], px: vec![], uns: vec![], paras: vec![], bidi: false, empty: true, ruby: false, fl, asp: vec![] };
         let mut d = Bld { l: self, fl, f, up: NO, sp: true, pend: false, ctl: vec![], word: false };
         let _ = (d.pend, d.l.quirks);
         if matches!(b.st.ubidi, UBidi::Override | UBidi::IsolateOverride) {
@@ -1170,11 +1172,9 @@ impl L<'_> {
                     IK::Atom => tail = None,
                     IK::Tab | IK::Text if from < it.b => {
                         if let Some((rt, z)) = tail.take() {
-                            tab = w;
+                            tab += w;
                             w -= self.overhang(rt, z, self.ahead(b, f, i, from, w + indent));
                             tab -= w
-                        } else {
-                            tab = 0.0
                         }
                     }
                     _ => {}
@@ -1997,6 +1997,9 @@ impl L<'_> {
                 match it.k {
                     IK::Atom | IK::Br => {
                         seen.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Br });
+                        if it.k == IK::Br {
+                            tab = 0.0
+                        }
                         tail = None
                     }
                     IK::Text => seen.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Text(false) }),
@@ -2005,10 +2008,9 @@ impl L<'_> {
                 }
                 match it.k {
                     IK::Tab | IK::Text => {
-                        tab = 0.0;
                         if let Some((rt, z)) = tail.take() {
                             let o = self.overhang(rt, z, self.ahead(b, &f, i, 0, line));
-                            tab = o;
+                            tab += o;
                             line -= o;
                             if f.brk[it.a] == 0 {
                                 cur -= o
@@ -2252,7 +2254,7 @@ impl L<'_> {
     }
     /// Texte à côté d'une annotation : sa largeur, et celle des blancs qui la touchent.
     fn near<'x>(&self, f: &Ifc, li: impl Iterator<Item = &'x Li>, before: bool) -> (f32, f32) {
-        let blank = |c: char| c.is_whitespace() && c != '\u{a0}';
+        let blank = |c: char| c.is_whitespace();
         let (mut w, mut s) = (None, 0f32);
         for x in li {
             match x.k {
@@ -2943,6 +2945,14 @@ impl L<'_> {
             let mut row = vec![];
             for (_, c) in cols.iter().enumerate().filter(|c| deep[c.0] == level) {
                 let rt = annot(&f.it[li[c.c].it].bx).unwrap();
+                // Hors de la première ligne, elle n'en prend pas le style
+                let bare = (!f.fl && rt.fl.is_some()).then(|| {
+                    let mut r = crate::boxes::clone(rt);
+                    r.fl = None;
+                    Rc::new(r)
+                });
+                let rt = bare.as_ref().unwrap_or(rt);
+                let under = rt.fl.as_ref().unwrap_or(&rt.st).ruby_under;
                 let nd = par[c.c];
                 let mut e: Option<(f32, f32)> = None;
                 let mut text = false;
@@ -2965,7 +2975,7 @@ impl L<'_> {
                 let mut m = None;
                 self.em_box(&fr, wm, 0.0, &mut m);
                 let ext = m.map_or((zb + ma[sd[0]], hh - zb + ma[sd[2]]), |m: (f32, f32)| (zb - m.0 + fr.bor[sd[0]] + fr.pad[sd[0]] + ma[sd[0]], m.1 - zb + fr.bor[sd[2]] + fr.pad[sd[2]] + ma[sd[2]]));
-                row.push((nd, x, zb, ext, rt.st.ruby_under, e.unwrap_or((0.0, h)), fr))
+                row.push((nd, x, zb, ext, under, e.unwrap_or((0.0, h)), fr))
             }
             for under in [false, true] {
                 let r = || row.iter().filter(|r| r.4 == under);
