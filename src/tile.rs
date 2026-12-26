@@ -2,9 +2,10 @@
 use crate::color::{Color, Hue, Sp, mix};
 use crate::geom::*;
 use crate::raster::{Paint, Shader};
+use crate::photos::Pixels;
 use crate::res::Bitmap;
+use std::sync::Arc;
 use crate::style::*;
-use std::rc::Rc;
 
 pub enum GK {
     /// t = (u·a + v·b + c)
@@ -256,7 +257,7 @@ pub enum Src {
     Grad(GradF),
     Color([u8; 4]),
     /// image, texels par unité
-    Bmp(Rc<Bitmap>, f32, f32, bool),
+    Bmp(Arc<Pixels>, f32, f32, bool),
 }
 /// Carreau répété.
 pub struct Tile {
@@ -272,13 +273,14 @@ pub struct Tile {
 }
 impl Tile {
     /// Image étirée sur un rectangle : choisit le niveau réduit qui convient.
-    pub fn bmp(b: &Rc<Bitmap>, w: f32, h: f32, m: &H, near: bool) -> Src {
-        let mut n = b.clone();
-        if !near {
+    pub fn bmp(b: &Bitmap, w: f32, h: f32, m: &H, near: bool) -> Src {
+        let n = if near {
+            b.full()
+        } else {
             let v = &m.0;
             let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt() * w / b.w as f32, (v[1] * v[1] + v[4] * v[4]).sqrt() * h / b.h as f32);
-            n = b.fit(sx, sy)
-        }
+            b.fit(sx, sy)
+        };
         let (kx, ky) = (n.w as f32 / w, n.h as f32 / h);
         Src::Bmp(n, kx, ky, near)
     }

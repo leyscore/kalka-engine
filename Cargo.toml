@@ -20,6 +20,8 @@ unicode-normalization = "0.1.26"
 unicode-properties = "0.1.5"
 unicode-script = "0.5.9"
 wuff = "0.2.10"
+zune-core = "0.5"
+zune-jpeg = "0.5"
 
 [profile.release]
 debug = 1

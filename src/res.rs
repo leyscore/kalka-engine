@@ -1,8 +1,10 @@
 //! Ressources : adresses, lecture de fichiers, images décodées.
 use image::{ImageDecoder, ImageFormat};
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use crate::hash::HashMap;
+use crate::photos::{levels, Data, Photo, Pixels};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Rend une adresse absolue à partir d'une base.
 pub fn join(base: &str, u: &str) -> String {
@@ -119,175 +121,54 @@ fn mime_of(url: &str) -> &'static str {
     }
 }
 
+/// Image en pixels, prête à dessiner à n'importe quelle taille.
 pub struct Bitmap {
     pub w: u32,
     pub h: u32,
-    /// RGBA prémultiplié, et si tout est opaque
-    raw: OnceCell<(Vec<u8>, bool)>,
-    /// Fichier à décoder au premier dessin
-    file: Option<Vec<u8>>,
-    /// Niveaux réduits de moitié en moitié, puis images ramenées à la taille d'un niveau (voir `fit`)
-    mips: RefCell<(Vec<Rc<Bitmap>>, Vec<(usize, Rc<Bitmap>)>)>,
+    from: From,
+}
+enum From {
+    /// Dessinée par le moteur, ou trop petite pour attendre ; avec ses niveaux réduits déjà demandés
+    Own(Arc<Pixels>, RefCell<Vec<(usize, Arc<Pixels>)>>),
+    File(Arc<Photo>),
 }
 impl Bitmap {
     pub fn new(w: u32, h: u32, px: Vec<u8>) -> Bitmap {
-        let opaque = px.chunks_exact(4).all(|p| p[3] == 255);
-        Bitmap { w, h, raw: OnceCell::from((px, opaque)), file: None, mips: RefCell::default() }
+        Pixels::new(w, h, px).into()
     }
-    fn all(&self) -> &(Vec<u8>, bool) {
-        self.raw.get_or_init(|| {
-            let b = self.file.as_ref().and_then(|d| decode(d)).filter(|b| b.w == self.w && b.h == self.h);
-            b.and_then(|b| b.raw.into_inner()).unwrap_or_else(|| (vec![0; self.w as usize * self.h as usize * 4], false))
-        })
-    }
-    /// Le fichier qui attend encore d'être décodé.
-    fn waiting(&self) -> Option<&[u8]> {
-        self.file.as_deref().filter(|_| self.raw.get().is_none())
-    }
-    /// Décode plusieurs images à la fois, une par cœur.
-    pub fn warm(v: &[Rc<Bitmap>]) {
-        let files: Vec<&[u8]> = v.iter().filter_map(|b| b.waiting()).collect();
-        let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len()).min(8);
-        if n < 2 {
-            return;
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let done = std::sync::Mutex::new(vec![]);
-        std::thread::scope(|s| {
-            for _ in 0..n {
-                s.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(f) = files.get(i) else { break };
-                    let r = decode(f).and_then(|b| Some((b.w, b.h, b.raw.into_inner()?)));
-                    done.lock().unwrap().push((f.as_ptr() as usize, r))
-                });
-            }
-        });
-        for (at, r) in done.into_inner().unwrap() {
-            let Some((w, h, raw)) = r else { continue };
-            if let Some(b) = v.iter().find(|b| b.waiting().is_some_and(|f| f.as_ptr() as usize == at) && b.w == w && b.h == h) {
-                let _ = b.raw.set(raw);
-            }
+    /// Le fichier, quand il se décode à la demande.
+    pub fn photo(&self) -> Option<&Arc<Photo>> {
+        match &self.from {
+            From::File(p) => Some(p),
+            _ => None,
         }
     }
-    pub fn px(&self) -> &[u8] {
-        &self.all().0
+    /// L'image entière.
+    pub fn full(&self) -> Arc<Pixels> {
+        match &self.from {
+            From::Own(p, _) => p.clone(),
+            From::File(p) => p.at(0),
+        }
     }
-    pub fn opaque(&self) -> bool {
-        self.all().1
-    }
-    /// Image à lire pour un dessin de `sx` × `sy` pixels par texel : la plus petite moitié de moitié qui reste au moins
-    /// aussi grande que le dessin dans les deux sens. Une taille impaire est arrondie au-dessus, comme dans Chromium.
-    pub fn fit(self: &Rc<Self>, sx: f32, sy: f32) -> Rc<Bitmap> {
-        let want = |n: u32, s: f32| (n as f32 * s).round().max(1.0);
-        let (tw, th) = (want(self.w, sx), want(self.h, sy));
-        if !(tw * 2.0 <= self.w as f32 + 1.0 && th * 2.0 <= self.h as f32 + 1.0) {
-            return self.clone();
-        }
-        let at = |n: u32, l: usize| n.div_ceil(1 << l);
-        let l = (1..16).take_while(|&l| (at(self.w, l) as f32) >= tw && (at(self.h, l) as f32) >= th).last().unwrap_or(0);
-        let l = l.min(32 - self.w.max(self.h).leading_zeros() as usize);
-        let (w, h) = (at(self.w, l), at(self.h, l));
-        if l == 0 || (w, h) == (self.w, self.h) {
-            return self.clone();
-        }
-        if let Some(b) = self.mips.borrow().1.iter().find(|x| x.0 == l) {
-            return b.1.clone();
-        }
-        // Le niveau de départ garde plus de détails que l'arrivée quand la division ne tombe pas juste
-        let s = (w as f32 / self.w as f32 * (h as f32 / self.h as f32)).sqrt();
-        let from = self.mip((-s.log2()).floor().max(0.0) as usize);
-        let b = if (from.w, from.h) == (w, h) { from } else { Rc::new(from.stretched(w, h)) };
-        self.mips.borrow_mut().1.push((l, b.clone()));
-        b
-    }
-    /// L'image à une autre taille, chaque pixel lissé entre ses quatre voisins.
-    fn stretched(&self, w: u32, h: u32) -> Bitmap {
-        let axis = |n: u32, of: u32| -> Vec<(usize, usize, f32)> {
-            (0..n)
-                .map(|i| {
-                    let u = (i as f32 + 0.5) * of as f32 / n as f32 - 0.5;
-                    let c = |v: f32| v.clamp(0.0, (of - 1) as f32) as usize;
-                    (c(u.floor()), c(u.floor() + 1.0), u - u.floor())
-                })
-                .collect()
-        };
-        let (xs, ys) = (axis(w, self.w), axis(h, self.h));
-        let from = self.px().as_chunks::<4>().0;
-        let mut px = Vec::with_capacity((w * h * 4) as usize);
-        for &(y0, y1, ty) in &ys {
-            let row = |y: usize| &from[y * self.w as usize..][..self.w as usize];
-            let (a, b) = (row(y0), row(y1));
-            for &(x0, x1, tx) in &xs {
-                px.extend(crate::tile::smooth(a[x0], a[x1], b[x0], b[x1], tx, ty))
-            }
-        }
-        Bitmap { w, h, raw: OnceCell::from((px, self.opaque())), file: None, mips: RefCell::default() }
-    }
-    /// Niveau réduit n (moitié à chaque fois).
-    pub fn mip(self: &Rc<Self>, n: usize) -> Rc<Bitmap> {
-        if n == 0 {
-            return self.clone();
-        }
-        let m = &mut self.mips.borrow_mut().0;
-        while m.len() < n {
-            let src = m.last().unwrap_or(self).clone();
-            if src.w == 1 && src.h == 1 {
-                m.push(src);
-                continue;
-            }
-            let (w, h) = ((src.w / 2).max(1), (src.h / 2).max(1));
-            let mut px = vec![0u8; (w * h * 4) as usize];
-            let from = src.px();
-            if src.w % 2 == 0 && src.h % 2 == 0 {
-                // Le cas courant : la moyenne de quatre pixels
-                let row = src.w as usize * 4;
-                for (o, s) in px.chunks_exact_mut(w as usize * 4).zip(from.chunks_exact(row * 2)) {
-                    let (a, b) = s.split_at(row);
-                    for ((o, a), b) in o.as_chunks_mut::<4>().0.iter_mut().zip(a.as_chunks::<8>().0).zip(b.as_chunks::<8>().0) {
-                        *o = std::array::from_fn(|c| ((a[c] as u32 + a[c + 4] as u32 + b[c] as u32 + b[c + 4] as u32) / 4) as u8)
-                    }
+    /// Image à lire pour un dessin de `sx` × `sy` pixels par texel.
+    pub fn fit(&self, sx: f32, sy: f32) -> Arc<Pixels> {
+        let l = crate::photos::level(self.w, self.h, sx, sy);
+        match &self.from {
+            From::File(p) => p.at(l),
+            From::Own(p, _) if l == 0 => p.clone(),
+            From::Own(p, v) => {
+                let mut v = v.borrow_mut();
+                if !v.iter().any(|x| x.0 == l) {
+                    *v = levels(p, l)
                 }
-                m.push(Rc::new(Bitmap { w, h, raw: OnceCell::from((px, src.opaque())), file: None, mips: RefCell::default() }));
-                continue;
+                v.iter().find(|x| x.0 == l).unwrap().1.clone()
             }
-            for y in 0..h {
-                for x in 0..w {
-                    // Un filtre boîte ; les tailles impaires pèsent trois pixels
-                    let (xs, ys) = (span(x, src.w, w), span(y, src.h, h));
-                    let mut s = [0u32; 4];
-                    let mut tw = 0;
-                    for &(yy, wy) in &ys {
-                        for &(xx, wx) in &xs {
-                            let k = wy * wx;
-                            if k == 0 {
-                                continue;
-                            }
-                            tw += k;
-                            let i = ((yy * src.w + xx) * 4) as usize;
-                            for c in 0..4 {
-                                s[c] += from[i + c] as u32 * k
-                            }
-                        }
-                    }
-                    let i = ((y * w + x) * 4) as usize;
-                    for c in 0..4 {
-                        px[i + c] = (s[c] / tw) as u8
-                    }
-                }
-            }
-            m.push(Rc::new(Bitmap { w, h, raw: OnceCell::from((px, src.opaque())), file: None, mips: RefCell::default() }))
         }
-        m[n - 1].clone()
     }
 }
-fn span(x: u32, s: u32, d: u32) -> [(u32, u32); 3] {
-    if s == 1 {
-        [(0, 1), (0, 0), (0, 0)]
-    } else if s % 2 == 0 || d == 0 {
-        [(x * 2, 1), (x * 2 + 1, 1), (0, 0)]
-    } else {
-        [(x * 2, 1), (x * 2 + 1, 2), ((x * 2 + 2).min(s - 1), 1)]
+impl std::convert::From<Pixels> for Bitmap {
+    fn from(p: Pixels) -> Bitmap {
+        Bitmap { w: p.w, h: p.h, from: From::Own(Arc::new(p), RefCell::default()) }
     }
 }
 
@@ -354,12 +235,31 @@ pub fn premul(px: &mut [u8]) {
     }
 }
 
-pub fn decode(d: &[u8]) -> Option<Bitmap> {
+/// JPEG en couleurs, le cas des photos : décodé droit vers sa forme finale, deux fois plus vite.
+fn photo(d: &[u8]) -> Option<Pixels> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let o = DecoderOptions::default().set_strict_mode(false).set_max_width(usize::MAX).set_max_height(usize::MAX).jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut j = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(d), o);
+    j.decode_headers().ok()?;
+    if j.input_colorspace()? != ColorSpace::YCbCr {
+        return None;
+    }
+    let (w, h) = j.dimensions()?;
+    let mut px = j.decode().ok().filter(|p| p.len() == w * h * 4)?;
+    if let Some(p) = j.icc_profile() {
+        crate::icc::apply(&p, &mut px)
+    }
+    Some(Pixels::solid(w as u32, h as u32, px))
+}
+pub fn decode(d: &[u8]) -> Option<Pixels> {
     if crate::avif::is_avif(d) {
         return crate::avif::decode(d);
     }
     let r = image::ImageReader::new(std::io::Cursor::new(d)).with_guessed_format().ok()?;
     let turn = exif(d, r.format());
+    if turn <= 1 && r.format() == Some(ImageFormat::Jpeg) && let Some(p) = photo(d) {
+        return Some(p);
+    }
     let mut r = r.into_decoder().ok()?;
     let icc = r.icc_profile().ok().flatten();
     let mut i = image::DynamicImage::from_decoder(r).ok()?;
@@ -382,27 +282,32 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
         crate::icc::apply(&p, &mut px)
     }
     premul(&mut px);
-    Some(Bitmap::new(w, h, px))
+    Some(Pixels::new(w, h, px))
 }
 /// Image dont seule la taille est lue ; les pixels attendent le premier dessin.
-fn later(d: Vec<u8>) -> Option<Bitmap> {
-    let (w, h) = if crate::avif::is_avif(&d) {
-        crate::avif::size(&d)?
-    } else {
-        let r = image::ImageReader::new(std::io::Cursor::new(&d)).with_guessed_format().ok()?;
-        let turned = exif(&d, r.format()) >= 5;
+fn later(d: Data) -> Option<Bitmap> {
+    let size = |d: &[u8]| {
+        if crate::avif::is_avif(d) {
+            return crate::avif::size(d);
+        }
+        let r = image::ImageReader::new(std::io::Cursor::new(d)).with_guessed_format().ok()?;
+        let turned = exif(d, r.format()) >= 5;
         let (w, h) = r.into_dimensions().ok()?;
-        if turned { (h, w) } else { (w, h) }
+        Some(if turned { (h, w) } else { (w, h) })
     };
+    // La taille et la rotation d'un JPEG sont au début
+    let head = d.head(1 << 18);
+    let early = if head.starts_with(&[0xff, 0xd8]) { size(&head) } else { None };
+    let (w, h) = early.or_else(|| size(&d.bytes()))?;
     // Petite, elle coûte moins à décoder qu'à garder
     if d.len() < 8192 && w as u64 * h as u64 <= 128 * 128 {
-        return decode(&d);
+        return Some(decode(&d.bytes())?.into());
     }
-    Some(Bitmap { w, h, raw: OnceCell::new(), file: Some(d), mips: RefCell::default() })
+    Some(Bitmap { w, h, from: From::File(Photo::open(d, w, h)) })
 }
 
 /// Donne le contenu d'une adresse. Le moteur ne lit rien par lui-même.
-pub type Loader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
+pub type Loader = Box<dyn Fn(&str) -> Option<Data>>;
 
 pub struct Res {
     pub images: RefCell<HashMap<String, Option<Rc<Image>>>>,
@@ -410,7 +315,7 @@ pub struct Res {
     /// Polices déjà ouvertes, par adresse
     fonts: RefCell<HashMap<String, std::sync::Arc<Vec<u8>>>>,
     /// Contenus reçus après coup
-    given: RefCell<HashMap<String, Rc<Vec<u8>>>>,
+    given: RefCell<HashMap<String, Data>>,
     /// Adresses demandées sans réponse
     pub missing: RefCell<Vec<String>>,
     /// Avance à chaque contenu reçu
@@ -422,12 +327,12 @@ impl Res {
     pub fn new(load: Loader) -> Res {
         Res { images: RefCell::default(), load, fonts: RefCell::default(), given: RefCell::default(), missing: RefCell::default(), version: Default::default(), shut: Default::default() }
     }
-    pub fn give(&self, url: &str, d: Vec<u8>) {
+    pub fn give(&self, url: &str, d: Data) {
         let same = |u: &str| u.trim_end_matches('\0').split('#').next() == url.split('#').next();
         self.images.borrow_mut().retain(|u, _| !same(u));
         self.fonts.borrow_mut().retain(|u, _| !same(u));
         self.version.set(self.version.get() + 1);
-        self.given.borrow_mut().insert(url.split('#').next().unwrap().into(), Rc::new(d));
+        self.given.borrow_mut().insert(url.split('#').next().unwrap().into(), d);
     }
     pub fn has(&self, url: &str) -> bool {
         self.given.borrow().contains_key(url.split('#').next().unwrap())
@@ -453,14 +358,17 @@ impl Res {
         Some(f)
     }
     pub fn fetch(&self, url: &str) -> Option<(Vec<u8>, String)> {
+        self.data(url).map(|(d, m)| (d.bytes().into_owned(), m))
+    }
+    fn data(&self, url: &str) -> Option<(Data, String)> {
         if let Some(r) = url.strip_prefix("data:") {
-            return inline(r);
+            return inline(r).map(|(d, m)| (d.into(), m));
         }
         if self.shut.get() {
             return None;
         }
         let u = url.split('#').next().unwrap();
-        let g = self.given.borrow().get(u).map(|d| d.to_vec());
+        let g = self.given.borrow().get(u).cloned();
         match g.or_else(|| (self.load)(u)) {
             Some(d) => Some((d, mime_of(u).into())),
             None => {
@@ -469,9 +377,9 @@ impl Res {
             }
         }
     }
-    /// Reste-t-il au moins deux images à décoder ?
-    pub fn cold(&self) -> bool {
-        self.images.borrow().values().filter(|i| matches!(i.as_deref(), Some(Image::Bitmap(b)) if b.waiting().is_some())).nth(1).is_some()
+    /// Y a-t-il au moins deux photos à décoder à la demande ?
+    pub fn photos(&self) -> bool {
+        self.images.borrow().values().filter(|i| matches!(i.as_deref(), Some(Image::Bitmap(b)) if b.photo().is_some())).nth(1).is_some()
     }
     pub fn image(&self, url: &str) -> Option<Rc<Image>> {
         if self.shut.get() && !url.starts_with("data:") {
@@ -498,11 +406,11 @@ impl Res {
         }
         // Coupe les boucles d'images SVG qui se citent elles-mêmes
         self.images.borrow_mut().insert(url.into(), None);
-        let r = self.fetch(url).and_then(|(d, mime)| {
-            let head = &d[..d.len().min(1024)];
-            let txt = String::from_utf8_lossy(head);
+        let r = self.data(url).and_then(|(d, mime)| {
+            let head = d.head(1024);
+            let txt = String::from_utf8_lossy(&head);
             if mime == "image/svg+xml" || (mime.is_empty() && txt.contains("<svg")) {
-                crate::svg::Doc::load(&String::from_utf8_lossy(&d), url).map(|s| Rc::new(Image::Svg(Rc::new(s))))
+                crate::svg::Doc::load(&String::from_utf8_lossy(&d.bytes()), url).map(|s| Rc::new(Image::Svg(Rc::new(s))))
             } else {
                 later(d).map(|b| Rc::new(Image::Bitmap(Rc::new(b))))
             }

@@ -1,0 +1,469 @@
+//! Photos : leurs fichiers, et les pixels décodés que tout le programme garde en commun.
+//! Une photo n'est décodée qu'à la taille où elle est vue, et les pixels qui ne servent plus sont rendus
+//! quand leur total dépasse `set_photo_budget`.
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+
+/// Contenu d'une adresse. Un `Vec<u8>` ou un `Arc<[u8]>` y entre sans copie.
+#[derive(Clone)]
+pub struct Data(Kept);
+#[derive(Clone)]
+enum Kept {
+    Bytes(Arc<dyn AsRef<[u8]> + Send + Sync>),
+    /// Chemin, longueur et date
+    Disk(Arc<(PathBuf, u64, Option<std::time::SystemTime>)>),
+}
+impl Data {
+    /// N'importe quels octets déjà en mémoire.
+    pub fn new(d: impl AsRef<[u8]> + Send + Sync + 'static) -> Data {
+        Data(Kept::Bytes(Arc::new(d)))
+    }
+    /// Un fichier du disque, relu à chaque décodage au lieu de rester en mémoire. Rien si on ne peut pas l'ouvrir.
+    /// S'il change, donner de nouveau son contenu avec `Engine::provide`.
+    pub fn file(p: impl Into<PathBuf>) -> Option<Data> {
+        let p = p.into();
+        let m = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
+        std::fs::File::open(&p).ok()?;
+        Some(Data(Kept::Disk(Arc::new((p, m.len(), m.modified().ok())))))
+    }
+    /// Tous les octets ; vide si le fichier a disparu entre-temps.
+    pub fn bytes(&self) -> Cow<'_, [u8]> {
+        match &self.0 {
+            Kept::Bytes(b) => Cow::Borrowed((**b).as_ref()),
+            Kept::Disk(f) => Cow::Owned(std::fs::read(&f.0).unwrap_or_default()),
+        }
+    }
+    /// Le début, qui suffit à connaître la nature et souvent la taille d'une image.
+    pub fn head(&self, n: usize) -> Cow<'_, [u8]> {
+        match &self.0 {
+            Kept::Bytes(b) => {
+                let b = (**b).as_ref();
+                Cow::Borrowed(&b[..b.len().min(n)])
+            }
+            Kept::Disk(f) => {
+                use std::io::Read;
+                let mut v = vec![];
+                if let Ok(f) = std::fs::File::open(&f.0) {
+                    let _ = f.take(n as u64).read_to_end(&mut v);
+                }
+                Cow::Owned(v)
+            }
+        }
+    }
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            Kept::Bytes(b) => (**b).as_ref().len(),
+            Kept::Disk(f) => f.1 as usize,
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::hash::Quick::default();
+        match &self.0 {
+            Kept::Bytes(b) => {
+                // Quelques morceaux suffisent : l'égalité est vérifiée ensuite
+                let b = (**b).as_ref();
+                b.len().hash(&mut h);
+                (0..64).for_each(|i| h.write(&b[(b.len() / 64 * i).min(b.len())..][..64.min(b.len() - b.len() / 64 * i)]))
+            }
+            Kept::Disk(f) => f.hash(&mut h),
+        }
+        h.finish()
+    }
+    fn same(&self, o: &Data) -> bool {
+        match (&self.0, &o.0) {
+            (Kept::Bytes(a), Kept::Bytes(b)) => {
+                let (a, b) = ((**a).as_ref(), (**b).as_ref());
+                std::ptr::eq(a, b) || a == b
+            }
+            (Kept::Disk(a), Kept::Disk(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+impl From<Vec<u8>> for Data {
+    fn from(d: Vec<u8>) -> Data {
+        Data::new(d)
+    }
+}
+impl From<Arc<[u8]>> for Data {
+    fn from(d: Arc<[u8]>) -> Data {
+        Data::new(d)
+    }
+}
+
+/// Pixels RGBA prémultipliés.
+pub struct Pixels {
+    pub w: u32,
+    pub h: u32,
+    px: Vec<u8>,
+    opaque: bool,
+}
+impl Pixels {
+    pub fn new(w: u32, h: u32, px: Vec<u8>) -> Pixels {
+        let opaque = px.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+        Pixels { w, h, px, opaque }
+    }
+    /// Pixels dont on sait qu'aucun n'est transparent.
+    pub fn solid(w: u32, h: u32, px: Vec<u8>) -> Pixels {
+        Pixels { w, h, px, opaque: true }
+    }
+    #[inline]
+    pub fn px(&self) -> &[u8] {
+        &self.px
+    }
+    pub fn opaque(&self) -> bool {
+        self.opaque
+    }
+    /// L'image à une autre taille, chaque pixel lissé entre ses quatre voisins.
+    fn stretched(&self, w: u32, h: u32) -> Pixels {
+        let axis = |n: u32, of: u32| -> Vec<(usize, usize, f32)> {
+            (0..n)
+                .map(|i| {
+                    let u = (i as f32 + 0.5) * of as f32 / n as f32 - 0.5;
+                    let c = |v: f32| v.clamp(0.0, (of - 1) as f32) as usize;
+                    (c(u.floor()), c(u.floor() + 1.0), u - u.floor())
+                })
+                .collect()
+        };
+        let (xs, ys) = (axis(w, self.w), axis(h, self.h));
+        let from = self.px.as_chunks::<4>().0;
+        let mut px = Vec::with_capacity(w as usize * h as usize * 4);
+        for &(y0, y1, ty) in &ys {
+            let row = |y: usize| &from[y * self.w as usize..][..self.w as usize];
+            let (a, b) = (row(y0), row(y1));
+            for &(x0, x1, tx) in &xs {
+                px.extend(crate::tile::smooth(a[x0], a[x1], b[x0], b[x1], tx, ty))
+            }
+        }
+        Pixels { w, h, px, opaque: self.opaque }
+    }
+    /// Moitié de l'image.
+    fn half(&self) -> Pixels {
+        let (w, h) = ((self.w / 2).max(1), (self.h / 2).max(1));
+        let mut px = vec![0u8; w as usize * h as usize * 4];
+        let from = &self.px;
+        if self.w % 2 == 0 && self.h % 2 == 0 {
+            // Le cas courant : la moyenne de quatre pixels
+            let row = self.w as usize * 4;
+            for (o, s) in px.chunks_exact_mut(w as usize * 4).zip(from.chunks_exact(row * 2)) {
+                let (a, b) = s.split_at(row);
+                for ((o, a), b) in o.as_chunks_mut::<4>().0.iter_mut().zip(a.as_chunks::<8>().0).zip(b.as_chunks::<8>().0) {
+                    *o = std::array::from_fn(|c| ((a[c] as u32 + a[c + 4] as u32 + b[c] as u32 + b[c + 4] as u32) / 4) as u8)
+                }
+            }
+            return Pixels { w, h, px, opaque: self.opaque };
+        }
+        for y in 0..h {
+            for x in 0..w {
+                // Un filtre boîte ; les tailles impaires pèsent trois pixels
+                let (xs, ys) = (span(x, self.w, w), span(y, self.h, h));
+                let mut s = [0u32; 4];
+                let mut tw = 0;
+                for &(yy, wy) in &ys {
+                    for &(xx, wx) in &xs {
+                        let k = wy * wx;
+                        if k == 0 {
+                            continue;
+                        }
+                        tw += k;
+                        let i = (yy as usize * self.w as usize + xx as usize) * 4;
+                        for c in 0..4 {
+                            s[c] += from[i + c] as u32 * k
+                        }
+                    }
+                }
+                let i = (y as usize * w as usize + x as usize) * 4;
+                for c in 0..4 {
+                    px[i + c] = (s[c] / tw) as u8
+                }
+            }
+        }
+        Pixels { w, h, px, opaque: self.opaque }
+    }
+}
+fn span(x: u32, s: u32, d: u32) -> [(u32, u32); 3] {
+    if s == 1 {
+        [(0, 1), (0, 0), (0, 0)]
+    } else if s % 2 == 0 || d == 0 {
+        [(x * 2, 1), (x * 2 + 1, 1), (0, 0)]
+    } else {
+        [(x * 2, 1), (x * 2 + 1, 2), ((x * 2 + 2).min(s - 1), 1)]
+    }
+}
+fn at(n: u32, l: usize) -> u32 {
+    n.div_ceil(1 << l)
+}
+/// Niveau à lire pour un dessin de `sx` × `sy` pixels par texel : la plus petite moitié de moitié qui reste au moins
+/// aussi grande que le dessin dans les deux sens. Une taille impaire est arrondie au-dessus, comme dans Chromium.
+pub fn level(w: u32, h: u32, sx: f32, sy: f32) -> usize {
+    let want = |n: u32, s: f32| (n as f32 * s).round().max(1.0);
+    let (tw, th) = (want(w, sx), want(h, sy));
+    if !(tw * 2.0 <= w as f32 + 1.0 && th * 2.0 <= h as f32 + 1.0) {
+        return 0;
+    }
+    let l = (1..16).take_while(|&l| at(w, l) as f32 >= tw && at(h, l) as f32 >= th).last().unwrap_or(0).min(top(w, h));
+    if (at(w, l), at(h, l)) == (w, h) { 0 } else { l }
+}
+/// Dernier niveau utile.
+fn top(w: u32, h: u32) -> usize {
+    (32 - w.max(h).leading_zeros() as usize).min(15)
+}
+/// Les niveaux `from` et au-delà d'une image entière.
+pub fn levels(full: &Arc<Pixels>, from: usize) -> Vec<(usize, Arc<Pixels>)> {
+    let (fw, fh) = (full.w, full.h);
+    // Moitié courante et son rang
+    let (mut m, mut k) = (full.clone(), 0);
+    let mut o = vec![];
+    for l in from..=top(fw, fh) {
+        let (w, h) = (at(fw, l), at(fh, l));
+        // Le niveau de départ garde plus de détails que l'arrivée quand la division ne tombe pas juste
+        let s = (w as f32 / fw as f32 * (h as f32 / fh as f32)).sqrt();
+        let n = (-s.log2()).floor().max(0.0) as usize;
+        while k < n {
+            if (m.w, m.h) != (1, 1) {
+                m = Arc::new(m.half())
+            }
+            k += 1
+        }
+        o.push((l, if (m.w, m.h) == (w, h) { m.clone() } else { Arc::new(m.stretched(w, h)) }))
+    }
+    o
+}
+
+/// Photo d'un document : la même pour toutes les pages et tous les fils qui la montrent.
+pub struct Photo {
+    pub w: u32,
+    pub h: u32,
+    id: u64,
+    key: u64,
+    file: Data,
+    /// Tenu pendant le décodage : un second demandeur attend le résultat du premier
+    busy: Mutex<()>,
+}
+struct Slot {
+    px: Arc<Pixels>,
+    used: u64,
+}
+#[derive(Default)]
+struct Cache {
+    map: HashMap<(u64, usize), Slot>,
+    bytes: usize,
+}
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+static BUDGET: AtomicUsize = AtomicUsize::new(256 << 20);
+static CLOCK: AtomicU64 = AtomicU64::new(1);
+/// Au-delà de cette taille, des pixels partent avant tous les petits
+const LARGE: usize = 512 << 10;
+
+/// Un niveau de cette taille est gardé dès qu'une photo est décodée
+const SMALL: usize = 64 << 10;
+
+/// Octets de photos décodées gardés au plus par tout le programme (256 Mo au départ).
+/// Un dessin en cours garde toujours les siens.
+pub fn set_photo_budget(n: usize) {
+    BUDGET.store(n, Relaxed);
+    with(|c| c.trim())
+}
+/// Octets de photos décodées gardés en ce moment.
+pub fn photo_bytes() -> usize {
+    with(|c| c.bytes)
+}
+fn with<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
+    f(CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
+}
+fn size(p: &Pixels) -> usize {
+    p.px.len() + 64
+}
+impl Cache {
+    fn get(&mut self, k: (u64, usize)) -> Option<Arc<Pixels>> {
+        let s = self.map.get_mut(&k)?;
+        s.used = CLOCK.fetch_add(1, Relaxed);
+        Some(s.px.clone())
+    }
+    fn put(&mut self, k: (u64, usize), px: Arc<Pixels>, used: u64) {
+        self.bytes += size(&px);
+        if let Some(o) = self.map.insert(k, Slot { px, used }) {
+            self.bytes -= size(&o.px)
+        }
+    }
+    /// Au-dessus du budget, rend les pixels les plus anciens jusqu'aux trois quarts : les grands, puis les petits.
+    fn trim(&mut self) {
+        let max = BUDGET.load(Relaxed);
+        if self.bytes <= max {
+            return;
+        }
+        let mut v: Vec<(bool, u64, (u64, usize))> = self.map.iter().map(|(k, s)| (size(&s.px) < LARGE, s.used, *k)).collect();
+        v.sort_unstable();
+        for (_, _, k) in v {
+            if self.bytes <= max / 4 * 3 {
+                break;
+            }
+            if let Some(s) = self.map.remove(&k) {
+                self.bytes -= size(&s.px)
+            }
+        }
+    }
+}
+
+/// Décodages en cours : pas plus d'un par cœur, même quand plusieurs pages en demandent.
+struct Gate(Mutex<usize>, Condvar);
+struct Pass(&'static Gate);
+fn enter() -> Pass {
+    static GATE: OnceLock<Gate> = OnceLock::new();
+    let g = GATE.get_or_init(|| Gate(Mutex::new(cores()), Condvar::new()));
+    let mut n = g.1.wait_while(g.0.lock().unwrap(), |n| *n == 0).unwrap();
+    *n -= 1;
+    Pass(g)
+}
+impl Drop for Pass {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap() += 1;
+        self.0.1.notify_one()
+    }
+}
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+}
+
+static OPEN: Mutex<Option<HashMap<u64, Vec<Weak<Photo>>>>> = Mutex::new(None);
+impl Photo {
+    /// `w` × `h` : taille lue dans le fichier, rotation comprise.
+    pub fn open(file: Data, w: u32, h: u32) -> Arc<Photo> {
+        static ID: AtomicU64 = AtomicU64::new(1);
+        let key = file.key();
+        // Les candidates sont comparées hors du verrou : la dernière poignée d'une photo peut tomber ici
+        let known: Vec<Arc<Photo>> = {
+            let o = OPEN.lock().unwrap();
+            o.as_ref().and_then(|o| o.get(&key)).map(|v| v.iter().filter_map(Weak::upgrade).collect()).unwrap_or_default()
+        };
+        if let Some(p) = known.into_iter().find(|p| (p.w, p.h) == (w, h) && p.file.same(&file)) {
+            return p;
+        }
+        let p = Arc::new(Photo { w, h, id: ID.fetch_add(1, Relaxed), key, file, busy: Mutex::new(()) });
+        OPEN.lock().unwrap().get_or_insert_default().entry(key).or_default().push(Arc::downgrade(&p));
+        p
+    }
+    pub fn has(&self, l: usize) -> bool {
+        with(|c| c.map.contains_key(&(self.id, l)))
+    }
+    /// Pixels du niveau `l`, décodés s'il le faut.
+    pub fn at(&self, l: usize) -> Arc<Pixels> {
+        if let Some(p) = with(|c| c.get((self.id, l))) {
+            return p;
+        }
+        let _one = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = with(|c| c.get((self.id, l))) {
+            return p;
+        }
+        let full = with(|c| c.get((self.id, 0)));
+        let (full, new) = match full {
+            Some(p) => (p, false),
+            None => {
+                let _pass = enter();
+                let p = crate::res::decode(&self.file.bytes()).filter(|p| (p.w, p.h) == (self.w, self.h));
+                (Arc::new(p.unwrap_or_else(|| Pixels::new(self.w, self.h, vec![0; self.w as usize * self.h as usize * 4]))), true)
+            }
+        };
+        let now = CLOCK.fetch_add(1, Relaxed);
+        if l == 0 {
+            with(|c| {
+                c.put((self.id, 0), full.clone(), now);
+                c.trim()
+            });
+            return full;
+        }
+        // Les autres petits niveaux ne coûtent presque rien : s'éloigner, ou s'approcher un peu, ne redécodera pas
+        let first = (1..l).find(|&l| at(self.w, l) as usize * at(self.h, l) as usize * 4 <= SMALL).unwrap_or(l);
+        let v = levels(&full, first);
+        let r = v[l - first].1.clone();
+        with(|c| {
+            for (i, (_, p)) in v.into_iter().enumerate() {
+                c.put((self.id, first + i), p, now)
+            }
+            // L'image entière n'a servi qu'à réduire : gardée seulement s'il reste de la place
+            if new && c.bytes + size(&full) <= BUDGET.load(Relaxed) / 2 {
+                c.put((self.id, 0), full, 0)
+            }
+            c.trim()
+        });
+        r
+    }
+    /// Prépare plusieurs photos à la fois, une par cœur, chacune à son niveau.
+    pub fn warm(v: &[(Arc<Photo>, usize)]) {
+        let n = cores().min(v.len());
+        if n < 2 {
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..n {
+                s.spawn(|| while let Some((p, l)) = v.get(next.fetch_add(1, Relaxed)) {
+                    p.at(*l);
+                });
+            }
+        })
+    }
+}
+impl Drop for Photo {
+    fn drop(&mut self) {
+        with(|c| {
+            for l in 0..16 {
+                if let Some(s) = c.map.remove(&(self.id, l)) {
+                    c.bytes -= size(&s.px)
+                }
+            }
+        });
+        if let Some(o) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if let Some(v) = o.get_mut(&self.key) {
+                v.retain(|w| w.strong_count() > 0);
+                if v.is_empty() {
+                    o.remove(&self.key);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn png(w: u32, h: u32, k: u8) -> Vec<u8> {
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / w) as u8, k, 255]).collect();
+        let mut o = std::io::Cursor::new(vec![]);
+        image::write_buffer_with_format(&mut o, &px, w, h, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
+        o.into_inner()
+    }
+    /// Un seul essai : le budget est commun à tout le programme.
+    #[test]
+    fn photos_share_their_pixels_and_keep_to_the_budget() {
+        set_photo_budget(8 << 20);
+        let f = png(1000, 700, 1);
+        let a = Photo::open(f.clone().into(), 1000, 700);
+        let b = Photo::open(Arc::<[u8]>::from(f.clone()).into(), 1000, 700);
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &Photo::open(png(1000, 700, 2).into(), 1000, 700)));
+        let small = a.at(2);
+        assert_eq!((small.w, small.h), (250, 175));
+        assert!(a.has(5) && !a.has(1));
+        let v: Vec<_> = (3..20).map(|k| Photo::open(png(1000, 700, k).into(), 1000, 700)).collect();
+        for p in &v {
+            p.at(0);
+            assert!(photo_bytes() <= 8 << 20);
+        }
+        assert!(a.has(2), "les petits niveaux partent en dernier");
+        assert!(!v[0].has(0) && v[16].has(0));
+        // Relu après avoir été rendu : les mêmes pixels
+        assert_eq!(v[0].at(0).px()[..8], [0, 0, 3, 255, 1, 0, 3, 255]);
+        drop((a, b, v, small));
+        assert_eq!(photo_bytes(), 0);
+        assert!(OPEN.lock().unwrap().as_ref().unwrap().is_empty());
+        set_photo_budget(256 << 20)
+    }
+}

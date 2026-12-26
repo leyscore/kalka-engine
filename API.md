@@ -17,6 +17,13 @@ p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie 
 - Lecture : `root`, `children`, `parent`, `name`, `attr`, `text`, `query`, `query_all`, `html`, `missing` (adresses sans réponse), `content_size`.
 - `set_ground(rgba)` : couleur sous la page, utile aux verres dépolis et aux fusions. `resize(w, h)`.
 
+## Photos
+
+- Une photo n'est décodée qu'à la taille où elle est vue. Les pixels sont communs à tous les `Engine` du programme et limités à 256 Mo : au-delà, les grands les plus anciens partent d'abord, puis les petits niveaux. `moteur::set_photo_budget(octets)` change la limite, `moteur::photo_bytes()` dit où on en est.
+- `Engine::with(|url| -> Option<moteur::Data>)` remplace `Engine::new` quand les contenus ne sont pas des `Vec<u8>` : `Data::file(chemin)` laisse la photo sur le disque et la relit au décodage (le plus léger), `Data::from(Arc<[u8]>)` partage des octets sans copie, `Data::new(x)` prend tout `AsRef<[u8]> + Send + Sync`. `provide` accepte aussi tout cela.
+- Un fichier donné par `Data::file` puis modifié : rappeler `provide` avec un nouveau `Data::file`.
+- La même photo reçue par plusieurs moteurs n'est gardée et décodée qu'une fois, même si chacun apporte sa copie.
+
 ## Modifier
 
 - `keep(true)` sur la page en cours d'édition : prépare les modifications rapides (plus de mémoire, à éteindre avec `keep(false)`).

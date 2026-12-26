@@ -9,7 +9,8 @@ use crate::html::*;
 use crate::layout::*;
 use crate::paint::Painter;
 use crate::raster::*;
-use crate::res::{Loader, Res};
+use crate::photos::Data;
+use crate::res::Res;
 use crate::text::Glyphs;
 use std::rc::Rc;
 
@@ -20,12 +21,12 @@ pub struct Tools {
     pub res: Res,
 }
 impl Tools {
-    pub fn new(load: Loader) -> Tools {
-        Tools { fonts: Fonts::new(Rc::default()), glyphs: Glyphs::default(), res: Res::new(load) }
+    pub fn new(load: impl Fn(&str) -> Option<Vec<u8>> + 'static) -> Tools {
+        Tools { fonts: Fonts::new(Rc::default()), glyphs: Glyphs::default(), res: Res::new(Box::new(move |u| load(u).map(Data::from))) }
     }
 }
 /// Lecture directe du disque, pour la ligne de commande et les essais.
-pub fn disk() -> Loader {
+pub fn disk() -> Box<dyn Fn(&str) -> Option<Vec<u8>>> {
     Box::new(crate::res::read_file)
 }
 

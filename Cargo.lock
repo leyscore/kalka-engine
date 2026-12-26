@@ -472,6 +472,8 @@ dependencies = [
  "unicode-properties",
  "unicode-script",
  "wuff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

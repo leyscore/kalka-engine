@@ -2,7 +2,9 @@
 use crate::color::Color;
 use crate::fonts::Seg;
 use crate::geom::*;
+use crate::photos::Pixels;
 use crate::res::Bitmap;
+use std::sync::Arc;
 use crate::style::Blend;
 use std::rc::Rc;
 
@@ -737,8 +739,8 @@ impl Layer {
             }
         }
     }
-    pub fn bitmap(self) -> Bitmap {
-        Bitmap::new(self.w as u32, self.h as u32, self.px)
+    pub fn bitmap(self) -> Pixels {
+        Pixels::new(self.w as u32, self.h as u32, self.px)
     }
 }
 
@@ -1133,7 +1135,7 @@ pub fn rect_shadow(r: &Rect, sg: f32, b: [i32; 4]) -> Mask {
 
 /// Image posée dans un repère : de l'écran vers les pixels de l'image.
 pub struct ImgSh {
-    pub b: Rc<Bitmap>,
+    pub b: Arc<Pixels>,
     /// Écran → texels du niveau choisi
     pub inv: H,
     pub near: bool,
@@ -1142,20 +1144,18 @@ pub struct ImgSh {
 }
 impl ImgSh {
     /// `m` : repère de l'image (1 unité = 1 pixel de l'image) vers l'écran.
-    pub fn new(b: &Rc<Bitmap>, m: &H, near: bool, tile: (bool, bool)) -> Option<ImgSh> {
+    pub fn new(b: &Bitmap, m: &H, near: bool, tile: (bool, bool)) -> Option<ImgSh> {
         let mut m = *m;
-        let mut b = b.clone();
-        if !near {
+        let b = if near || !m.affine() {
+            b.full()
+        } else {
             let v = &m.0;
-            let (sx, sy) = ((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
-            if m.affine() {
-                let n = b.fit(sx, sy);
-                if !Rc::ptr_eq(&n, &b) {
-                    m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32));
-                    b = n
-                }
+            let n = b.fit((v[0] * v[0] + v[3] * v[3]).sqrt(), (v[1] * v[1] + v[4] * v[4]).sqrt());
+            if (n.w, n.h) != (b.w, b.h) {
+                m = m.mul(&H::sc(b.w as f32 / n.w as f32, b.h as f32 / n.h as f32))
             }
-        }
+            n
+        };
         let whole = m.is_tr() && m.0[2].fract() == 0.0 && m.0[5].fract() == 0.0;
         Some(ImgSh { inv: m.inv()?, b, near: near || whole, tile })
     }

@@ -206,7 +206,7 @@ fn load_bitmap(f: &SFont, id: u32, size: f32) -> Option<Rc<(Rc<crate::res::Bitma
     let g = f.face.fref.bitmap_strikes().glyph_for_size(skrifa::instance::Size::new(size), skrifa::GlyphId::new(id))?;
     let (bm, w, h) = match &g.data {
         BitmapData::Png(d) => {
-            let b = crate::res::decode(d)?;
+            let b: crate::res::Bitmap = crate::res::decode(d)?.into();
             let (w, h) = (b.w, b.h);
             (b, w, h)
         }

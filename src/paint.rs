@@ -7,7 +7,9 @@ use crate::geom::*;
 use crate::inline::central;
 use crate::layout::*;
 use crate::raster::*;
-use crate::res::{Bitmap, Image, Res};
+use crate::photos::Pixels;
+use crate::res::{Image, Res};
+use std::sync::Arc;
 use crate::stroke::*;
 use crate::style::*;
 use crate::text::*;
@@ -555,7 +557,7 @@ pub struct Painter<'a> {
     view: Vec<usize>,
     pub vw: f32,
     pub vh: f32,
-    svgs: RefCell<HashMap<(usize, u32, u32), Rc<Bitmap>>>,
+    svgs: RefCell<HashMap<(usize, u32, u32), Arc<Pixels>>>,
     pub depth: std::cell::Cell<u32>,
     /// Fond de page peint à l'intérieur des effets de la racine
     root_bg: RefCell<Option<(H, Rc<Style>, Rect, Rc<Frag>)>>,
@@ -902,34 +904,62 @@ impl<'a> Painter<'a> {
         }
         self.page2(out, f, x, y, m, clip)
     }
-    /// Décode d'avance, sur plusieurs cœurs, les images que la zone va montrer.
-    pub fn warm(&self, f: &Rc<Frag>) {
-        let Some(z) = self.zone.get().filter(|_| self.res.cold()) else { return };
-        let mut v: Vec<Rc<crate::res::Bitmap>> = vec![];
-        let mut add = |i: &Image| {
-            if let Image::Bitmap(b) = i {
-                if !v.iter().any(|o| Rc::ptr_eq(o, b)) {
-                    v.push(b.clone())
-                }
+    /// Décode d'avance, sur plusieurs cœurs, les photos que la zone va montrer, chacune à la taille où elle sera vue.
+    pub fn warm(&self, f: &Rc<Frag>, scale: f32) {
+        let Some(z) = self.zone.get().filter(|_| self.res.photos()) else { return };
+        let mut v: Vec<(Arc<crate::photos::Photo>, usize)> = vec![];
+        // Une taille mal devinée (élément agrandi par une transformation) coûte un décodage de plus, rien d'autre
+        let mut add = |i: &Image, st: &Style, size: &dyn Fn(f32, f32) -> (f32, f32)| {
+            let Image::Bitmap(b) = i else { return };
+            let Some(p) = b.photo() else { return };
+            let l = if st.img_render == ImgRender::Pixelated {
+                0
+            } else {
+                let (sx, sy) = size(b.w as f32, b.h as f32);
+                crate::photos::level(b.w, b.h, sx * scale, sy * scale)
+            };
+            match v.iter_mut().find(|o| Arc::ptr_eq(&o.0, p)) {
+                Some(o) => o.1 = o.1.min(l),
+                None => v.push((p.clone(), l)),
             }
         };
         let mut todo = vec![f];
         while let Some(f) = todo.pop() {
             if let Some(K::Repl(r)) = f.bx.as_ref().map(|b| &b.k) {
                 if let RK::Img(i) = &r.k {
-                    add(i)
+                    add(i, &f.st, &|w, h| {
+                        let (x, y) = (f.w / w, f.h / h);
+                        match f.st.fit {
+                            Fit::Fill => (x, y),
+                            Fit::Cover => (x.max(y), x.max(y)),
+                            Fit::Contain => (x.min(y), x.min(y)),
+                            _ => (1.0, 1.0),
+                        }
+                    })
                 }
             }
             for l in f.st.bg.iter().chain(f.st.mask.iter()) {
                 if let Img::Url(u) = &l.image {
                     if let Some(i) = self.res.images.borrow().get(&**u).and_then(|i| i.as_ref()) {
-                        add(i)
+                        add(i, &f.st, &|w, h| {
+                            let (x, y) = (f.w / w, f.h / h);
+                            match &l.size {
+                                BgSize::Cover => (x.max(y), x.max(y)),
+                                BgSize::Contain => (x.min(y), x.min(y)),
+                                BgSize::Len(a, b) => {
+                                    let a = a.as_ref().map(|a| a.get(f.w) / w);
+                                    let b = b.as_ref().map(|b| b.get(f.h) / h);
+                                    (a.or(b).unwrap_or(1.0), b.or(a).unwrap_or(1.0))
+                                }
+                            }
+                        })
                     }
                 }
             }
             todo.extend(f.kids.iter().map(|k| &k.f).filter(|k| k.ink.get().meets(&z)))
         }
-        crate::res::Bitmap::warm(&v)
+        v.retain(|(p, l)| !p.has(*l));
+        crate::photos::Photo::warm(&v)
     }
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
@@ -2109,7 +2139,7 @@ impl<'a> Painter<'a> {
         }
         let m = h.mul(&H::sc(1.0 / s, 1.0 / s)).mul(&H::tr(l.x as f32, l.y as f32));
         let r = Rect::new(0.0, 0.0, l.w as f32, l.h as f32);
-        let i = crate::raster::ImgSh::new(&Rc::new(l.bitmap()), &m, false, (false, false))?;
+        let i = crate::raster::ImgSh::new(&l.bitmap().into(), &m, false, (false, false))?;
         out.frect(&m, &r, clip, &Paint::Sh(&i), Blend::Normal);
         Some(out)
     }
@@ -3122,7 +3152,7 @@ impl<'a> Painter<'a> {
                     let key = (Rc::as_ptr(s) as usize, pw, ph);
                     let b = self.svgs.borrow().get(&key).cloned();
                     let b = b.unwrap_or_else(|| {
-                        let b = Rc::new(s.render(self, pw, ph, w, h, st.zoom));
+                        let b = Arc::new(s.render(self, pw, ph, w, h, st.zoom));
                         self.svgs.borrow_mut().insert(key, b.clone());
                         b
                     });
@@ -3147,7 +3177,7 @@ impl<'a> Painter<'a> {
                     }
                 }
                 let px = acc.iter().map(|v| (v + 0.5).clamp(0.0, 255.0) as u8).collect();
-                Src::Bmp(Rc::new(Bitmap::new(pw as u32, ph as u32, px)), 1.0, 1.0, false)
+                Src::Bmp(Arc::new(Pixels::new(pw as u32, ph as u32, px)), 1.0, 1.0, false)
             }
         })
     }

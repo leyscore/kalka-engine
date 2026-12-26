@@ -6,7 +6,8 @@ use crate::fonts::{Fonts, Glyph, Seg};
 use crate::geom::*;
 use crate::paint::{Painter, shape_eo, shape_path};
 use crate::raster::{Clip, Layer, Mask, Paint, Path, Shader, pm, polys, rect_path};
-use crate::res::{Bitmap, Image, Res, join};
+use crate::photos::Pixels;
+use crate::res::{Image, Res, join};
 use crate::stroke::{RRect, Stroke, ellipse, path_len, point_at, stroke};
 use crate::style::*;
 use crate::text::{self, Glyphs, place};
@@ -499,7 +500,7 @@ impl Doc {
     pub fn size(&self) -> Size3 {
         self.size
     }
-    pub fn render(&self, p: &Painter, pw: u32, ph: u32, w: f32, h: f32, z: f32) -> Bitmap {
+    pub fn render(&self, p: &Painter, pw: u32, ph: u32, w: f32, h: f32, z: f32) -> Pixels {
         let mut l = Layer::new([0, 0, pw as i32, ph as i32]);
         let c = Clip { r: l.bounds(), m: None };
         self.draw(p, &mut l, &H::sc(pw as f32 / w, ph as f32 / h), &c, &Rect::new(0.0, 0.0, w, h), z);
@@ -1578,7 +1579,7 @@ impl S<'_> {
         self.children(&mut l, src, &ss, &cm, &c, &e2);
         self.depth.set(self.depth.get() - 5);
         let near = t.axis() && ((r.w * sx) - pw as f32).abs() < 0.01 && ((r.h * sy) - ph as f32).abs() < 0.01 && t.at(r.x, r.y).0.fract() == 0.0 && t.at(r.x, r.y).1.fract() == 0.0;
-        let b = Rc::new(l.bitmap());
+        let b = std::sync::Arc::new(l.bitmap());
         Pt::Sh(Box::new(OpSh { t: Tile { src: tile::Src::Bmp(b, pw as f32 / r.w, ph as f32 / r.h, near), inv, x: r.x, y: r.y, w: r.w, h: r.h, sx: Some(r.w), sy: Some(r.h) }, op: (op * 255.0).round() as u32 }))
     }
 

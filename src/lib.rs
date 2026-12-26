@@ -32,6 +32,7 @@ mod inline;
 mod brk;
 mod layout;
 mod page;
+mod photos;
 mod paint;
 mod props;
 mod fill;
@@ -54,6 +55,7 @@ pub use fonts::builtin;
 pub use paint::{Arrondi, Kind, Trou};
 pub use fonts::Seg;
 pub use read::{Forme, Lettre, Ligne, Trait};
+pub use photos::{Data, photo_bytes, set_photo_budget};
 pub use vif::{Boite, Engine, Node, Page, STACK};
 #[doc(hidden)]
 pub use page::{Tools, disk, shot};

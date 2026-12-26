@@ -2,6 +2,7 @@
 //!
 //! Un `Engine` vit sur un fil d'exécution avec ses pages. Les octets des polices sont
 //! partagés entre tous les fils. Le fil doit avoir une grande pile (`STACK`).
+use crate::photos::Data;
 use crate::boxes::{B, Builder, Carry};
 use crate::cascade::Cascade;
 use crate::dom::{Dom, Kind as NK, Ns};
@@ -36,11 +37,15 @@ impl Engine {
     /// `load` donne le contenu d'une adresse, ou rien. Le moteur ne lit ni disque ni réseau
     /// pour une adresse écrite dans un document.
     pub fn new(load: impl Fn(&str) -> Option<Vec<u8>> + 'static) -> Engine {
+        Engine::with(move |u| load(u).map(Data::from))
+    }
+    /// Comme `new`, avec des contenus partagés ou laissés sur le disque (voir `Data`).
+    pub fn with(load: impl Fn(&str) -> Option<Data> + 'static) -> Engine {
         Engine(Rc::new(Kit { store: Rc::default(), glyphs: Glyphs::default(), res: Res::new(Box::new(load)) }))
     }
     /// Contenu arrivé après coup. Les pages qui l'attendaient le prennent à leur prochain `update`.
-    pub fn provide(&self, url: &str, data: Vec<u8>) {
-        self.0.res.give(url, data)
+    pub fn provide(&self, url: &str, data: impl Into<Data>) {
+        self.0.res.give(url, data.into())
     }
     /// Oublie les images et les polices que plus aucune page n'utilise.
     pub fn sweep(&self) {
@@ -1114,7 +1119,7 @@ impl Page {
         p.stop_at(until);
         let k = 1.0 / scale;
         p.zone.set(Some(Rect::new(r[0] as f32 * k, r[1] as f32 * k, (r[2] - r[0]) as f32 * k, (r[3] - r[1]) as f32 * k)));
-        p.warm(&v.frag);
+        p.warm(&v.frag, scale);
         p.page(&mut l, &v.frag, 0.0, 0.0, &H::sc(scale, scale), &Clip { r, m: None });
         p.zone.set(None);
         p.stop_at(None);

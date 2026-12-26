@@ -1,5 +1,6 @@
 //! Images AVIF : le conteneur et la conversion des couleurs sont lus ici, les images AV1 par rav1d.
-use crate::res::{premul, Bitmap};
+use crate::photos::Pixels;
+use crate::res::premul;
 use rav1d::include::dav1d::{data::Dav1dData, dav1d::Dav1dContext, dav1d::Dav1dSettings, picture::Dav1dPicture};
 use rav1d::src::lib::*;
 use std::ptr::NonNull;
@@ -398,7 +399,7 @@ pub fn size(d: &[u8]) -> Option<(u32, u32)> {
     }
     Some((w as u32, h as u32))
 }
-pub fn decode(d: &[u8]) -> Option<Bitmap> {
+pub fn decode(d: &[u8]) -> Option<Pixels> {
     let f = File::read(d)?;
     let it = f.items.iter().find(|i| i.id == f.main)?;
     f.size(it)?;
@@ -448,7 +449,7 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
     if let Some(m) = f.prop(it, b"imir").and_then(|r| r.first()) {
         px = if m & 1 == 0 { remap(&px, w, w, h, |i, j| (i, h - 1 - j)) } else { remap(&px, w, w, h, |i, j| (w - 1 - i, j)) }
     }
-    Some(Bitmap::new(w as u32, h as u32, px))
+    Some(Pixels::new(w as u32, h as u32, px))
 }
 /// Image de w × h dont chaque pixel est pris ailleurs dans `px`, large de `from`.
 fn remap(px: &[u8], from: usize, w: usize, h: usize, at: impl Fn(usize, usize) -> (usize, usize)) -> Vec<u8> {
