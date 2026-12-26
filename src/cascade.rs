@@ -1067,12 +1067,12 @@ impl<'a> Cascade<'a> {
             Simple::Scope => Some(true),
             Simple::Is(l) | Simple::Where(l) => of(l),
             Simple::Not(l) => of(l).map(|v| !v),
-            Simple::Has(l) => Some(l.iter().any(|(c, s)| self.has_in(*c, s, n, sc))),
+            Simple::Has(l) => Some(l.iter().any(|(c, s)| self.has_in(*c, s, sc))),
             _ => None,
         }
     }
     /// `:host:has(x)` searches in the shadow tree.
-    fn has_in(&self, c: Comb, s: &Selector, n: NodeId, sc: NodeId) -> bool {
+    fn has_in(&self, c: Comb, s: &Selector, sc: NodeId) -> bool {
         matches!(c, Comb::Desc | Comb::Child) && {
             let mut r = false;
             self.dom.walk_tree(sc, &mut |x| r = r || self.dom.elem(x).is_some() && self.matches(s, 0, x, sc) && (c == Comb::Desc || self.dom.parent(x) == Some(sc)));
@@ -1344,7 +1344,13 @@ impl<'a> Cascade<'a> {
             }
         }
         let own = out.entry(None).or_default();
-        let mut h = crate::hints::hints(self.dom, n);
+        let pic = if e.name == "img" {
+            let sup = |_: &str, _: &[T]| true;
+            crate::hints::picture_source(self.dom, n, &Env { width: self.vw, height: self.vh, dark: self.dark, supports: &sup })
+        } else {
+            None
+        };
+        let mut h = crate::hints::hints(self.dom, n, pic);
         if !h.is_empty() {
             for d in &mut h {
                 if &*d.name == "background-image" {

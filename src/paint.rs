@@ -2631,7 +2631,7 @@ impl<'a> Painter<'a> {
             l = match f {
                 Filter::Blur(s) => blur_mirror(&l, s * h.scale_of()),
                 // The backdrop stays in sRGB
-                Filter::Url(u) => crate::svg::filter(self, u, l, h, r, st, true, false),
+                Filter::Url(u) => crate::svg::filter(self, u, l, h, r, true, false),
                 f => crate::fx::simple(l, f, h),
             }
         }
@@ -2639,7 +2639,7 @@ impl<'a> Painter<'a> {
     }
     pub fn filter(&self, l: Layer, f: &Filter, h: &H, r: &Rect, st: &Style, taint: bool) -> Layer {
         match f {
-            Filter::Url(u) => crate::svg::filter(self, u, l, h, r, st, false, taint),
+            Filter::Url(u) => crate::svg::filter(self, u, l, h, r, false, taint),
             f => crate::fx::simple(l, f, h),
         }
     }
@@ -3911,7 +3911,6 @@ impl<'a> Painter<'a> {
         let mid = mf.face.center(g[0].id, mf.size);
         let c = e.color.unwrap_or(st.fill_color.unwrap_or(st.color));
         let under = st.emph_under;
-        let vc = st.wm.vertical() && central(st);
         let mut last = u32::MAX;
         for (i, x) in t.gl.iter().enumerate() {
             if x.cl == last {

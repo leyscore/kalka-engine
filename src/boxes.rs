@@ -108,6 +108,10 @@ impl Bx {
     pub fn text(&self) -> Option<&Rc<Vec<char>>> {
         if let K::Text(t) = &self.k { Some(t) } else { None }
     }
+    /// Drawing without a natural size, only proportions.
+    pub fn only_ratio(&self) -> bool {
+        matches!(&self.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some())
+    }
     pub fn is_repl(&self) -> bool {
         matches!(self.k, K::Repl(_))
     }
@@ -1798,24 +1802,10 @@ impl<'a> Builder<'a> {
             }
             best
         };
-        if let Some(p) = dom.parent_elem(n).filter(|&p| dom.is_html(p, "picture")) {
-            for &c in &dom.nodes[p].children {
-                if c == n {
-                    break;
-                }
-                let Some(s) = dom.elem(c).filter(|s| s.name == "source") else { continue };
-                if s.attr("type").is_some_and(|t| !matches!(t, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml" | "image/bmp")) {
-                    continue;
-                }
-                let sup = |_: &str, _: &[crate::css::T]| true;
-                let env = crate::css::Env { width: self.c.vw, height: self.c.vh, dark: false, supports: &sup };
-                if s.attr("media").is_some_and(|m| !crate::css::media_query(&crate::css::tokenize(m), &env)) {
-                    continue;
-                }
-                if let Some(r) = s.attr("srcset").and_then(|x| pick(x, s.attr("sizes"))) {
-                    return Some(r);
-                }
-            }
+        let sup = |_: &str, _: &[crate::css::T]| true;
+        let env = crate::css::Env { width: self.c.vw, height: self.c.vh, dark: self.c.dark, supports: &sup };
+        if let Some(r) = crate::hints::picture_source(dom, n, &env).and_then(|s| dom.elem(s)).and_then(|s| pick(s.attr("srcset")?, s.attr("sizes"))) {
+            return Some(r);
         }
         if let Some(r) = e.attr("srcset").and_then(|x| pick(x, e.attr("sizes"))) {
             return Some(r);

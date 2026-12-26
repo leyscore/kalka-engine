@@ -1097,7 +1097,6 @@ impl L<'_> {
             let v = [hori(r, x as isize), vert(r as isize, x), hori(r, x as isize - 1), vert(r as isize - 1, x)];
             !better(e, &v[win(r, x)])
         };
-        let same = |a: &Edge, b: &Edge| a.0 == b.0 && a.1 == b.1 && a.2 == b.2;
         for r in 0..=nr {
             let mut x = 0;
             while x < n {

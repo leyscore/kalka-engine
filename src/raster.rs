@@ -323,7 +323,6 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
             ay = 0.0
         }
         if zy > fh {
-            zx -= dx * (zy - fh);
             zy = fh
         }
         // Pieces on the left (edge 0), in the middle, on the right (nothing)

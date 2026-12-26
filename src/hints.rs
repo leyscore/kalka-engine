@@ -217,7 +217,19 @@ fn math(o: &mut Vec<Decl>, e: &Elem) {
         }
     }
 }
-pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
+/// In a `<picture>`, the `<source>` that gives the image: the first that suits the page.
+pub fn picture_source(dom: &Dom, n: NodeId, env: &crate::css::Env) -> Option<NodeId> {
+    let p = dom.parent_elem(n).filter(|&p| dom.is_html(p, "picture"))?;
+    dom.nodes[p].children.iter().copied().take_while(|&c| c != n).find(|&c| {
+        dom.elem(c).filter(|s| s.name == "source").is_some_and(|s| {
+            !s.attr("type").is_some_and(|t| !matches!(t, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/svg+xml" | "image/bmp"))
+                && !s.attr("media").is_some_and(|m| !crate::css::media_query(&crate::css::tokenize(m), env))
+                && s.attr("srcset").is_some_and(|x| !x.trim().is_empty())
+        })
+    })
+}
+/// `pic`: the `<source>` that gives the image; its own dimensions replace those of `<img>`.
+pub fn hints(dom: &Dom, n: NodeId, pic: Option<NodeId>) -> Vec<Decl> {
     let e = dom.elem(n).unwrap();
     let mut o = vec![];
     let nm = e.name.as_str();
@@ -231,7 +243,8 @@ pub fn hints(dom: &Dom, n: NodeId) -> Vec<Decl> {
     if e.ns != Ns::Html {
         return o;
     }
-    let a = |k: &str| e.attr(k);
+    let pic = pic.and_then(|s| dom.elem(s)).filter(|s| s.attr("width").is_some() || s.attr("height").is_some());
+    let a = |k: &str| pic.filter(|_| matches!(k, "width" | "height")).unwrap_or(e).attr(k);
     let low = |k: &str| e.attr(k).map(|x| x.trim().to_ascii_lowercase());
     let dimh = |o: &mut Vec<Decl>, k: &str, p: &str| {
         if let Some(v) = a(k).and_then(dim) {

@@ -1206,7 +1206,7 @@ impl<'a> Cx<'a> {
                 ("matrix3d", 16) => {
                     let mut v: Vec<f32> = (0..16).map(f).collect::<Option<_>>()?;
                     v[12..15].iter_mut().for_each(|x| *x *= st.zoom);
-                    [3, 7, 11].map(|i| v[i] /= st.zoom);
+                    [3, 7, 11].iter().for_each(|i| v[*i] /= st.zoom);
                     Tf::Matrix(v.try_into().ok()?)
                 }
                 ("perspective", 1) => {

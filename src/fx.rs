@@ -158,7 +158,7 @@ pub fn simple(mut l: Layer, f: &Filter, h: &H) -> Layer {
 
 /// Applies a filter element to a layer.
 #[allow(clippy::too_many_arguments)]
-pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Option<Rect>, st: &Style, e: &Env) -> Layer {
+pub fn run(s: &S, n: NodeId, src: Layer, taint: bool, raw: bool, m: &H, bb: &Option<Rect>, e: &Env) -> Layer {
     let dom = s.c.dom;
     let empty = |l: &Layer| Layer::new(l.bounds());
     let Some(fst) = s.c.styles[n].clone() else { return src };

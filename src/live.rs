@@ -12,7 +12,7 @@ use crate::html::{parse_html, parse_xml};
 use crate::layout::{Ax, Frag, FK, Kept, L};
 use crate::svg::Laid;
 use crate::read::{self, GlyphShape, TextRun, TextLine};
-use crate::style::{Disp, FloatK, TAlign, WsCollapse};
+use crate::style::{BStyle, Disp, FloatK, Img, Pos, Size, Style, TAlign, WsCollapse, LP};
 use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Hole, Written};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
@@ -30,6 +30,8 @@ struct Kit {
     glyphs: Glyphs,
     res: Res,
 }
+/// Elements drawn as a whole, even in a line.
+const DRAWN: [&str; 14] = ["img", "svg", "video", "canvas", "iframe", "object", "embed", "audio", "input", "select", "textarea", "button", "progress", "meter"];
 /// What the pages of one thread share: open fonts, decoded images, drawn letters.
 #[derive(Clone)]
 pub struct Engine(Rc<Kit>);
@@ -659,6 +661,7 @@ impl Page {
     /// Blocks placed in an inline box, at any depth, and captions of a table.
     fn bounds_in(&self, n: Node, join: &mut impl FnMut(&[f32; 4])) {
         let Some(d) = self.styled(n).map(|s| s.display).filter(|d| matches!(d, Disp::Inline | Disp::Table | Disp::InlineTable)) else { return };
+        let hollow = d == Disp::Inline && self.hollow(n);
         for k in self.dom.nodes[n].children.iter().copied() {
             let Some(s) = self.styled(k).filter(|s| !s.is_abs() && s.float == FloatK::None) else { continue };
             if d != Disp::Inline && s.display == Disp::Caption || d == Disp::Inline && s.display.blockify() == s.display && s.display != Disp::None {
@@ -671,9 +674,40 @@ impl Page {
                 }
                 join(&r)
             } else if d == Disp::Inline && s.display == Disp::Inline {
+                if hollow && !self.dom.elem(k).is_some_and(|e| DRAWN.contains(&e.name.as_str())) {
+                    if let Some(r) = self.bounds(k) {
+                        join(&r)
+                    }
+                }
                 self.bounds_in(k, join)
             }
         }
+    }
+    /// An inline element without any decoration of its own, whose inline children have the same font and
+    /// no margins, has no box in Chromium: its place is that of its children, padding included.
+    fn hollow(&self, n: Node) -> bool {
+        let (Some(v), Some(s)) = (self.view.as_ref(), self.styled(n)) else { return false };
+        let none = |v: &[LP; 4]| v.iter().all(|x| x.is_zero());
+        let tight = |v: &[Size; 4]| v.iter().all(|x| x.is_auto() || matches!(x, Size::Len(l) if l.is_zero()));
+        let bare = |s: &Style| {
+            s.bg.iter().all(|l| l.image == Img::None)
+                && s.bgc.a == 0.0
+                && s.pos == Pos::Static
+                && s.opacity == 1.0
+                && s.outline.s == BStyle::None
+                && s.border.iter().all(|b| b.s == BStyle::None || b.w == 0.0)
+                && tight(&s.margin)
+                && none(&s.padding)
+        };
+        let f = v._fonts.primary(s);
+        let like = |k: &Style| {
+            let g = v._fonts.primary(k);
+            tight(&k.margin) && (f.asc, f.desc) == (g.asc, g.desc)
+        };
+        s.display == Disp::Inline
+            && bare(s)
+            && self.dom.nodes[n].children.iter().filter_map(|&k| self.styled(k)).all(|k| k.display != Disp::Inline || like(k))
+            && ["before", "after"].iter().all(|p| v._c.pseudo.get(&(n, (*p).into())).is_none_or(|k| k.display != Disp::Inline || like(k)))
     }
     /// The lines of text of an element (or of a text node), in document order: one piece per line,
     /// per text node and per writing direction. An empty line gives a piece without characters, where the caret goes.
