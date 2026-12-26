@@ -1093,7 +1093,7 @@ impl<'a> Builder<'a> {
             let r = std::mem::take(run);
             if !r.is_empty() && !r.iter().all(|k| matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')))) {
                 let a = self.anon(st, Disp::Block, r);
-                o.push(if st.line_clamp.is_some() { cutting(st, a) } else { a })
+                o.push(a)
             }
         };
         for k in kids {

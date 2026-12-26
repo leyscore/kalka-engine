@@ -1337,7 +1337,7 @@ impl<'a> L<'a> {
         }
         use Disp::*;
         match st.display {
-            WebkitBox | WebkitInlineBox if st.line_clamp.is_some() && st.box_orient_v => {
+            FlowRoot | InlineBlock if st.line_clamp.is_some() && st.box_orient_v => {
                 let o = (self.clamp.replace(st.line_clamp), self.clamp_more.replace(false), self.clamp_dots.replace(false));
                 let save = bfc.clone();
                 let mut f = self.block(b, cs, bfc, bx, by);

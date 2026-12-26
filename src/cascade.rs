@@ -2387,6 +2387,14 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
         if st.is_abs() {
             st.float = FloatK::None
         }
+        // Un texte coupé à n lignes est un bloc ordinaire, pas une boîte flexible
+        if st.line_clamp.is_some() && st.box_orient_v {
+            match st.display {
+                Disp::WebkitBox => st.display = Disp::FlowRoot,
+                Disp::WebkitInlineBox => st.display = Disp::InlineBlock,
+                _ => {}
+            }
+        }
     }
     if is_root && st.display == Disp::Contents {
         st.display = Disp::Block

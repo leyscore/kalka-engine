@@ -410,20 +410,22 @@ impl L<'_> {
         [st.gap.0.as_ref().map(|g| g.get(h.unwrap_or(0.0))).unwrap_or(0.0), st.gap.1.as_ref().map(|g| g.get(w)).unwrap_or(0.0)]
     }
     /// Contributions en largeur des enfants (ceux des sous-grilles compris).
-    fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize) {
+    /// `gap` : écart entre colonnes, et ce que chaque côté intérieur prend déjà sur l'écart de la grille de départ.
+    #[allow(clippy::too_many_arguments)]
+    fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize, gap: (f32, f32)) {
         for g in &pl.items {
             let k = &g.b;
             let (s, n) = (g.s[1] as usize, g.n[1] as usize);
-            let e = if s == 0 { edge.0 } else { 0.0 } + if s + n == cnt { edge.1 } else { 0.0 };
+            let (es, ee) = (if s == 0 { edge.0 } else { -gap.1 }, if s + n == cnt { edge.1 } else { -gap.1 });
+            let e = es + ee;
             let ks = &k.st;
             if ks.display.is_grid() && ks.tcols.subgrid && ks.wm.vertical() == p.wm.vertical() {
                 let a = Ax::of(ks);
                 let (bo, pa, ma) = (self.border(k), self.padding(k, w), self.margin(ks, w));
                 let (x, y) = (bo[a.is] + pa[a.is] + ma[a.is], bo[a.ie] + pa[a.ie] + ma[a.ie]);
                 let sp = self.grid_place(k, [None, None], [0.0; 2], [false; 2], [ks.trows.subgrid.then_some(g.n[0] as usize), Some(n)], [None, None]);
-                let es = if s == 0 { edge.0 } else { 0.0 };
-                let ee = if s + n == cnt { edge.1 } else { 0.0 };
-                self.col_contrib(ks, &sp, w, out, base + s, (x + es, y + ee), n);
+                let own = if ks.gap.1.is_some() { self.gaps(ks, w, None)[1] } else { gap.0 };
+                self.col_contrib(ks, &sp, w, out, base + s, (x + es, y + ee), n, (own, gap.1 + (gap.0 - own) / 2.0));
                 out.push(C { s: base + s, n, min: x + y + e, minc: x + y + e, maxc: x + y + e });
                 continue;
             }
@@ -454,7 +456,7 @@ impl L<'_> {
         }
         let pl = self.grid_place(b, [None, None], g, [false; 2], [None, None], [None, None]);
         let mut c = vec![];
-        self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize);
+        self.col_contrib(st, &pl, 0.0, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (g[1], 0.0));
         let tr = &pl.ax[1].tracks;
         let f = |m| {
             let mut gp = vec![g[1]; tr.len()];
@@ -502,7 +504,7 @@ impl L<'_> {
             }
             None => {
                 let mut c = vec![];
-                self.col_contrib(st, &pl, cw, &mut c, 0, (0.0, 0.0), nc);
+                self.col_contrib(st, &pl, cw, &mut c, 0, (0.0, 0.0), nc, (gap[1], 0.0));
                 let fit = collapse(&pl, 1, &mut gc);
                 tracks(&pl.ax[1].tracks, &c, Mode::Def(cw), &gc, str_(st.jc), 0.0, &fit)
             }
@@ -645,7 +647,7 @@ impl L<'_> {
                     let k = &g.b;
                     let ks = &k.st;
                     if ks.display.is_grid() && ks.trows.subgrid {
-                        self.sub_rows(k, g, aw, st, &mut c);
+                        self.sub_rows(k, g, aw, st, gap[0], &mut c);
                         bases.push(None);
                         continue;
                     }
@@ -967,7 +969,7 @@ impl L<'_> {
         f
     }
     /// Hauteurs venues des enfants d'une sous-grille.
-    fn sub_rows(&self, k: &B, g: &Gi, aw: f32, p: &Style, out: &mut Vec<C>) {
+    fn sub_rows(&self, k: &B, g: &Gi, aw: f32, p: &Style, gap: f32, out: &mut Vec<C>) {
         let ks = &k.st;
         let a = Ax::of(ks);
         let (bo, pa, ma) = (self.border(k), self.padding(k, aw), self.margin(ks, aw));
@@ -981,11 +983,13 @@ impl L<'_> {
             Some(x) => (x.0.clone(), x.1),
             None => {
                 let mut c = vec![];
-                self.col_contrib(ks, &pl, iw, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize);
+                self.col_contrib(ks, &pl, iw, &mut c, 0, (0.0, 0.0), pl.cnt[1] as usize, (gp[1], 0.0));
                 let g = vec![gp[1]; pl.ax[1].tracks.len()];
                 (tracks(&pl.ax[1].tracks, &c, Mode::Def(iw), &g, true, 0.0, &[]), gp[1])
             }
         };
+        // Un écart plus petit que celui du parent laisse plus de place aux rangées
+        let d = if ks.gap.0.is_some() { (gap - gp[0]) / 2.0 } else { 0.0 };
         out.push(C { s: g.s[0] as usize, n, min: e0 + e1, minc: e0 + e1, maxc: e0 + e1 });
         for i in &pl.items {
             let (s, m) = (i.s[1] as usize, i.n[1] as usize);
@@ -993,7 +997,7 @@ impl L<'_> {
             let im = self.margin(&i.b.st, w);
             let f = self.lay_item(ks, &i.b, w, None, if sz(&i.b.st, ks.wm.vertical()).is_auto() && !i.b.is_repl() { Some((w - sum(&im, a.is, a.ie)).max(0.0)) } else { None }, None, false, false);
             let (rs, rn) = (i.s[0] as usize, i.n[0] as usize);
-            let h = f.bs(p.wm) + sum(&im, a.bs, a.be) + if rs == 0 { e0 } else { 0.0 } + if rs + rn == n { e1 } else { 0.0 };
+            let h = f.bs(p.wm) + sum(&im, a.bs, a.be) + if rs == 0 { e0 } else { -d } + if rs + rn == n { e1 } else { -d };
             out.push(C { s: g.s[0] as usize + rs, n: rn, min: h, minc: h, maxc: h })
         }
     }

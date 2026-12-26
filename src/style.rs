@@ -1,7 +1,6 @@
 //! Style calculé d'un élément et types de valeurs.
 use crate::color::{Color, Hue, Sp};
 use crate::css::T;
-use crate::hash::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
