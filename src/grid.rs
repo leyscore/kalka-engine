@@ -843,7 +843,7 @@ impl L<'_> {
     pub fn mm_grid(&self, b: &Bx) -> (f32, f32) {
         self.mm_grid_in(b, None, None)
     }
-    fn mm_grid_in(&self, b: &Bx, hi: Option<f32>, lo: Option<f32>) -> (f32, f32) {
+    pub fn mm_grid_in(&self, b: &Bx, hi: Option<f32>, lo: Option<f32>) -> (f32, f32) {
         let st = &b.st;
         let g = self.gaps(st, 0.0, None);
         let sub = self.sub_of(b);

@@ -3356,7 +3356,7 @@ impl<'a> L<'a> {
                         let whole = run(None);
                         self.probe.set(was);
                         let t = self.extent(&whole, wm, true, None);
-                        (t, self.tallest(&whole, wm, 0.0).min(t))
+                        (t, self.tallest(&whole, wm, -1e6).min(t))
                     };
                     let up = |x: f32| ((x * 64.0 - 0.01).ceil() / 64.0).max(1.0 / 64.0);
                     let mut lo = up((tot / n as f32).max(tall));

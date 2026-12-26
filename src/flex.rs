@@ -388,6 +388,14 @@ impl L<'_> {
                 if d.row {
                     if same {
                         let r = self.mm_in(&k, cdef.map(|c| (c - cpb).max(0.0)));
+                        // Répétitions automatiques : leur nombre suit les bornes en pourcentage
+                        let far = |s: &Size| matches!(s, Size::Len(l) if l.has_pct());
+                        let r = if ks.display.is_grid() && main_avail.is_some() && (far(mn) || far(mx)) {
+                            let lim = |s: &Size| far(s).then(|| msize(s)).flatten().map(|x| (x - pb).max(0.0));
+                            self.mm_grid_in(&k, lim(mx), lim(mn))
+                        } else {
+                            r
+                        };
                         if let Some(x) = cdef.and_then(via) {
                             return x.max(r.0 + pb);
                         }
@@ -648,7 +656,14 @@ impl L<'_> {
                     let k = &t.b;
                     let stretched = t.al.k == Al::Stretch && !t.auto[2] && !t.auto[3];
                     if !stretched && sz(&k.st, !(d.row == v)).is_auto() && k.st.wm.vertical() == v && !k.is_repl() {
-                        let f = self.lay_item(st, k, c, hd, None, Some(t.main), true, false);
+                        let mut f = self.lay_item(st, k, c, hd, None, Some(t.main), true, false);
+                        // Ses bornes en pourcentage restent des parts du conteneur
+                        let lim = |s: &Size| matches!(s, Size::Len(l) if l.has_pct()).then(|| self.item_size(st, k, s, true, Some(cw), cw, None)).flatten();
+                        let x = lim(sz_max(&k.st, v)).map_or(f.is(wm), |x| x.min(f.is(wm)));
+                        let x = lim(sz_min(&k.st, v)).map_or(x, |y| x.max(y));
+                        if (x - f.is(wm)).abs() > 0.005 {
+                            f = self.lay_item(st, k, cw, hd, Some(x), Some(t.main), true, false)
+                        }
                         t.cross = f.is(wm);
                         t.f = Some(f)
                     }
@@ -660,13 +675,20 @@ impl L<'_> {
             let mut free = inner - used;
             let autos = its.iter().map(|t| t.auto[0] as u32 + t.auto[1] as u32).sum::<u32>();
             if autos > 0 && free > 0.0 {
-                let e = free / autos as f32;
+                // Chacune prend au 64e de pixel sa part de ce qui reste
+                let (mut left, mut n) = ((free * 64.0).round(), autos as f32);
+                let mut take = || {
+                    let e = (left / n + 0.5).floor();
+                    left -= e;
+                    n -= 1.0;
+                    e / 64.0
+                };
                 for t in its.iter_mut() {
                     if t.auto[0] {
-                        t.m[0] = e
+                        t.m[0] = take()
                     }
                     if t.auto[1] {
-                        t.m[1] = e
+                        t.m[1] = take()
                     }
                 }
                 free = 0.0
@@ -718,7 +740,7 @@ impl L<'_> {
                         _ => 0.0,
                     }
                 };
-                let mpos = x + t.m[d.rev as usize];
+                let mpos = ((x + t.m[d.rev as usize]) as f64 * 64.0 - 0.5 - 1e-3).ceil() as f32 / 64.0;
                 x += t.main + t.m[0] + t.m[1] + gm + gx;
                 let mpos = if d.rev { inner - mpos - t.main } else { mpos };
                 marks[li].2.push((mpos - t.m[0], mpos + t.main + t.m[1]));
@@ -949,6 +971,16 @@ impl L<'_> {
         }
         let ih = if cs.frag.is_some() && hdef.is_none() && cs.fh.is_none() { (h - top - bot).max(0.0) } else { ih };
         let place: Vec<(f32, f32)> = if cs.frag.is_some() && crate::gaps::any(st) { asm.v.iter().take(put.len()).map(|k| (k.1 - top, k.2.bs(wm))).collect() } else { vec![] };
+        // Rangées et lignes inversées se peignent dans l'ordre de l'écran
+        if cs.frag.is_none() && (d.rev || rev_c) && put.len() > 1 {
+            let mut o: Vec<usize> = (0..put.len()).collect();
+            o.sort_by_key(|i| {
+                let (l, t) = (put[*i].0 as isize, put[*i].1 as isize);
+                (if rev_c { -l } else { l }, if d.rev { -t } else { t })
+            });
+            let v: Vec<_> = o.iter().map(|i| asm.v[*i].clone()).collect();
+            asm.v.splice(..put.len(), v);
+        }
         // Positionnés : place statique selon les alignements
         for k in b.kids.iter().filter(|k| k.oof()) {
             let ks = &k.st;
@@ -1071,7 +1103,7 @@ pub fn spread(a: Align, free: f32, n: usize, rev: bool, _main: bool) -> (f32, f3
     let n = n as f32;
     let k = if a.safe && free < 0.0 { Al::Start } else { a.k };
     match k {
-        Al::Center => (free / 2.0, 0.0),
+        Al::Center => ((free * 32.0).trunc() / 64.0, 0.0),
         Al::FlexEnd => (free, 0.0),
         Al::End | Al::LastBaseline => (if rev { 0.0 } else { free }, 0.0),
         Al::Start => (if rev { free } else { 0.0 }, 0.0),

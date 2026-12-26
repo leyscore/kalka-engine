@@ -75,7 +75,9 @@ pub fn grows(fr: (f32, f32), y: f32) -> bool {
 /// Place prise dans le flux par un morceau insécable plus haut que sa colonne : il en déborde.
 pub fn taken(fr: (f32, f32), y: f32, h: f32) -> f32 {
     let c = col_at(fr, y);
-    if within(fr, y) == 0.0 && h > c.2 + 0.02 { c.2 } else { h }
+    // Ce qui déborde au-dessus de la première colonne n'y prend pas de place
+    let up = (-fr.1 - y).max(0.0);
+    if within(fr, y) == 0.0 && h > c.2 + up + 0.02 { c.2 + up } else { h }
 }
 /// Début et hauteur de la colonne de rang i.
 pub fn col_n(h: f32, i: usize) -> (f32, f32) {
