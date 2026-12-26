@@ -364,7 +364,35 @@ impl Bld<'_, '_> {
         let b = self.f.tx.len();
         self.f.it.push(It { k, a, b, bx: bx.clone(), st, lev: 0, gl: Rc::default(), up: self.up })
     }
+    /// A space that collapses goes away before the end of the text or a line break: it leaves no kerning.
+    fn trim(&mut self) {
+        let f = &mut self.f;
+        for n in (0..f.it.len()).rev() {
+            let it = &f.it[n];
+            match it.k {
+                IK::Open | IK::Close | IK::Oof | IK::Float => continue,
+                IK::Text if it.b == it.a => continue,
+                IK::Text if soft(&it.st, f.tx[it.b - 1]) => {}
+                _ => return,
+            }
+            let k = it.b - 1;
+            f.tx.remove(k);
+            for t in &mut f.it[n..] {
+                t.a -= (t.a > k) as usize;
+                t.b -= (t.b > k) as usize
+            }
+            f.opens.iter_mut().for_each(|o| *o -= (*o > k) as usize);
+            f.map.iter_mut().for_each(|m| m.0 -= (m.0 as usize > k) as u32);
+            f.map.dedup_by(|b, a| a.0 == b.0 && { *a = *b; true });
+            if f.it[n].a == f.it[n].b {
+                f.it.remove(n);
+                f.it[n..].iter_mut().map(|t| &mut t.up).chain([&mut self.up]).for_each(|u| *u -= (*u != NO && *u > n) as usize)
+            }
+            return;
+        }
+    }
     fn brk(&mut self, bx: &B, st: Rc<Style>) {
+        self.trim();
         for c in self.ctl.iter().rev() {
             self.f.tx.extend(&c.1)
         }
@@ -843,6 +871,7 @@ impl L<'_> {
             d.ctl.push(c)
         }
         d.go(&b.kids);
+        d.trim();
         let mut f = d.f;
         self.levels(b, &mut f);
         self.shape_all(&mut f);
@@ -1415,7 +1444,7 @@ impl L<'_> {
         let mut best: Option<Snap> = None;
         let mut over = false;
         // Boxes opened since the last content, and whether one has an edge
-        let mut opened = false;
+        let mut opened = 0;
         let mut edged = false;
         macro_rules! snap {
             ($pt:expr) => {
@@ -1527,7 +1556,7 @@ impl L<'_> {
                     let e = self.edge(it, cw);
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: e, k: LK::Open });
                     w += e;
-                    opened = true;
+                    opened += 1;
                     edged |= e != 0.0;
                 }
                 IK::Close => {
@@ -1567,7 +1596,7 @@ impl L<'_> {
                                 }
                             }
                             o.content = true;
-                            opened = false;
+                            opened = 0;
                             edged = false;
                             if let Some(s) = whole.take().filter(|_| f.bk(it.a) == 0) {
                                 let (c, p, r, _) = s.ruby.unwrap();
@@ -1578,7 +1607,9 @@ impl L<'_> {
                             }
                         }
                     }
-                    if !opened {
+                    // An empty box stays with what precedes it
+                    opened = if opened > 0 { opened - 1 } else { 0 };
+                    if opened == 0 {
                         cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                     }
                 }
@@ -1586,9 +1617,9 @@ impl L<'_> {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Oof });
                     // After a possible break, it stays on its line with the boxes around it
                     if o.content && f.bk(it.a) == 1 && !edged {
-                        opened = false
+                        opened = 0
                     }
-                    if !opened {
+                    if opened == 0 {
                         cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                     }
                 }
@@ -1620,7 +1651,7 @@ impl L<'_> {
                     } else {
                         o.pend.push(i)
                     }
-                    if !opened {
+                    if opened == 0 {
                         cand = Snap { pt: Pt { it: i + 1, off: 0, rt: 0 }, ..snap!(start) }
                     }
                 }
@@ -1656,7 +1687,7 @@ impl L<'_> {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: aw, k: LK::Atom(fr, ma) });
                     w += aw;
                     o.content = true;
-                    opened = false;
+                    opened = 0;
                     edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
@@ -1676,7 +1707,7 @@ impl L<'_> {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: tw, k: LK::Tab });
                     w += tw;
                     o.content = true;
-                    opened = false;
+                    opened = 0;
                     edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
@@ -1688,7 +1719,7 @@ impl L<'_> {
                             a += 1
                         }
                         if a == it.b {
-                            if !opened {
+                            if opened == 0 {
                                 cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                             }
                             i += 1;
@@ -1788,7 +1819,7 @@ impl L<'_> {
                     o.li.push(Li { it: i, a, b: it.b, w: tw, k: LK::Text(false) });
                     w += tw;
                     o.content = true;
-                    opened = false;
+                    opened = 0;
                     edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
@@ -3754,7 +3785,7 @@ impl L<'_> {
                 u = nodes[u].up
             }
             path.reverse();
-            leaves.push(Leaf { em, free: false, x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: x.b != GHOST && matches!(x.k, LK::Open), close: x.b != GHOST && matches!(x.k, LK::Close) })
+            leaves.push(Leaf { em, free: false, out: (xs[*n], xs[*n] + x.w), x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: x.b != GHOST && matches!(x.k, LK::Open), close: x.b != GHOST && matches!(x.k, LK::Close) })
         }
         let mut ann: Option<(f32, f32)> = None;
         // Annotations of the same level share their baseline
@@ -3823,7 +3854,7 @@ impl L<'_> {
                     let Some(at) = leaves.iter().rposition(|l| l.path.contains(nd)) else { continue };
                     let mut path = leaves[at].path.clone();
                     path.truncate(path.iter().position(|p| p == nd).unwrap() + 1);
-                    leaves.insert(at + 1, Leaf { em: Some(m), free: true, x: *x, w: fr.is(wm), y: y - zb, h: fr.bs(wm), f: Some(dup(fr)), path, open: false, close: false })
+                    leaves.insert(at + 1, Leaf { em: Some(m), free: true, out: (0.0, 0.0), x: *x, w: fr.is(wm), y: y - zb, h: fr.bs(wm), f: Some(dup(fr)), path, open: false, close: false })
                 }
             }
         }
@@ -3874,9 +3905,13 @@ impl L<'_> {
             let st = &n.st;
             let mine = |x: &&Leaf| x.path.len() == d + 1;
             let (open, close) = (g.iter().filter(mine).any(|x| x.open), g.iter().filter(mine).any(|x| x.close));
-            let full = g.iter().filter(|x| !x.free);
-            let x0 = full.clone().map(|x| x.x).fold(f32::MAX, f32::min);
-            let x1 = full.map(|x| x.x + x.w).fold(f32::MIN, f32::max);
+            // From its first to its last piece on screen, with their margins but without its own
+            let ends = |x: &Leaf| if (x.open || x.close) && x.path.len() == d + 1 { (x.x, x.x + x.w) } else { x.out };
+            let mut full = g.iter().filter(|x| !x.free);
+            let (x0, mut x1) = full.next().map_or((0.0, 0.0), ends);
+            if let Some(l) = full.next_back() {
+                x1 = ends(l).1
+            }
             let s = sides(wm);
             let cbw = if wm.vertical() { self.vh } else { lw };
             let pad: [f32; 4] = std::array::from_fn(|k| st.padding[k].get(cbw).max(0.0));
@@ -4141,6 +4176,8 @@ struct Leaf {
     em: Option<(f32, f32)>,
     /// Annotation: does not count in the width of its box
     free: bool,
+    /// Both ends, margins included
+    out: (f32, f32),
     x: f32,
     w: f32,
     y: f32,

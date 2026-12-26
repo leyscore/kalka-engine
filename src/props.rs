@@ -3737,7 +3737,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let (mut sc, mut cb) = (false, st.will_cb & 16);
             for i in split_comma(v).iter().filter_map(|x| x.first().and_then(|t| t.ident())) {
                 match i.strip_prefix("-webkit-").unwrap_or(i) {
-                    "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "offset-path" | "contain" => (sc, cb) = (true, cb | 1),
+                    "transform" | "rotate" | "scale" | "perspective" | "transform-style" => (sc, cb) = (true, cb | 33),
+                    "translate" | "offset-path" | "contain" => (sc, cb) = (true, cb | 1),
                     "filter" | "backdrop-filter" => (sc, cb) = (true, cb | 2),
                     "position" => (sc, cb) = (true, cb | 4),
                     "z-index" => cb |= 8,

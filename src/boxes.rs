@@ -1456,8 +1456,7 @@ impl<'a> Builder<'a> {
         let mut run: Vec<B> = vec![];
         let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
             let r = std::mem::take(run);
-            if r.iter().all(|k| blank(k) || k.oof()) {
-                o.extend(r.into_iter().filter(|k| k.oof()));
+            if r.iter().all(blank) {
                 return;
             }
             if d == Row {
@@ -1476,9 +1475,8 @@ impl<'a> Builder<'a> {
                 o.push(k)
             } else if matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))) {
                 // White space between table parts never makes a cell
-            } else if run.is_empty() && k.oof() {
-                o.push(k)
             } else {
+                // Even a positioned box gets a cell of its own, empty
                 run.push(k)
             }
         }

@@ -1262,8 +1262,9 @@ impl<'a> Painter<'a> {
         }
     }
     fn item(&self, f: &Rc<Frag>, x: f32, y: f32, env: Env, ctx: Option<bool>, zs: &mut Vec<ZItem>) {
-        // A transform other than a translation starts from a whole pixel: the fraction of the place is lost
-        let (x, y, slip) = if f.st.has_transform() && !matches!(f.k, FK::Inline(..)) && !self.slides(f) {
+        // A transform other than a translation, an announced one or a painting containment starts from a whole pixel:
+        // the fraction of the place is lost
+        let (x, y, slip) = if !matches!(f.k, FK::Inline(..)) && (f.st.has_transform() && !self.slides(f) || f.st.will_cb & 32 != 0 || f.st.contain & 4 != 0) {
             let (a, b) = ((x + 0.5).floor(), (y + 0.5).floor());
             (a, b, (a - x, b - y))
         } else {

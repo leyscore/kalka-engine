@@ -949,7 +949,7 @@ pub struct Own {
     pub shape_thresh: f32,
     pub will_sc: bool,
     /// will-change: 1 and 2 containing block even for fixed ones (2 inline too), 4 for
-    /// absolute ones, 8 a rank; 16: the element carries a transition name
+    /// absolute ones, 8 a rank; 16: the element carries a transition name; 32: it starts from a whole pixel
     pub will_cb: u8,
     pub line_clamp: Option<u32>,
     pub text_overflow: Option<Rc<str>>,
