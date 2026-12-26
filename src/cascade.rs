@@ -54,6 +54,16 @@ pub struct M {
     important: bool,
 }
 type Matched = Rc<Vec<M>>;
+/// Colonnes d'un bloc, et s'il peut défiler vers la fin de l'axe de bloc et de l'axe en ligne.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Gauge {
+    pub cols: usize,
+    pub block: bool,
+    pub inline: bool,
+}
+/// Style d'origine d'un bouton de défilement : celui d'un bouton ordinaire.
+const SCROLL_BUTTON: &str = "writing-mode:horizontal-tb;margin:0;font:400 13.333px Arial;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;appearance:auto;align-items:flex-start;text-align:center;padding:1px 6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText";
+const SCROLL_BUTTON_OFF: &str = "color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))";
 /// Les déclarations retenues, par adresse, avec la nature de l'élément (SVG, pseudo-élément).
 type ShareKey = (Vec<(usize, bool)>, u8);
 /// Styles déjà calculés, réutilisés pour les éléments aux mêmes règles et aux parents équivalents.
@@ -153,6 +163,12 @@ pub struct Cascade<'a> {
     matched: Vec<Option<Rc<MatchMap>>>,
     pub containers: HashMap<NodeId, (f32, f32)>,
     pub has_container: bool,
+    /// La page a des repères ou des boutons de défilement ; éléments dont il faut mesurer le défilement, et ces mesures
+    pub marked: bool,
+    pub gauged: Vec<NodeId>,
+    /// Élément défilant dont le groupe reçoit le repère de cet élément
+    pub homes: HashMap<NodeId, NodeId>,
+    pub gauges: HashMap<NodeId, Gauge>,
     /// Une règle @container regarde des styles, pas seulement des tailles
     pub style_queries: bool,
     /// Éléments dont une règle retenue dépend d'un conteneur
@@ -414,6 +430,10 @@ impl<'a> Cascade<'a> {
             matched: vec![],
             containers: HashMap::default(),
             has_container: false,
+            marked: false,
+            gauged: vec![],
+            homes: HashMap::default(),
+            gauges: HashMap::default(),
             style_queries: false,
             fluid: RefCell::default(),
             root_fs: 16.0,
@@ -1025,6 +1045,19 @@ impl<'a> Cascade<'a> {
         let ty = || input_type(e);
         match p {
             "root" => self.dom.root() == Some(n),
+            // Au repos, le premier lien d'un groupe de cibles est l'actuel
+            "target-current" => {
+                let to = |x: NodeId| self.dom.is_html(x, "a") && self.dom.attr(x, "href").and_then(|h| h.strip_prefix('#')).is_some_and(|h| self.dom.by_id(h).is_some());
+                let mut u = self.flat_parent(n).filter(|_| to(n));
+                while let Some(p) = u.filter(|p| !self.styles[*p].as_ref().is_some_and(|s| s.targets)) {
+                    u = self.flat_parent(p)
+                }
+                u.is_some_and(|u| {
+                    let mut first = None;
+                    self.dom.walk_tree(u, &mut |x| if first.is_none() && to(x) { first = Some(x) });
+                    first == Some(n)
+                })
+            }
             "empty" => !self.dom.nodes[n].children.iter().any(|&c| match &self.dom.nodes[c].kind {
                 Kind::Element(_) => true,
                 Kind::Text(t) => !t.is_empty(),
@@ -1868,6 +1901,8 @@ impl<'a> Cascade<'a> {
         let n = self.dom.nodes.len();
         self.styles = vec![None; n];
         self.pseudo.clear();
+        self.gauged.clear();
+        self.homes.clear();
         self.shared.borrow_mut().styles.clear();
         if self.matched.len() != n || self.has_container {
             self.matched = vec![None; n];
@@ -1940,7 +1975,135 @@ impl<'a> Cascade<'a> {
         }
         self.above.borrow_mut().truncate(depth)
     }
+    /// Le groupe où va le repère d'un élément : celui du premier bloc défilant qui le fait bouger.
+    fn marker_home(&self, n: NodeId) -> Option<NodeId> {
+        let pos = |s: &Style| match s.pos {
+            Pos::Fixed => 2,
+            Pos::Absolute => 1,
+            _ => 0,
+        };
+        let mut away = pos(self.styles[n].as_ref()?);
+        let mut u = self.flat_parent(n);
+        while let Some(p) = u {
+            let s = self.styles[p].as_ref()?;
+            if crate::layout::L::fixed_cb(s) || away == 1 && s.pos != Pos::Static {
+                away = 0
+            }
+            if away == 0 {
+                if self.pseudo.contains_key(&(p, "scroll-marker-group".into())) {
+                    return Some(p);
+                }
+                away = pos(s)
+            }
+            u = self.flat_parent(p)
+        }
+        None
+    }
+    /// Repères, groupes de repères et boutons de défilement d'un élément.
+    fn scroll_parts(&mut self, n: NodeId, ms: &MatchMap, st: &Rc<Style>) {
+        let grid = |s: &Style| s.display.is_flex() || s.display.is_grid();
+        // Le parent de mise en page, sans les éléments sans boîte
+        let mut u = self.flat_parent(n);
+        while let Some(s) = u.and_then(|u| self.styles[u].as_ref()).filter(|s| s.display == Disp::Contents) {
+            let _ = s;
+            u = self.flat_parent(u.unwrap())
+        }
+        let item = u.and_then(|u| self.styles[u].as_ref()).is_some_and(|s| grid(s));
+        let root = self.dom.root() == Some(n);
+        let all = |names: &[&str]| -> Vec<M> {
+            let mut v: Vec<M> = names.iter().filter_map(|k| ms.get(&Some((*k).into()))).flat_map(|m| m.iter().cloned()).collect();
+            v.sort_by(|a, b| a.key.cmp(&b.key));
+            v
+        };
+        let ua = |t: &str| M { key: (0, 0, Rc::new([]), (0, 0, 0), 0, 0), decls: Rc::new(decls(&tokenize(t))), origin: 0, important: false };
+        // Le parent de style n'est pas celui de la mise en page
+        let mut free = (**st).clone();
+        free.display = Disp::Block;
+        let free = Rc::new(free);
+        const LINK: &str = "color:-webkit-link;text-decoration:underline";
+        let drawn = |s: &Style| s.display != Disp::None && matches!(&*s.content, ContentV::List(_));
+        let mut put = vec![];
+        if st.marks > 0 && (st.scrolls() || root) && st.display != Disp::Contents {
+            let mut v = all(&["scroll-marker-group"]);
+            v.insert(0, ua("display:block"));
+            let mut s = self.finish(&v, &free, n, true, false);
+            s.contain |= if s.is_abs() { 2 | 16 } else { 1 | 2 | 16 };
+            if item {
+                s.display = s.display.blockify()
+            }
+            let within = grid(&s);
+            put.push(("scroll-marker-group".to_string(), s));
+            if ms.keys().flatten().any(|k| k.starts_with("column::scroll-marker")) && crate::layout::multicol(st) {
+                self.gauged.push(n);
+                for (k, l) in [("", &["column::scroll-marker"][..]), (":target-current", &["column::scroll-marker", "column::scroll-marker:target-current"][..])] {
+                    let mut l = all(l);
+                    l.insert(0, ua(LINK));
+                    let mut s = self.finish(&l, &free, n, true, false);
+                    if within {
+                        s.display = s.display.blockify()
+                    }
+                    if drawn(&s) {
+                        put.push((format!("column::scroll-marker{k}"), s))
+                    }
+                }
+            }
+        }
+        if ms.keys().flatten().any(|k| k.starts_with("scroll-marker") && !k.starts_with("scroll-marker-group")) {
+            let to = self.marker_home(n);
+            if let Some(u) = to {
+                self.homes.insert(n, u);
+            }
+            let within = to.is_some_and(|u| grid(&self.pseudo[&(u, "scroll-marker-group".into())]));
+            for (k, l) in [("", &["scroll-marker"][..]), (":target-current", &["scroll-marker", "scroll-marker:target-current"][..])] {
+                let mut l = all(l);
+                l.insert(0, ua(LINK));
+                let mut s = self.finish(&l, &free, n, true, false);
+                if within {
+                    s.display = s.display.blockify()
+                }
+                if drawn(&s) {
+                    put.push((format!("scroll-marker{k}"), s))
+                }
+            }
+        }
+        if ms.keys().flatten().any(|k| k.starts_with("scroll-button(")) {
+            let (v, rtl) = (st.wm.vertical(), st.rtl());
+            let (bs, be) = match st.wm {
+                Wm::Htb => ("up", "down"),
+                Wm::Vlr => ("left", "right"),
+                _ => ("right", "left"),
+            };
+            let (a, z) = if v { ("up", "down") } else { ("left", "right") };
+            let (is, ie) = if rtl { (z, a) } else { (a, z) };
+            for (i, (log, phys)) in [("block-start", bs), ("inline-start", is), ("inline-end", ie), ("block-end", be)].into_iter().enumerate() {
+                for on in [false, true] {
+                    let t = if on { ":enabled" } else { ":disabled" };
+                    let names: Vec<String> = [log, phys, "*"].iter().flat_map(|k| [format!("scroll-button({k})"), format!("scroll-button({k}){t}")]).collect();
+                    let mut l = all(&names.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+                    if !on {
+                        l.insert(0, ua(SCROLL_BUTTON_OFF))
+                    }
+                    l.insert(0, ua(SCROLL_BUTTON));
+                    let mut s = self.finish(&l, &free, n, true, false);
+                    if item {
+                        s.display = s.display.blockify()
+                    }
+                    if drawn(&s) {
+                        put.push((format!("scroll-button({i}){}", if on { ":enabled" } else { "" }), s));
+                        self.gauged.push(n)
+                    }
+                }
+            }
+        }
+        self.marked |= !put.is_empty();
+        for (k, s) in put {
+            self.pseudo.insert((n, k.into()), Rc::new(s));
+        }
+    }
     fn pseudos(&mut self, n: NodeId, ms: &MatchMap, st: &Rc<Style>) {
+        if st.marks > 0 || ms.keys().flatten().any(|k| k.starts_with("scroll-") || k.starts_with("column::")) {
+            self.scroll_parts(n, ms, st)
+        }
         for (k, m) in ms.iter() {
             if let Some(k) = k {
                 // Inutile là où ce pseudo-élément n'existe pas

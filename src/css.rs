@@ -1208,8 +1208,9 @@ impl Selector {
                 r = (r.0 + a.0, r.1 + a.1, r.2 + a.2)
             }
         }
-        if self.pseudo.is_some() {
-            r.2 += 1
+        if let Some(p) = &self.pseudo {
+            r.2 += 1;
+            r.1 += p.contains(':') as u32 - p.contains("::") as u32
         }
         r
     }
@@ -1400,6 +1401,13 @@ impl<'a> SelParser<'a> {
                                     if !PSEUDO_CLASSES.contains(&n.as_str()) {
                                         return None;
                                     }
+                                    // État d'un repère ou d'un bouton de défilement
+                                    if let Some(p) = &pseudo {
+                                        if n == "target-current" && p.ends_with("scroll-marker") || matches!(n.as_str(), "enabled" | "disabled") && p.starts_with("scroll-button(") {
+                                            pseudo = Some(format!("{p}:{n}").into());
+                                            continue;
+                                        }
+                                    }
                                     let x = if pseudo.is_some() && n != "empty" {
                                         Simple::Never
                                     } else {
@@ -1461,7 +1469,15 @@ impl<'a> SelParser<'a> {
                                 ("state", false) => v.push(Simple::Never),
                                 ("slotted", true) => v.push(Simple::Slotted(Rc::new(self.sub(false).list(a, false)?))),
                                 ("part", true) => v.push(Simple::Part(layer_name(a))),
-                                ("highlight" | "cue" | "picker" | "scroll-button" | "view-transition-group", true) => pseudo = Some("\0none".into()),
+                                ("scroll-button", true) => {
+                                    let a = no_ws(a);
+                                    pseudo = Some(match &a[..] {
+                                        [T::Ident(s)] => format!("scroll-button({})", s.to_ascii_lowercase()).into(),
+                                        [T::Delim('*')] => "scroll-button(*)".into(),
+                                        _ => return None,
+                                    })
+                                }
+                                ("highlight" | "cue" | "picker" | "view-transition-group", true) => pseudo = Some("\0none".into()),
                                 _ => return None,
                             },
                             _ => return None,

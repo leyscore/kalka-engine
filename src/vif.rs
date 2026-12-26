@@ -310,7 +310,7 @@ impl Page {
     /// Refait seulement ce qui a changé. Faux si la page doit être refaite en entier.
     fn partly(&mut self) -> bool {
         self.parts.take();
-        let Some(v) = self.view.take() else { return false };
+        let Some(v) = self.view.take_if(|v| !v._c.marked) else { return false };
         let n = self.dom.nodes.len();
         let root = self.dom.root();
         let (masks, sheet) = (v.painter.masks.clone(), v.sheet());
@@ -320,6 +320,9 @@ impl Page {
             return false;
         }
         let Some(mut changed) = p.c.revise(unsafe { long(&self.dom) }, &self.edits.deep, &self.edits.own, &self.edits.moved) else { return false };
+        if p.c.marked {
+            return false;
+        }
         if changed.iter().any(|&n| p.c.styles[n].as_ref().is_some_and(|s| !s.anchor_name.is_empty())) {
             return false;
         }

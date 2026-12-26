@@ -44,7 +44,7 @@ fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
 pub fn frame(p: &Painter, out: &mut Layer, f: &Rc<Frag>, r: &Rect, m: &H, clip: &Clip) -> bool {
     let st = &f.st;
     let Some((k, ..)) = f.bx.as_ref().and_then(|b| b.ctl).filter(|_| matches!(f.k, FK::Box) && st.appearance && !st.themed) else { return false };
-    let off = f.bx.as_ref().and_then(|b| b.node).is_some_and(|n| p.l.c.disabled(n));
+    let off = f.bx.as_ref().and_then(|b| b.node).is_some_and(|n| p.l.c.disabled(n)) || k == Ctl::Button && st.color.a < 0.5 && f.bx.as_ref().is_some_and(|b| b.of.is_some());
     let g = |v: u8| Color::rgb8(v, v, v);
     let line = if off { g(0xd0) } else if st.dark { g(0x85) } else { g(0x76) };
     let z = st.zoom.max(1.0).floor();

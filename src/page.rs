@@ -1,4 +1,5 @@
 //! Une page : lecture, styles, mise en page, dessin.
+use crate::style::Wm;
 use crate::boxes::{B, Builder};
 use crate::cascade::{Cascade, css_text};
 use crate::dom::Dom;
@@ -54,17 +55,20 @@ impl Inner {
 /// Styles, boîtes puis fragments ; recommence tant que les conteneurs changent.
 pub fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
     c.run();
-    if !c.has_container {
+    if !c.has_container && c.gauged.is_empty() {
         return Some(());
     }
     for _ in 0..4 {
-        let now = {
+        let (now, g) = {
             let mut l = L::new(c, c.vw, c.vh);
             l.res = Some(res);
             let root = Builder::new(c, res, depth).build()?;
-            containers(&root_frag(&l, &root).2)
+            let f = root_frag(&l, &root).2;
+            (containers(&f), gauges(&f, c))
         };
-        if c.resized(now).is_none() {
+        let same = c.gauges == g;
+        c.gauges = g;
+        if (!c.has_container || c.resized(now).is_none()) && same {
             break;
         }
     }
@@ -82,6 +86,42 @@ pub fn containers(f: &Frag) -> crate::hash::HashMap<usize, (f32, f32)> {
     }
     let mut o = Default::default();
     walk(f, &mut o);
+    o
+}
+/// Colonnes et défilement possible des éléments qui ont des repères ou des boutons.
+fn gauges(f: &Frag, c: &Cascade) -> crate::hash::HashMap<usize, crate::cascade::Gauge> {
+    fn cols(f: &Frag) -> usize {
+        f.kids.iter().map(|k| if matches!(k.f.k, FK::Col(..)) { 1 } else if matches!(k.f.k, FK::Bare) || k.f.bx.as_ref().is_none_or(|b| b.node.is_none()) { cols(&k.f) } else { 0 }).sum()
+    }
+    fn reach(f: &Frag, x: f32, y: f32, r: &mut [f32; 4]) {
+        for k in &f.kids {
+            let (x, y) = (x + k.x, y + k.y);
+            *r = [r[0].min(x), r[1].min(y), r[2].max(x + k.f.w), r[3].max(y + k.f.h)];
+            if !k.f.st.clips() || !matches!(k.f.k, FK::Box) {
+                reach(&k.f, x, y, r)
+            }
+        }
+    }
+    fn walk(f: &Frag, c: &Cascade, o: &mut crate::hash::HashMap<usize, crate::cascade::Gauge>) {
+        if let Some(n) = f.bx.as_ref().and_then(|b| b.node).filter(|n| c.gauged.contains(n) && matches!(f.k, FK::Box)) {
+            let mut r = [0.0; 4];
+            reach(f, 0.0, 0.0, &mut r);
+            let root = c.dom.root() == Some(n);
+            let (w, h) = if root { (c.vw, c.vh) } else { (f.w - f.bor[1], f.h - f.bor[2]) };
+            let (up, left, right, down) = (r[1] < f.bor[0] - 0.5, r[0] < f.bor[3] - 0.5, r[2] > w + 0.5, r[3] > h + 0.5);
+            let st = &f.st;
+            let (block, inline) = match st.wm {
+                Wm::Htb => (down, if st.rtl() { left } else { right }),
+                Wm::Vlr => (right, if st.rtl() { up } else { down }),
+                _ => (left, if st.rtl() { up } else { down }),
+            };
+            let ok = st.scrolls() || root;
+            o.insert(n, crate::cascade::Gauge { cols: cols(f), block: block && ok, inline: inline && ok });
+        }
+        f.kids.iter().for_each(|k| walk(&k.f, c, o))
+    }
+    let mut o = Default::default();
+    walk(f, c, &mut o);
     o
 }
 pub fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {

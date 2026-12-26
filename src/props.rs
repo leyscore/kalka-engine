@@ -3900,6 +3900,17 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             _ => return None,
         }),
         "resize" => set!(resize = ids? != "none"),
+        "scroll-marker-group" => set!(marks = match ids? {
+            "none" => 0,
+            "before" => 1,
+            "after" => 2,
+            _ => return None,
+        }),
+        "scroll-target-group" => set!(targets = match ids? {
+            "none" => false,
+            "auto" => true,
+            _ => return None,
+        }),
         "scrollbar-gutter" => set!(gutter = nw.iter().any(|x| x.is("stable")) as u8 + nw.iter().any(|x| x.is("both-edges")) as u8),
         "scrollbar-width" => set!(sb_width = match ids? {
             "auto" => 0,

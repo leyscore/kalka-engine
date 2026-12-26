@@ -249,8 +249,12 @@ impl<'a> Builder<'a> {
             return Some(Rc::new(b));
         }
         let v = self.elem(r, &None);
-        let mut b = clone(v.first()?);
+        let at = v.iter().position(|b| b.node == Some(r)).unwrap_or(0);
+        let mut b = clone(v.get(at)?);
         b.root = true;
+        // Repères et boutons de la page elle-même
+        b.kids.splice(0..0, v[..at].iter().cloned());
+        b.kids.extend(v[at + 1..].iter().cloned());
         // Le sens d'écriture de body devient celui de la page
         let dom = self.c.dom;
         let body = dom.nodes[r].children.iter().copied().find(|c| dom.is_html(*c, "body"));
@@ -462,6 +466,60 @@ impl<'a> Builder<'a> {
             })
             .collect()
     }
+    /// Le groupe des repères de défilement d'un élément, dans l'ordre de ses descendants.
+    fn marker_group(&self, n: NodeId, st: &Rc<Style>) -> Vec<B> {
+        if !self.c.marked || st.marks == 0 {
+            return vec![];
+        }
+        let Some(gs) = self.c.pseudo.get(&(n, "scroll-marker-group".into())).cloned().filter(|s| s.display != Disp::None) else { return vec![] };
+        let saved = (self.counters.borrow().clone(), *self.quote.borrow());
+        let mut kids = vec![];
+        let mut first = true;
+        let mut add = |d: NodeId, k: &str| {
+            let on = std::mem::take(&mut first);
+            let name = format!("{k}:target-current");
+            kids.extend(self.pseudo(d, if on { &name } else { k }, &None))
+        };
+        for _ in 0..self.c.gauges.get(&n).map_or(0, |g| g.cols) {
+            if self.c.pseudo.contains_key(&(n, "column::scroll-marker".into())) {
+                add(n, "column::scroll-marker")
+            }
+        }
+        let mut todo: Vec<NodeId> = self.c.flat_children(n);
+        todo.reverse();
+        while let Some(d) = todo.pop() {
+            if !self.c.styles[d].as_ref().is_some_and(|s| s.display != Disp::None) {
+                continue;
+            }
+            if self.c.homes.get(&d) == Some(&n) {
+                add(d, "scroll-marker")
+            }
+            todo.extend(self.c.flat_children(d).into_iter().rev())
+        }
+        (*self.counters.borrow_mut(), *self.quote.borrow_mut()) = saved;
+        self.wrap(None, n, gs, kids, None).into_iter().map(|b| self.of(b, n)).collect()
+    }
+    fn scroll_buttons(&self, n: NodeId) -> Vec<B> {
+        if !self.c.marked {
+            return vec![];
+        }
+        let g = self.c.gauges.get(&n).copied().unwrap_or_default();
+        let mut o = vec![];
+        for (i, on) in [false, false, g.inline, g.block].into_iter().enumerate() {
+            for b in self.pseudo(n, &format!("scroll-button({i}){}", if on { ":enabled" } else { "" }), &None) {
+                let mut b = clone(&b);
+                b.ctl = Some((Ctl::Button, 0.0, None));
+                o.push(Rc::new(b))
+            }
+        }
+        o
+    }
+    /// Une boîte sans élément à elle, née de l'élément `n`.
+    fn of(&self, b: B, n: NodeId) -> B {
+        let mut x = clone(&b);
+        x.of = Some(n);
+        Rc::new(x)
+    }
     fn with_fl(&self, b: B, f: &Rc<Style>) -> B {
         if !matches!(b.k, K::Text(_)) {
             return b;
@@ -580,7 +638,9 @@ impl<'a> Builder<'a> {
         };
         if st.display == Disp::Contents {
             // Sans boîte : ses compteurs ne comptent pas, ceux de ses enfants vont au parent
-            return self.elem2(n, e, html, nm, st, fl);
+            let mut r = self.elem2(n, e, html, nm, st, fl);
+            r.extend(self.scroll_buttons(n));
+            return r;
         }
         let used = self.used.get();
         self.enter(&st, owner, implicit, pre);
@@ -606,7 +666,9 @@ impl<'a> Builder<'a> {
             self.lvl.set(self.lvl.get() + 1)
         }
         self.path.borrow_mut().push(n);
-        let r = self.elem2(n, e, html, nm, st, fl);
+        let group = self.marker_group(n, &st);
+        let after = st.marks == 2;
+        let mut r = self.elem2(n, e, html, nm, st, fl);
         self.path.borrow_mut().pop();
         self.leave(n);
         if let Some((c, q)) = saved {
@@ -614,6 +676,9 @@ impl<'a> Builder<'a> {
             *self.counters.borrow_mut() = c;
             *self.quote.borrow_mut() = q
         }
+        r.extend(self.scroll_buttons(n));
+        let at = if after { r.len() } else { 0 };
+        r.splice(at..at, group);
         if let (Some((made, _)), None) = (&self.keep, fl) {
             let now = self.used.get();
             let whole = now.1 == used.1 && (now.0 == used.0 || (list && implicit.is_none()));

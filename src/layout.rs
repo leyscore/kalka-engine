@@ -1191,7 +1191,7 @@ impl<'a> L<'a> {
         if matches!(st.display, Disp::Ruby | Disp::BlockRuby) {
             return self.mm_ruby(b);
         }
-        let spans = multicol(st) && !b.has_lines() && b.kids.iter().any(|k| k.st.col_span);
+        let spans = multicol(st) && !b.has_lines() && b.kids.iter().any(|k| k.st.col_span || k.legend);
         let mut r = self.mm_flow2(b, spans);
         if multicol(st) {
             let gap = self.col_gap(st, 0.0);
@@ -1207,7 +1207,7 @@ impl<'a> L<'a> {
                 _ => {}
             }
             if spans {
-                for k in b.kids.iter().filter(|k| k.st.col_span && !k.oof()) {
+                for k in b.kids.iter().filter(|k| (k.st.col_span || k.legend) && !k.oof()) {
                     let c = self.mm_outer(k, &b.st);
                     r = (r.0.max(c.0), r.1.max(c.1))
                 }
@@ -1227,7 +1227,7 @@ impl<'a> L<'a> {
         // Largeurs des flottants à la suite, à gauche et à droite
         let (mut fl, mut fr) = (0f32, 0f32);
         for k in &b.kids {
-            if k.oof() || k.st.col_span && cols {
+            if k.oof() || (k.st.col_span || k.legend) && cols {
                 continue;
             }
             let c = self.mm_outer(k, &b.st);

@@ -900,6 +900,9 @@ pub struct Own {
     pub mtrim: [bool; 4],
     pub resize: bool,
     pub gutter: u8,
+    /// `scroll-marker-group` : 1 avant, 2 après ; `scroll-target-group: auto`
+    pub marks: u8,
+    pub targets: bool,
     pub sb_width: u8,
     pub appearance: bool,
     /// Fond ou bordure choisis par la page : le champ perd son dessin d'origine
@@ -1230,6 +1233,8 @@ impl Default for Style {
             mtrim: [false; 4],
             resize: false,
             gutter: 0,
+            marks: 0,
+            targets: false,
             sb_width: 0,
             appearance: false,
             themed: false,
