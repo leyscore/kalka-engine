@@ -41,23 +41,66 @@ pub fn embolden(size: f32) -> f32 {
     let k = if size <= 9.0 { 1.0 / 24.0 } else if size >= 36.0 { 1.0 / 32.0 } else { 1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * (size - 9.0) / 27.0 };
     size * k
 }
-fn union(a: Mask, b: Mask) -> Mask {
-    if a.a.is_empty() {
-        return b;
-    }
-    if b.a.is_empty() {
-        return a;
-    }
-    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    let (r, t) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
-    let mut o = Mask { x, y, w: r - x, h: t - y, a: vec![0; ((r - x) * (t - y)) as usize] };
-    for m in [&a, &b] {
-        for j in 0..m.h {
-            for i in 0..m.w {
-                let k = ((j + m.y - y) * o.w + i + m.x - x) as usize;
-                o.a[k] = o.a[k].max(m.a[(j * m.w + i) as usize])
+/// Lettre en faux gras : son contour épaissi et son intérieur dans un même tracé, tournant dans le même sens.
+fn fat(p: &Path, w: f32, res: f32) -> Path {
+    let mut o = stroke(p, &Stroke { join: 0, ..Stroke::new(w) }, res);
+    // Sens du contour qui descend le plus bas : celui du dehors
+    let (mut low, mut turn) = (f32::MIN, 0.0);
+    let (mut y1, mut area) = (f32::MIN, 0.0f32);
+    let (mut a, mut b) = ((0.0, 0.0), (0.0, 0.0));
+    let mut parts: Vec<Vec<Seg>> = vec![];
+    for g in p.iter().chain([&Seg::M(0.0, 0.0)]) {
+        let mut to = |z: (f32, f32), b: &mut (f32, f32)| {
+            area += b.0 * z.1 - z.0 * b.1;
+            y1 = y1.max(z.1);
+            *b = z
+        };
+        match *g {
+            Seg::M(x, y) => {
+                to(a, &mut b);
+                if !parts.is_empty() && y1 > low {
+                    (low, turn) = (y1, area)
+                }
+                (y1, area) = (y, 0.0);
+                (a, b) = ((x, y), (x, y));
+                parts.push(vec![])
             }
+            Seg::L(x, y) => to((x, y), &mut b),
+            Seg::Q(c, d, x, y) => {
+                to((c, d), &mut b);
+                to((x, y), &mut b)
+            }
+            Seg::C(c, d, e, f, x, y) => {
+                to((c, d), &mut b);
+                to((e, f), &mut b);
+                to((x, y), &mut b)
+            }
+            Seg::Z => {}
         }
+        parts.last_mut().unwrap().push(*g)
+    }
+    parts.pop();
+    if turn >= 0.0 {
+        o.extend(p.iter().copied());
+        return o;
+    }
+    for c in parts {
+        let end = |g: &Seg| match *g {
+            Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) => Some((x, y)),
+            Seg::Z => None,
+        };
+        let c: Vec<Seg> = c.into_iter().filter(|g| !matches!(g, Seg::Z)).collect();
+        let z = end(c.last().unwrap()).unwrap();
+        o.push(Seg::M(z.0, z.1));
+        for i in (1..c.len()).rev() {
+            let (x, y) = end(&c[i - 1]).unwrap();
+            o.push(match c[i] {
+                Seg::Q(a, b, ..) => Seg::Q(a, b, x, y),
+                Seg::C(a, b, c, d, ..) => Seg::C(c, d, a, b, x, y),
+                _ => Seg::L(x, y),
+            })
+        }
+        o.push(Seg::Z)
     }
     o
 }
@@ -129,12 +172,8 @@ impl Glyphs {
             Seg::Z => Seg::Z,
         }).collect();
         let t = H::new(v[0] / z, v[3] / z, v[1] / z, v[4] / z, sx as f32 / 4.0, sy as f32 / 4.0);
-        let mut k = cover(&t, &p, false, BIG);
-        if f.bold {
-            let w = embolden(f.size * z);
-            k = union(k, cover(&t, &stroke(&p, &Stroke { join: 0, ..Stroke::new(w) }, t.scale_of()), false, BIG))
-        }
-        let k = Rc::new(k);
+        let p = if f.bold { fat(&p, embolden(f.size * z), t.scale_of()) } else { p };
+        let k = Rc::new(cover(&t, &p, false, BIG));
         self.masks.borrow_mut().insert(key, k.clone());
         k
     }
@@ -178,10 +217,8 @@ impl Glyphs {
         if !m.affine() || sc > 256.0 {
             let t = m.mul(&H::tr(x, y));
             let o = outline(f, id);
+            let o = if f.bold { fat(&o, embolden(f.size), sc / f.size) } else { o.to_vec().into() };
             l.fill(&t, &o, false, c, p, blend);
-            if f.bold {
-                l.fill(&t, &stroke(&o, &Stroke::new(embolden(f.size)), sc / f.size), false, c, p, blend)
-            }
             return;
         }
         let Some((at, sx, sy)) = seat(m, x, y) else { return };
