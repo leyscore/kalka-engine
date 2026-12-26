@@ -223,8 +223,14 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
         Ctl::Thumb => rr(&r.inset([0.5; 4]), r.w, &accent),
         Ctl::Progress | Ctl::Meter | Ctl::Color if !b.kids.is_empty() => {}
         Ctl::Progress | Ctl::Meter => {
-            let h = if k == Ctl::Progress { (r.h * 0.5).round().max(1.0) } else { (r.h * 0.5).round().max(1.0) };
-            let q = Rect::new(r.x, r.y + ((r.h - h) / 2.0).round(), r.w, h);
+            // La barre de progression garde ses demi-pixels, la jauge tombe sur des pixels entiers
+            let q = if k == Ctl::Progress {
+                Rect::new(r.x, r.y + r.h * 0.25, r.w, r.h * 0.5)
+            } else {
+                let h = (r.h * 0.5).round().max(1.0);
+                Rect::new(r.x, r.y + ((r.h - h) / 2.0).round(), r.w, h)
+            };
+            let h = q.h;
             let (t, zone) = b.node.and_then(|n| dom.elem(n)).map_or((None, 0), |e| gauge(e, k == Ctl::Progress));
             rr(&q, 40.0, &rgb(239, 239, 239));
             if let Some(t) = t {

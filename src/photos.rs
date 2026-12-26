@@ -1,6 +1,7 @@
 //! Photos : leurs fichiers, et les pixels décodés que tout le programme garde en commun.
 //! Une photo n'est décodée qu'à la taille où elle est vue, et les pixels qui ne servent plus sont rendus
 //! quand leur total dépasse `set_photo_budget`.
+use crate::maths::Maths;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -236,7 +237,7 @@ fn top(w: u32, h: u32) -> usize {
 /// Moitiés à prendre avant d'arriver au niveau `l`, qui garde plus de détails que lui quand la division ne tombe pas juste.
 fn halves(w: u32, h: u32, l: usize) -> usize {
     let s = (at(w, l) as f32 / w as f32 * (at(h, l) as f32 / h as f32)).sqrt();
-    (-s.log2()).floor().max(0.0) as usize
+    (-s.log2_()).floor().max(0.0) as usize
 }
 /// Les niveaux `from` et au-delà d'une image entière.
 pub fn levels(full: &Arc<Pixels>, from: usize) -> Vec<(usize, Arc<Pixels>)> {
@@ -490,7 +491,7 @@ mod tests {
     #[test]
     fn reduced_photos_match_the_full_ones() {
         let mut o = vec![];
-        let px: Vec<u8> = (0..320u32 * 240).flat_map(|i| { let (x, y) = ((i % 320) as f32, (i / 320) as f32); [((x / 9.0).sin() * 90.0 + 128.0) as u8, (y * 0.9) as u8, ((x + y) / 7.0).cos().mul_add(60.0, 120.0) as u8] }).collect();
+        let px: Vec<u8> = (0..320u32 * 240).flat_map(|i| { let (x, y) = ((i % 320) as f32, (i / 320) as f32); [((x / 9.0).sin_() * 90.0 + 128.0) as u8, (y * 0.9) as u8, ((x + y) / 7.0).cos_().mul_add(60.0, 120.0) as u8] }).collect();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut o, 90).encode(&px, 320, 240, image::ExtendedColorType::Rgb8).unwrap();
         let mut v = vec![("dégradé".to_string(), o)];
         if let Ok(d) = std::env::var("MOTEUR_JPEG") {

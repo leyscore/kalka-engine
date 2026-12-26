@@ -1,4 +1,5 @@
 //! Dessin des lettres et des traits de texte.
+use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::{Glyph, SFont, Seg};
 use crate::geom::*;
@@ -65,11 +66,11 @@ const BIG: [i32; 4] = [-4000, -4000, 4000, 4000];
 impl Glyphs {
     /// Correction de contraste de Skia (contraste 0,2, gamma 1,2).
     fn lut(&self, c: [u8; 4]) -> Rc<[u8; 256]> {
-        let f = |v: u8| (v as f32 / 255.0).powf(1.1875);
+        let f = |v: u8| (v as f32 / 255.0).powf_(1.1875);
         let a = c[3].max(1) as f32;
         let un = |v: u8| ((v as f32 * 255.0 / a).round().min(255.0)) as u8;
         let l = 0.2126 * f(un(c[0])) + 0.7152 * f(un(c[1])) + 0.0722 * f(un(c[2]));
-        let l = (l.powf(1.0 / 1.1875) * 255.0).round() as u8;
+        let l = (l.powf_(1.0 / 1.1875) * 255.0).round() as u8;
         let q = l >> 5;
         let l = (q << 5) | (q << 2) | (q >> 1);
         self.luts
@@ -79,12 +80,12 @@ impl Glyphs {
                 let g = 1.1875f32;
                 let src = l as f32 / 255.0;
                 let dst = 1.0 - src;
-                let (ls, ld) = (src.powf(g), dst.powf(g));
+                let (ls, ld) = (src.powf_(g), dst.powf_(g));
                 let ac = 0.2 * ld;
                 Rc::new(std::array::from_fn(|i| {
                     let a = i as f32 / 255.0;
                     let b = a + (1.0 - a) * ac * a;
-                    let r = if (dst - src).abs() < 1.0 / 256.0 { b } else { ((ls * b + (1.0 - b) * ld).powf(1.0 / g) - dst) / (src - dst) };
+                    let r = if (dst - src).abs() < 1.0 / 256.0 { b } else { ((ls * b + (1.0 - b) * ld).powf_(1.0 / g) - dst) / (src - dst) };
                     (r * 255.0 + 0.5).clamp(0.0, 255.0) as u8
                 }))
             })
@@ -120,6 +121,23 @@ impl Glyphs {
         k
     }
     /// Pose un glyphe dont l'origine est (x, y) dans le repère m.
+    /// Lettre d'une ombre : un emoji n'y laisse que sa forme, dans la couleur de l'ombre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shade(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, ink: &Color) {
+        if !f.face.bitmap && !f.face.color {
+            return self.glyph(l, m, f, id, x, y, c, p, ink, Blend::Normal);
+        }
+        let ((a, b), e) = (m.at(x, y), m.scale_of() * f.size * 2.0 + 2.0);
+        let r = c.cut(l.bounds()).cut([(a - e) as i32, (b - e) as i32, (a + e) as i32, (b + e) as i32]).r;
+        if r[0] >= r[2] || r[1] >= r[3] {
+            return;
+        }
+        let mut o = Layer::new(r);
+        let black = Color::BLACK;
+        self.glyph(&mut o, m, f, id, x, y, &Clip { r, m: None }, &crate::raster::solid(&black), &black, Blend::Normal);
+        let k = Mask { x: o.x, y: o.y, w: o.w, h: o.h, a: o.px.chunks_exact(4).map(|p| p[3]).collect() };
+        l.mask(&k, c, p, Blend::Normal)
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn glyph(&self, l: &mut Layer, m: &H, f: &Rc<SFont>, id: u32, x: f32, y: f32, c: &Clip, p: &Paint, fg: &Color, blend: Blend) {
         if f.face.bitmap && self.bitmap(l, m, f, id, x, y, c, p, blend) {

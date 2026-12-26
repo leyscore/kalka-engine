@@ -1,4 +1,5 @@
 //! Peinture d'une page : ordre d'empilement, fonds, ombres, effets.
+use crate::maths::Maths;
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use crate::border;
 use crate::boxes::*;
@@ -1099,6 +1100,21 @@ impl<'a> Painter<'a> {
                 return self.item(&g, x, y, env, Some(ctx), zs);
             }
         }
+        let item = !b.oof() && (p.st.display.is_flex() || p.st.display.is_grid()) && matches!(p.k, FK::Box);
+        if b.floating() && !item {
+            // Un flottant suit le décalage des boîtes en ligne qui le contiennent
+            let mut id = b.id;
+            while let Some((q, _, _)) = self.up(id) {
+                let Some((_, s, _)) = self.up(*q).filter(|u| u.1.display == Disp::Inline) else { break };
+                if s.pos == Pos::Relative {
+                    let o = self.l.rel_offset(s, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
+                    x += o.0;
+                    y += o.1;
+                    env.shift(&self.cur_m(), o, self.probe.is_some())
+                }
+                id = *q
+            }
+        }
         if st.pos == Pos::Relative && !b.oof() {
             let o = self.l.rel_offset(st, env.cb.w, if env.cbh { Some(env.cb.h) } else { None }, env.cwm, env.cdir);
             x += o.0;
@@ -1113,7 +1129,6 @@ impl<'a> Painter<'a> {
             env.persp = None;
             env.p3d = false
         }
-        let item = !b.oof() && (p.st.display.is_flex() || p.st.display.is_grid()) && matches!(p.k, FK::Box);
         let ctx = is_ctx(st, item, inline) || b.root && (st.border.iter().any(|b| b.width() > 0.0) || !st.bshadow.is_empty()) || b.node.is_some_and(|n| self.masks.contains_key(&n));
         // Un positionné peut appartenir à un contexte situé entre lui et son bloc conteneur
         if b.oof() {
@@ -1170,6 +1185,9 @@ impl<'a> Painter<'a> {
             let mut id = b.id;
             while let Some((q, _, _)) = self.up(id) {
                 let Some((_, s, _)) = self.up(*q).filter(|u| u.1.display == Disp::Inline) else { break };
+                if s.pos == Pos::Relative && !is_ctx(s, false, true) {
+                    return self.item(f, x, y, env, Some(false), zs);
+                }
                 if is_ctx(s, false, true) {
                     self.jumps.borrow_mut().push(self.rank(f).0);
                     let mut z = vec![];
@@ -3689,7 +3707,7 @@ impl<'a> Painter<'a> {
         if let Some(k) = t.sym {
             return self.symbol(out, f, k, t, &lh, clip, &fill);
         }
-        let run = |l: &mut Layer, h: &H, c: &Clip, p: &Paint, col: &Color| {
+        let run = |l: &mut Layer, h: &H, c: &Clip, p: &Paint, col: &Color, shade: bool| {
             for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                 let ch = t.text.get(g.cl as usize).copied().unwrap_or(' ');
                 if matches!(ch, '\n' | '\t' | '\u{200b}') {
@@ -3697,7 +3715,11 @@ impl<'a> Painter<'a> {
                 }
                 let (gm, gx, gy) = place(g, *u, t.asc, base(&g.font));
                 let q = if g.up { h.mul(&gm) } else { *h };
-                self.g.glyph(l, &q, &g.font, g.id, gx, gy, c, p, col, Blend::Normal)
+                if shade {
+                    self.g.shade(l, &q, &g.font, g.id, gx, gy, c, p, col)
+                } else {
+                    self.g.glyph(l, &q, &g.font, g.id, gx, gy, c, p, col, Blend::Normal)
+                }
             }
         };
         let wdt = *t.pos.last().unwrap_or(&0.0);
@@ -3713,7 +3735,7 @@ impl<'a> Painter<'a> {
             let sg = s.blur / 2.0 * m.scale_of();
             if sg <= 0.0 {
                 self.deco_lines(out, &h, clip, &lines, t, st, false, Some(&ink));
-                run(out, &h, clip, &p, &ink);
+                run(out, &h, clip, &p, &ink, true);
                 self.deco_lines(out, &h, clip, &lines, t, st, true, Some(&ink));
                 continue;
             }
@@ -3733,7 +3755,7 @@ impl<'a> Painter<'a> {
             let mut l = Layer::new(bx);
             let k = Clip { r: bx, m: None };
             self.deco_lines(&mut l, &h, &k, &lines, t, st, false, Some(&ink));
-            run(&mut l, &h, &k, &p, &ink);
+            run(&mut l, &h, &k, &p, &ink, true);
             self.deco_lines(&mut l, &h, &k, &lines, t, st, true, Some(&ink));
             let l = blur_layer(&l, sg, sg);
             out.compose(&l, clip, 1.0, Blend::Normal)
@@ -3757,7 +3779,7 @@ impl<'a> Painter<'a> {
             do_stroke(out)
         }
         if !fill.is_clear() {
-            run(out, &lh, clip, &solid(&fill), &fill)
+            run(out, &lh, clip, &solid(&fill), &fill, false)
         }
         if !stroke_first {
             do_stroke(out)
@@ -3771,7 +3793,7 @@ impl<'a> Painter<'a> {
         let st = &f.st;
         let Some(mk) = &e.mark else { return };
         let mut s = (**st).clone();
-        s.font_size *= 0.5;
+        s.font_size = (s.font_size * 0.5).round();
         let tx: Vec<char> = mk.chars().collect();
         let g = self.l.glyphs(&tx, 0, tx.len(), &s, false);
         if g.is_empty() {
@@ -4393,13 +4415,13 @@ fn rounded(v: &[(f32, f32)], r: f32) -> Path {
         let (a, p, b) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
         let to = |q: (f32, f32)| {
             let (x, y) = (q.0 - p.0, q.1 - p.1);
-            let l = x.hypot(y).max(1e-6);
+            let l = x.hypot_(y).max(1e-6);
             (x / l, y / l, l)
         };
         let (u, w) = (to(a), to(b));
-        let half = (u.0 * w.0 + u.1 * w.1).clamp(-1.0, 1.0).acos() / 2.0;
-        let d = (r / half.tan().max(1e-6)).min(u.2 / 2.0).min(w.2 / 2.0);
-        let k = d * half.tan() * 4.0 / 3.0 * ((std::f32::consts::FRAC_PI_2 - half) / 2.0).tan();
+        let half = (u.0 * w.0 + u.1 * w.1).clamp(-1.0, 1.0).acos_() / 2.0;
+        let d = (r / half.tan_().max(1e-6)).min(u.2 / 2.0).min(w.2 / 2.0);
+        let k = d * half.tan_() * 4.0 / 3.0 * ((std::f32::consts::FRAC_PI_2 - half) / 2.0).tan_();
         let (s, e) = ((p.0 + u.0 * d, p.1 + u.1 * d), (p.0 + w.0 * d, p.1 + w.1 * d));
         o.push(if i == 0 { Seg::M(s.0, s.1) } else { Seg::L(s.0, s.1) });
         o.push(Seg::C(s.0 - u.0 * k, s.1 - u.1 * k, e.0 - w.0 * k, e.1 - w.1 * k, e.0, e.1))

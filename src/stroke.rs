@@ -1,4 +1,5 @@
 //! Contours : traits, raccords, bouts, tirets, rectangles arrondis.
+use crate::maths::Maths;
 use crate::fonts::Seg;
 use crate::geom::Rect;
 use crate::raster::{Path, polys};
@@ -104,7 +105,7 @@ impl RRect {
                 let (cx, cy) = (if sx < 0.0 { r.x + rx } else { r.r() - rx }, if sy < 0.0 { r.y + ry } else { r.b() - ry });
                 let n = ((rx.max(ry)).sqrt() * 4.0).ceil().clamp(8.0, 200.0) as usize;
                 let at = |k: usize| {
-                    let (s, c) = (k as f32 / n as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+                    let (s, c) = (k as f32 / n as f32 * std::f32::consts::FRAC_PI_2).sin_cos_();
                     (cx + sx * rx * c, cy + sy * ry * s)
                 };
                 for k in 0..n {
@@ -232,9 +233,9 @@ fn shaped(p: &mut Path, a: P, c: P, b: P, s: f32, ta: f32, tb: f32) {
     let (du, dv) = (((a.0 - c.0) / rx, (a.1 - c.1) / rx), ((b.0 - c.0) / ry, (b.1 - c.1) / ry));
     let at = |u: f32, v: f32| Seg::L(c.0 + du.0 * u + dv.0 * v, c.1 + du.1 * u + dv.1 * v);
     // Tangente au départ : celle d'une courbe du second degré par le milieu du coin
-    let q = 2.0 * 0.5f32.powf(1.0 / s.clamp(0.5, 2.0)) - 0.5;
+    let q = 2.0 * 0.5f32.powf_(1.0 / s.clamp(0.5, 2.0)) - 0.5;
     let unit = |x: f32, y: f32| {
-        let l = x.hypot(y).max(1e-6);
+        let l = x.hypot_(y).max(1e-6);
         (x / l, y / l)
     };
     let (na, nb) = (unit((1.0 - q) * ry, q * rx), unit(q * ry, (1.0 - q) * rx));
@@ -251,7 +252,7 @@ fn shaped(p: &mut Path, a: P, c: P, b: P, s: f32, ta: f32, tb: f32) {
             let n = 48;
             for k in 1..n {
                 let t = std::f32::consts::FRAC_PI_2 * k as f32 / n as f32;
-                let (x, y) = (t.cos().powf(e), t.sin().powf(e));
+                let (x, y) = (t.cos_().powf_(e), t.sin_().powf_(e));
                 v.push(if hollow { (b1.0 + w * x, a1.1 + h * y) } else { (a1.0 - w * y, b1.1 - h * x) })
             }
         }
@@ -349,7 +350,7 @@ pub fn point_at(p: &Path, d: f32) -> Option<(f32, f32, f32)> {
         }
         let n = v.len();
         let segs = n - if closed && n > 1 { 0 } else { 1.min(n) };
-        let dir = |i: usize| (v[(i + 1) % n].1 - v[i].1).atan2(v[(i + 1) % n].0 - v[i].0);
+        let dir = |i: usize| (v[(i + 1) % n].1 - v[i].1).atan2_(v[(i + 1) % n].0 - v[i].0);
         for i in 0..segs {
             let (a, b) = (v[i], v[(i + 1) % n]);
             let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();

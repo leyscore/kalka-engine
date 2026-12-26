@@ -1,4 +1,5 @@
 //! Ce qu'une page ouverte dit d'elle-même : place de chaque lettre et valeurs calculées des styles.
+use crate::maths::Maths;
 use crate::color::Hue;
 use crate::color::{Color, Sp};
 use crate::fonts::{SFont, Seg};
@@ -124,7 +125,7 @@ fn num(v: f32) -> String {
     if v == 0.0 || !v.is_finite() {
         return if v.is_nan() { "none".into() } else if v == 0.0 { "0".into() } else if v > 0.0 { "infinity".into() } else { "-infinity".into() };
     }
-    let d = (5 - v.abs().log10().floor() as i32).clamp(0, 10) as usize;
+    let d = (5 - v.abs().log10_().floor() as i32).clamp(0, 10) as usize;
     let s = format!("{v:.d$}");
     let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
     if s == "-0" { "0".into() } else { s.into() }
@@ -357,7 +358,7 @@ fn shape(s: &Shape) -> String {
 }
 /// Forme d'un coin : gardée en exposant, écrite en puissance de deux.
 fn curve(v: f32) -> String {
-    let k = v.log2();
+    let k = v.log2_();
     format!("superellipse({})", if k.is_infinite() || k.abs() > 40.0 { if k > 0.0 { "infinity".into() } else { "-infinity".into() } } else { num((k * 1e4).round() / 1e4) })
 }
 fn repeat(r: &(Rep, Rep)) -> String {

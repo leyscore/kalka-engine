@@ -1,4 +1,5 @@
 //! Dégradés et images répétées des fonds.
+use crate::maths::Maths;
 use crate::color::{Color, Hue, Sp, mix};
 use crate::geom::*;
 use crate::raster::{Paint, Shader};
@@ -90,7 +91,7 @@ impl GradF {
             GKind::Corner(x, y) if *x == 0.0 || *y == 0.0 => between(ends(if *x == 0.0 { if *y < 0.0 { 0.0 } else { 180.0 } } else if *x > 0.0 { 90.0 } else { 270.0 }, w, h)),
             GKind::Corner(x, y) => {
                 let (rise, run) = (if *y > 0.0 { -w } else { w }, if *x < 0.0 { -h } else { h });
-                between(ends(90.0 - rise.atan2(run).to_degrees(), w, h))
+                between(ends(90.0 - rise.atan2_(run).to_degrees(), w, h))
             }
             GKind::Radial(c, ex, ey, at) => {
                 let (cx, cy) = (at.0.raw(w), at.1.raw(h));
@@ -149,7 +150,7 @@ impl GradF {
                         st.push((b.0, a.1))
                     } else if (h - 0.5).abs() > 1e-6 {
                         // Neuf arrêts de plus, serrés du côté le plus long
-                        let e = 0.5f32.ln() / h.ln();
+                        let e = 0.5f32.ln_() / h.ln_();
                         let (l, r) = (p - a.0, b.0 - p);
                         let at = |i: usize| match i {
                             _ if l > r && i < 7 => a.0 + l * (7 + i) as f32 / 13.0,
@@ -158,7 +159,7 @@ impl GradF {
                             _ => p + r * (i - 2) as f32 / 13.0,
                         };
                         for t in (0..9).map(at) {
-                            st.push((t, mix(&a.1, &b.1, ((t - a.0) / d).powf(e), g.space, g.hue)))
+                            st.push((t, mix(&a.1, &b.1, ((t - a.0) / d).powf_(e), g.space, g.hue)))
                         }
                     }
                 }
@@ -233,7 +234,7 @@ impl GradF {
                     (x * x + y * y).sqrt()
                 }
             }
-            GK::Con(cx, cy, a) => ((u - cx).atan2(cy - v).to_degrees() - a).rem_euclid(360.0) / 360.0,
+            GK::Con(cx, cy, a) => ((u - cx).atan2_(cy - v).to_degrees() - a).rem_euclid(360.0) / 360.0,
         };
         self.color_near(t, near)
     }
@@ -253,7 +254,7 @@ fn ends(a: f32, w: f32, h: f32) -> [(f32, f32); 2] {
     if a == 270.0 {
         return [(w, 0.0), (0.0, 0.0)];
     }
-    let slope = (90.0 - a).to_radians().tan();
+    let slope = (90.0 - a).to_radians().tan_();
     let across = -1.0 / slope;
     let (hw, hh) = (w / 2.0, h / 2.0);
     let (x, y) = if a < 90.0 { (hw, hh) } else if a < 180.0 { (hw, -hh) } else if a < 270.0 { (-hw, -hh) } else { (-hw, hh) };

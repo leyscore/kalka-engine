@@ -17,6 +17,7 @@ hypher = "0.1.8"
 icu_locale_core = "2"
 icu_segmenter = "2.4.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+libm = "0.2.16"
 memmap2 = "0.9.12"
 rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 read-fonts = "0.47.0"

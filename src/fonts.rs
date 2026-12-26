@@ -1,4 +1,5 @@
 //! Polices : recherche, choix, mesures et mise en forme du texte.
+use crate::maths::Maths;
 use crate::css::{no_ws, split_comma, tokenize, T};
 use crate::style::*;
 use harfrust::{Buffer, Direction, Feature, Font, Script, ShapeOptions, ShaperFont, Tag};
@@ -838,7 +839,7 @@ impl Fonts {
         }
         if want_it && !is_it && st.synth_style {
             skew = match st.fstyle {
-                FontStyle::Oblique(a) if a != 14.0 => a.to_radians().tan(),
+                FontStyle::Oblique(a) if a != 14.0 => a.to_radians().tan_(),
                 _ => 0.25,
             }
         }
@@ -1096,6 +1097,9 @@ impl Fonts {
         if c < 32 || (0x7f..0xa0).contains(&c) {
             // Caractères de commande : la case dessinée, pas le glyphe vide d'une autre police
             names.push("unifont")
+        }
+        if cfg!(all(windows, not(feature = "linux-fonts"))) && (0xe00..0xe80).contains(&c) {
+            names.extend(["tahoma", "leelawadee ui"])
         }
         names.extend(FALLBACK);
         names.extend(["noto color emoji", "apple color emoji", "segoe ui emoji"]);
@@ -1372,7 +1376,8 @@ impl Fonts {
             let mut f = r.f.clone();
             let mut buf = Buffer::new();
             if r.low {
-                f = self.mk(f.face.clone(), f.size * 0.7, f.bold, f.skew);
+                // Taille entière, comme Chromium
+                f = self.mk(f.face.clone(), (f.size * 0.7).round(), f.bold, f.skew);
                 for i in r.a..r.b {
                     for c in tx[i].to_uppercase() {
                         buf.push(c as u32, i as u32)

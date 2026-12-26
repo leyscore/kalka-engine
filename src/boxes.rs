@@ -1083,12 +1083,13 @@ impl<'a> Builder<'a> {
             _ => "after::marker",
         };
         let ms = match self.c.pseudo.get(&(el, name.into())) {
-            Some(m) => {
-                let mut m = (**m).clone();
-                if matches!(m.display, Disp::None) {
-                    return None;
-                }
+            Some(p) => {
+                // Une puce n'accepte que les propriétés du texte et son contenu : ni marge, ni fond, ni taille
+                let mut m = Style::child_of(p, &self.c.init);
                 m.display = Disp::InlineBlock;
+                for k in ["content", "unicode-bidi"] {
+                    crate::copy::copy(&mut m, p, k);
+                }
                 m
             }
             None => {
@@ -1112,11 +1113,6 @@ impl<'a> Builder<'a> {
             ms.ws = WsCollapse::Preserve;
             ms.nowrap = true
         }
-        // Une puce n'accepte ni marge, ni bord, ni fond
-        crate::copy::copy(&mut ms, &self.c.init, "margin");
-        crate::copy::copy(&mut ms, &self.c.init, "padding");
-        crate::copy::copy(&mut ms, &self.c.init, "border");
-        ms.pos = Pos::Static;
         let normal = !matches!(&*ms.content, ContentV::List(_));
         if matches!(&*ms.content, ContentV::None) {
             return None;
@@ -1968,7 +1964,8 @@ impl<'a> Builder<'a> {
                 }
                 let w = match sel.filter(|_| st.field_content) {
                     Some(o) => self.width(st, &label(o)),
-                    None => opts.iter().map(|&o| self.width(st, &label(o))).fold(0.0, f32::max),
+                    // Une option de groupe compte quatre espaces de plus, comme dans la liste ouverte
+                    None => opts.iter().map(|&o| self.width(st, &(if dom.ups(o).any(|p| dom.is_html(p, "optgroup")) { "    " } else { "" }.to_string() + &label(o)))).fold(0.0, f32::max),
                 };
                 let mut s = (*block(st, true, false)).clone();
                 let mut extra = 0.0;

@@ -1,4 +1,5 @@
 //! Style calculé d'un élément et types de valeurs.
+use crate::maths::Maths;
 use crate::color::{Color, Hue, Sp};
 use crate::css::T;
 use std::rc::Rc;
@@ -65,24 +66,24 @@ impl Calc {
                             _ => q.trunc(),
                         }
                     }
-                    "sin" => v[0].to_radians().sin(),
-                    "cos" => v[0].to_radians().cos(),
-                    "tan" => v[0].to_radians().tan(),
-                    "asin" => v[0].asin().to_degrees(),
-                    "acos" => v[0].acos().to_degrees(),
-                    "atan" => v[0].atan().to_degrees(),
-                    "atan2" => v[0].atan2(v[1]).to_degrees(),
-                    "pow" => v[0].powf(v[1]),
+                    "sin" => v[0].to_radians().sin_(),
+                    "cos" => v[0].to_radians().cos_(),
+                    "tan" => v[0].to_radians().tan_(),
+                    "asin" => v[0].asin_().to_degrees(),
+                    "acos" => v[0].acos_().to_degrees(),
+                    "atan" => v[0].atan_().to_degrees(),
+                    "atan2" => v[0].atan2_(v[1]).to_degrees(),
+                    "pow" => v[0].powf_(v[1]),
                     "sqrt" => v[0].sqrt(),
                     "hypot" => v.iter().map(|x| x * x).sum::<f32>().sqrt(),
                     "log" => {
                         if v.len() > 1 {
-                            v[0].ln() / v[1].ln()
+                            v[0].ln_() / v[1].ln_()
                         } else {
-                            v[0].ln()
+                            v[0].ln_()
                         }
                     }
-                    "exp" => v[0].exp(),
+                    "exp" => v[0].exp_(),
                     _ => 0.0,
                 }
             }

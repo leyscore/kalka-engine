@@ -88,12 +88,15 @@ input:is([type=date i],[type=time i],[type=month i],[type=week i],[type=datetime
 textarea{appearance:auto;background-color:Field;border:1px solid light-dark(#767676,#858585);font-family:monospace;padding:2px;white-space:pre-wrap;overflow-wrap:break-word;cursor:text;resize:both;overflow:auto}
 select{appearance:auto;box-sizing:border-box;align-items:center;border:1px solid light-dark(#767676,#858585);white-space:pre;background-color:ButtonFace;cursor:default;border-radius:0;overflow:visible!important}
 select:is([size],[multiple]):not([size="0"],[size="1"]:not([multiple])),select[multiple]{overflow-x:hidden!important;overflow-y:scroll!important;vertical-align:text-bottom;white-space:nowrap;background-color:Field;border-radius:2px}
-input:is([type=button i],[type=submit i],[type=reset i]):disabled,button:disabled,select:disabled,optgroup:disabled,option:disabled{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3))}
+input:is([type=button i],[type=submit i],[type=reset i]):disabled,button:disabled{color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3))}
 input:is([type=button i],[type=submit i],[type=reset i]):disabled,button:disabled{border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))}
 input:disabled,textarea:disabled{cursor:default;background-color:light-dark(rgba(239,239,239,.3),rgba(59,59,59,.3));color:light-dark(#545454,#aaa);border-color:rgba(118,118,118,.3)}
 input:is([type=radio i],[type=checkbox i],[type=range i]):disabled{background-color:initial}
+select:disabled{opacity:.7;color:GrayText;border-color:rgba(118,118,118,.3);background-color:light-dark(rgba(239,239,239,.3),rgba(59,59,59,.3))}
 option{font-weight:normal;padding:0 2px 1px;white-space:nowrap;min-height:1.2em}
 optgroup{font-weight:bolder}
+select:is([size],[multiple]):not([size="0"],[size="1"]:not([multiple])) option:checked{background-color:light-dark(#cecece,#545454);color:light-dark(#101010,#fff)}
+optgroup:disabled,option:disabled,select:is([size],[multiple]):not([size="0"],[size="1"]:not([multiple])) option:checked:disabled,select:disabled option:checked{color:GrayText}
 optgroup::before{content:attr(label);display:block;padding:0 2px 1px;min-height:1.2em}optgroup option{padding-inline-start:20px}
 input::file-selector-button{appearance:auto;display:inline-block;text-align:center;white-space:pre;padding-block:1px;padding-inline:6px;margin-inline-end:4px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText}
 input::placeholder,textarea::placeholder{color:light-dark(#757575,#757575);white-space:pre}

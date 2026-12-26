@@ -2643,7 +2643,7 @@ impl L<'_> {
     fn mark_ext(&self, st: &Style) -> Option<f32> {
         st.emphasis.as_ref()?.mark.as_ref()?;
         let mut s = st.clone();
-        s.font_size *= 0.5;
+        s.font_size = (s.font_size * 0.5).round();
         let t = if st.wm.vertical() && central(st) { self.fmet(st) } else { self.em(st) };
         let e = self.em(&s);
         Some(if st.emph_under { t.1 } else { t.0 } + e.0 + e.1)

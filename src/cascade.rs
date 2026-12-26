@@ -120,10 +120,10 @@ pub struct Reach {
     pub attrs: Vec<Rc<str>>,
 }
 /// Style de départ d'une liste déroulante en `appearance: base-select`.
-const BARE: &str = "display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal;white-space:normal";
+const BARE: &str = "opacity:1;display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal;white-space:normal";
 /// Le même pour une liste ouverte (`size`, `multiple`), puis pour ce qu'elle contient.
-const LIST: &str = "font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:0;overflow-inline:auto;overflow-block:auto;box-sizing:content-box;align-items:normal;vertical-align:baseline;white-space:normal;block-size:calc(max(24px,1lh)*";
-const ITEM: &str = "min-inline-size:24px;min-block-size:max(24px,1lh);padding:0 .5em;display:flex;align-items:center;gap:.5em;white-space:nowrap;font-weight:inherit";
+const LIST: &str = "opacity:1;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:0;overflow-inline:auto;overflow-block:auto;box-sizing:content-box;align-items:normal;vertical-align:baseline;white-space:normal;block-size:calc(max(24px,1lh)*";
+const ITEM: &str = "background-color:transparent;min-inline-size:24px;min-block-size:max(24px,1lh);padding:0 .5em;display:flex;align-items:center;gap:.5em;white-space:nowrap;font-weight:inherit";
 const TITLE: &str = "font-weight:bolder;padding:0 .5em;min-block-size:1lh";
 const DIM: &str = "color:color-mix(in lab,currentColor 50%,transparent)";
 

@@ -1,4 +1,5 @@
 //! Bordures, contours et filets.
+use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::Seg;
 use crate::geom::*;
@@ -34,7 +35,7 @@ fn rgb(r: f32, g: f32, b: f32, a: f32) -> Color {
 }
 fn lum(c: &Color) -> f32 {
     let s = c.srgb();
-    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf_(2.4) };
     0.2126 * f(s[0]) + 0.7152 * f(s[1]) + 0.0722 * f(s[2])
 }
 fn contrast(a: &Color, b: &Color) -> f32 {
@@ -221,7 +222,7 @@ fn around(b: &RRect) -> f32 {
         let f = |t: f32| (at(t).0 * r.0, at(t).1 * r.1);
         let (p, m, q) = (f(a), f((a + b) / 2.0), f(b));
         let off = (m.0 - (p.0 + q.0) / 2.0).abs().max((m.1 - (p.1 + q.1) / 2.0).abs());
-        if off > 0.5 && b - a > 1e-3 { arc(r, a, (a + b) / 2.0) + arc(r, (a + b) / 2.0, b) } else { (q.0 - p.0).hypot(q.1 - p.1) }
+        if off > 0.5 && b - a > 1e-3 { arc(r, a, (a + b) / 2.0) + arc(r, (a + b) / 2.0, b) } else { (q.0 - p.0).hypot_(q.1 - p.1) }
     }
     let r = &b.rad;
     let flat = |l: f32, x: f32, y: f32| (l - x - y).max(0.0);

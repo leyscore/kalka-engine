@@ -1,4 +1,5 @@
 //! Géométrie : matrices, rectangles.
+use crate::maths::Maths;
 use crate::style::*;
 
 /// Matrice 4×4 rangée par colonnes, comme en CSS.
@@ -45,7 +46,7 @@ impl M4 {
             v if v == 90.0 => (1.0, 0.0),
             v if v == 180.0 => (0.0, -1.0),
             v if v == 270.0 => (-1.0, 0.0),
-            v => ((v as f64).to_radians().sin() as f32, (v as f64).to_radians().cos() as f32),
+            v => ((v as f64).to_radians().sin_() as f32, (v as f64).to_radians().cos_() as f32),
         };
         let t = 1.0 - c;
         #[rustfmt::skip]
@@ -164,7 +165,7 @@ pub fn list_matrix(l: &[Tf], w: f32, h: f32) -> M4 {
             Tf::Translate(x, y, z) => M4::translate(x.raw(w), y.raw(h), *z),
             Tf::Scale(x, y, z) => M4::scale(*x, *y, *z),
             Tf::Rotate(x, y, z, a) => M4::rotate(*x, *y, *z, *a),
-            Tf::Skew(x, y) => M4::affine(1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0),
+            Tf::Skew(x, y) => M4::affine(1.0, y.to_radians().tan_(), x.to_radians().tan_(), 1.0, 0.0, 0.0),
             Tf::Matrix(m) => M4(*m),
             Tf::Perspective(None) => M4::ID,
             Tf::Perspective(Some(d)) => M4::persp(d.max(1.0)),
@@ -181,7 +182,7 @@ pub fn mix(a: &M4, b: &M4, t: f32) -> M4 {
         let sx = (a * a + b * b).sqrt();
         let k = if sx != 0.0 { (a * c + b * d) / (sx * sx) } else { 0.0 };
         let sy = if sx != 0.0 { det / sx } else { (c * c + d * d).sqrt() };
-        (m.0[12], m.0[13], sx, sy, k, b.atan2(a))
+        (m.0[12], m.0[13], sx, sy, k, b.atan2_(a))
     };
     let (p, q) = (dec(a), dec(b));
     let n = |x: f32, y: f32| x + (y - x) * t;
@@ -194,7 +195,7 @@ pub fn mix(a: &M4, b: &M4, t: f32) -> M4 {
     }
     let r = p.5 + dr * t;
     let (sx, sy, k) = (n(p.2, q.2), n(p.3, q.3), n(p.4, q.4));
-    let (c, s) = (r.cos(), r.sin());
+    let (c, s) = (r.cos_(), r.sin_());
     M4::affine(c * sx, s * sx, c * sx * k - s * sy, s * sx * k + c * sy, n(p.0, q.0), n(p.1, q.1))
 }
 

@@ -33,6 +33,7 @@ mod inline;
 mod brk;
 mod layout;
 mod math;
+mod maths;
 mod media;
 mod motion;
 mod page;

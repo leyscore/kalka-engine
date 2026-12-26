@@ -1199,8 +1199,10 @@ impl<'a> L<'a> {
         let hs = sz(st, !v);
         let w0 = cs.fw.or_else(|| if intr(ws) { None } else { self.is_of(b, ws, cs, pi, mi) });
         let h0 = cs.fh.or_else(|| if intr(hs) { None } else { self.bs_of(b, hs, cs, None) }).or_else(|| if cs.hstretch { self.bs_of(b, &Size::Stretch, cs, None) } else { None });
-        let natw = nw.map(|w| w + pi);
-        let nath = nh.map(|h| h + pbk);
+        // Les tailles d'une image s'arrondissent au plus près
+        let near = |v: f32| (v * 64.0).round() / 64.0;
+        let natw = nw.map(|w| near(w) + pi);
+        let nath = nh.map(|h| near(h) + pbk);
         // Un mot-clé suit la hauteur donnée par le rapport de forme
         let tied = h0.and_then(to_w);
         let maxw = if intr(sz_max(st, v)) { tied.or(natw).unwrap_or(f32::MAX) } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
@@ -1321,7 +1323,7 @@ impl<'a> L<'a> {
             c.st = Rc::new(x);
             let a = Ax::of(st);
             let (bo, pa) = (self.border(b), self.padding(b, 0.0));
-            let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
+            let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && (r.ratio.is_some() || st.aspect.is_some()));
             let w = self.repl_size(&c, &cs).0 - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
             // Des marges négatives ne lui donnent pas de largeur
             let ma = self.margin(st, 0.0);

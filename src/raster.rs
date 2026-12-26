@@ -1,4 +1,5 @@
 //! Dessin des pixels : couverture exacte des tracés, découpes, calques, mélanges, flous.
+use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::Seg;
 use crate::geom::*;
@@ -709,7 +710,7 @@ impl Layer {
         if c.empty() || s.w <= 0.0 {
             return;
         }
-        let z = [m.0[0].hypot(m.0[3]), m.0[1].hypot(m.0[4])];
+        let z = [m.0[0].hypot_(m.0[3]), m.0[1].hypot_(m.0[4])];
         let z = z[0].max(z[1]);
         // Un cadre droit garde ses bords exacts
         if let (Some(r), true) = (straight(path), s.dash.is_empty() && s.join == 0 && s.miter >= 1.415 && m.axis()) {
@@ -953,7 +954,7 @@ pub fn mixpx(d: &mut [u8], s: [u8; 4], cov: u32, b: Blend) {
 /// Noyau d'un flou gaussien.
 fn kernel(s: f32) -> Vec<f32> {
     let r = (s * 3.0).ceil() as i32;
-    let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * s * s)).exp()).collect();
+    let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * s * s)).exp_()).collect();
     let t: f32 = k.iter().sum();
     k.iter_mut().for_each(|x| *x /= t);
     k
@@ -1240,7 +1241,7 @@ pub fn bell_small(s: f32) -> Vec<f32> {
             sum += t;
             k += 1.0
         }
-        sum / v.exp()
+        sum / v.exp_()
     };
     let mut g = vec![term(0)];
     for n in 1..8 {

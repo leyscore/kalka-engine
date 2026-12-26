@@ -58,7 +58,7 @@ fn edit(p: &mut kalka_engine::Page, r: &mut Rng) -> String {
                 return "rien".into();
             }
             let t = *r.of(&t);
-            p.set_text(t, r.of(&["Autre texte", "x", "", "Un texte nettement plus long que celui d'avant"]));
+            p.set_text(t, *r.of(&["Autre texte", "x", "", "Un texte nettement plus long que celui d'avant"]));
             "texte".into()
         }
         6 => {
