@@ -417,6 +417,12 @@ pub fn cover_lines(l: &[[f32; 4]], eo: bool, r: [i32; 4]) -> Mask {
 pub trait Shader {
     /// Couleur prémultipliée au centre du pixel (x, y) de l'image.
     fn at(&self, x: f32, y: f32) -> [u8; 4];
+    /// Les couleurs de pixels voisins sur une ligne, à partir de (x, y).
+    fn row(&self, x: f32, y: f32, o: &mut [[u8; 4]]) {
+        for (k, o) in o.iter_mut().enumerate() {
+            *o = self.at(x + k as f32, y)
+        }
+    }
 }
 pub enum Paint<'a> {
     Solid([u8; 4]),
@@ -500,7 +506,10 @@ impl Layer {
         }
         let n = (c.r[2] - c.r[0]) as usize;
         let mut row = vec![0u8; n];
+        let mut tint = vec![[0u8; 4]; if matches!(p, Paint::Sh(_)) { n } else { 0 }];
         for y in c.r[1]..c.r[3] {
+            // Jusqu'où les couleurs de la ligne sont connues
+            let mut known = 0;
             cov(y, &mut row);
             c.thin(y, &mut row);
             let o = (((y - self.y) * self.w + c.r[0] - self.x) * 4) as usize;
@@ -527,10 +536,16 @@ impl Layer {
                         }
                     }
                     _ => {
+                        if let (Paint::Sh(f), true) = (p, known < j) {
+                            // Tout ce qui se touche se calcule d'un coup
+                            let e = j + row[j..].iter().position(|x| *x == 0).unwrap_or(n - j);
+                            f.row(c.r[0] as f32 + i as f32 + 0.5, y as f32 + 0.5, &mut tint[i..e]);
+                            known = e
+                        }
                         for (k, d) in d.chunks_exact_mut(4).enumerate() {
                             let s = match p {
                                 Paint::Solid(s) => *s,
-                                Paint::Sh(f) => f.at(c.r[0] as f32 + (i + k) as f32 + 0.5, y as f32 + 0.5),
+                                Paint::Sh(_) => tint[i + k],
                             };
                             if blend != Blend::Normal {
                                 mixpx(d, s, v as u32, blend)
@@ -603,6 +618,26 @@ impl Layer {
         }
         self.fill(m, &rect_path(r), false, clip, p, blend)
     }
+    /// Plus petit cadre qui contient tout ce qui est peint, en pixels du calque.
+    pub fn painted(&self) -> Option<[i32; 4]> {
+        if self.w == 0 || self.h == 0 {
+            return None;
+        }
+        let row = self.w as usize * 4;
+        let full = |r: &[u8]| r.iter().any(|v| *v != 0);
+        let y0 = self.px.chunks_exact(row).position(full)?;
+        let y1 = self.px.chunks_exact(row).rposition(full)? + 1;
+        let (mut x0, mut x1) = (row, 0);
+        for r in self.px[y0 * row..y1 * row].chunks_exact(row) {
+            if let Some(i) = r[..x0].iter().position(|v| *v != 0) {
+                x0 = i / 4 * 4
+            }
+            if let Some(i) = r[x1..].iter().rposition(|v| *v != 0) {
+                x1 = (x1 + i) / 4 * 4 + 4
+            }
+        }
+        Some([x0 as i32 / 4, y0 as i32, x1 as i32 / 4, y1 as i32])
+    }
     /// Pose un calque sur celui-ci.
     pub fn compose(&mut self, l: &Layer, clip: &Clip, alpha: f32, blend: Blend) {
         self.compose_as(l, clip, alpha, blend, false)
@@ -614,16 +649,56 @@ impl Layer {
             return;
         }
         let al = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+        if blend == Blend::Normal && c.m.is_none() && al == 255 {
+            // Sans masque ni transparence : ligne par ligne
+            let n = (c.r[2] - c.r[0]) as usize * 4;
+            for y in c.r[1]..c.r[3] {
+                let i = (((y - l.y) * l.w + c.r[0] - l.x) * 4) as usize;
+                let j = (((y - self.y) * self.w + c.r[0] - self.x) * 4) as usize;
+                let (d, s) = (&mut self.px[j..j + n], &l.px[i..i + n]);
+                for (d, s) in d.chunks_mut(64).zip(s.chunks(64)) {
+                    // Souvent vide ou plein sur plusieurs pixels de suite
+                    let (mut any, mut min) = (0u8, 255u8);
+                    for s in s.as_chunks::<4>().0 {
+                        any |= s[3];
+                        min = min.min(s[3])
+                    }
+                    if any == 0 {
+                        continue;
+                    }
+                    if min == 255 {
+                        d.copy_from_slice(s);
+                        continue;
+                    }
+                    for (d, s) in d.as_chunks_mut::<4>().0.iter_mut().zip(s.as_chunks::<4>().0) {
+                        let k = 255 - s[3] as u32;
+                        for z in 0..4 {
+                            let v = d[z] as u32 * k;
+                            // v / 255 au plus proche, ou l'arrondi de `d255`
+                            let v = if fine { (v + 127) / 255 } else { d255(v) };
+                            d[z] = (s[z] as u32 + v).min(255) as u8
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let n = (c.r[2] - c.r[0]) as usize;
+        let mut row = vec![0u8; n];
         for y in c.r[1]..c.r[3] {
-            for x in c.r[0]..c.r[2] {
-                let i = (((y - l.y) * l.w + x - l.x) * 4) as usize;
-                let s = [l.px[i], l.px[i + 1], l.px[i + 2], l.px[i + 3]];
+            let i = (((y - l.y) * l.w + c.r[0] - l.x) * 4) as usize;
+            let s = l.px[i..i + n * 4].as_chunks::<4>().0;
+            // Une ligne vide ne demande pas de lire la découpe
+            let Some(a) = s.iter().position(|s| s[3] != 0) else { continue };
+            row.fill(al as u8);
+            c.thin(y, &mut row);
+            let j = (((y - self.y) * self.w + c.r[0] - self.x) * 4) as usize;
+            let d = &mut self.px[j..j + n * 4];
+            for ((d, s), v) in d.chunks_exact_mut(4).zip(s).zip(&row).skip(a) {
+                let (s, v) = (*s, *v as u32);
                 if s[3] == 0 {
                     continue;
                 }
-                let v = c.cov(x, y, al);
-                let j = (((y - self.y) * self.w + x - self.x) * 4) as usize;
-                let d = &mut self.px[j..j + 4];
                 if blend != Blend::Normal {
                     mixpx(d, s, v, blend)
                 } else if fine && v == 255 {
@@ -749,77 +824,29 @@ fn kernel(s: f32) -> Vec<f32> {
 }
 /// Flou d'un tableau de N composantes, lignes puis colonnes.
 pub fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f32, sy: f32) {
-    let run = |src: &[[f32; N]], dst: &mut [[f32; N]], n: usize, m: usize, step: usize, across: usize, s: f32| {
-        if s < 12.0 {
-            // Une ligne entière à la fois : le processeur calcule plusieurs pixels d'un coup
-            let k = kernel(s);
-            let r = k.len() / 2;
-            let add = |d: &mut [[f32; N]], s: &[[f32; N]], c: f32| {
-                for (d, s) in d.as_flattened_mut().iter_mut().zip(s.as_flattened()) {
-                    *d += s * c
-                }
-            };
-            dst.as_flattened_mut().fill(0.0);
-            if step == 1 {
-                for j in 0..m {
-                    let (d, s) = (&mut dst[j * across..j * across + n], &src[j * across..j * across + n]);
-                    for (t, c) in k.iter().enumerate() {
-                        // d[i] += s[i + t - r] * c
-                        if t < r {
-                            let o = r - t;
-                            if o < n {
-                                add(&mut d[o..], &s[..n - o], *c)
-                            }
-                        } else if t - r < n {
-                            add(&mut d[..n - (t - r)], &s[t - r..], *c)
-                        }
-                    }
-                }
-            } else {
-                for i in 0..n {
-                    let d = &mut dst[i * step..i * step + m];
-                    for t in i.saturating_sub(r)..=(i + r).min(n - 1) {
-                        add(d, &src[t * step..t * step + m], k[t + r - i])
-                    }
-                }
+    let run = |src: &[[f32; N]], dst: &mut [[f32; N]]| {
+        if sx >= BIG {
+            return cols(src, dst, w, sx.min(BLUR_MAX));
+        }
+        // Une ligne entière à la fois : le processeur calcule plusieurs pixels d'un coup
+        let k = kernel(sx);
+        let r = k.len() / 2;
+        let add = |d: &mut [[f32; N]], s: &[[f32; N]], c: f32| {
+            for (d, s) in d.as_flattened_mut().iter_mut().zip(s.as_flattened()) {
+                *d += s * c
             }
-        } else {
-            // Trois moyennes glissantes
-            let d = (s * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as i64;
-            let mut line = vec![[0f32; N]; n];
-            let mut tmp = vec![[0f32; N]; n];
-            for j in 0..m {
-                for i in 0..n {
-                    line[i] = src[j * across + i * step]
-                }
-                let passes: [(i64, i64); 3] = if d % 2 == 1 { [(d / 2, d / 2); 3] } else { [(d / 2, d / 2 - 1), (d / 2 - 1, d / 2), (d / 2, d / 2)] };
-                for (l, r) in passes {
-                    let mut a = [0f64; N];
-                    let c = 1.0 / (l + r + 1) as f64;
-                    for t in 0..r.min(n as i64) {
-                        for z in 0..N {
-                            a[z] += line[t as usize][z] as f64
-                        }
+        };
+        dst.as_flattened_mut().fill(0.0);
+        for (d, s) in dst.chunks_exact_mut(w).zip(src.chunks_exact(w)) {
+            for (t, c) in k.iter().enumerate() {
+                // d[i] += s[i + t - r] * c
+                if t < r {
+                    let o = r - t;
+                    if o < w {
+                        add(&mut d[o..], &s[..w - o], *c)
                     }
-                    for i in 0..n as i64 {
-                        if i + r < n as i64 {
-                            for z in 0..N {
-                                a[z] += line[(i + r) as usize][z] as f64
-                            }
-                        }
-                        if i - l - 1 >= 0 {
-                            for z in 0..N {
-                                a[z] -= line[(i - l - 1) as usize][z] as f64
-                            }
-                        }
-                        for z in 0..N {
-                            tmp[i as usize][z] = (a[z] * c) as f32
-                        }
-                    }
-                    std::mem::swap(&mut line, &mut tmp)
-                }
-                for i in 0..n {
-                    dst[j * across + i * step] = line[i]
+                } else if t - r < w {
+                    add(&mut d[..w - (t - r)], &s[t - r..], *c)
                 }
             }
         }
@@ -828,13 +855,172 @@ pub fn blur_f<const N: usize>(px: &mut Vec<[f32; N]>, w: usize, h: usize, sx: f3
         return;
     }
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
+    let mut s = px.clone();
     if sx > 0.01 {
-        let s = px.clone();
-        run(&s, px, w, h, 1, w, sx)
+        par(px, w, h, &|y0, d| {
+            let m = d.len() / w;
+            run(&s[y0 * w..(y0 + m) * w], d)
+        });
+        if sy > 0.01 {
+            s.copy_from_slice(px)
+        }
     }
-    if sy > 0.01 {
-        let s = px.clone();
-        run(&s, px, h, w, w, 1, sy)
+    if sy >= BIG {
+        rows(&s, px, w, h, sy)
+    } else if sy > 0.01 {
+        let k = kernel(sy);
+        let r = k.len() / 2;
+        par(px, w, h, &|y0, d| {
+            d.as_flattened_mut().fill(0.0);
+            for (i, d) in d.chunks_exact_mut(w).enumerate() {
+                let i = y0 + i;
+                for t in i.saturating_sub(r)..=(i + r).min(h - 1) {
+                    let c = k[t + r - i];
+                    for (d, s) in d.as_flattened_mut().iter_mut().zip(s[t * w..(t + 1) * w].as_flattened()) {
+                        *d += s * c
+                    }
+                }
+            }
+        })
+    }
+}
+/// À partir de cet écart, trois moyennes glissantes remplacent le noyau.
+const BIG: f32 = 12.0;
+/// Bandes de lignes calculées en même temps, quand il y en a assez pour que cela vaille la peine.
+fn par<T: Send>(px: &mut [T], w: usize, h: usize, f: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    let n = if w * h < 60_000 { 1 } else { cores().min(h) };
+    if n < 2 {
+        return f(0, px);
+    }
+    let k = h.div_ceil(n);
+    std::thread::scope(|s| {
+        for (i, d) in px.chunks_mut(k * w).enumerate() {
+            s.spawn(move || f(i * k, d));
+        }
+    })
+}
+fn cores() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(8))
+}
+/// Les trois moyennes d'un flou large : places prises avant et après.
+fn spans3(s: f32) -> [(usize, usize); 3] {
+    let d = (s * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize;
+    if d % 2 == 1 { [(d / 2, d / 2); 3] } else { [(d / 2, d / 2 - 1), (d / 2 - 1, d / 2), (d / 2, d / 2)] }
+}
+/// Valeurs entières : une somme glissante ne dépend alors pas de l'endroit où elle commence.
+const FIX: f32 = 8192.0;
+/// Trois moyennes glissantes le long des lignes.
+fn cols<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, s: f32) {
+    let mut line = vec![[0i32; N]; w];
+    let mut tmp = vec![[0i32; N]; w];
+    for (d, s0) in dst.chunks_exact_mut(w).zip(src.chunks_exact(w)) {
+        if s0.iter().all(|p| p.iter().all(|v| *v == 0.0)) {
+            d.as_flattened_mut().fill(0.0);
+            continue;
+        }
+        for (l, s) in line.iter_mut().zip(s0) {
+            for z in 0..N {
+                l[z] = (s[z] * FIX + 0.5) as i32
+            }
+        }
+        for (l, r) in spans3(s) {
+            let mut a = [0i32; N];
+            let c = 1.0 / (l + r + 1) as f32;
+            for p in &line[..r.min(w)] {
+                for z in 0..N {
+                    a[z] += p[z]
+                }
+            }
+            for i in 0..w {
+                if i + r < w {
+                    let p = &line[i + r];
+                    for z in 0..N {
+                        a[z] += p[z]
+                    }
+                }
+                if i > l {
+                    let p = &line[i - l - 1];
+                    for z in 0..N {
+                        a[z] -= p[z]
+                    }
+                }
+                let t = &mut tmp[i];
+                for z in 0..N {
+                    t[z] = (a[z] as f32 * c + 0.5) as i32
+                }
+            }
+            std::mem::swap(&mut line, &mut tmp)
+        }
+        for (d, l) in d.iter_mut().zip(&line) {
+            for z in 0..N {
+                d[z] = l[z] as f32 * (1.0 / FIX)
+            }
+        }
+    }
+}
+/// Trois moyennes glissantes le long des colonnes, par paquets de colonnes voisines.
+fn rows<const N: usize>(src: &[[f32; N]], dst: &mut [[f32; N]], w: usize, h: usize, s: f32) {
+    const K: usize = 64;
+    let strip = |x0: usize, out: &mut Vec<i32>| {
+        let k = K.min(w - x0);
+        let m = k * N;
+        let mut a = vec![0i32; m * h];
+        for (y, a) in a.chunks_exact_mut(m).enumerate() {
+            for (a, s) in a.iter_mut().zip(src[y * w + x0..y * w + x0 + k].as_flattened()) {
+                *a = (*s * FIX + 0.5) as i32
+            }
+        }
+        let mut b = vec![0i32; m * h];
+        let mut sum = vec![0i32; m];
+        for (l, r) in spans3(s) {
+            sum.fill(0);
+            let c = 1.0 / (l + r + 1) as f32;
+            for p in a.chunks_exact(m).take(r.min(h)) {
+                for (s, p) in sum.iter_mut().zip(p) {
+                    *s += p
+                }
+            }
+            for y in 0..h {
+                if y + r < h {
+                    for (s, p) in sum.iter_mut().zip(&a[(y + r) * m..(y + r + 1) * m]) {
+                        *s += p
+                    }
+                }
+                if y > l {
+                    for (s, p) in sum.iter_mut().zip(&a[(y - l - 1) * m..(y - l) * m]) {
+                        *s -= p
+                    }
+                }
+                for (b, s) in b[y * m..(y + 1) * m].iter_mut().zip(&sum) {
+                    *b = (*s as f32 * c + 0.5) as i32
+                }
+            }
+            std::mem::swap(&mut a, &mut b)
+        }
+        *out = a
+    };
+    let mut all: Vec<Vec<i32>> = vec![vec![]; w.div_ceil(K)];
+    let n = if w * h < 60_000 { 1 } else { cores() };
+    let g = all.len().div_ceil(n).max(1);
+    let go = |i: usize, o: &mut [Vec<i32>]| o.iter_mut().enumerate().for_each(|(j, o)| strip((i * g + j) * K, o));
+    if n == 1 {
+        go(0, &mut all)
+    } else {
+        std::thread::scope(|s| {
+            for (i, o) in all.chunks_mut(g).enumerate() {
+                let go = &go;
+                s.spawn(move || go(i, o));
+            }
+        })
+    }
+    for (y, d) in dst.chunks_exact_mut(w).enumerate() {
+        for (d, a) in d.chunks_mut(K).zip(&all) {
+            let m = d.len() * N;
+            for (d, a) in d.as_flattened_mut().iter_mut().zip(&a[y * m..(y + 1) * m]) {
+                *d = *a as f32 * (1.0 / FIX)
+            }
+        }
     }
 }
 /// Au-delà, un flou ne change plus rien de visible.
@@ -856,18 +1042,23 @@ pub fn blur_layer(l: &Layer, sx: f32, sy: f32) -> Layer {
     let (sx, sy) = (sx.min(BLUR_MAX), sy.min(BLUR_MAX));
     let (rx, ry) = ((sx * 3.0).ceil() as i32, (sy * 3.0).ceil() as i32);
     let mut o = Layer::new([l.x - rx, l.y - ry, l.x + l.w + rx, l.y + l.h + ry]);
-    let (w, h) = (o.w as usize, o.h as usize);
+    // Seule la partie peinte compte : le reste du calque est vide
+    let Some(b) = l.painted() else { return o };
+    let (w, h) = ((b[2] - b[0] + 2 * rx) as usize, (b[3] - b[1] + 2 * ry) as usize);
     let mut p = vec![[0f32; 4]; w * h];
-    for y in 0..l.h {
-        for x in 0..l.w {
-            let i = ((y * l.w + x) * 4) as usize;
-            p[(y + ry) as usize * w + (x + rx) as usize] = [l.px[i] as f32, l.px[i + 1] as f32, l.px[i + 2] as f32, l.px[i + 3] as f32]
+    let n = (b[2] - b[0]) as usize;
+    for y in b[1]..b[3] {
+        let s = ((y * l.w + b[0]) * 4) as usize;
+        let d = (y - b[1] + ry) as usize * w + rx as usize;
+        for (d, s) in p[d..d + n].as_flattened_mut().iter_mut().zip(&l.px[s..s + n * 4]) {
+            *d = *s as f32
         }
     }
     blur_f(&mut p, w, h, sx, sy);
-    for (d, s) in o.px.chunks_exact_mut(4).zip(&p) {
-        for z in 0..4 {
-            d[z] = (s[z] + 0.5) as u8
+    for (y, s) in p.chunks_exact(w).enumerate() {
+        let d = ((b[1] as usize + y) * o.w as usize + b[0] as usize) * 4;
+        for (d, s) in o.px[d..d + w * 4].iter_mut().zip(s.as_flattened()) {
+            *d = (*s + 0.5) as u8
         }
     }
     o

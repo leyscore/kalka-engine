@@ -159,6 +159,19 @@ impl Bitmap {
             }
             let (w, h) = ((src.w / 2).max(1), (src.h / 2).max(1));
             let mut px = vec![0u8; (w * h * 4) as usize];
+            let from = src.px();
+            if src.w % 2 == 0 && src.h % 2 == 0 {
+                // Le cas courant : la moyenne de quatre pixels
+                let row = src.w as usize * 4;
+                for (o, s) in px.chunks_exact_mut(w as usize * 4).zip(from.chunks_exact(row * 2)) {
+                    let (a, b) = s.split_at(row);
+                    for ((o, a), b) in o.as_chunks_mut::<4>().0.iter_mut().zip(a.as_chunks::<8>().0).zip(b.as_chunks::<8>().0) {
+                        *o = std::array::from_fn(|c| ((a[c] as u32 + a[c + 4] as u32 + b[c] as u32 + b[c + 4] as u32) / 4) as u8)
+                    }
+                }
+                m.push(Rc::new(Bitmap { w, h, raw: OnceCell::from((px, src.opaque())), file: None, mips: RefCell::default() }));
+                continue;
+            }
             for y in 0..h {
                 for x in 0..w {
                     // Un filtre boîte ; les tailles impaires pèsent trois pixels
@@ -174,7 +187,7 @@ impl Bitmap {
                             tw += k;
                             let i = ((yy * src.w + xx) * 4) as usize;
                             for c in 0..4 {
-                                s[c] += src.px()[i + c] as u32 * k
+                                s[c] += from[i + c] as u32 * k
                             }
                         }
                     }

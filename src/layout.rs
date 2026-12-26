@@ -1927,7 +1927,7 @@ impl<'a> L<'a> {
         }
         let mut h = self.bsize(b, cs, w, content + top + bot);
         // Changé par sa hauteur minimale ou maximale, le bloc garde en lui la marge de son dernier enfant
-        if (h - content - top - bot).abs() > 0.02 {
+        if h > content + top + bot + 0.02 || h < content + top + bot - 0.02 && !sz_max(st, !v).is_auto() {
             end = Strut::default()
         }
         if let Some(x) = self.quirk_fill(b, cs) {
@@ -2413,7 +2413,7 @@ impl<'a> L<'a> {
             let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && k.ctl.is_none() && k.st.wm.vertical() == wm.vertical()).then(|| f.bs(wm) + ma[kax.be]);
             // Un enfant qui s'écrit dans l'autre sens n'en donne pas
             let along = k.st.wm.vertical() == wm.vertical();
-            if let Some(bl) = f.base.filter(|_| along).or(low.filter(|_| matches!(st.display, Disp::Cell | Disp::InlineBlock | Disp::InlineRootListItem)).map(|l| (l, l))) {
+            if let Some(bl) = f.base.filter(|_| along).or(low.filter(|_| st.display == Disp::Cell || !k.is_repl() && matches!(st.display, Disp::InlineBlock | Disp::InlineRootListItem)).map(|l| (l, l))) {
                 let o = top + pos;
                 base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + low.unwrap_or(bl.1)))
             }

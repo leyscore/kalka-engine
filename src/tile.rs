@@ -163,6 +163,10 @@ impl GradF {
         GradF { k, s: ramp(&st, g.space, g.hue), rep: g.repeating }
     }
     pub fn color(&self, t: f32) -> [f32; 4] {
+        self.color_near(t, &mut 0)
+    }
+    /// `at` : la tranche du dernier appel, où la suivante tombe presque toujours.
+    fn color_near(&self, t: f32, at: &mut usize) -> [f32; 4] {
         let s = &self.s;
         let n = s.len();
         let mut t = t;
@@ -182,12 +186,19 @@ impl GradF {
         if t >= s[n - 1].0 {
             return s[n - 1].1;
         }
-        let i = s.partition_point(|x| x.0 <= t);
+        let i = match *at {
+            i if i > 0 && i < n && s[i - 1].0 <= t && t < s[i].0 => i,
+            _ => s.partition_point(|x| x.0 <= t),
+        };
+        *at = i;
         let (a, b) = (&s[i - 1], &s[i]);
         let k = (t - a.0) / (b.0 - a.0);
         std::array::from_fn(|j| a.1[j] + (b.1[j] - a.1[j]) * k)
     }
     pub fn at(&self, u: f32, v: f32) -> [f32; 4] {
+        self.near(u, v, &mut 0)
+    }
+    fn near(&self, u: f32, v: f32, near: &mut usize) -> [f32; 4] {
         if self.s.is_empty() {
             return [0.0; 4];
         }
@@ -205,7 +216,7 @@ impl GradF {
             }
             GK::Con(cx, cy, a) => ((u - cx).atan2(cy - v).to_degrees() - a).rem_euclid(360.0) / 360.0,
         };
-        self.color(t)
+        self.color_near(t, near)
     }
 }
 fn lin(w: f32, h: f32, dx: f32, dy: f32, l: f32) -> GK {
@@ -218,7 +229,8 @@ pub fn is_cur(c: &Color) -> bool {
     c.a.is_nan() && c.c.iter().all(|x| x.is_nan())
 }
 pub fn to8(c: [f32; 4]) -> [u8; 4] {
-    c.map(|x| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+    // La conversion borne déjà entre 0 et 255
+    c.map(|x| (x * 255.0 + 0.5) as u8)
 }
 
 pub enum Src {
@@ -256,6 +268,63 @@ impl Tile {
     }
 }
 impl Shader for Tile {
+    fn row(&self, x: f32, y: f32, o: &mut [[u8; 4]]) {
+        let m = &self.inv.0;
+        if self.inv.affine() && m[3] == 0.0 {
+            // Droit : toute la ligne lit la même hauteur
+            let mut v = m[4] * y + m[5] - self.y;
+            if let Some(s) = self.sy {
+                v = v.rem_euclid(s);
+                if v >= self.h {
+                    return o.fill([0; 4]);
+                }
+            }
+            let u = |k: usize| m[0] * (x + k as f32) + m[1] * y + m[2] - self.x;
+            match &self.src {
+                Src::Color(c) if self.sx.is_none() => return o.fill(*c),
+                Src::Grad(g) if self.sx.is_none() => {
+                    if matches!(g.k, GK::Lin(a, ..) if a == 0.0) {
+                        return o.fill(to8(g.at(0.0, v)));
+                    }
+                    let mut near = 0;
+                    for (k, o) in o.iter_mut().enumerate() {
+                        *o = to8(g.near(u(k), v, &mut near))
+                    }
+                    return;
+                }
+                Src::Bmp(b, kx, ky, false) if self.sx.is_none() && self.sy.is_none() => {
+                    let (w, h, d) = (b.w as usize, b.h as usize, b.px());
+                    let t = v * ky - 0.5;
+                    let ft = (t + 1e-3).floor();
+                    let c = (t - ft).max(0.0);
+                    let line = |j: i64| &d[j.clamp(0, h as i64 - 1) as usize * w * 4..][..w * 4];
+                    let (up, low) = (line(ft as i64).as_chunks::<4>().0, line(ft as i64 + 1).as_chunks::<4>().0);
+                    for (k, o) in o.iter_mut().enumerate() {
+                        let s = u(k) * kx - 0.5;
+                        let fs = (s + 1e-3).floor();
+                        let a = (s - fs).max(0.0);
+                        let i = |i: i64| i.clamp(0, w as i64 - 1) as usize;
+                        let (p, q) = (i(fs as i64), i(fs as i64 + 1));
+                        if a < 2e-3 && c < 2e-3 {
+                            *o = up[p];
+                            continue;
+                        }
+                        let (p, q, r, z) = (up[p], up[q], low[p], low[q]);
+                        *o = std::array::from_fn(|k| {
+                            let e = p[k] as f32 * (1.0 - a) + q[k] as f32 * a;
+                            let f = r[k] as f32 * (1.0 - a) + z[k] as f32 * a;
+                            (e * (1.0 - c) + f * c + 0.5) as u8
+                        })
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        for (k, o) in o.iter_mut().enumerate() {
+            *o = self.at(x + k as f32, y)
+        }
+    }
     fn at(&self, x: f32, y: f32) -> [u8; 4] {
         let (u, v) = self.inv.at(x, y);
         let (mut u, mut v) = (u - self.x, v - self.y);

@@ -2392,18 +2392,27 @@ impl Run {
 }
 /// Multiplie un calque par un masque.
 pub fn apply_mask(l: &mut Layer, m: &Layer, lum: bool) {
-    for y in 0..l.h {
-        for x in 0..l.w {
-            let (mx, my) = (x + l.x - m.x, y + l.y - m.y);
-            let k = if mx < 0 || my < 0 || mx >= m.w || my >= m.h {
-                0
-            } else {
-                let p = &m.px[((my * m.w + mx) * 4) as usize..][..4];
-                if lum { (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5) as u32 } else { p[3] as u32 }
-            };
-            let i = ((y * l.w + x) * 4) as usize;
-            for v in &mut l.px[i..i + 4] {
-                *v = ((*v as u32 * k + 127) / 255) as u8
+    let row = l.w.max(0) as usize * 4;
+    if row == 0 {
+        return;
+    }
+    // Colonnes communes aux deux calques
+    let (a, b) = ((m.x - l.x).clamp(0, l.w), (m.x + m.w - l.x).clamp(0, l.w));
+    for (y, r) in l.px.chunks_exact_mut(row).enumerate() {
+        let my = y as i32 + l.y - m.y;
+        if my < 0 || my >= m.h || a >= b {
+            r.fill(0);
+            continue;
+        }
+        r[..a as usize * 4].fill(0);
+        r[b as usize * 4..].fill(0);
+        let s = ((my * m.w + a + l.x - m.x) * 4) as usize;
+        for (d, p) in r[a as usize * 4..b as usize * 4].as_chunks_mut::<4>().0.iter_mut().zip(m.px[s..].as_chunks::<4>().0) {
+            let k = if lum { (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5) as u32 } else { p[3] as u32 };
+            match k {
+                255 => {}
+                0 => *d = [0; 4],
+                _ => *d = d.map(|v| ((v as u32 * k + 127) / 255) as u8),
             }
         }
     }

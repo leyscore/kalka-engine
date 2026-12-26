@@ -1958,6 +1958,15 @@ impl<'a> Painter<'a> {
                 let e = blur.ceil().min(2000.0) as i32;
                 b = [b[0] - e, b[1] - e, b[2] + e, b[3] + e]
             }
+            if let (true, true, false) = (self.zone.get().is_some(), st.backdrop.is_empty(), inline) {
+                // Le calque se limite à ce que l'élément peint vraiment
+                let ink = more.iter().fold(f.ink.get(), |r, c| r.union(&c.f.ink.get()));
+                let k = ink.map(&self.base.get());
+                if ink.w > 0.0 && ink.h > 0.0 && [k.x, k.y, k.w, k.h].iter().all(|v| v.is_finite()) {
+                    let k = [k.x.floor() - 2.0, k.y.floor() - 2.0, k.r().ceil() + 2.0, k.b().ceil() + 2.0].map(|v| v.clamp(-1e9, 1e9) as i32);
+                    b = [b[0].max(k[0]), b[1].max(k[1]), b[2].min(k[2]).max(b[0].max(k[0])), b[3].min(k[3]).max(b[1].max(k[1]))]
+                }
+            }
             // Filtré, l'élément emporte le fond relu avec lui
             let mut under = None;
             // La racine n'a rien derrière elle
