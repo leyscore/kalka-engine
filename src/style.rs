@@ -744,6 +744,8 @@ pub struct Style {
     pub img_render: ImgRender,
     pub dark: bool,
     pub zoom: f32,
+    /// Déclarations qui dépendent de currentcolor : un enfant qui les reprend les calcule avec sa couleur
+    pub cur_decls: Option<Rc<Vec<(Rc<str>, Rc<Vec<T>>)>>>,
     pub lang: Rc<str>,
     pub pointer_none: bool,
     // ---- non hérités
@@ -1051,6 +1053,7 @@ impl Default for Style {
             img_render: ImgRender::Auto,
             dark: false,
             zoom: 1.0,
+            cur_decls: None,
             lang: "".into(),
             pointer_none: false,
             display: Disp::Inline,

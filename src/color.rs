@@ -425,28 +425,22 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                 return Some(Color::rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8));
             }
             let (l, d) = match n.as_str() {
-                "canvas" => (0xffffff, 0x121212),
-                "canvastext" | "windowtext" | "menutext" | "infotext" | "captiontext" => (0, 0xffffff),
+                "canvas" | "window" | "background" | "menu" | "infobackground" | "appworkspace" | "scrollbar" | "activecaption" | "inactivecaption" => (0xffffff, 0x121212),
+                "canvastext" | "windowtext" | "menutext" | "infotext" | "captiontext" | "windowframe" | "activeborder" | "inactiveborder" | "threeddarkshadow" | "threedhighlight" | "threedlightshadow" | "threedshadow" | "buttonborder" | "buttontext" | "fieldtext" => (0, 0xffffff),
                 "linktext" | "-webkit-link" => (0x0000ee, 0x9e9eff),
                 "visitedtext" => (0x551a8b, 0xd0adf0),
                 "-webkit-focus-ring-color" => (0, 0xffffff),
-                "activetext" | "-webkit-activelink" => (0xff0000, 0xff9e9e),
-                "buttonface" | "threedface" | "threedhighlight" | "threedlightshadow" | "buttonhighlight" | "buttonshadow" | "scrollbar"
-                | "activeborder" | "inactiveborder" | "activecaption" | "inactivecaption" | "threedshadow" | "threeddarkshadow" | "windowframe" => {
-                    if matches!(n.as_str(), "buttonface" | "threedface" | "buttonshadow" | "buttonhighlight") { (0xefefef, 0x6b6b6b) } else { (0x767676, 0x858585) }
-                }
-                "buttontext" => (0, 0xffffff),
-                "buttonborder" => (0x000000, 0x858585),
+                "activetext" | "-webkit-activelink" => (0xff0000, 0xff0000),
+                "buttonface" | "threedface" | "buttonshadow" | "buttonhighlight" => (0xefefef, 0x6b6b6b),
                 "field" => (0xffffff, 0x3b3b3b),
-                "fieldtext" => (0, 0xffffff),
-                "highlight" | "selecteditem" => (0x0078d7, 0x0078d7),
-                "highlighttext" | "selecteditemtext" => (0xffffff, 0xffffff),
+                "highlight" => return Some(Color { a: 0.8, ..Color::rgb8(0, 65, 198) }),
+                "selecteditem" => (0x1967d2, 0x99c8ff),
+                "highlighttext" | "accentcolortext" => (0xffffff, 0xffffff),
+                "selecteditemtext" => (0xffffff, 0x3b3b3b),
                 "mark" => (0xffff00, 0xffff00),
                 "marktext" => (0, 0),
                 "graytext" | "inactivecaptiontext" => (0x808080, 0x808080),
-                "accentcolor" => (0x0075ff, 0x99c8ff),
-                "accentcolortext" => (0xffffff, 0),
-                "background" | "window" | "menu" | "infobackground" | "appworkspace" => (0xffffff, 0x121212),
+                "accentcolor" => (0x0075ff, 0x0075ff),
                 _ => return None,
             };
             let v: u32 = if cx.dark { d } else { l };

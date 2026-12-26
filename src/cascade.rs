@@ -1819,6 +1819,9 @@ impl<'a> Cascade<'a> {
                     match &src {
                         Some(s) => {
                             copy::copy(st, s, &n);
+                            if k == "inherit" {
+                                self.own_color(st, s, &n, cx)
+                            }
                         }
                         None => self.unset(st, &n, parent),
                     }
@@ -1826,9 +1829,31 @@ impl<'a> Cascade<'a> {
                 return;
             }
         }
-        if !props::apply(st, name, v, cx) && d.has_var {
+        let ok = props::apply(st, name, v, cx);
+        if name != "color" && (st.cur_decls.is_some() || uses_current(v)) {
+            let phys = props::physical(name, st);
+            let mut l = st.cur_decls.take().map_or(vec![], |l| (*l).clone());
+            let names = names_of(phys.as_deref().unwrap_or(name));
+            l.retain(|x| !names.contains(&x.0));
+            if uses_current(v) {
+                l.push((phys.as_deref().unwrap_or(name).into(), Rc::new(v.to_vec())))
+            }
+            st.cur_decls = (!l.is_empty()).then(|| Rc::new(l))
+        }
+        if !ok && d.has_var {
             self.unset(st, name, parent)
         }
+    }
+    /// Reprend d'un parent `s` une valeur en currentcolor : elle suit la couleur de l'enfant.
+    fn own_color(&self, st: &mut Style, s: &Style, n: &str, cx: &Cx) {
+        let Some(x) = s.cur_decls.iter().flat_map(|l| l.iter()).rev().find(|x| names_of(&x.0).iter().any(|k| **k == *n)) else { return };
+        let mut t = s.clone();
+        t.color = st.color;
+        props::apply(&mut t, &x.0, &x.1, cx);
+        copy::copy(st, &t, n);
+        let mut l = st.cur_decls.take().map_or(vec![], |l| (*l).clone());
+        l.push(x.clone());
+        st.cur_decls = Some(Rc::new(l))
     }
     fn unset(&self, st: &mut Style, name: &str, parent: &Rc<Style>) {
         let phys = props::physical(name, st);
@@ -2457,5 +2482,14 @@ pub fn cq_units(s: &str) -> bool {
     s.match_indices("cq").any(|(i, _)| {
         let b = s.as_bytes();
         i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.') && matches!(b.get(i + 2), Some(b'w' | b'h' | b'i' | b'b' | b'm')) && !b.get(i + 3).is_some_and(|c| c.is_ascii_alphanumeric() && !matches!(b.get(i + 3..i + 5), Some(b"in" | b"ax")))
+    })
+}
+
+/// La valeur dépend-elle de la couleur du texte ?
+fn uses_current(v: &[T]) -> bool {
+    v.iter().any(|t| match t {
+        T::Ident(n) => n.eq_ignore_ascii_case("currentcolor"),
+        T::Func(_, a) => uses_current(a),
+        _ => false,
     })
 }
