@@ -716,6 +716,19 @@ impl<'a> L<'a> {
                 same.insert(b.id);
             }
         }
+        // Boîtes refaites pour une couleur ou une ombre : leurs calculs valent encore
+        let mut inks = Inks::default();
+        if let Some(r) = o.root.as_ref().filter(|r| !Rc::ptr_eq(r, root)) {
+            inks.pair(r, root)
+        }
+        let mut again = vec![];
+        for (id, (_, b)) in &inks.boxes {
+            if o.cbor.contains_key(id) || o.odd.contains(id) {
+                continue;
+            }
+            let whole = |l: &Vec<(BKey, Rc<Frag>)>| l.iter().filter(|x| x.0[7] & 16 == 0).map(|x| Some((x.0, inks.frag(&x.1, None)?))).collect::<Option<Vec<_>>>();
+            again.push((b.id, o.cache.get(id).and_then(whole), o.calm.get(id).copied(), o.mmc.get(id).copied(), o.tmc.get(id).cloned()))
+        }
         // Une cellule aux bordures fusionnées dépend de ses voisines
         for id in o.cbor.keys().chain(old.iter().filter(|i| !same.contains(i))).chain(&o.odd) {
             o.cache.remove(id);
@@ -736,6 +749,12 @@ impl<'a> L<'a> {
             if let Some(k) = o.known.get_mut(id) {
                 *k = None
             }
+        }
+        for (id, cache, calm, mmc, tmc) in again {
+            cache.map(|v| o.cache.insert(id, v));
+            calm.map(|v| o.calm.insert(id, v));
+            mmc.map(|v| o.mmc.insert(id, v));
+            tmc.map(|v| o.tmc.insert(id, v));
         }
         for b in &fresh {
             if o.known.len() <= b.id {
@@ -4218,6 +4237,103 @@ fn has_span(b: &Bx) -> bool {
     b.kids.iter().any(|k| !k.oof() && !k.floating() && ((k.st.col_span && !k.inline_level()) || (matches!(k.k, K::Box) && !bfc_root(k) && !L::fixed_cb(&k.st) && has_span(k))))
 }
 /// Copie superficielle d'un fragment (les enfants sont partagés, la liste des positionnés est à soi).
+/// Boîtes d'avant et de maintenant qui ne diffèrent que par ce qui se peint, avec tous leurs descendants.
+#[derive(Default)]
+struct Inks {
+    boxes: HashMap<usize, (B, B)>,
+    /// Styles déjà comparés
+    styles: HashMap<(usize, usize), bool>,
+    /// Fragments déjà repris
+    frags: RefCell<HashMap<usize, Option<Rc<Frag>>>>,
+}
+impl Inks {
+    /// Cherche ces boîtes sous `a` et `b`. Les parents dont le reste a changé n'en sont pas.
+    fn pair(&mut self, a: &B, b: &B) {
+        if !self.same(a, b) && a.node == b.node && a.kids.len() == b.kids.len() {
+            for (x, y) in a.kids.iter().zip(&b.kids) {
+                if !Rc::ptr_eq(x, y) {
+                    self.pair(x, y)
+                }
+            }
+        }
+    }
+    fn same(&mut self, a: &B, b: &B) -> bool {
+        if Rc::ptr_eq(a, b) {
+            return true;
+        }
+        let r = a.id != b.id
+            && a.node == b.node
+            && match (&a.k, &b.k) {
+                (K::Box, K::Box) | (K::Inline, K::Inline) | (K::Br, K::Br) => true,
+                (K::Text(x), K::Text(y)) => x == y,
+                _ => false,
+            }
+            && a.fl.is_none()
+            && b.fl.is_none()
+            && a.ctl.is_none()
+            && b.ctl.is_none()
+            && a.wrap.is_empty()
+            && b.wrap.is_empty()
+            && a.shell.is_none()
+            && b.shell.is_none()
+            && !a.st.display.table_part()
+            && (a.anon, a.edges, a.legend, a.lent, a.letter, a.root, a.of, a.mark, a.src) == (b.anon, b.edges, b.legend, b.lent, b.letter, b.root, b.of, b.mark, b.src)
+            && a.kids.len() == b.kids.len()
+            && a.marker.is_some() == b.marker.is_some()
+            && self.style(&a.st, &b.st)
+            && a.kids.iter().zip(&b.kids).chain(a.marker.iter().zip(&b.marker)).all(|(a, b)| self.same(a, b));
+        if r {
+            self.boxes.insert(a.id, (a.clone(), b.clone()));
+        }
+        r
+    }
+    fn style(&mut self, a: &Rc<Style>, b: &Rc<Style>) -> bool {
+        if Rc::ptr_eq(a, b) {
+            return true;
+        }
+        let k = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+        if let Some(r) = self.styles.get(&k) {
+            return *r;
+        }
+        // Comparer deux styles en entier est long : au-delà, refaire la mise en page vaut mieux
+        let r = self.styles.len() < 24 && a.same_layout(b);
+        self.styles.insert(k, r);
+        r
+    }
+    /// Le fragment tel que la mise en page l'aurait refait, si rien d'autre que des couleurs ne l'en sépare.
+    fn frag(&self, f: &Rc<Frag>, up: Option<&(B, B)>) -> Option<Rc<Frag>> {
+        let k = Rc::as_ptr(f) as usize;
+        if let Some(r) = self.frags.borrow().get(&k) {
+            return r.clone();
+        }
+        let r = self.frag_new(f, up);
+        self.frags.borrow_mut().insert(k, r.clone());
+        r
+    }
+    fn frag_new(&self, f: &Rc<Frag>, up: Option<&(B, B)>) -> Option<Rc<Frag>> {
+        let to = match &f.bx {
+            Some(b) => match self.boxes.get(&b.id) {
+                Some(p) if Rc::ptr_eq(&p.0, b) => Some(p),
+                None if b.id < 1 << 28 => return Some(f.clone()),
+                _ => return None,
+            },
+            None => None,
+        };
+        // Filets, traits et positionnés tiennent leurs propres couleurs ou leurs propres boîtes
+        if !(f.rules.is_empty() && f.bars.is_empty() && f.cborders.is_empty() && f.cellbg.is_empty() && f.oof.borrow().is_empty()) || f.void.is_some() {
+            return None;
+        }
+        // Une ligne a le style de son bloc
+        let from = to.or(up).filter(|p| Rc::ptr_eq(&p.0.st, &f.st))?;
+        let mut g = Rc::try_unwrap(dup(f)).ok()?;
+        g.st = from.1.st.clone();
+        g.bx = to.map(|p| p.1.clone());
+        for k in &mut g.kids {
+            k.f = self.frag(&k.f, Some(from))?
+        }
+        Some(Rc::new(g))
+    }
+}
 pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
     Rc::new(Frag {
         bx: f.bx.clone(),

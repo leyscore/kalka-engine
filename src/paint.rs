@@ -67,6 +67,8 @@ struct Env {
     /// Les décalages et transformations déplacent les colonnes avec le contenu.
     base: Clip,
     cols: Rc<Vec<(Rect, Rect)>>,
+    /// Dans des colonnes, même sorti de leur découpe : chaque fragment y est parcouru une fois par colonne
+    split: bool,
     /// Bloc conteneur, pour les tracés de mouvement seulement
     room: Option<(Rect, Rc<Frag>)>,
 }
@@ -151,7 +153,7 @@ struct Key {
 }
 impl Key {
     fn of(e: &Env, ctx: bool) -> Option<Key> {
-        let plain = e.decos.is_empty() && e.cols.is_empty() && e.persp.is_none() && !e.p3d && e.inside && e.clip.m.is_none() && e.base.m.is_none();
+        let plain = e.decos.is_empty() && e.cols.is_empty() && !e.split && e.persp.is_none() && !e.p3d && e.inside && e.clip.m.is_none() && e.base.m.is_none();
         plain.then(|| Key { clip: e.clip.r, base: e.base.r, port: e.port.arr(), cb: e.cb.arr(), flags: (e.cbh, e.cdir, e.cwm, ctx) })
     }
 }
@@ -979,7 +981,7 @@ impl<'a> Painter<'a> {
     fn page2(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         self.base.set(*m);
         let vp = Rect::new(0.0, 0.0, self.vw, self.vh);
-        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, itop: 0.0, flow: 0, base: clip.clone(), cols: Rc::default(), room: None };
+        let env = Env { line: 0, clip: clip.clone(), decos: Rc::default(), persp: None, p3d: false, par: None, cb: vp, cbh: true, cdir: f.st.dir, cwm: f.st.wm, port: vp, cur: 0, inside: self.solo.as_ref().is_none_or(|s| s.has(f)), lbase: 0.0, itop: 0.0, flow: 0, base: clip.clone(), cols: Rc::default(), split: false, room: None };
         if let Some(c) = self.canvas {
             // Le fond se cale sur la boîte de la racine
             if let Some(s) = self.find(f, c, x, y).filter(|s| self.solo.as_ref().is_none_or(|o| o.has(&s.0))) {
@@ -1061,6 +1063,7 @@ impl<'a> Painter<'a> {
             }
             let mut e = env.clone();
             e.cols = Rc::default();
+            e.split = true;
             e.refit(&self.cur_m(), self.probe.is_some());
             lone = Some(e)
         }

@@ -1410,6 +1410,21 @@ impl Style {
             )
             && self.vars.same(&o.vars)
     }
+    /// Même mise en page : seules des couleurs ou des ombres diffèrent.
+    pub fn same_layout(&self, o: &Style) -> bool {
+        if self.bgc.is_clear() != o.bgc.is_clear() || self.bshadow.is_empty() != o.bshadow.is_empty() {
+            return false;
+        }
+        let mut s = self.clone();
+        s.color = o.color.clone();
+        s.bgc = o.bgc.clone();
+        s.bshadow = o.bshadow.clone();
+        for (a, b) in s.border.iter_mut().zip(&o.border) {
+            a.c = b.c.clone()
+        }
+        // Aucun champ n'échappe à l'écriture complète, même ajouté plus tard
+        format!("{s:?}") == format!("{o:?}")
+    }
     /// Remet les propriétés non héritées à leur valeur initiale.
     pub fn reset_own(&mut self, i: &Style) {
         thread_local! {
