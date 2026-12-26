@@ -3274,21 +3274,24 @@ impl<'a> Painter<'a> {
         }
         let m = *m;
         let mut area = *area;
-        let pos = if l.fixed && !self.moved.get() {
-            Rect::new(0.0, 0.0, self.vw, self.vh)
+        let within = |s: Rect| match l.origin {
+            BoxRef::Border => s,
+            BoxRef::Content => s.inset(std::array::from_fn(|i| bor[i] + pad[i])),
+            _ => s.inset(bor),
+        };
+        // Zone de placement calée au pixel, la même avec ses fractions, et le cadre d'où elle se mesure
+        let (pos, exact, from) = if l.fixed && !self.moved.get() {
+            let v = Rect::new(0.0, 0.0, self.vw, self.vh);
+            (v, v, v)
         } else if let Some(z) = self.inside.get().filter(|_| l.local) {
-            match l.origin {
+            let v = match l.origin {
                 BoxRef::Border => z.inset(bor.map(|b| -b)),
                 BoxRef::Content => z.inset(pad),
                 _ => z,
-            }
+            };
+            (v, v, v)
         } else {
-            let s = snap(r);
-            match l.origin {
-                BoxRef::Border => s,
-                BoxRef::Content => s.inset(std::array::from_fn(|i| bor[i] + pad[i])),
-                _ => s.inset(bor),
-            }
+            (within(snap(r)), within(*r), *r)
         };
         if matches!(l.clip, BoxRef::Padding | BoxRef::Content) && shape.is_none() && area.w < 1e5 {
             let s = snap(r);
@@ -3315,7 +3318,7 @@ impl<'a> Painter<'a> {
             }
         };
         let (mut tw, mut th) = match &l.size {
-            BgSize::Len(w, h) => concrete(w.as_ref().map(|w| w.get(pw).max(0.0)), h.as_ref().map(|h| h.get(ph).max(0.0))),
+            BgSize::Len(w, h) => concrete(w.as_ref().map(|w| w.get(exact.w).max(0.0)), h.as_ref().map(|h| h.get(exact.h).max(0.0))),
             k => match ir {
                 None => (pw, ph),
                 Some(a) => {
@@ -3352,49 +3355,71 @@ impl<'a> Painter<'a> {
             }
             th = k
         }
-        let axis = |rep: Rep, p: &LP, area: f32, t: f32| -> (f32, Option<f32>) {
-            let o = p.get(area - t);
+        // Une image seule garde ses fractions jusqu'au bout : son départ et sa taille s'arrondissent chacun de leur côté.
+        // Rend le début du carreau, son pas s'il se répète, ce qui se peint, et l'étirement qui remplit les pixels entiers.
+        let axis = |rep: Rep, p: &LP, (at, area): (f32, f32), (xat, xarea): (f32, f32), (from, wide): (f32, f32), t: f32| -> (f32, Option<f32>, Option<(f32, f32, f32)>) {
+            let n = (area / t + 1e-3).floor();
             match rep {
-                Rep::No => ((o + 0.5).floor(), None),
-                Rep::Space => {
-                    let n = (area / t + 1e-3).floor();
-                    if n >= 2.0 { (0.0, Some(t + (area - n * t) / (n - 1.0))) } else { ((o + 0.5).floor(), None) }
+                Rep::Space if n >= 2.0 => (at, Some(t + (area - n * t) / (n - 1.0)), None),
+                Rep::No | Rep::Space => {
+                    let o = crate::style::q(xat - from + p.get(xarea - t));
+                    let (x, hid) = if o > 0.0 { ((from + o + 0.5).floor(), 0.0) } else { ((from + 0.5).floor(), -o) };
+                    let left = t - hid;
+                    let w = (left + 0.5).floor().max(1.0f32.min(left));
+                    // Ce qui dépasse du cadre est coupé des deux côtés de l'arrondi
+                    let (ex, end) = (wide - o.max(0.0), (from + wide + 0.5).floor() - x);
+                    if ex > 0.0 && ex < left && end > 0.0 && end <= w { (x - hid, None, Some((x, end, ex))) } else { (x - hid, None, Some((x, w, left))) }
                 }
-                _ => (o, Some(t)),
+                _ => (at + p.get(area - t), Some(t), None),
             }
         };
-        let (ox, sx) = axis(l.repeat.0, &l.pos.0, pw, tw);
-        let (oy, sy) = axis(l.repeat.1, &l.pos.1, ph, th);
-        let (x, y) = (pos.x + ox, pos.y + oy);
+        // Un fond de page ou un masque sans coupe se peint au-delà du cadre
+        let far = |a: f32, b: f32, w: f32| if a < b - 1.0 { (a, f32::INFINITY) } else { (b, w) };
+        let (mut x, sx, kx) = axis(l.repeat.0, &l.pos.0, (pos.x, pw), (exact.x, exact.w), far(area.x, from.x, from.w), tw);
+        let (mut y, sy, ky) = axis(l.repeat.1, &l.pos.1, (pos.y, ph), (exact.y, exact.h), far(area.y, from.y, from.h), th);
         let mut a = area;
-        if sx.is_none() {
-            let e = (x + tw + 0.5).floor().max(x + 1.0f32.min(tw));
-            let (l, r) = (a.x.max(x), a.r().min(e));
+        if let Some((s, w, _)) = kx {
+            let (l, r) = (a.x.max(s), a.r().min(s + w));
             a.x = l;
             a.w = r - l
         }
-        if sy.is_none() {
-            let e = (y + th + 0.5).floor().max(y + 1.0f32.min(th));
-            let (t, b) = (a.y.max(y), a.b().min(e));
+        if let Some((s, h, _)) = ky {
+            let (t, b) = (a.y.max(s), a.b().min(s + h));
             a.y = t;
             a.h = b - t
         }
         if a.empty() {
             return;
         }
-        if let (Img::Url(u), None, None) = (&l.image, sx, sy) {
+        let stretch = match (kx, ky) {
+            (Some((s, w, u)), Some((t, h, v))) => {
+                let (i, j) = (w / u, h / v);
+                Some((s - (s - x) * i, t - (t - y) * j, i, j))
+            }
+            _ => None,
+        };
+        if let (Img::Url(u), Some((x, y, i, j))) = (&l.image, stretch) {
             if let Some(Image::Svg(s)) = self.res.image(u).as_deref() {
-                // Très agrandi, un dessin se peint sur place : il ne tiendrait pas en mémoire
-                if tw as f64 * th as f64 * (m.scale_of() as f64).powi(2) > 3e7 && blend == Blend::Normal {
+                // Un dessin se peint sur place s'il tombe entre deux pixels, ou si, très agrandi, il ne tiendrait pas en mémoire
+                let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+                let ((p, q), (r, b)) = (m.at(x, y), m.at(x + tw * i, y + th * j));
+                let odd = !(whole(p) && whole(q) && whole(r) && whole(b));
+                if blend == Blend::Normal && (odd || tw as f64 * th as f64 * (m.scale_of() as f64).powi(2) > 3e7) {
                     let mut c = clip.rect(&m, &a);
                     if let Some(s) = shape {
                         c = c.path(&m, &s.path(), false)
                     }
-                    return s.draw(self, out, &m, &c, &Rect::new(x, y, tw, th), st.zoom);
+                    let m = m.mul(&H::new(i, 0.0, 0.0, j, x, y));
+                    return s.draw(self, out, &m, &c, &Rect::new(0.0, 0.0, tw, th), st.zoom);
                 }
             }
         }
-        let Some(src) = self.src(&l.image, tw, th, &m, st) else { return };
+        let Some(mut src) = self.src_for(&l.image, tw, th, &m, st, stretch.is_none()) else { return };
+        if let (Src::Bmp(_, ku, kv, _), Some((px, py, i, j))) = (&mut src, stretch) {
+            (x, y) = (px, py);
+            (*ku, *kv) = (*ku / i, *kv / j);
+            (tw, th) = (tw * i, th * j)
+        }
         let Some(inv) = m.inv() else { return };
         // Une image non répétée remplit son rectangle calé au pixel
         // Un seul carreau couvre tout : ses bords ne se mélangent pas à ceux d'en face
@@ -3434,6 +3459,10 @@ impl<'a> Painter<'a> {
     }
     /// Prépare une image pour un rectangle w × h.
     pub fn src(&self, i: &Img, w: f32, h: f32, m: &H, st: &Style) -> Option<Src> {
+        self.src_for(i, w, h, m, st, false)
+    }
+    /// `many` : le carreau se répète ; un dessin y est alors préparé un peu plus grand, au pixel entier suivant.
+    fn src_for(&self, i: &Img, w: f32, h: f32, m: &H, st: &Style, many: bool) -> Option<Src> {
         let near = st.img_render == ImgRender::Pixelated;
         Some(match i {
             Img::None => return None,
@@ -3443,7 +3472,8 @@ impl<'a> Painter<'a> {
                 Image::Bitmap(b) => Tile::bmp(b, w, h, m, near),
                 Image::Svg(s) => {
                     let k = m.scale_of().clamp(0.01, 20.0);
-                    let (pw, ph) = (((w * k).round().max(1.0)) as u32, ((h * k).round().max(1.0)) as u32);
+                    let near = |v: f32| (if many { (v - 1e-3).ceil() } else { v.round() }).max(1.0) as u32;
+                    let (pw, ph) = (near(w * k), near(h * k));
                     if pw as u64 * ph as u64 > 80_000_000 {
                         return None;
                     }
@@ -3457,7 +3487,7 @@ impl<'a> Painter<'a> {
                     Src::Bmp(b.clone(), b.w as f32 / w, b.h as f32 / h, false)
                 }
             },
-            Img::Dense(i, _) => return self.src(i, w, h, m, st),
+            Img::Dense(i, _) => return self.src_for(i, w, h, m, st, many),
             Img::CrossFade(v) => {
                 let (pw, ph) = (w.ceil().max(1.0) as i32, h.ceil().max(1.0) as i32);
                 if pw as i64 * ph as i64 > 50_000_000 {
