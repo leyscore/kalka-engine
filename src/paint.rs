@@ -2297,7 +2297,7 @@ impl<'a> Painter<'a> {
             }
             let mut taint = false;
             for z in st.filter.iter() {
-                l = self.filter(l, z, &h, &size, &st, taint);
+                l = self.filter(l, z, &h, &size, taint);
                 taint |= matches!(z, Filter::Drop(_))
             }
             if mask {
@@ -2330,7 +2330,7 @@ impl<'a> Painter<'a> {
         let c = Clip { r: l.bounds(), m: None };
         self.inside(&mut l, f, x, y, env, &M4_of(&q), c.clone(), c);
         for z in st.filter.iter() {
-            l = self.filter(l, z, &q, &size, st, false)
+            l = self.filter(l, z, &q, &size, false)
         }
         let m = h.mul(&H::sc(1.0 / s, 1.0 / s)).mul(&H::tr(l.x as f32, l.y as f32));
         let r = Rect::new(0.0, 0.0, l.w as f32, l.h as f32);
@@ -2637,7 +2637,7 @@ impl<'a> Painter<'a> {
         }
         Some((l, c))
     }
-    pub fn filter(&self, l: Layer, f: &Filter, h: &H, r: &Rect, st: &Style, taint: bool) -> Layer {
+    pub fn filter(&self, l: Layer, f: &Filter, h: &H, r: &Rect, taint: bool) -> Layer {
         match f {
             Filter::Url(u) => crate::svg::filter(self, u, l, h, r, false, taint),
             f => crate::fx::simple(l, f, h),
