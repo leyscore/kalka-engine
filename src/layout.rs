@@ -18,6 +18,16 @@ pub struct Ax {
     pub is: usize,
     pub ie: usize,
 }
+/// Side obtained through an aspect ratio. Chromium divides whole 64ths: a result one rounding
+/// error away from a 64th (1000 / (1600 / 380) = 237.49997) is that 64th.
+fn near(x: f32) -> f32 {
+    let k = (x as f64 * 64.0).round() / 64.0;
+    if (x as f64 - k).abs() <= x.abs() as f64 * 1.5e-7 { k as f32 } else { x }
+}
+fn by_ratio(x: f32) -> f32 {
+    q(near(x))
+}
+
 impl Ax {
     pub fn new(wm: Wm, dir: Dir) -> Ax {
         let (bs, be) = match wm {
@@ -1024,21 +1034,21 @@ impl<'a> L<'a> {
         let a = Ax::of(&b.st);
         let r = if b.st.wm.vertical() { 1.0 / r } else { r };
         if bb {
-            return q(h * r);
+            return by_ratio(h * r);
         }
         let ib = sum(bo, a.is, a.ie) + sum(pa, a.is, a.ie);
         let hb = sum(bo, a.bs, a.be) + sum(pa, a.bs, a.be);
-        q((h - hb).max(0.0) * r) + ib
+        by_ratio((h - hb).max(0.0) * r) + ib
     }
     pub fn ratio_bs(&self, b: &Bx, w: f32, r: f32, bb: bool, bo: &[f32; 4], pa: &[f32; 4]) -> f32 {
         let a = Ax::of(&b.st);
         let r = if b.st.wm.vertical() { 1.0 / r } else { r };
         if bb {
-            return q(w / r);
+            return by_ratio(w / r);
         }
         let ib = sum(bo, a.is, a.ie) + sum(pa, a.is, a.ie);
         let hb = sum(bo, a.bs, a.be) + sum(pa, a.bs, a.be);
-        q((w - ib).max(0.0) / r) + hb
+        by_ratio((w - ib).max(0.0) / r) + hb
     }
     /// Height (border box) known before layout, without the min and max bounds.
     pub fn bs_of(&self, b: &Bx, s: &Size, cs: &Cs, content: Option<f32>) -> Option<f32> {
@@ -1201,8 +1211,8 @@ impl<'a> L<'a> {
         let ratio = ra.map(|r| if v { 1.0 / r.0 } else { r.0 });
         let bb = ra.is_some_and(|r| r.1);
         // Goes from one dimension to the other, as a border box
-        let to_h = |w: f32| ratio.map(|r| if bb { w / r } else { (w - pi).max(0.0) / r + pbk });
-        let to_w = |h: f32| ratio.map(|r| if bb { h * r } else { (h - pbk).max(0.0) * r + pi });
+        let to_h = |w: f32| ratio.map(|r| if bb { near(w / r) } else { near((w - pi).max(0.0) / r) + pbk });
+        let to_w = |h: f32| ratio.map(|r| if bb { near(h * r) } else { near((h - pbk).max(0.0) * r) + pi });
         let intr = |s: &Size| matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content | Size::FitLen(_));
         let ws = sz(st, v);
         let hs = sz(st, !v);

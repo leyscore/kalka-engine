@@ -1508,12 +1508,12 @@ impl<'a> Builder<'a> {
     /// Image that could not be read: a placeholder and the alternative text.
     fn missing(&self, n: NodeId, st: &Rc<Style>, alt: &str, src: bool, quirks: bool) -> Option<Vec<B>> {
         // Without a doctype, a single given side is worth both
-        let mut st = st.clone();
-        if quirks && st.width.is_auto() != st.height.is_auto() && st.aspect.is_none() {
-            let s = Rc::make_mut(&mut st);
+        let mut fit = st.clone();
+        if quirks && st.width.is_auto() != st.height.is_auto() {
+            let s = Rc::make_mut(&mut fit);
             if s.width.is_auto() { s.width = s.height.clone() } else { s.height = s.width.clone() }
         }
-        let st = &st;
+        let st = if st.aspect.is_none() { &fit } else { st };
         let z = st.zoom;
         let hollow = |w: f32, h: f32| K::Repl(Rc::new(Repl { k: RK::Empty, w: Some(w), h: Some(h), ratio: None, view: None, over: None }));
         let nothing = || Some(vec![Rc::new(self.bx(Some(n), st.clone(), hollow(0.0, 0.0), vec![]))]);
@@ -1543,7 +1543,7 @@ impl<'a> Builder<'a> {
             // One free side, held by `aspect-ratio`: the placeholder then counts in the height
             let free = st.width.is_auto() || st.height.is_auto();
             if !free {
-                (s.ovx, s.ovy) = (Overflow::Hidden, Overflow::Hidden)
+                (s.ovx, s.ovy, s.ov_clip_margin) = (Overflow::Clip, Overflow::Clip, (BoxRef::Content, 0.0))
             }
             let s = Rc::new(s);
             let mut bs = Style::child_of(&s, &self.c.init);
@@ -1552,15 +1552,13 @@ impl<'a> Builder<'a> {
                 for b in bs.border.iter_mut() {
                     *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
                 }
-                bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
+                bs.padding = [LP::Px(z), LP::Px(z), LP::Px(z), LP::Px(z)];
             }
             bs.border_box = true;
             (bs.ovx, bs.ovy) = (Overflow::Hidden, Overflow::Hidden);
-            (bs.width, bs.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)));
-            if free {
-                // The frame takes the written sizes
-                (bs.width, bs.height, bs.min_w, bs.max_w, bs.min_h, bs.max_h) = (st.width.clone(), st.height.clone(), st.min_w.clone(), st.max_w.clone(), st.min_h.clone(), st.max_h.clone())
-            }
+            // The frame takes the written sizes again, inside the image's own box: with a
+            // padding counted in the size, or a percentage, it is cut or falls short
+            (bs.width, bs.height, bs.max_w, bs.max_h) = (fit.width.clone(), fit.height.clone(), fit.max_w.clone(), fit.max_h.clone());
             let bs = Rc::new(bs);
             let mut kids = vec![];
             if !bare && (src || !alt.is_empty()) {

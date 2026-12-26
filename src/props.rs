@@ -97,40 +97,48 @@ thread_local! {
 impl<'a> Cx<'a> {
     fn unit(&self, st: &Style, v: f32, u: &str) -> Option<(f32, Ty)> {
         let z = st.zoom;
+        // Products are made in double precision from the number as written, as in Chromium:
+        // `9.9vw` of 390 is 38.61, not 38.609997, and fonts are cut to a hundredth of a pixel
+        let w = {
+            let x = (v as f64 * 1e5).round() / 1e5;
+            if x as f32 == v { x } else { v as f64 }
+        };
+        let by = |x: f32| (w * x as f64) as f32;
         let abs = |x: f32| Some((x * z, Ty::Len));
+        let pc = |x: f32| Some(((w * (x as f64 / 100.0) * z as f64) as f32, Ty::Len));
         let fm = |i: usize, s: &Style| (self.metrics)(s)[i];
         match u {
             "px" => abs(v),
-            "em" | "__qem" => Some((v * st.font_size, Ty::Len)),
-            "rem" => Some((v * self.root_fs * z, Ty::Len)),
-            "ex" => Some((v * fm(0, st), Ty::Len)),
-            "ch" => Some((v * fm(1, st), Ty::Len)),
-            "cap" => Some((v * fm(2, st), Ty::Len)),
-            "ic" => Some((v * fm(3, st), Ty::Len)),
-            "lh" => Some((v * self.lh(st), Ty::Len)),
-            "rlh" => Some((v * self.root_lh, Ty::Len)),
-            "rex" => Some((v * ROOT_M.get()[0] * z, Ty::Len)),
-            "rch" => Some((v * ROOT_M.get()[1] * z, Ty::Len)),
-            "rcap" => Some((v * ROOT_M.get()[2] * z, Ty::Len)),
-            "ric" => Some((v * ROOT_M.get()[3] * z, Ty::Len)),
-            "vw" | "svw" | "lvw" | "dvw" => abs(v * self.vw / 100.0),
-            "vh" | "svh" | "lvh" | "dvh" => abs(v * self.vh / 100.0),
-            "vi" | "svi" | "lvi" | "dvi" => abs(v * if st.wm.vertical() { self.vh } else { self.vw } / 100.0),
-            "vb" | "svb" | "lvb" | "dvb" => abs(v * if st.wm.vertical() { self.vw } else { self.vh } / 100.0),
-            "vmin" | "svmin" | "lvmin" | "dvmin" => abs(v * self.vw.min(self.vh) / 100.0),
-            "vmax" | "svmax" | "lvmax" | "dvmax" => abs(v * self.vw.max(self.vh) / 100.0),
-            "cqw" => abs(v * self.cq.0 / 100.0),
-            "cqh" => abs(v * self.cq.1 / 100.0),
-            "cqi" => abs(v * if st.wm.vertical() { self.cq.1 } else { self.cq.0 } / 100.0),
-            "cqb" => abs(v * if st.wm.vertical() { self.cq.0 } else { self.cq.1 } / 100.0),
-            "cqmin" => abs(v * self.cq.0.min(self.cq.1) / 100.0),
-            "cqmax" => abs(v * self.cq.0.max(self.cq.1) / 100.0),
-            "cm" => abs(v * 96.0 / 2.54),
-            "mm" => abs(v * 96.0 / 25.4),
-            "q" => abs(v * 96.0 / 101.6),
-            "in" => abs(v * 96.0),
-            "pt" => abs(v * 96.0 / 72.0),
-            "pc" => abs(v * 16.0),
+            "em" | "__qem" => Some((by(st.font_size), Ty::Len)),
+            "rem" => Some((by(self.root_fs * z), Ty::Len)),
+            "ex" => Some((by(fm(0, st)), Ty::Len)),
+            "ch" => Some((by(fm(1, st)), Ty::Len)),
+            "cap" => Some((by(fm(2, st)), Ty::Len)),
+            "ic" => Some((by(fm(3, st)), Ty::Len)),
+            "lh" => Some((by(self.lh(st)), Ty::Len)),
+            "rlh" => Some((by(self.root_lh), Ty::Len)),
+            "rex" => Some((by(ROOT_M.get()[0] * z), Ty::Len)),
+            "rch" => Some((by(ROOT_M.get()[1] * z), Ty::Len)),
+            "rcap" => Some((by(ROOT_M.get()[2] * z), Ty::Len)),
+            "ric" => Some((by(ROOT_M.get()[3] * z), Ty::Len)),
+            "vw" | "svw" | "lvw" | "dvw" => pc(self.vw),
+            "vh" | "svh" | "lvh" | "dvh" => pc(self.vh),
+            "vi" | "svi" | "lvi" | "dvi" => pc(if st.wm.vertical() { self.vh } else { self.vw }),
+            "vb" | "svb" | "lvb" | "dvb" => pc(if st.wm.vertical() { self.vw } else { self.vh }),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => pc(self.vw.min(self.vh)),
+            "vmax" | "svmax" | "lvmax" | "dvmax" => pc(self.vw.max(self.vh)),
+            "cqw" => pc(self.cq.0),
+            "cqh" => pc(self.cq.1),
+            "cqi" => pc(if st.wm.vertical() { self.cq.1 } else { self.cq.0 }),
+            "cqb" => pc(if st.wm.vertical() { self.cq.0 } else { self.cq.1 }),
+            "cqmin" => pc(self.cq.0.min(self.cq.1)),
+            "cqmax" => pc(self.cq.0.max(self.cq.1)),
+            "cm" => abs((w * 96.0 / 2.54) as f32),
+            "mm" => abs((w * 96.0 / 25.4) as f32),
+            "q" => abs((w * 96.0 / 101.6) as f32),
+            "in" => abs((w * 96.0) as f32),
+            "pt" => abs((w * 96.0 / 72.0) as f32),
+            "pc" => abs((w * 16.0) as f32),
             "deg" => Some((v, Ty::Ang)),
             "grad" => Some((v * 0.9, Ty::Ang)),
             "rad" => Some((v.to_degrees(), Ty::Ang)),
@@ -2267,8 +2275,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "x-large" => 24.0 * z,
                     "xx-large" => 32.0 * z,
                     "xxx-large" | "-webkit-xxx-large" => 48.0 * z,
-                    "smaller" => pz / 1.2,
-                    "larger" => pz * 1.2,
+                    "smaller" => (pz as f64 / 1.2) as f32,
+                    "larger" => (pz as f64 * 1.2) as f32,
                     "math" => {
                         key = 0;
                         ab = cx.parent.fabs;
