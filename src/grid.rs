@@ -844,7 +844,7 @@ impl L<'_> {
         let w = self.isize(b, cs);
         let cw = (w - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie)).max(0.0);
         let (top, bot, start) = (bo[a.bs] + pa[a.bs], bo[a.be] + pa[a.be], bo[a.is] + pa[a.is]);
-        let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0)).or_else(|| self.ratio(b).filter(|_| !b.is_repl()).map(|(r, bb)| (self.ratio_bs(b, w, r, bb, &bo, &pa) - top - bot).max(0.0)));
+        let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0)).or_else(|| self.ratio(b).filter(|_| !b.is_repl()).map(|(r, bb)| (self.ratio_bs(b, w, r, bb, &bo, &pa) - top - bot).max(0.0))).or_else(|| (if wm.vertical() { st.ci_size.0 } else { st.ci_size.1 }).flatten().filter(|_| st.contain & 1 != 0));
         let hmin = (self.clamp_bs(b, 0.0, cs, None) - top - bot).max(0.0);
         let hmax = {
             let m = self.clamp_bs(b, 1e7, cs, None);

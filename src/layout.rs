@@ -919,6 +919,13 @@ impl<'a> L<'a> {
         } else {
             content
         };
+        let content = match (if v { b.st.ci_size.0 } else { b.st.ci_size.1 }).flatten() {
+            Some(x) if b.st.contain & 1 != 0 && (b.st.display.is_grid() || is_fieldset(b)) => {
+                let a = Ax::of(&b.st);
+                x + sum(&self.border(b), a.bs, a.be) + sum(&self.padding(b, cs.mp), a.bs, a.be)
+            }
+            _ => content,
+        };
         let c = Some(content);
         let mut h = match (s, self.ratio(b)) {
             // La hauteur automatique vient de la largeur, puis passe par calc-size()
@@ -982,8 +989,9 @@ impl<'a> L<'a> {
         let nath = nh.map(|h| h + pbk);
         let maxw = if intr(sz_max(st, v)) { f32::MAX } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
         let minw = if intr(sz_min(st, v)) { 0.0 } else { self.is_of(b, sz_min(st, v), cs, pi, mi).unwrap_or(0.0) }.max(pi);
-        let maxh = self.bs_of(b, sz_max(st, !v), cs, None).unwrap_or(f32::MAX);
-        let minh = self.bs_of(b, sz_min(st, !v), cs, None).unwrap_or(0.0).max(pbk);
+        let own = nh.map(|h| h + pbk);
+        let maxh = self.bs_of(b, sz_max(st, !v), cs, own).unwrap_or(f32::MAX);
+        let minh = self.bs_of(b, sz_min(st, !v), cs, own).unwrap_or(0.0).max(pbk);
         let cw = |w: f32| w.min(maxw).max(minw);
         let ch = |h: f32| h.min(maxh).max(minh);
         let (w, h) = match (w0, h0) {
@@ -1097,7 +1105,8 @@ impl<'a> L<'a> {
             let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && r.ratio.is_some());
             let w = self.repl_size(&c, &cs).0 - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
             if ratio_only && w == 0.0 {
-                return (0.0, 300.0);
+                // Sans largeur propre, il n'apporte rien ; une part du parent vaut 300 px
+                return (0.0, if matches!(sz(st, v), Size::Len(l) if l.has_pct()) { 300.0 } else { 0.0 });
             }
             return (w, w);
         }
