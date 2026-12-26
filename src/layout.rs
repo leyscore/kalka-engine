@@ -1357,8 +1357,9 @@ impl<'a> L<'a> {
             None => {
                 if ortho {
                     // Taille de bloc de l'enfant : il faut le mettre en page
-                    let av = if pv { self.vw } else { self.vh };
-                    let cs = Cs { shrink: true, ..Cs::new(av, None) };
+                    let av = self.mm_ph.get().unwrap_or(if pv { self.vw } else { self.vh });
+                    // Le bloc parent n'a pas encore de largeur : ses pourcentages valent zéro
+                    let cs = Cs { shrink: true, mp: 0.0, ..Cs::new(av, None) };
                     let f = self.layout_new(k, &cs);
                     let v = if pv { f.h } else { f.w };
                     (v, v)
@@ -1945,7 +1946,10 @@ impl<'a> L<'a> {
             self.put_marker(b, m, &mut asm, d.max(0.0), top, &mut base, &mut h, cs)
         }
         match b.ctl {
-            Some((Ctl::Check | Ctl::Radio | Ctl::Range | Ctl::Progress | Ctl::Meter, ..)) => base = Some((h, h)),
+            Some((Ctl::Check | Ctl::Radio | Ctl::Range | Ctl::Progress | Ctl::Meter, ..)) => {
+                let z = if st.wm == Wm::Vlr { 0.0 } else { h };
+                base = Some((z, z))
+            }
             Some((Ctl::Color, ..)) => {
                 let z = h - bot - 4.0 * st.zoom;
                 base = Some((z, z))
@@ -2354,8 +2358,10 @@ impl<'a> L<'a> {
                 h = crate::brk::taken(fr, pos, h)
             }
             // La dernière ligne de base d'un bloc défilant est le bas de sa marge
-            let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none()).then(|| f.bs(wm) + ma[kax.be]);
-            if let Some(bl) = f.base.or(low.filter(|_| st.display == Disp::Cell).map(|l| (l, l))) {
+            let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::FlowRoot) && k.ctl.is_none() && k.st.wm.vertical() == wm.vertical()).then(|| f.bs(wm) + ma[kax.be]);
+            // Un enfant qui s'écrit dans l'autre sens n'en donne pas
+            let along = k.st.wm.vertical() == wm.vertical();
+            if let Some(bl) = f.base.filter(|_| along).or(low.filter(|_| st.display == Disp::Cell).map(|l| (l, l))) {
                 let o = top + pos;
                 base = Some((base.map(|b| b.0).unwrap_or(o + bl.0), o + low.unwrap_or(bl.1)))
             }

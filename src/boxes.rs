@@ -262,7 +262,7 @@ impl<'a> Builder<'a> {
                 let t = Rc::make_mut(&mut b.st);
                 t.wm = s.wm;
                 t.dir = s.dir;
-                for k in b.kids.iter_mut().filter(|k| k.anon && k.node.is_none()) {
+                for k in b.kids.iter_mut().filter(|k| k.anon && k.node.is_none() && k.of.is_none()) {
                     let mut x = clone(k);
                     let t = Rc::make_mut(&mut x.st);
                     t.wm = s.wm;
@@ -546,7 +546,7 @@ impl<'a> Builder<'a> {
             match &self.c.dom.nodes[c].kind {
                 Kind::Text(t) if !t.is_empty() => {
                     let s: &Rc<Style> = tst.get_or_init(|| self.anon_style(st, Disp::Inline));
-                    if st.combine && matches!(st.wm, Wm::Vrl | Wm::Vlr) && !t.trim_matches([' ', '\t', '\n', '\r', '\u{c}']).is_empty() {
+                    if st.combine && matches!(st.wm, Wm::Vrl | Wm::Vlr) && (st.display == Disp::Inline || !t.trim_matches([' ', '\t', '\n', '\r', '\u{c}']).is_empty()) {
                         o.push(self.combined(s, t, c));
                         continue;
                     }

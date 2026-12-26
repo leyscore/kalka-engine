@@ -271,7 +271,7 @@ impl Acc {
         } else {
             let (first, end) = (1.0 - u, v - (n - 1) as f32);
             // Colonnes du milieu, sans parcourir celles qui sont hors de l'image
-            let mid = (1 - i).clamp(1, n - 1)..(w - i).clamp(1, n - 1);
+            let mid = (-i).clamp(1, n - 1)..(w - i).clamp(1, n - 1);
             if n == 2 {
                 put(0, tri(first, dy));
                 put(1, full - tri(end, dy))
@@ -461,7 +461,7 @@ fn bands(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], eo: bool, many: bool) {
     }
     if y > top {
         on.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.k.total_cmp(&b.k)));
-        if on.windows(2).any(|w| cross(&w[0], &w[1])) {
+        if !many && on.windows(2).any(|w| cross(&w[0], &w[1])) {
             next = next.min(y + 0.25)
         }
     }

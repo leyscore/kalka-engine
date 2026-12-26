@@ -67,6 +67,11 @@ fn run() {
                 }
             }
             let d = one.chunks_exact(4).zip(many.chunks_exact(4)).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2)).count();
+            if std::env::var("OU").is_ok() {
+                for (i, (a, b)) in one.chunks_exact(4).zip(many.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2)).take(12) {
+                    eprintln!("{},{} {a:?} {b:?}", i % sw, i / sw)
+                }
+            }
             let mut f = 0;
             if scale == 1.0 {
                 let t = moteur::Tools::new(moteur::disk());
