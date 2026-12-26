@@ -22,6 +22,9 @@ pub struct Mask {
     pub a: Vec<u8>,
 }
 impl Mask {
+    pub fn bounds(&self) -> [i32; 4] {
+        [self.x, self.y, self.x + self.w, self.y + self.h]
+    }
     #[inline]
     pub fn at(&self, x: i32, y: i32) -> u32 {
         let (x, y) = (x - self.x, y - self.y);

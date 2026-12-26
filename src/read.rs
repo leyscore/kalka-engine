@@ -678,6 +678,13 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         "box-shadow" => join(&st.bshadow, ", ", |s| shadow(s, true)),
         "border-image-source" => image(&st.bimage.src),
         "mask-image" | "-webkit-mask-image" => if st.mask.is_empty() { "none".into() } else { join(&st.mask, ", ", |l| image(&l.image)) },
+        "border-shape" => match &st.border_shape {
+            None => "none".into(),
+            Some(v) => {
+                let base = if v.len() == 1 { [BoxRef::HalfBorder; 2] } else { [BoxRef::Border, BoxRef::Padding] };
+                v.iter().zip(base).map(|((s, b), d)| if *b == d { shape(s) } else { format!("{} {}", shape(s), b.name()) }).collect::<Vec<_>>().join(" ")
+            }
+        },
         "clip-path" => match &*st.clip_path {
             ClipPath::None => "none".into(),
             ClipPath::Url(u) => format!("url({})", quote(u)),

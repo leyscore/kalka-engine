@@ -437,7 +437,7 @@ impl Probe {
             v.to_bits().hash(&mut h)
         }
         c.r.hash(&mut h);
-        let flat = matches!(o, Op::Deco(..)) && st.kmask == KMask::None && !st.khole && m.0[1] == 0.0 && m.0[3] == 0.0 && m.0[6] == 0.0 && m.0[7] == 0.0 && f.bor == [0.0; 4] && st.bshadow.is_empty() && st.bimage.src == Img::None && st.bg.iter().all(|l| l.image == Img::None) && st.radius.iter().all(|r| r.0.is_zero() && r.1.is_zero()) && !(st.deco.under || st.deco.over || st.deco.through);
+        let flat = matches!(o, Op::Deco(..)) && st.kmask == KMask::None && !st.khole && m.0[1] == 0.0 && m.0[3] == 0.0 && m.0[6] == 0.0 && m.0[7] == 0.0 && f.bor == [0.0; 4] && st.bshadow.is_empty() && st.border_shape.is_none() && st.bimage.src == Img::None && st.bg.iter().all(|l| l.image == Img::None) && st.radius.iter().all(|r| r.0.is_zero() && r.1.is_zero()) && !(st.deco.under || st.deco.over || st.deco.through);
         let skin = flat.then(|| (h.finish(), !st.bgc.is_clear()));
         (r.w.to_bits(), r.h.to_bits()).hash(&mut h);
         match &f.k {
@@ -1185,7 +1185,9 @@ impl<'a> Painter<'a> {
                     pr.y = -1e6;
                     pr.h = 2e6
                 }
-                env.clip = if rr.square() || (cx != cy && !paint_c) { self.clip_rect(&env.clip, &pr) } else { self.clip_rr(&env.clip, &RRect { r: pr, ..rr.outset(mg) }) };
+                env.clip = if let Some(s) = self.shaped(f, x, y).filter(|_| paint_c || cx && cy) {
+                    self.shaped_clip(&s, &self.cur_m(), &env.clip)
+                } else if rr.square() || (cx != cy && !paint_c) { self.clip_rect(&env.clip, &pr) } else { self.clip_rr(&env.clip, &RRect { r: pr, ..rr.outset(mg) }) };
                 env.base = env.clip.clone();
                 if st.scrolls() {
                     env.port = pr
@@ -1428,6 +1430,9 @@ impl<'a> Painter<'a> {
                     for h in st.bshadow.iter().filter(|h| !h.inset && !h.color.is_clear()) {
                         r = r.union(&Rect::new(*x, *y, f.w, f.h).grow(h.spread + h.blur * 1.5).off(h.x, h.y))
                     }
+                    if let Some(s) = self.shaped(f, *x, *y) {
+                        r = r.union(&s.extent(st))
+                    }
                     if st.bimage.src != Img::None {
                         let o = st.bimage.outset.iter().zip(f.bor).map(|(o, b)| match o {
                             Ok(l) => l.raw(0.0),
@@ -1469,7 +1474,10 @@ impl<'a> Painter<'a> {
                 Op::Outline(f, x, y, c) => {
                     let off = f.st.outline_off.max(-f.w.min(f.h) / 2.0);
                     let w = (off + if f.st.outline_auto { 3.0 } else { f.st.outline.width() }).max(0.0);
-                    (f, *x, *y, c, Rect::new(*x, *y, f.w, f.h).grow(w), 2.0)
+                    {
+                        let r = self.shaped(f, *x, *y).map_or(Rect::new(*x, *y, f.w, f.h), |s| s.extent(&f.st));
+                        (f, *x, *y, c, r.grow(w), 2.0)
+                    }
                 }
             };
             let k = Rect::new(c.r[0] as f32, c.r[1] as f32, (c.r[2] - c.r[0]) as f32, (c.r[3] - c.r[1]) as f32);
@@ -1759,7 +1767,7 @@ impl<'a> Painter<'a> {
                 b = [b[0] - e, b[1] - e, b[2] + e, b[3] + e]
             }
             if !st.backdrop.is_empty() {
-                self.backdrop(out, &st, &r, &h, &clip)
+                self.backdrop(out, self.shaped(&f, r.x, r.y), &st, &r, &h, &clip)
             }
             let mut l = Layer::new(b);
             self.inside(&mut l, &f, x, y, &env, &m, env.cols.iter().fold(Clip { r: b, m: None }, |k, c| k.rect(&h, &c.0)), Clip { r: b, m: None });
@@ -1902,9 +1910,9 @@ impl<'a> Painter<'a> {
     }
 
     // ------------------------------------------------------------ effets
-    fn backdrop(&self, out: &mut Layer, st: &Style, r: &Rect, h: &H, clip: &Clip) {
+    fn backdrop(&self, out: &mut Layer, form: Option<crate::bshape::Shaped>, st: &Style, r: &Rect, h: &H, clip: &Clip) {
         let rr = rrect(st, &snap(r));
-        let c = if rr.square() { clip.rect(h, &rr.r) } else { clip.path(h, &rr.path(), false) }.cut(out.bounds());
+        let c = if let Some(s) = &form { self.shaped_outer(s, h, &clip.cut(out.bounds())) } else if rr.square() { clip.rect(h, &rr.r) } else { clip.path(h, &rr.path(), false) }.cut(out.bounds());
         if c.empty() {
             return;
         }
@@ -1997,10 +2005,11 @@ impl<'a> Painter<'a> {
             }
         }
     }
-    fn refbox(&self, f: &Frag, b: BoxRef, r: &Rect) -> RRect {
+    pub fn refbox(&self, f: &Frag, b: BoxRef, r: &Rect) -> RRect {
         let rr = rrect(&f.st, r);
         match b {
             BoxRef::Padding => rr.inset(f.bor),
+            BoxRef::HalfBorder => rr.inset(f.bor.map(|b| b / 2.0)),
             BoxRef::Content | BoxRef::Fill => rr.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])),
             BoxRef::Margin => {
                 let m = self.l.margin(&f.st, r.w);
@@ -2087,6 +2096,9 @@ impl<'a> Painter<'a> {
             return self.halted.set(true);
         }
         let open = b.node.is_some_and(|n| self.holes.contains(&n));
+        if let Some(s) = self.shaped(f, x, y).filter(|_| !(st.appearance && !st.themed && b.ctl.is_some())) {
+            return self.shaped_deco(out, f, &s, x, y, m, clip, !is_canvas && has_bg(st), open);
+        }
         // Ombres portées
         if !st.bshadow.is_empty() && !collapsed {
             for h in st.bshadow.iter().rev().filter(|h| !h.inset) {
@@ -2238,7 +2250,7 @@ impl<'a> Painter<'a> {
         let k = blur_mask(&k, sg, sg);
         out.mask(&k, &c, &solid(&h.color), Blend::Normal)
     }
-    fn bc(&self, st: &Style, i: usize) -> Color {
+    pub fn bc(&self, st: &Style, i: usize) -> Color {
         st.border[i].c.unwrap_or(st.color)
     }
     #[allow(clippy::too_many_arguments)]
@@ -2256,18 +2268,30 @@ impl<'a> Painter<'a> {
     }
     fn outline(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let st = &f.st;
+        if self.shaped_outline(out, f, x, y, m, clip) {
+            return;
+        }
         let r = snap(&Rect::new(x, y, f.w, f.h));
         let w = st.outline.width();
         let c = st.outline.c.unwrap_or(st.color);
         if st.outline_auto {
-            let q = rrect(st, &r).outset(1.0 + st.outline_off.max(-r.w.min(r.h) / 2.0));
+            // Le trait se pose sur le bord, ou sur la bordure s'il y en a une tout autour
+            let d = st.outline_off.max(-r.w.min(r.h) / 2.0) - if f.bor.iter().all(|b| *b > 0.0) { 1.0 } else { 0.0 };
+            let mut q = rrect(st, &r).widen(d);
+            let least = if st.appearance && f.bx.as_ref().is_some_and(|b| b.ctl.is_some()) { 2.0 } else { 3.0 };
+            for i in (0..4).filter(|i| q.shape[*i] == 2.0) {
+                let r = q.rad[i];
+                q.rad[i] = (r.0.max(least).min(q.r.w / 2.0), r.1.max(least).min(q.r.h / 2.0))
+            }
+            // Un liseré clair, à moitié caché dessous, le détache du fond
             let s = Stroke::new(2.0);
+            out.fill(m, &stroke(&q.widen(1.0).path(), &s, 0.05), false, clip, &solid(&HALO), Blend::Normal);
             out.fill(m, &stroke(&q.path(), &s, 0.05), false, clip, &solid(&c), Blend::Normal);
             return;
         }
         // Le contour extérieur garde au moins deux fois l'épaisseur du trait
         let (ox, oy) = (st.outline_off.max(-r.w / 2.0) + w, st.outline_off.max(-r.h / 2.0) + w);
-        let mut q = rrect(st, &r).outset(ox.max(oy));
+        let mut q = rrect(st, &r).widen(ox.max(oy));
         q.r = Rect { x: r.x - ox, y: r.y - oy, w: r.w + 2.0 * ox, h: r.h + 2.0 * oy };
         border::border(out, m, &q, [w; 4], [st.outline.s; 4], [c; 4], clip, Blend::Normal)
     }
@@ -2288,7 +2312,7 @@ impl<'a> Painter<'a> {
     }
     /// Couleur puis images, de la dernière à la première.
     #[allow(clippy::too_many_arguments)]
-    fn background(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Rc<Style>, r: &Rect, bor: [f32; 4], pad: [f32; 4], shape: Option<RRect>, cell: bool) {
+    pub fn background(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Rc<Style>, r: &Rect, bor: [f32; 4], pad: [f32; 4], shape: Option<RRect>, cell: bool) {
         let s = snap(r);
         let rr = shape.unwrap_or(RRect::rect(s));
         let full_rr = if cell { RRect::rect(s) } else { rrect(st, &s) };
@@ -2670,6 +2694,9 @@ impl<'a> Painter<'a> {
         let rr = rrect(st, &snap(&r)).inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]));
         let clips = st.ovx != Overflow::Visible || !matches!(rp.k, RK::Svg(_));
         let mut clip = clip.clone();
+        if let Some(s) = self.shaped(f, x, y).filter(|_| st.ovx != Overflow::Visible) {
+            clip = self.shaped_clip(&s, m, &clip)
+        }
         if clips {
             clip = if rr.square() { clip.rect(m, &snap(&c)) } else { clip.path(m, &rr.path(), false) }
         }
@@ -3228,6 +3255,8 @@ fn blur_mirror(l: &Layer, s: f32) -> Layer {
     o
 }
 /// Calage d'un rectangle sur les pixels.
+/// Liseré clair autour d'un contour automatique.
+pub const HALO: Color = Color::WHITE;
 pub fn snap(r: &Rect) -> Rect {
     if r.w.abs() > 1e5 { *r } else { r.snap() }
 }

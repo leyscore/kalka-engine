@@ -109,6 +109,7 @@ fn hsl_rgb(h: f64, s: f64, l: f64) -> [f64; 3] {
 
 impl Color {
     pub const BLACK: Color = Color { s: Sp::Legacy, c: [0.0; 3], a: 1.0 };
+    pub const WHITE: Color = Color { s: Sp::Legacy, c: [1.0; 3], a: 1.0 };
     pub const CLEAR: Color = Color { s: Sp::Legacy, c: [0.0; 3], a: 0.0 };
     pub fn rgb8(r: u8, g: u8, b: u8) -> Color {
         Color { s: Sp::Legacy, c: [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0], a: 1.0 }

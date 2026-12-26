@@ -1763,7 +1763,7 @@ impl<'a> Cx<'a> {
     }
 }
 
-fn no_radii() -> [(LP, LP); 4] {
+pub fn no_radii() -> [(LP, LP); 4] {
     [(LP::ZERO, LP::ZERO), (LP::ZERO, LP::ZERO), (LP::ZERO, LP::ZERO), (LP::ZERO, LP::ZERO)]
 }
 
@@ -1941,7 +1941,7 @@ fn has_anchor(t: &[T]) -> bool {
 }
 
 pub fn shape_box(b: BoxRef) -> bool {
-    !matches!(b, BoxRef::Text | BoxRef::BorderArea | BoxRef::NoClip)
+    !matches!(b, BoxRef::Text | BoxRef::BorderArea | BoxRef::NoClip | BoxRef::HalfBorder)
 }
 
 /// Ce que Chromium 159 ne reconnaît pas encore. Notre code existe : MOTEUR_ESSAIS=1 l'allume.
@@ -3900,6 +3900,31 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             _ => return None,
         }),
         "resize" => set!(resize = ids? != "none"),
+        "border-shape" => {
+            if matches!(nw.as_slice(), [t] if t.is("none")) {
+                return set!(border_shape = None);
+            }
+            let mut v: Vec<(Shape, Option<BoxRef>)> = vec![];
+            let mut i = nw.iter().peekable();
+            while let Some(t) = i.next() {
+                let h = cx.shape(s, t)?;
+                let b = match i.peek() {
+                    Some(b @ T::Ident(_)) => {
+                        let b = BoxRef::parse(b).filter(|b| shape_box(*b) || *b == BoxRef::HalfBorder)?;
+                        i.next();
+                        Some(b)
+                    }
+                    _ => None,
+                };
+                v.push((h, b))
+            }
+            let base = match v.len() {
+                1 => [BoxRef::HalfBorder; 2],
+                2 => [BoxRef::Border, BoxRef::Padding],
+                _ => return None,
+            };
+            set!(border_shape = Some(Rc::new(v.into_iter().zip(base).map(|((s, b), d)| (s, b.unwrap_or(d))).collect())))
+        }
         "scroll-marker-group" => set!(marks = match ids? {
             "none" => 0,
             "before" => 1,

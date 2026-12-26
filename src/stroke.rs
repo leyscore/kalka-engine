@@ -55,17 +55,29 @@ impl RRect {
             cut: std::array::from_fn(|i| (self.cut[i].0 + e[(i + 3) % 4], self.cut[i].1 + e[i])),
         }
     }
+    /// Agrandit, tout rayon grandit d'autant (contours extérieurs).
+    pub fn widen(&self, v: f32) -> RRect {
+        let mut q = self.outset(v);
+        if v > 0.0 {
+            for i in (0..4).filter(|i| self.shape[*i] == 2.0 && self.rad[*i].0 > 0.0 && self.rad[*i].1 > 0.0) {
+                q.rad[i] = (self.rad[i].0 + v, self.rad[i].1 + v)
+            }
+        }
+        q
+    }
     /// Agrandit, les petits rayons grandissent moins (ombres, contours).
     pub fn outset(&self, v: f32) -> RRect {
         if v <= 0.0 {
             return self.inset([-v; 4]);
         }
-        let f = |x: f32| if x <= 0.0 { 0.0 } else if x >= v { x + v } else { x + v * (1.0 + (x / v - 1.0).powi(3)) };
+        // Plus le coin couvre une grande part de la boîte, plus il grandit
+        let part = |i: usize| 2.0 * (self.rad[i].0 / self.r.w.max(1e-3)).min(self.rad[i].1 / self.r.h.max(1e-3));
+        let f = |x: f32, c: f32| if x <= 0.0 { 0.0 } else if x >= v || c >= 1.0 { x + v } else { x + v * (1.0 + (x / v - 1.0).powi(3) * (1.0 - c.powi(3))) };
         // Un coin bombé garde sa courbe, élargie ; les autres se décalent
         let grown = |i: usize| !moved(self.shape[i]) || self.shape[i] >= 2.0;
         RRect {
             r: self.r.grow(v),
-            rad: std::array::from_fn(|i| if grown(i) { (f(self.rad[i].0), f(self.rad[i].1)) } else { self.rad[i] }),
+            rad: std::array::from_fn(|i| if grown(i) { (f(self.rad[i].0, part(i)), f(self.rad[i].1, part(i))) } else { self.rad[i] }),
             shape: self.shape,
             cut: std::array::from_fn(|i| if grown(i) { self.cut[i] } else { (self.cut[i].0 - v, self.cut[i].1 - v) }),
         }
@@ -313,7 +325,7 @@ pub fn dash(v: &[P], closed: bool, d: &[f32], off: f32) -> Vec<Vec<P>> {
     let n = d.len();
     let mut o = off.rem_euclid(sum * if n % 2 == 1 { 2.0 } else { 1.0 });
     let mut i = 0;
-    while o >= d[i % n] {
+    while o > 0.0 && o >= d[i % n] {
         o -= d[i % n];
         i += 1;
         if i > 100000 {

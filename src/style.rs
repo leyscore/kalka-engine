@@ -295,7 +295,7 @@ impl FlexWrap {
     }
 }
 kw!(Blend { Normal="normal", Multiply="multiply", Screen="screen", Overlay="overlay", Darken="darken", Lighten="lighten", ColorDodge="color-dodge", ColorBurn="color-burn", HardLight="hard-light", SoftLight="soft-light", Difference="difference", Exclusion="exclusion", Hue="hue", Saturation="saturation", Color="color", Luminosity="luminosity", PlusLighter="plus-lighter", PlusDarker="plus-darker" });
-kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", NoClip="no-clip" });
+kw!(BoxRef { Border="border-box", Padding="padding-box", Content="content-box", Margin="margin-box", Fill="fill-box", Stroke="stroke-box", View="view-box", Text="text", BorderArea="border-area", NoClip="no-clip", HalfBorder="half-border-box" });
 kw!(Fit { Fill="fill", Contain="contain", Cover="cover", None="none", ScaleDown="scale-down" });
 /// Masque de calques : ce que l'élément laisse voir de ses frères suivants
 kw!(KMask { None="none", Alpha="alpha", Luminance="luminance", Outline="outline" });
@@ -902,6 +902,8 @@ pub struct Own {
     pub gutter: u8,
     /// `scroll-marker-group` : 1 avant, 2 après ; `scroll-target-group: auto`
     pub marks: u8,
+    /// border-shape : une ou deux formes et leur boîte
+    pub border_shape: Option<Rc<Vec<(Shape, BoxRef)>>>,
     pub targets: bool,
     pub sb_width: u8,
     pub appearance: bool,
@@ -1234,6 +1236,7 @@ impl Default for Style {
             resize: false,
             gutter: 0,
             marks: 0,
+            border_shape: None,
             targets: false,
             sb_width: 0,
             appearance: false,
