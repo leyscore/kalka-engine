@@ -1,4 +1,4 @@
-//! Mise en page : blocs, flottants, positionnés, colonnes.
+//! Layout: blocks, floats, positioned boxes, columns.
 use crate::boxes::*;
 use crate::cascade::Cascade;
 use crate::fonts::Fonts;
@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
 
-/// Indices physiques (haut, droite, bas, gauche) des bords logiques.
+/// Physical indices (top, right, bottom, left) of the logical edges.
 #[derive(Clone, Copy, Debug)]
 pub struct Ax {
     pub bs: usize,
@@ -18,6 +18,16 @@ pub struct Ax {
     pub is: usize,
     pub ie: usize,
 }
+/// Side obtained through an aspect ratio. Chromium divides whole 64ths: a result one rounding
+/// error away from a 64th (1000 / (1600 / 380) = 237.49997) is that 64th.
+fn near(x: f32) -> f32 {
+    let k = (x as f64 * 64.0).round() / 64.0;
+    if (x as f64 - k).abs() <= x.abs() as f64 * 1.5e-7 { k as f32 } else { x }
+}
+fn by_ratio(x: f32) -> f32 {
+    q(near(x))
+}
+
 impl Ax {
     pub fn new(wm: Wm, dir: Dir) -> Ax {
         let (bs, be) = match wm {
@@ -40,40 +50,40 @@ impl Ax {
     }
 }
 
-/// Contraintes données à une boîte, dans son propre sens d'écriture.
+/// Constraints given to a box, in its own writing mode.
 #[derive(Clone, Copy, Debug)]
 pub struct Cs {
-    /// Place disponible
+    /// Available space
     pub aw: f32,
     pub ah: Option<f32>,
-    /// Bases des pourcentages
+    /// Bases of percentages
     pub pw: f32,
     pub ph: Option<f32>,
-    /// Base des marges et retraits
+    /// Base of margins and padding
     pub mp: f32,
-    /// Tailles imposées (boîte de bordure)
+    /// Imposed sizes (border box)
     pub fw: Option<f32>,
     pub fh: Option<f32>,
-    /// La hauteur imposée compte comme définie pour les enfants
+    /// The imposed height counts as definite for the children
     pub fdef: bool,
     pub shrink: bool,
-    /// Largeur auto étirée même pour un tableau ou un bloc à part
+    /// Auto width stretched even for a table or a separate block
     pub stretch: bool,
-    /// Fragmentation : hauteur d'une colonne et position de la boîte dans la bande
+    /// Fragmentation: height of a column and position of the box in the strip
     pub frag: Option<(f32, f32)>,
-    /// Hauteur auto étirée à la place (blocs en mode ancien, grille)
+    /// Auto height stretched to the room (blocks in quirks mode, grid)
     pub hstretch: bool,
-    /// Rognage demandé par un parent : première et dernière lignes
+    /// Trimming requested by a parent: first and last lines
     pub trim: (bool, bool),
-    /// Le même rognage au début et à la fin de chaque colonne
+    /// The same trimming at the start and end of each column
     pub ctrim: (bool, bool),
-    /// Coupure voulue avant le dernier enfant
+    /// Break wanted before the last child
     pub tail: bool,
-    /// Nouveau contexte de blocs
+    /// New block formatting context
     pub root: bool,
-    /// Enfant direct d'une cellule
+    /// Direct child of a cell
     pub incell: bool,
-    /// Formules : hauteur au-dessus et sous la ligne de base, ou largeur, qu'un opérateur doit couvrir
+    /// Formulas: height above and below the baseline, or width, that an operator must cover
     pub reach: Option<(bool, f32, f32)>,
 }
 impl Cs {
@@ -86,7 +96,7 @@ impl Cs {
 pub struct Strut {
     pub p: f32,
     pub n: f32,
-    /// Marges « quirky »
+    /// Quirky margins
     pub q: f32,
 }
 impl Strut {
@@ -106,11 +116,11 @@ impl Strut {
     }
 }
 
-/// Texte d'un bloc après fusion des blancs, et d'où vient chaque caractère.
+/// Text of a block after white space collapsing, and where each character comes from.
 #[derive(Default)]
 pub struct Words {
     pub tx: Vec<char>,
-    /// À partir de ce caractère, numéro dans le nœud texte, puis un par un
+    /// From this character on, number in the text node, then one by one
     pub map: Vec<(u32, u32)>,
 }
 impl std::ops::Deref for Words {
@@ -120,13 +130,13 @@ impl std::ops::Deref for Words {
     }
 }
 impl Words {
-    /// Numéro dans le nœud texte.
+    /// Number in the text node.
     pub fn from(&self, i: u32) -> u32 {
         let k = self.map.partition_point(|m| m.0 <= i);
         if k == 0 { i } else { self.map[k - 1].1 + i - self.map[k - 1].0 }
     }
 }
-/// Saut de ligne forcé d'une ligne sans texte : sa boîte, son caractère, la place du curseur dans la ligne.
+/// Forced line break of a line without text: its box, its character, the place of the caret in the line.
 #[derive(Clone)]
 pub struct Void {
     pub bx: B,
@@ -136,13 +146,13 @@ pub struct Void {
 }
 #[derive(Clone)]
 pub struct Txt {
-    /// Glyphe, position le long de la ligne, décalage
+    /// Glyph, position along the line, offset
     pub gl: Rc<Vec<crate::fonts::Glyph>>,
     pub pos: Rc<Vec<f32>>,
     pub asc: f32,
     pub desc: f32,
     pub text: Rc<Words>,
-    /// Premier et dernier caractères dans `text`
+    /// First and last characters in `text`
     pub at: (u32, u32),
     pub rtl: bool,
     pub sym: Option<u8>,
@@ -150,14 +160,14 @@ pub struct Txt {
 #[derive(Clone)]
 pub enum FK {
     Box,
-    /// Boîte sans décor (enveloppe de tableau, bande de colonnes)
+    /// Box without decoration (table wrapper, column strip)
     Bare,
     Line,
-    /// Boîte en ligne : bords de début et de fin présents
+    /// Inline box: start and end edges present
     Inline(bool, bool),
     Text(Txt),
     Repl,
-    /// Colonne : décalage dans la bande et hauteur ; première et dernière
+    /// Column: offset in the strip and height; first and last
     Col(f32, bool, bool),
 }
 impl Frag {
@@ -179,32 +189,32 @@ pub struct Frag {
     pub kids: Vec<Kid>,
     pub bor: [f32; 4],
     pub pad: [f32; 4],
-    /// Première et dernière lignes de base, depuis le début du bloc
+    /// First and last baselines, from the start of the block
     pub base: Option<(f32, f32)>,
     pub oof: RefCell<Thin<Oof>>,
-    /// Filets entre colonnes : (rectangle, vertical ?)
+    /// Rules between columns: (rectangle, vertical?)
     pub rules: Thin<(Rect, bool)>,
-    /// Filets des espaces : rectangle, trait, vertical
-    /// Rectangle, trait, bits : 1 vertical, 2 propre à une colonne, 4 barre de formule
+    /// Gap rules: rectangle, stroke, vertical
+    /// Rectangle, stroke, bits: 1 vertical, 2 specific to a column, 4 formula bar
     pub bars: Thin<(Rect, Border, u8)>,
-    /// Bordures fusionnées d'un tableau : (rectangle, bordure, couleur, horizontal)
+    /// Collapsed borders of a table: (rectangle, border, colour, horizontal)
     pub cborders: Thin<(Rect, Border, crate::color::Color, bool)>,
-    /// Bandes de fond des rangées et colonnes d'un tableau : (rectangle du fond, zone peinte, style)
+    /// Background strips of the rows and columns of a table: (background rectangle, painted area, style)
     pub cellbg: Thin<(Rect, Rect, Rc<Style>)>,
-    /// Marge de fin qui dépasse
+    /// End margin that sticks out
     pub end: Strut,
-    /// Défilement initial (rtl, sens inversé) : zone qui déborde
+    /// Initial scrolling (rtl, reversed direction): overflowing area
     pub base_syn: bool,
     pub hide: bool,
-    /// Tout ce que peignent ce fragment et ses enfants, dans le repère de la page ; tout si inconnu
+    /// Everything that this fragment and its children paint, in the page's space; everything if unknown
     pub ink: Cell<Rect>,
-    /// Parent dans le parcours à blanc dont voici le numéro
+    /// Parent in the dry run whose number is here
     pub up: Cell<(u32, *const Frag)>,
-    /// Sa place dans les souvenirs du dernier parcours
+    /// Its place in the records of the last run
     pub memo: Cell<u32>,
     pub void: Option<Box<Void>>,
-    /// Fin du contenu quand le bord bas est passé seul dans la colonne suivante ; négatif : coupée ailleurs.
-    /// Boîte en ligne séparée par un bloc : 1 à son début, 2 à sa fin, 3 aux deux.
+    /// End of the content when the bottom edge went alone into the next column; negative: broken elsewhere.
+    /// Inline box split by a block: 1 at its start, 2 at its end, 3 at both.
     pub cut: f32,
 }
 impl Frag {
@@ -220,24 +230,24 @@ pub struct Oof {
     pub bx: B,
     pub x: f32,
     pub y: f32,
-    /// Bord posé sur le point statique : 0 début physique, 1 milieu, 2 fin
+    /// Edge placed on the static point: 0 physical start, 1 middle, 2 end
     pub ax: u8,
     pub ay: u8,
-    /// Boîtes en ligne qui le contiennent (et si elles valent pour un fixe), du dehors au dedans
+    /// Inline boxes that contain it (and whether they count for a fixed one), from the outside in
     pub inl: Vec<(usize, bool)>,
     pub wm: Wm,
     pub dir: Dir,
-    /// Place statique disponible (grille, flex)
+    /// Available static position (grid, flex)
     pub area: Option<Rect>,
-    /// Longueur du conteneur sur ses axes en ligne et de bloc quand l'alignement est « safe »
+    /// Length of the container on its inline and block axes when the alignment is "safe"
     pub safe: (Option<f32>, Option<f32>),
 }
-/// Bord posé sur la place statique : 0 début, 1 milieu, 2 fin. `i0` : côté physique du début dans le parent.
+/// Edge placed on the static place: 0 start, 1 middle, 2 end. `i0`: physical side of the start in the parent.
 pub fn static_side(al: Align, st: &Style, i0: usize, rtl: bool) -> u8 {
     let a = Ax::of(st);
     match al.k {
         Al::Center | Al::AnchorCenter => 1,
-        // Bord propre à l'enfant
+        // Edge specific to the child
         Al::SelfStart | Al::SelfEnd => if (a.is == i0 || a.bs == i0) == (al.k == Al::SelfStart) { 0 } else { 2 },
         Al::End | Al::FlexEnd | Al::LastBaseline => 2,
         Al::Right if !rtl => 2,
@@ -246,13 +256,13 @@ pub fn static_side(al: Align, st: &Style, i0: usize, rtl: bool) -> u8 {
     }
 }
 impl Oof {
-    /// La boîte en ligne qui sert de bloc conteneur.
+    /// The inline box that serves as containing block.
     pub fn owner(&self) -> Option<usize> {
         self.inl.iter().rev().find(|i| i.1 || self.bx.st.pos == Pos::Absolute).map(|i| i.0)
     }
 }
 
-/// Un flottant, en coordonnées du contexte de blocs (x depuis le bord gauche de ligne).
+/// A float, in coordinates of the block formatting context (x from the left edge of the line).
 #[derive(Clone)]
 pub struct Fl {
     pub x0: f32,
@@ -260,34 +270,34 @@ pub struct Fl {
     pub y0: f32,
     pub y1: f32,
     pub left: bool,
-    /// Lettrine
+    /// Drop cap
     pub cap: bool,
-    /// Contour (shape-outside)
+    /// Outline (shape-outside)
     pub shape: Option<Rc<crate::shapes::Contour>>,
 }
 #[derive(Clone, Default)]
 pub struct Bfc {
     pub fl: Vec<Fl>,
     pub top: f32,
-    /// Jusqu'où descendent le texte déjà posé et ses annotations : une annotation ne monte pas plus haut
+    /// How far down the text already placed and its annotations go: an annotation does not go above
     pub ann: (f32, Option<f32>),
-    /// Bas des lignes déjà posées
+    /// Bottom of the lines already placed
     pub low: f32,
-    /// Marge juste au-dessus du bloc à poser
+    /// Margin just above the block to place
     pub gap: f32,
 }
-/// Flottants déjà rencontrés en remontant une suite de marges encore ouvertes.
+/// Floats already met while going up a run of margins still open.
 #[derive(Default)]
 struct Adj {
     bits: u8,
     fl: Vec<(B, f32)>,
 }
 impl Bfc {
-    /// Bornes laissées par les flottants à une boîte qui ne doit pas les recouvrir.
+    /// Bounds left by the floats to a box that must not cover them.
     fn room(&self, y: f32, h: f32, x0: f32, x1: f32) -> (f32, f32) {
         self.hard_over(y, h.max(0.015), x0, x1)
     }
-    /// Bornes gauche et droite libres sur [y, y+h).
+    /// Free left and right bounds over [y, y+h).
     pub fn bounds(&self, y: f32, h: f32, x0: f32, x1: f32) -> (f32, f32) {
         let (mut l, mut r) = (x0, x1);
         let h = h.max(0.015);
@@ -302,7 +312,7 @@ impl Bfc {
                         }
                     }
                     Some(s) => {
-                        // La ligne est coupée au bas du flottant
+                        // The line is cut at the bottom of the float
                         let v = s.span((y - f.y0).max(0.0), (y + h).min(f.y1) - f.y0);
                         if let Some(v) = v {
                             if f.left {
@@ -333,7 +343,7 @@ impl Bfc {
         }
         (l, r)
     }
-    /// Prochaine hauteur où la place change.
+    /// Next height where the room changes.
     pub fn next(&self, y: f32) -> Option<f32> {
         self.fl
             .iter()
@@ -365,18 +375,18 @@ impl Bfc {
             }
         }
     }
-    /// Bas des lettrines, d'un côté ou des deux.
+    /// Bottom of the drop caps, on one side or both.
     pub fn caps(&self, left: Option<bool>) -> Option<f32> {
         self.fl.iter().filter(|f| f.cap && left.is_none_or(|l| l == f.left)).map(|f| f.y1).reduce(f32::max)
     }
-    /// Une lettrine se pose à côté des flottants déjà là, sans passer dessous.
+    /// A drop cap is placed beside the floats already there, without going below.
     fn place_cap(&mut self, w: f32, h: f32, left: bool, y: f32, x0: f32, x1: f32) -> (f32, f32) {
         let (l, r) = self.hard_over(y, h, x0, x1);
         let x = if left { l } else { r - w };
         self.fl.push(Fl { x0: x, x1: x + w, y0: y, y1: y + h, left, cap: true, shape: None });
         (x, y)
     }
-    /// Bas des flottants à dégager : 1 gauche, 2 droite, 3 les deux.
+    /// Bottom of the floats to clear: 1 left, 2 right, 3 both.
     pub fn clear(&self, k: u8) -> Option<f32> {
         self.fl.iter().filter(|f| !f.cap && k & if f.left { 1 } else { 2 } != 0).map(|f| f.y1).max_by(|a, b| a.partial_cmp(b).unwrap())
     }
@@ -385,14 +395,14 @@ impl Bfc {
     }
 }
 
-/// Assemble les enfants en coordonnées logiques puis passe en physique.
+/// Assembles the children in logical coordinates then converts to physical ones.
 pub struct Asm {
     pub wm: Wm,
     pub dir: Dir,
     pub v: Vec<(f32, f32, Rc<Frag>)>,
     pub oof: Vec<(f32, f32, Oof)>,
 }
-/// Décalage d'une boîte en position relative.
+/// Offset of a relatively positioned box.
 pub fn rel_offset(st: &Style, w: f32, h: Option<f32>, wm: Wm, dir: Dir) -> (f32, f32) {
     if st.pos != Pos::Relative {
         return (0.0, 0.0);
@@ -419,7 +429,7 @@ impl Asm {
     pub fn new(st: &Style) -> Asm {
         Asm { wm: st.wm, dir: st.dir, v: vec![], oof: vec![] }
     }
-    /// Position physique d'un rectangle logique dans un conteneur (is, bs).
+    /// Physical position of a logical rectangle in a container (is, bs).
     pub fn phys(wm: Wm, dir: Dir, i: f32, b: f32, wi: f32, wb: f32, is: f32, bs: f32) -> (f32, f32) {
         let i = if (dir == Dir::Rtl) != (wm == Wm::Slr) { is - i - wi } else { i };
         let b = if wm.flipped() { bs - b - wb } else { b };
@@ -434,7 +444,7 @@ impl Asm {
                 for w in f.bx.iter().flat_map(|b| &b.wrap).filter(|w| L::abs_cb(&w.st, &FK::Inline(true, true), false)) {
                     o.inl.insert(0, (w.id, w.st.tinted()))
                 }
-                // Un fixe garde sa place dans la page : le décalage relatif de ses parents compte
+                // A fixed box keeps its place in the page: the relative offset of its parents counts
                 let d = if o.bx.st.pos == Pos::Fixed && f.st.pos == Pos::Relative { rel_offset(&f.st, if self.wm.vertical() { bs } else { is }, None, self.wm, self.dir) } else { (0.0, 0.0) };
                 oof.push(Oof { x: o.x + x + d.0, y: o.y + y + d.1, area: o.area.map(|a| a.off(x, y)), ..o })
             }
@@ -442,7 +452,7 @@ impl Asm {
         }
         for (i, b, mut o) in self.oof {
             let (x, y) = Asm::phys(self.wm, self.dir, i, b, 0.0, 0.0, is, bs);
-            // Le bord de début logique devient un bord physique
+            // The logical start edge becomes a physical edge
             let ir = (self.dir == Dir::Rtl) != (self.wm == Wm::Slr);
             let (mut a, mut c) = (o.ax, o.ay);
             if ir {
@@ -465,14 +475,14 @@ impl Asm {
 }
 
 type BKey = [u32; 12];
-/// Mises en page de chaque boîte, une par jeu de contraintes.
+/// Layouts of each box, one per set of constraints.
 type Laid = HashMap<usize, Vec<(BKey, Rc<Frag>)>>;
-/// Mises en page gardées d'une version à l'autre de la page.
+/// Layouts kept from one version of the page to the next.
 #[derive(Default)]
 pub struct Kept {
     root: Option<B>,
     tree: Option<Tree>,
-    /// Boîtes calculées pour une place dans des colonnes, et calculs de boîtes provisoires
+    /// Boxes computed for a place in columns, and computations of temporary boxes
     cut: Vec<usize>,
     calm: HashMap<usize, bool>,
     odd: Vec<usize>,
@@ -486,70 +496,70 @@ pub struct Kept {
 pub struct L<'a> {
     pub c: &'a Cascade<'a>,
     pub f: &'a Fonts,
-    /// Images, pour les contours tirés d'une image
+    /// Images, for shapes taken from an image
     pub res: Option<&'a crate::res::Res>,
     pub vw: f32,
     pub vh: f32,
     pub quirks: bool,
     pub mmc: RefCell<HashMap<usize, (f32, f32)>>,
-    /// Hauteur connue du parent pendant un calcul de tailles intrinsèques
+    /// Known height of the parent during a computation of intrinsic sizes
     pub mm_ph: Cell<Option<f32>>,
     pub tmc: RefCell<HashMap<usize, Vec<(u32, (Strut, bool))>>>,
     pub cache: RefCell<Laid>,
     pub grid_sub: RefCell<HashMap<usize, crate::grid::Sub>>,
     pub anchors: RefCell<Vec<(Rc<str>, Rect)>>,
-    /// Lignes encore visibles (line-clamp)
+    /// Lines still visible (line-clamp)
     pub clamp: std::cell::Cell<Option<u32>>,
-    /// Du contenu suit la dernière ligne permise ; dessiner les points de suspension
+    /// Some content follows the last allowed line; draw the ellipsis
     pub clamp_more: std::cell::Cell<bool>,
     pub clamp_dots: std::cell::Cell<bool>,
-    /// La dernière ligne gardée est rognée
+    /// The last line kept is trimmed
     pub clamp_trim: std::cell::Cell<bool>,
     pub tables: RefCell<HashMap<usize, Rc<crate::table::Info>>>,
     pub cbor: RefCell<HashMap<usize, [f32; 4]>>,
-    /// Ligne de base de la rangée, pour la cellule en cours
+    /// Baseline of the row, for the current cell
     pub cell_asc: std::cell::Cell<Option<f32>>,
-    /// Place dans les colonnes du prochain enfant posé par `lay_item`
+    /// Place in the columns of the next child laid out by `lay_item`
     pub item_frag: std::cell::Cell<Option<(f32, f32)>>,
-    /// Largeur des colonnes du dernier conteneur flexible, et hauteur connue d'une boîte positionnée
+    /// Width of the columns of the last flex container, and known height of a positioned box
     pub lines_w: std::cell::Cell<f32>,
-    /// Cellules d'un tableau ou d'une rangée de hauteur écrite
+    /// Cells of a table or row with a written height
     pub tight: RefCell<std::collections::HashSet<usize>>,
     pub given_h: std::cell::Cell<Option<(usize, f32)>>,
-    /// Enfant avant lequel couper plus tôt, trouvé par `kids`
+    /// Child before which to break earlier, found by `kids`
     redo: std::cell::Cell<Option<(usize, bool)>>,
     pub item_tail: std::cell::Cell<bool>,
-    /// Lignes avant lesquelles couper, et pour chaque ligne posée : commence-t-elle une colonne ?
+    /// Lines before which to break, and for each placed line: does it start a column?
     pub line_brk: RefCell<(Vec<usize>, Vec<bool>)>,
-    /// Plus petite hauteur qui a manqué à un enfant à garder avec le précédent
+    /// Smallest height that was missing for a child to be kept with the previous one
     pub short: std::cell::Cell<f32>,
-    /// Pareil pour une première ligne qui ne tenait pas sous les marges et bords de ses boîtes
+    /// The same for a first line that did not fit under the margins and edges of its boxes
     pub short_top: std::cell::Cell<f32>,
-    /// Rangées trouvées au premier passage d'une grille dont des enfants tirent leur largeur de leur hauteur
+    /// Rows found at the first pass of a grid whose children get their width from their height
     pub rows1: RefCell<Vec<f32>>,
     pub guess: RefCell<Option<(usize, Vec<f32>, f32)>>,
-    /// Colonnes de la ligne en cours, pour les flottants qu'elle contient
+    /// Columns of the current line, for the floats it contains
     pub line_fr: std::cell::Cell<Option<(f32, f32)>>,
-    /// Annotation coupée en cours de mise en page : sa boîte, et le morceau à poser
+    /// Broken annotation being laid out: its box, and the piece to place
     pub rt_part: std::cell::Cell<Option<(usize, usize, usize)>>,
-    /// Une ligne orpheline est restée faute de place avant elle
+    /// An orphan line stayed for lack of room before it
     pub viol: std::cell::Cell<bool>,
-    /// Coupure faite là où elle était à éviter
+    /// Break made where it was to be avoided
     pub tied: std::cell::Cell<bool>,
-    /// Orphelines et veuves permises, pour garder ensemble deux boîtes
+    /// Orphans and widows allowed, to keep two boxes together
     pub loose: std::cell::Cell<bool>,
-    /// Place où un positionné ancré peut déborder, quand elle dépasse son bloc conteneur
+    /// Place where an anchored positioned box can overflow, when it exceeds its containing block
     pub wide: std::cell::Cell<Option<Rect>>,
-    /// On mesure le contenu de colonnes à équilibrer : celles d'en dedans s'équilibrent aussi
+    /// We are measuring the content of columns to balance: those inside balance too
     pub probe: std::cell::Cell<bool>,
-    /// Bande de colonnes de la boîte qui pose ses positionnés
+    /// Column strip of the box that places its positioned boxes
     oof_frag: std::cell::Cell<Option<(f32, f32)>>,
-    /// Boîtes de l'arbre par numéro
+    /// Boxes of the tree by number
     known: RefCell<Vec<Option<B>>>,
     root_b: RefCell<Option<B>>,
     tree: RefCell<Option<Rc<Tree>>>,
     cut: RefCell<Vec<usize>>,
-    /// Boîtes dont rien ne dépend de la hauteur offerte
+    /// Boxes where nothing depends on the available height
     calm: RefCell<HashMap<usize, bool>>,
     odd: RefCell<Vec<usize>>,
 }
@@ -563,16 +573,16 @@ pub fn sz_min(st: &Style, v: bool) -> &Size {
 pub fn sz_max(st: &Style, v: bool) -> &Size {
     if v { &st.max_h } else { &st.max_w }
 }
-/// Rognage au bord des colonnes : une boîte qui demande le sien ne suit plus celui du conteneur.
+/// Trimming at the edge of columns: a box that asks for its own no longer follows the container's.
 fn ctrim_of(cs: &Cs, st: &Style) -> (bool, bool) {
     let (t, c) = (st.box_trim, st.box_deco_clone);
     (if t.0 { c } else { cs.ctrim.0 }, if t.1 { c } else { cs.ctrim.1 })
 }
-/// Ligne vide autour d'un bloc posé dans une boîte en ligne.
+/// Empty line around a block placed in an inline box.
 pub fn hollow(b: &Bx) -> bool {
     b.kids.iter().all(|k| crate::boxes::blank(k) || matches!(k.k, K::Inline) && k.shell.is_some() && hollow(k))
 }
-/// Place réservée à la barre de défilement de chaque côté, demandée par « scrollbar-gutter ».
+/// Room reserved for the scrollbar on each side, requested by "scrollbar-gutter".
 pub fn gutter(st: &Style) -> [f32; 4] {
     if st.gutter == 0 || st.sb_width == 2 {
         return [0.0; 4];
@@ -581,7 +591,7 @@ pub fn gutter(st: &Style) -> [f32; 4] {
     let one = |on: bool| if on || two { if st.sb_width == 1 { 10.0 } else { 15.0 } } else { 0.0 };
     if v { [one(false), 0.0, one(true), 0.0] } else { [0.0, one(!st.rtl()), 0.0, one(st.rtl())] }
 }
-/// La même boîte sans enfant ni confinement de taille.
+/// The same box without children or size containment.
 fn hollowed(b: &B) -> Bx {
     let mut e = crate::boxes::clone(b);
     e.kids = vec![];
@@ -657,16 +667,16 @@ impl<'a> L<'a> {
             odd: Default::default(),
         }
     }
-    /// Met de côté les calculs, pour la version suivante de la page.
+    /// Sets the computations aside, for the next version of the page.
     pub fn kept(&self) -> Kept {
         if !self.grid_sub.borrow().is_empty() {
             return Kept::default();
         }
         Kept { root: self.root_b.take(), tree: self.tree.take().and_then(|t| Rc::try_unwrap(t).ok()), known: self.known.take(), cache: self.cache.take(), mmc: self.mmc.take(), tmc: self.tmc.take(), tables: self.tables.take(), cbor: self.cbor.take(), cut: self.cut.take(), calm: self.calm.take(), odd: self.odd.take() }
     }
-    /// Reprend les calculs des boîtes restées les mêmes sous `root`.
+    /// Takes back the computations of the boxes that stayed the same under `root`.
     pub fn resume(&self, mut o: Kept, root: &B) {
-        // Une boîte ne change plus une fois faite : la même à la même adresse a les mêmes descendants
+        // A box no longer changes once made: the same one at the same address has the same descendants
         fn news(b: &B, known: &[Option<B>], live: &mut [bool], v: &mut Vec<B>) {
             if known.get(b.id).is_some_and(|k| k.as_ref().is_some_and(|k| Rc::ptr_eq(k, b))) {
                 live[b.id] = true;
@@ -688,7 +698,7 @@ impl<'a> L<'a> {
         if let Some(r) = &o.root {
             gone(r, &o.known, &live, &mut old)
         }
-        // Même contenu sous une autre adresse : le parent l'avait recopiée
+        // Same content at another address: the parent had copied it
         fn alike(a: &B, b: &B, m: &mut HashMap<usize, bool>) -> bool {
             if Rc::ptr_eq(a, b) {
                 return true;
@@ -725,7 +735,7 @@ impl<'a> L<'a> {
                 same.insert(b.id);
             }
         }
-        // Boîtes refaites pour une couleur ou une ombre : leurs calculs valent encore
+        // Boxes rebuilt for a colour or a shadow: their computations still hold
         let mut inks = Inks::default();
         if let Some(r) = o.root.as_ref().filter(|r| !Rc::ptr_eq(r, root)) {
             inks.pair(r, root)
@@ -738,7 +748,7 @@ impl<'a> L<'a> {
             let whole = |l: &Vec<(BKey, Rc<Frag>)>| l.iter().filter(|x| x.0[7] & 16 == 0).map(|x| Some((x.0, inks.frag(&x.1, None)?))).collect::<Option<Vec<_>>>();
             again.push((b.id, o.cache.get(id).and_then(whole), o.calm.get(id).copied(), o.mmc.get(id).copied(), o.tmc.get(id).cloned()))
         }
-        // Une cellule aux bordures fusionnées dépend de ses voisines
+        // A cell with collapsed borders depends on its neighbours
         for id in o.cbor.keys().chain(old.iter().filter(|i| !same.contains(i))).chain(&o.odd) {
             o.cache.remove(id);
             o.calm.remove(id);
@@ -781,7 +791,7 @@ impl<'a> L<'a> {
         *self.tables.borrow_mut() = o.tables;
         *self.cbor.borrow_mut() = o.cbor
     }
-    /// Note le calcul d'une boîte provisoire, dont le numéro resservira pour une autre.
+    /// Records the computation of a temporary box, whose number will be reused for another one.
     fn strange(&self, id: usize) {
         if id >= 1 << 28 {
             self.odd.borrow_mut().push(id)
@@ -790,9 +800,9 @@ impl<'a> L<'a> {
     pub fn tree(&self, root: &B) -> Rc<Tree> {
         self.tree.borrow_mut().get_or_insert_with(|| Rc::new(Tree::new(root, None))).clone()
     }
-    /// Oublie tout ce qui ne servait qu'à la mise en page.
+    /// Forgets everything that was only used for layout.
     pub fn forget(&self, root: &Bx) {
-        // Les lignes gardent leurs propres lettres
+        // The lines keep their own letters
         fn clear(b: &Bx) {
             b.ifc.clear();
             b.kids.iter().chain(&b.marker).for_each(|k| clear(k))
@@ -840,13 +850,13 @@ impl<'a> L<'a> {
         }
         std::array::from_fn(|i| b.st.padding[i].get(mp).max(0.0))
     }
-    /// Marges ; auto vaut 0.
+    /// Margins; auto counts as 0.
     pub fn margin(&self, s: &Style, mp: f32) -> [f32; 4] {
         std::array::from_fn(|i| if let Size::Len(l) = &s.margin[i] { l.get(mp) } else { 0.0 })
     }
 
-    // ------------------------------------------------------------ tailles
-    /// Rapport largeur/hauteur voulu : (rapport, appliqué à la boîte de bordure)
+    // ------------------------------------------------------------ sizes
+    /// Wanted width/height ratio: (ratio, applied to the border box)
     pub fn ratio(&self, b: &Bx) -> Option<(f32, bool)> {
         let nat = if let K::Repl(r) = &b.k { r.ratio } else { None };
         match &b.st.aspect {
@@ -864,7 +874,7 @@ impl<'a> L<'a> {
             None => nat.map(|n| (n, false)),
         }
     }
-    /// Vrai si la boîte vient d'un enfant direct du bloc, et pas d'un élément en ligne qu'elle coupe.
+    /// True if the box comes from a direct child of the block, and not from an inline element that it splits.
     fn own_kid(&self, b: &Bx, k: &Bx) -> bool {
         let Some(mut n) = k.node else { return !k.anon };
         while let Some(p) = self.c.flat_parent(n) {
@@ -878,10 +888,10 @@ impl<'a> L<'a> {
         }
         true
     }
-    /// Taille en ligne (boîte de bordure) pour une taille intrinsèque ou une longueur.
+    /// Inline size (border box) for an intrinsic size or a length.
     pub fn is_of(&self, b: &Bx, s: &Size, cs: &Cs, pb: f32, m: f32) -> Option<f32> {
         let box_ = |v: f32| if b.st.border_box { v.max(pb) } else { v.max(0.0) + pb };
-        // Une hauteur connue donne les tailles intrinsèques par le rapport de forme
+        // A known height gives the intrinsic sizes through the aspect ratio
         let mm = || match self.ratio(b).filter(|_| !b.is_repl()).and_then(|r| Some((r, self.bsize_def(b, cs)?))) {
             Some(((r, bb), h)) => {
                 let w = self.ratio_is(b, h, r, bb, &self.border(b), &self.padding(b, cs.mp)) - pb;
@@ -914,7 +924,7 @@ impl<'a> L<'a> {
             _ => return None,
         })
     }
-    /// calc-size() appliqué à une taille de boîte de bordure ; `pb` : bordures et retraits.
+    /// calc-size() applied to a border box size; `pb`: borders and padding.
     pub fn resized(&self, b: &Bx, e: &[crate::css::T], v: f32, pb: f32, pct: Option<f32>) -> f32 {
         let own = if b.st.border_box { 0.0 } else { pb };
         (calc_size(e, v - own, pct).max(0.0) + own).max(pb)
@@ -937,7 +947,7 @@ impl<'a> L<'a> {
             s => self.is_of(b, s, cs, pb, m),
         };
         if w.is_none() {
-            // Rapport de forme et hauteur connue
+            // Aspect ratio and known height
             if let Some((r, bb)) = self.ratio(b) {
                 if b.is_repl() {
                     w = Some(self.repl_size(b, cs).0)
@@ -968,7 +978,7 @@ impl<'a> L<'a> {
             Size::CalcSize(k, e) if k.is_auto() => self.resized(b, e, w, pb, Some(cs.pw)),
             _ => w,
         };
-        // Largeur tirée de la hauteur par un mot-clé : le minimum automatique reste le contenu
+        // Width obtained from the height by a keyword: the automatic minimum remains the content
         let w = if matches!(sz(st, v), Size::Min | Size::Max | Size::Fit) && matches!(sz_min(st, v), Size::Auto) && !st.scrolls() && !b.is_repl() && self.ratio(b).is_some() && self.bsize_def(b, cs).is_some() {
             w.max(self.mm_raw(b).0 + pb)
         } else {
@@ -977,7 +987,7 @@ impl<'a> L<'a> {
         let w = if tied { w } else { self.carried(b, w, cs, &bo, &pa, pb) };
         self.clamp_is(b, w, cs, pb, m)
     }
-    /// Bornes de hauteur reportées par le rapport de forme sur une largeur qui n'est pas écrite.
+    /// Height bounds transferred through the aspect ratio onto a width that is not written.
     pub fn carried(&self, b: &Bx, w: f32, cs: &Cs, bo: &[f32; 4], pa: &[f32; 4], pb: f32) -> f32 {
         let (st, v) = (&b.st, b.st.wm.vertical());
         let Some((r, bb)) = self.ratio(b).filter(|_| !b.is_repl() && !matches!(sz(st, v), Size::Len(_) | Size::Stretch | Size::CalcSize(..))) else { return w };
@@ -994,7 +1004,7 @@ impl<'a> L<'a> {
         }
         x.max(pb)
     }
-    /// Hauteur du contenu si elle est connue avant la mise en page.
+    /// Height of the content if it is known before layout.
     pub fn known_h(&self, b: &Bx, cs: &Cs) -> Option<f32> {
         let a = Ax::of(&b.st);
         Some((self.bsize_def(b, cs)? - sum(&self.border(b), a.bs, a.be) - sum(&self.padding(b, cs.mp), a.bs, a.be)).max(0.0))
@@ -1004,10 +1014,10 @@ impl<'a> L<'a> {
         if let Some(x) = self.is_of(b, sz_max(&b.st, v), cs, pb, m) {
             w = w.min(x)
         } else if matches!(sz_max(&b.st, v), Size::None) && b.is_repl() {
-            // déjà pris en compte
+            // already taken into account
         }
         let least = match sz_min(&b.st, v) {
-            // Le minimum automatique d'une boîte à rapport de forme est son contenu
+            // The automatic minimum of a box with an aspect ratio is its content
             Size::CalcSize(k, e) if k.is_auto() => {
                 let x = if self.ratio(b).is_some() && !b.st.scrolls() && !b.is_repl() { self.mm_raw(b).0 + pb } else { 0.0 };
                 Some(self.resized(b, e, x, pb, Some(cs.pw)))
@@ -1019,28 +1029,28 @@ impl<'a> L<'a> {
         }
         w.max(pb)
     }
-    /// Largeur tirée de la hauteur par le rapport.
+    /// Width obtained from the height through the ratio.
     pub fn ratio_is(&self, b: &Bx, h: f32, r: f32, bb: bool, bo: &[f32; 4], pa: &[f32; 4]) -> f32 {
         let a = Ax::of(&b.st);
         let r = if b.st.wm.vertical() { 1.0 / r } else { r };
         if bb {
-            return q(h * r);
+            return by_ratio(h * r);
         }
         let ib = sum(bo, a.is, a.ie) + sum(pa, a.is, a.ie);
         let hb = sum(bo, a.bs, a.be) + sum(pa, a.bs, a.be);
-        q((h - hb).max(0.0) * r) + ib
+        by_ratio((h - hb).max(0.0) * r) + ib
     }
     pub fn ratio_bs(&self, b: &Bx, w: f32, r: f32, bb: bool, bo: &[f32; 4], pa: &[f32; 4]) -> f32 {
         let a = Ax::of(&b.st);
         let r = if b.st.wm.vertical() { 1.0 / r } else { r };
         if bb {
-            return q(w / r);
+            return by_ratio(w / r);
         }
         let ib = sum(bo, a.is, a.ie) + sum(pa, a.is, a.ie);
         let hb = sum(bo, a.bs, a.be) + sum(pa, a.bs, a.be);
-        q((w - ib).max(0.0) / r) + hb
+        by_ratio((w - ib).max(0.0) / r) + hb
     }
-    /// Hauteur (boîte de bordure) connue avant la mise en page, sans les bornes min et max.
+    /// Height (border box) known before layout, without the min and max bounds.
     pub fn bs_of(&self, b: &Bx, s: &Size, cs: &Cs, content: Option<f32>) -> Option<f32> {
         let a = Ax::of(&b.st);
         let (bo, pa) = (self.border(b), self.padding(b, cs.mp));
@@ -1075,11 +1085,11 @@ impl<'a> L<'a> {
     }
     pub fn clamp_bs(&self, b: &Bx, mut h: f32, cs: &Cs, content: Option<f32>) -> f32 {
         let v = b.st.wm.vertical();
-        // La hauteur maximale d'une cellule ne la réduit pas
+        // The maximum height of a cell does not reduce it
         if let Some(x) = self.bs_of(b, sz_max(&b.st, !v), cs, content).filter(|_| b.st.display != Disp::Cell) {
             h = h.min(x)
         }
-        // Sans hauteur de référence, les pourcentages d'un calcul valent zéro ; ses longueurs restent
+        // Without a reference height, the percentages of a calculation are worth zero; its lengths stay
         let least = match sz_min(&b.st, !v) {
             s @ Size::Len(LP::Calc(_)) if cs.ph.is_none() => self.bs_of(b, s, &Cs { ph: Some(0.0), ..cs.clone() }, content),
             s => self.bs_of(b, s, cs, content),
@@ -1089,7 +1099,7 @@ impl<'a> L<'a> {
         }
         h
     }
-    /// Hauteur définie : imposée ou écrite.
+    /// Definite height: imposed or written.
     pub fn bsize_def(&self, b: &Bx, cs: &Cs) -> Option<f32> {
         if let Some(h) = cs.fh {
             return cs.fdef.then_some(h);
@@ -1098,14 +1108,14 @@ impl<'a> L<'a> {
         let h = self.bs_of(b, sz(&b.st, !v), cs, None).or_else(|| if cs.hstretch && sz(&b.st, !v).is_auto() { self.bs_of(b, &Size::Stretch, cs, None) } else { None })?;
         Some(self.clamp_bs(b, h, cs, None))
     }
-    /// Hauteur finale à partir de celle du contenu.
+    /// Final height from that of the content.
     pub fn bsize(&self, b: &Bx, cs: &Cs, w: f32, content: f32) -> f32 {
         if let Some(h) = cs.fh {
             return h;
         }
         let v = b.st.wm.vertical();
         let s = sz(&b.st, !v);
-        // Taille confinée : le contenu ne compte pas
+        // Contained size: the content does not count
         let content = if b.st.contain & 1 != 0 && b.st.display.is_flex() {
             let a = Ax::of(&b.st);
             sum(&self.border(b), a.bs, a.be) + sum(&self.padding(b, cs.mp), a.bs, a.be) + (if v { b.st.ci_size.0 } else { b.st.ci_size.1 }).flatten().unwrap_or(0.0)
@@ -1121,7 +1131,7 @@ impl<'a> L<'a> {
         };
         let c = Some(content);
         let mut h = match (s, self.ratio(b)) {
-            // La hauteur automatique vient de la largeur, puis passe par calc-size()
+            // The automatic height comes from the width, then goes through calc-size()
             (Size::CalcSize(k, e), Some((r, bb))) if k.is_auto() => {
                 let (a, bo, pa) = (Ax::of(&b.st), self.border(b), self.padding(b, cs.mp));
                 let x = self.ratio_bs(b, w, r, bb, &bo, &pa);
@@ -1145,7 +1155,7 @@ impl<'a> L<'a> {
                 if !matches!(sz_min(&b.st, !v), Size::CalcSize(..)) {
                     c = Some(x)
                 }
-                // Une hauteur en pourcentage sans repère n'est pas `auto` : le contenu n'agrandit pas la boîte
+                // A percentage height without a reference is not `auto`: the content does not enlarge the box
                 let free = matches!(sz_min(&b.st, !v), Size::Auto) && !matches!(s, Size::Len(l) if l.has_pct());
                 return if free && !b.st.scrolls() && !b.is_repl() { x.max(content) } else { x };
             }
@@ -1153,7 +1163,7 @@ impl<'a> L<'a> {
         });
         self.clamp_bs(b, h, cs, c)
     }
-    /// Mode ancien : html et body remplissent la fenêtre.
+    /// Quirks mode: html and body fill the window.
     pub fn quirk_fill(&self, b: &Bx, cs: &Cs) -> Option<f32> {
         let st = &b.st;
         let (v, a) = (st.wm.vertical(), Ax::of(st));
@@ -1170,7 +1180,7 @@ impl<'a> L<'a> {
         let mut fill = if v { self.vw } else { self.vh } - sum(&ma, a.bs, a.be);
         if let Some(r) = self.c.styles[root].clone().filter(|_| is_body) {
             let rm = self.margin(&r, cs.mp);
-            // Une hauteur donnée à html remplace celle de la fenêtre
+            // A height given to html replaces the window's
             if let Size::Len(l) = sz(&r, !v) {
                 if !l.has_pct() {
                     let l = l.get(0.0);
@@ -1181,7 +1191,7 @@ impl<'a> L<'a> {
         }
         Some(fill)
     }
-    /// Taille d'un élément remplacé (boîte de bordure, sens logique).
+    /// Size of a replaced element (border box, logical direction).
     pub fn repl_size(&self, b: &Bx, cs: &Cs) -> (f32, f32) {
         let K::Repl(r) = &b.k else { return (0.0, 0.0) };
         let st = &b.st;
@@ -1200,19 +1210,19 @@ impl<'a> L<'a> {
         let ra = if st.contain & 1 != 0 && st.aspect.is_none() { None } else { self.ratio(b) };
         let ratio = ra.map(|r| if v { 1.0 / r.0 } else { r.0 });
         let bb = ra.is_some_and(|r| r.1);
-        // Passe d'une dimension à l'autre, en boîte de bordure
-        let to_h = |w: f32| ratio.map(|r| if bb { w / r } else { (w - pi).max(0.0) / r + pbk });
-        let to_w = |h: f32| ratio.map(|r| if bb { h * r } else { (h - pbk).max(0.0) * r + pi });
+        // Goes from one dimension to the other, as a border box
+        let to_h = |w: f32| ratio.map(|r| if bb { near(w / r) } else { near((w - pi).max(0.0) / r) + pbk });
+        let to_w = |h: f32| ratio.map(|r| if bb { near(h * r) } else { near((h - pbk).max(0.0) * r) + pi });
         let intr = |s: &Size| matches!(s, Size::Min | Size::Max | Size::Fit | Size::Content | Size::FitLen(_));
         let ws = sz(st, v);
         let hs = sz(st, !v);
         let w0 = cs.fw.or_else(|| if intr(ws) { None } else { self.is_of(b, ws, cs, pi, mi) });
         let h0 = cs.fh.or_else(|| if intr(hs) { None } else { self.bs_of(b, hs, cs, None) }).or_else(|| if cs.hstretch { self.bs_of(b, &Size::Stretch, cs, None) } else { None });
-        // Les tailles d'une image s'arrondissent au plus près
+        // The sizes of an image are rounded to the nearest
         let near = |v: f32| (v * 64.0).round() / 64.0;
         let natw = nw.map(|w| near(w) + pi);
         let nath = nh.map(|h| near(h) + pbk);
-        // Un mot-clé suit la hauteur donnée par le rapport de forme
+        // A keyword follows the height given by the aspect ratio
         let tied = h0.and_then(to_w);
         let maxw = if intr(sz_max(st, v)) { tied.or(natw).unwrap_or(f32::MAX) } else { self.is_of(b, sz_max(st, v), cs, pi, mi).unwrap_or(f32::MAX) };
         let minw = if intr(sz_min(st, v)) { tied.or(natw).unwrap_or(0.0) } else { self.is_of(b, sz_min(st, v), cs, pi, mi).unwrap_or(0.0) }.max(pi);
@@ -1237,7 +1247,7 @@ impl<'a> L<'a> {
                     (Some(w), _, Some(_)) => (w, to_h(w).unwrap()),
                     (None, Some(h), Some(_)) => (to_w(h).unwrap(), h),
                     (None, None, Some(_)) => {
-                        // Rapport seul : prend la largeur disponible
+                        // Ratio alone: takes the available width
                         let w = if cs.shrink || st.inline_block() || st.display == Disp::Inline && false { (cs.aw - mi).max(pi) } else { (cs.aw - mi).max(pi) };
                         let w = if w.is_finite() && w < 1e7 { w } else { 300.0 + pi };
                         (w, to_h(w).unwrap())
@@ -1245,7 +1255,7 @@ impl<'a> L<'a> {
                     (w, h, _) => (w.unwrap_or(300.0 + pi), h.unwrap_or(150.0 + pbk)),
                 };
                 if ratio.is_some() && !bb {
-                    // Table des contraintes min/max de CSS 2
+                    // Table of the min/max constraints of CSS 2
                     let (iw, ih) = (w - pi, h - pbk);
                     let (xw, xh, mw, mh) = ((maxw - pi).max(minw - pi), (maxh - pbk).max(minh - pbk), minw - pi, minh - pbk);
                     let (rw, rh) = fit_repl(iw, ih, mw, xw, mh, xh);
@@ -1261,15 +1271,15 @@ impl<'a> L<'a> {
         (q(w), q(h))
     }
 
-    // ------------------------------------------------------------ tailles intrinsèques
-    /// Largeurs min-content et max-content du contenu (sans bordure ni retrait).
+    // ------------------------------------------------------------ intrinsic sizes
+    /// min-content and max-content widths of the content (without border or padding).
     pub fn mm(&self, b: &Bx) -> (f32, f32) {
         let st = &b.st;
         if (b.ctl.is_none() || b.ctl.as_ref().is_some_and(|c| !matches!(c.0, Ctl::Select | Ctl::List))) && st.contain & (1 | 8) != 0 {
             if let Some(Some(w)) = if st.wm.vertical() { st.ci_size.1 } else { st.ci_size.0 } {
                 return (w, w);
             }
-            // Grille et colonnes gardent leurs pistes, comme sans enfant
+            // Grid and columns keep their tracks, as without children
             return if st.display.is_grid() || multicol(st) { self.mm_calc(&hollowed(&self.rc(b))) } else { (0.0, 0.0) };
         }
         self.mm_raw(b)
@@ -1277,7 +1287,7 @@ impl<'a> L<'a> {
     fn mm_raw(&self, b: &Bx) -> (f32, f32) {
         let ph = self.mm_ph.get();
         if ph.is_some() && self.tall(b, true) {
-            // Dépend de la hauteur du parent : rien à garder
+            // Depends on the parent's height: nothing to keep
             let r = self.mm_calc(b);
             self.mm_ph.set(ph);
             return (r.0.max(0.0), r.1.max(r.0).max(0.0));
@@ -1293,21 +1303,21 @@ impl<'a> L<'a> {
         self.strange(b.id);
         r
     }
-    /// Tailles intrinsèques du contenu quand la hauteur de cette boîte (contenu) est connue ou non.
+    /// Intrinsic sizes of the content when the height of this box (content) is known or not.
     pub fn mm_in(&self, b: &Bx, h: Option<f32>) -> (f32, f32) {
         let old = self.mm_ph.replace(h);
         let r = self.mm(b);
         self.mm_ph.set(old);
         r
     }
-    /// Contient-elle un élément à rapport de forme dont la hauteur est une part de la sienne ?
+    /// Does it contain an element with an aspect ratio whose height is a share of its own?
     pub fn tall(&self, b: &Bx, top: bool) -> bool {
         let v = b.st.wm.vertical();
         let pct = |s: &Size| matches!(s, Size::Len(l) if l.has_pct());
         if b.is_repl() || b.st.aspect.is_some() && !top {
             return pct(sz(&b.st, !v)) || pct(sz_max(&b.st, !v)) || pct(sz_min(&b.st, !v));
         }
-        // Colonnes flexibles repliées : leur nombre dépend de la hauteur
+        // Wrapped flex columns: their number depends on the height
         if b.st.display.is_flex() && b.st.fwrap != FlexWrap::No && pct(sz(&b.st, !v)) && matches!(b.st.fdir, FlexDir::Col | FlexDir::ColRev) {
             return true;
         }
@@ -1318,7 +1328,7 @@ impl<'a> L<'a> {
         if let K::Repl(_) = &b.k {
             let cs = Cs { ph: self.mm_ph.get(), ..Cs::new(0.0, None) };
             let mut x = (*b.st).clone();
-            // Un pourcentage de largeur ne compte pas ici
+            // A width percentage does not count here
             let v = st.wm.vertical();
             let s = if v { &mut x.height } else { &mut x.width };
             if matches!(s, Size::Len(l) if l.has_pct()) {
@@ -1334,10 +1344,10 @@ impl<'a> L<'a> {
             let (bo, pa) = (self.border(b), self.padding(b, 0.0));
             let ratio_only = matches!(&b.k, K::Repl(r) if r.w.is_none() && r.h.is_none() && (r.ratio.is_some() || st.aspect.is_some()));
             let w = self.repl_size(&c, &cs).0 - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
-            // Des marges négatives ne lui donnent pas de largeur
+            // Negative margins do not give it any width
             let ma = self.margin(st, 0.0);
             if ratio_only && (w == 0.0 || (w + sum(&ma, a.is, a.ie)).abs() < 0.02 && sz(st, v).is_auto()) {
-                // Sans largeur propre, il n'apporte rien ; une part du parent vaut 300 px
+                // Without a width of its own, it brings nothing; a share of the parent is worth 300 px
                 return (0.0, if matches!(sz(st, v), Size::Len(l) if l.has_pct()) { 300.0 } else { 0.0 });
             }
             return (w, w);
@@ -1398,13 +1408,13 @@ impl<'a> L<'a> {
     pub fn mm_flow(&self, b: &Bx) -> (f32, f32) {
         self.mm_flow2(b, false)
     }
-    /// `cols` : sans les éléments qui traversent toutes les colonnes.
+    /// `cols`: without the elements that span all the columns.
     fn mm_flow2(&self, b: &Bx, cols: bool) -> (f32, f32) {
         if b.has_lines() {
             return self.mm_inline(b);
         }
         let mut r = (0f32, 0f32);
-        // Largeurs des flottants à la suite, à gauche et à droite
+        // Widths of the consecutive floats, on the left and right
         let (mut fl, mut fr) = (0f32, 0f32);
         for k in &b.kids {
             if k.oof() || (k.st.col_span || k.legend) && cols {
@@ -1446,12 +1456,12 @@ impl<'a> L<'a> {
         r.1 = r.1.max(fl + fr);
         r
     }
-    /// Contribution d'un enfant : boîte de bordure et marges, dans le sens du parent.
+    /// Contribution of a child: border box and margins, in the parent's direction.
     pub fn mm_outer(&self, k: &Bx, p: &Style) -> (f32, f32) {
         let r = self.mm_signed(k, p);
         (r.0.max(0.0), r.1.max(0.0))
     }
-    /// Avec les marges négatives.
+    /// With the negative margins.
     pub fn mm_signed(&self, k: &Bx, p: &Style) -> (f32, f32) {
         let (a, z) = self.mm_border(k, p);
         let ma = self.margin(&k.st, 0.0);
@@ -1471,16 +1481,16 @@ impl<'a> L<'a> {
         };
         let (s, mn, mx) = (sz(st, pv), sz_min(st, pv), sz_max(st, pv));
         let ortho = st.wm.vertical() != pv;
-        // Hauteur du contenu de l'enfant, pour les pourcentages de ses propres enfants
+        // Height of the child's content, for the percentages of its own children
         let up = Cs { ph: self.mm_ph.get(), ..Cs::new(0.0, None) };
         let kh = if k.is_repl() || k.anon || matches!(k.k, K::Inline) { up.ph } else if ortho { None } else { self.known_h(k, &up) };
         let mut r = match size(s) {
             Some(v) => (v, v),
             None => {
                 if ortho {
-                    // Taille de bloc de l'enfant : il faut le mettre en page
+                    // Block size of the child: it must be laid out
                     let av = self.mm_ph.get().unwrap_or(if pv { self.vw } else { self.vh });
-                    // Le bloc parent n'a pas encore de largeur : ses pourcentages valent zéro
+                    // The parent block has no width yet: its percentages are worth zero
                     let cs = Cs { shrink: true, mp: 0.0, ..Cs::new(av, None) };
                     let f = self.layout_new(k, &cs);
                     let v = if pv { f.h } else { f.w };
@@ -1499,7 +1509,7 @@ impl<'a> L<'a> {
                     let c = up.ph.and_then(|_| self.grid_lim(k, &up, pb, 0.0, false)).unwrap_or_else(|| self.mm_in(k, kh));
                     let mut c = via.unwrap_or((c.0 + pb, c.1 + pb));
                     if let (None, Some((r, bb)), false) = (via, self.ratio(k), k.is_repl()) {
-                        // Hauteurs min et max écrites, reportées sur la largeur
+                        // Written min and max heights, transferred to the width
                         let tied = |s: &Size| matches!(s, Size::Len(_)).then(|| self.bs_of(k, s, &up, None)).flatten().map(|h| self.ratio_is(k, h, r, bb, &bo, &pa));
                         if let Some(w) = tied(sz_max(st, !pv)) {
                             c = (c.0.min(w), c.1.min(w))
@@ -1554,7 +1564,7 @@ impl<'a> L<'a> {
         if let Some(v) = lim(mx) {
             r = (r.0.min(v), r.1.min(v))
         }
-        // Un minimum en pourcentage se mesure sur une largeur nulle
+        // A percentage minimum is measured on a zero width
         let least = match mn {
             Size::Len(l) if l.has_pct() => size(&Size::Len(LP::Px(l.get(0.0).max(0.0)))),
             s => lim(s),
@@ -1591,25 +1601,25 @@ impl<'a> L<'a> {
         }
     }
 
-    // ------------------------------------------------------------ marges fusionnées
+    // ------------------------------------------------------------ collapsed margins
     fn no_edge(&self, b: &Bx, mp: f32, i: usize) -> bool {
         b.st.border[i].width() == 0.0 && b.st.padding[i].get(mp) <= 0.0
     }
-    /// En mode ancien, body et les cellules ignorent les marges par défaut de leurs premiers et derniers enfants.
+    /// In quirks mode, body and cells ignore the default margins of their first and last children.
     fn quirky(&self, b: &Bx) -> bool {
         self.quirks && (b.st.display == Disp::Cell || b.node.is_some_and(|n| self.c.dom.is_html(n, "body")))
     }
-    /// Un élément à écrire vide garde la place d'une ligne.
+    /// An empty editable element keeps the room of a line.
     pub fn typed(&self, b: &Bx) -> bool {
         let dom = self.c.dom;
         let on = |n: crate::dom::NodeId| dom.attr(n, "contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false") && !v.eq_ignore_ascii_case("inherit"));
         b.kids.iter().all(|k| k.oof() || k.floating()) && b.node.is_some_and(|n| on(n) && !dom.parent_elem(n).is_some_and(on))
     }
-    /// Marge haute fusionnée d'un bloc avec ses premiers enfants ; vrai si tout le bloc est traversé.
+    /// Top margin of a block collapsed with its first children; true if the whole block is collapsed through.
     pub fn top_strut(&self, b: &Bx, cbw: f32, wm: Wm) -> (Strut, bool) {
         self.strut(b, cbw, wm, &mut Adj::default())
     }
-    /// Premier enfant à dégager d'un flottant dans la suite de marges ouverte par ce bloc.
+    /// First child to clear from a float in the run of margins opened by this block.
     fn chain_clear(&self, b: &Bx, wm: Wm) -> u8 {
         if bfc_root(b) || b.st.wm != wm || b.has_lines() {
             return 0;
@@ -1626,7 +1636,7 @@ impl<'a> L<'a> {
         }
         0
     }
-    /// Une boîte qui évite les flottants tient-elle à côté de ceux de la suite ?
+    /// Does a box that avoids floats fit beside those of the run?
     fn beside(&self, k: &Bx, p: &Bx, w: f32, wm: Wm, adj: &Adj) -> bool {
         let a = Ax::of(&p.st);
         let used: f32 = adj.fl.iter().map(|(f, cw)| {
@@ -1655,7 +1665,7 @@ impl<'a> L<'a> {
             return r.1;
         }
         let r = self.top_strut2(b, cbw, wm, s, m(a.be), adj);
-        // Le résultat ne vaut que sans flottant avant, ni flottant à transmettre
+        // The result only holds without a float before, or a float to pass on
         if !fresh || adj.bits != 0 {
             return r;
         }
@@ -1685,7 +1695,7 @@ impl<'a> L<'a> {
                 if k.oof() {
                     continue;
                 }
-                // Dégagé d'un flottant : sa marge ne remonte pas dans celle du parent
+                // Cleared from a float: its margin does not go up into the parent's
                 if self.clear_bits(k.st.clear, &b.st) & adj.bits != 0 {
                     through = false;
                     break;
@@ -1695,7 +1705,7 @@ impl<'a> L<'a> {
                     break;
                 }
                 let (mut t, mut th) = self.strut(k, w, wm, adj);
-                // `stretch` dans une hauteur écrite : la boîte n'est pas vide
+                // `stretch` in a written height: the box is not empty
                 let v = !wm.vertical();
                 if th && [sz(&k.st, v), sz_min(&k.st, v)].iter().any(|s| matches!(s, Size::Stretch)) && matches!(sz(&b.st, v), Size::Len(l) if !l.has_pct() && l.get(0.0) > 0.0) {
                     th = false;
@@ -1733,15 +1743,15 @@ impl<'a> L<'a> {
         (s, through)
     }
 
-    // ------------------------------------------------------------ entrée générale
-    /// Contraintes pour un enfant dont le sens d'écriture peut différer.
+    // ------------------------------------------------------------ general entry
+    /// Constraints for a child whose writing mode can differ.
     pub fn child_cs(&self, p: &Style, k: &Style, w: f32, h: Option<f32>, avail_h: Option<f32>) -> Cs {
         if p.wm.vertical() == k.wm.vertical() {
             return Cs { aw: w, ah: avail_h.or(h), pw: w, ph: h, mp: w, ..Cs::new(w, h) };
         }
         let vp = if p.wm.vertical() { self.vw } else { self.vh };
         let aw = h.unwrap_or_else(|| {
-            // Hauteur inconnue : la fenêtre, bornée par les limites fixes du parent
+            // Unknown height: the window, limited by the parent's fixed bounds
             let v = p.wm.vertical();
             let a = Ax::of(p);
             let g = |s: &Size| match s {
@@ -1759,7 +1769,7 @@ impl<'a> L<'a> {
         });
         Cs { aw, ah: Some(w), pw: h.unwrap_or(vp), ph: Some(w), mp: w, shrink: true, ..Cs::new(aw, Some(w)) }
     }
-    /// Rien dans cette boîte ne regarde la hauteur qu'on lui offre : à largeur et hauteur égales, elle donne le même dessin.
+    /// Nothing in this box looks at the height it is offered: at equal width and height, it gives the same drawing.
     fn calm(&self, b: &Bx) -> bool {
         if let Some(r) = self.calm.borrow().get(&b.id) {
             return *r;
@@ -1795,10 +1805,10 @@ impl<'a> L<'a> {
         self.strange(b.id);
         r
     }
-    /// Un dessin déjà fait qui convient aussi à cette demande : même largeur, et la hauteur imposée est celle qu'il a prise seul.
+    /// A drawing already made that also suits this request: same width, and the imposed height is the one it took by itself.
     fn settled(&self, b: &Bx, cs: &Cs, key: &BKey) -> Option<Rc<Frag>> {
         const FREE: u32 = 0b111;
-        // Les morceaux d'un tableau se calent les uns sur les autres
+        // The parts of a table align on each other
         if cs.frag.is_some() || cs.hstretch || self.quirks || b.st.display.table_part() || matches!(b.st.display, Disp::Table | Disp::InlineTable) {
             return None;
         }
@@ -1821,7 +1831,7 @@ impl<'a> L<'a> {
         l.push((*key, reuse(&f)));
         Some(reuse(&f))
     }
-    /// Met en page une boîte qui ouvre son propre contexte.
+    /// Lays out a box that opens its own context.
     pub fn layout_new(&self, b: &Bx, cs: &Cs) -> Rc<Frag> {
         if cs.reach.is_some() || self.rt_part.get().is_some_and(|p| p.0 == b.id) {
             return Rc::new(self.layout(b, &Cs { root: true, ..*cs }, &mut Bfc::default(), 0.0, 0.0));
@@ -1842,7 +1852,7 @@ impl<'a> L<'a> {
         self.clamp.set(clamp);
         let mut c = self.cache.borrow_mut();
         let l = c.entry(b.id).or_insert_with(|| Vec::with_capacity(1));
-        // Deux places différentes donnent souvent le même dessin : on n'en garde qu'un
+        // Two different places often give the same drawing: only one is kept
         if cs.frag.is_none() {
             for (k, o) in l.iter().rev().take(4) {
                 if k[7] & 16 == 0 && twin(&mut f, o) {
@@ -1859,7 +1869,7 @@ impl<'a> L<'a> {
         self.strange(b.id);
         f
     }
-    /// Met en page une boîte. (bx, by) : coin de sa boîte de bordure dans le contexte de blocs.
+    /// Lays out a box. (bx, by): corner of its border box in the block formatting context.
     pub fn layout(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Frag {
         let st = &b.st;
         if let K::Repl(_) = &b.k {
@@ -1869,7 +1879,7 @@ impl<'a> L<'a> {
         if st.box_deco_clone && cs.frag.is_some() && let Some(f) = self.cloned(b, cs, bfc, bx, by) {
             return f;
         }
-        // Taille confinée : mesurée comme sans enfant, puis remplie
+        // Contained size: measured as without children, then filled
         if st.contain & 1 != 0 && cs.fh.is_none() && (st.display.is_grid() || multicol(st) || is_fieldset(b)) && (if st.wm.vertical() { st.ci_size.0 } else { st.ci_size.1 }).flatten().is_none() {
             let e = self.layout(&hollowed(&self.rc(b)), cs, &mut Bfc::default(), 0.0, 0.0);
             return self.layout(b, &Cs { fh: Some(e.bs(st.wm)), ..*cs }, bfc, bx, by);
@@ -1882,7 +1892,7 @@ impl<'a> L<'a> {
                 let save = bfc.clone();
                 let mut f = self.block(b, cs, bfc, bx, by);
                 if self.clamp_more.get() {
-                    // Second passage, avec les points de suspension
+                    // Second pass, with the ellipsis
                     *bfc = save;
                     self.clamp.set(st.line_clamp);
                     self.clamp_dots.set(true);
@@ -1903,7 +1913,7 @@ impl<'a> L<'a> {
             _ => self.block(b, cs, bfc, bx, by),
         }
     }
-    /// Termine une boîte : passage en physique et enfants positionnés.
+    /// Finishes a box: conversion to physical coordinates and positioned children.
     pub fn make(&self, b: &Bx, k: FK, w: f32, h: f32, asm: Asm, cs: &Cs, base: Option<(f32, f32)>) -> Frag {
         let st = &b.st;
         let (pw, ph) = if st.wm.vertical() { (h, w) } else { (w, h) };
@@ -1935,7 +1945,7 @@ impl<'a> L<'a> {
         f
     }
 
-    // ------------------------------------------------------------ blocs
+    // ------------------------------------------------------------ blocks
     pub fn block(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Frag {
         let st = &b.st;
         let a = Ax::of(st);
@@ -1945,11 +1955,11 @@ impl<'a> L<'a> {
         let top = bo[a.bs] + pa[a.bs];
         let bot = bo[a.be] + pa[a.be];
         let hdef = self.bsize_def(b, cs).map(|h| (h - top - bot).max(0.0)).or_else(|| {
-            // Rapport de forme : hauteur connue
+            // Aspect ratio: known height
             let (r, bb) = self.ratio(b)?;
             (st.scrolls() || !matches!(sz_min(st, !st.wm.vertical()), Size::Auto)).then(|| (self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
         });
-        // En mode ancien, un pourcentage de hauteur remonte au-delà des blocs à hauteur auto
+        // In quirks mode, a percentage height goes up past the blocks with auto height
         let hpct = hdef.or_else(|| {
             let (r, bb) = self.ratio(b)?;
             Some((self.clamp_bs(b, self.ratio_bs(b, w, r, bb, &bo, &pa), cs, None) - top - bot).max(0.0))
@@ -1957,18 +1967,18 @@ impl<'a> L<'a> {
         let hpct = hpct.or(if (self.quirks && !cs.incell && cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto() && matches!(st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && !st.is_abs()) || b.anon && st.display == Disp::Block || b.id >> 41 & 1 == 1 && b.node.is_none() && st.display == Disp::FlowRoot { cs.ph } else { None });
         let root = cs.root || bfc_root(b);
         let mut asm = Asm::new(st);
-        // Bord gauche de ligne du contenu dans le contexte
+        // Left line edge of the content in the context
         let ll = if a.is == 3 || (a.is == 0 && st.wm != Wm::Slr) || (st.wm == Wm::Slr && a.is == 2) { bo[a.is] + pa[a.is] } else { bo[a.ie] + pa[a.ie] };
         let (x0, y0) = (bx + ll, by + top);
         let start = bo[a.is] + pa[a.is];
-        // Seules les lignes du bloc lui-même peuvent laisser une annotation monter dans sa marge intérieure
+        // Only the lines of the block itself can let an annotation go up into its padding
         if !b.has_lines() {
             if top > 0.0 {
                 bfc.gap = 0.0
             }
             bfc.ann.0 = bfc.ann.0.max(by + top - bfc.gap)
         }
-        // En colonnes, un bloc n'emprunte rien à celui qui le précède
+        // In columns, a block borrows nothing from the one before it
         if top > 0.0 || cs.frag.is_some() {
             bfc.ann.0 = bfc.ann.0.max(by + bo[a.bs]);
             bfc.low = bfc.low.max(by + bo[a.bs])
@@ -1981,7 +1991,7 @@ impl<'a> L<'a> {
             if b.has_lines() {
                 let fr = frag.map(|f| (f.0, f.1 + top));
                 let save = frag.map(|_| bfc.clone());
-                // Autour d'un bloc posé dans une boîte en ligne, les lignes voisines comptent aussi
+                // Around a block placed in an inline box, the neighbouring lines count too
                 let cut = |k: Option<&B>, end: bool| b.anon && k.is_some_and(|k| k.shell.is_some() && !if end { k.edges.1 } else { k.edges.0 });
                 let orphans = if self.loose.get() || cut(b.kids.first(), false) { 1 } else { st.orphans as usize };
                 let widows = if self.loose.get() || cut(b.kids.last(), true) { 1 } else { st.widows as usize };
@@ -1995,24 +2005,24 @@ impl<'a> L<'a> {
                     if top_ && (1..log.len()).find(|i| log[*i]).is_some_and(|i| i < orphans) {
                         self.viol.set(true)
                     }
-                    // Un bord bas qui ne tient pas sous la dernière ligne l'emmène avec lui
+                    // A bottom edge that does not fit under the last line takes it along
                     let tail = || {
                         let (n, k) = (log.len(), widows.max(1));
                         let e = Self::next_col(fr, (r.0 - 0.03).max(0.0));
                         let ok = bot > 0.0 && cs.fh.is_none() && hdef.is_none() && n > k && n - k >= orphans.max(1) && !log[n - k..].iter().any(|b| *b);
-                        // Ou c'est le bord bas d'un parent qui ne tient pas
+                        // Or it is the bottom edge of a parent that does not fit
                         let up = cs.tail && n >= k + orphans.max(1) && early.is_empty() && !log[n - k..].iter().any(|b| *b);
                         let ok = ok && r.0 <= e + 0.02 && r.0 + bot > e + 0.02;
                         if ok {
                             self.short.set(self.short.get().min(r.0 + bot - e))
                         }
-                        // Tout en haut d'une colonne, la dernière ligne part même seule plutôt que le bord sans elle
+                        // At the very top of a column, the last line leaves even alone rather than the edge without it
                         let any = !ok && bot > 0.0 && cs.fh.is_none() && hdef.is_none() && early.is_empty() && n > 1 && !log[n - 1] && !st.box_deco_clone && r.0 <= e + 0.02 && r.0 + bot > e + 0.02 && frag.is_some_and(|f| crate::brk::within(f, 0.0) == 0.0);
                         (up || ok).then_some(n - k).or(any.then_some(n - 1))
                     };
                     match crate::brk::lonely(&log, orphans, widows, crate::brk::within(fr, 0.0) == 0.0).or_else(tail) {
                         Some(i) if !early.contains(&i) && early.len() < 6 => {
-                            // Ce qui manquait à la première ligne repoussée, avant de déplacer les autres
+                            // What was missing for the first line pushed away, before moving the others
                             let lines: Vec<(f32, f32)> = asm.v.iter().filter(|v| matches!(v.2.k, FK::Line)).map(|v| (v.1, v.2.bs(st.wm))).collect();
                             if let Some(j) = (1..log.len().min(lines.len())).find(|j| log[*j]).filter(|_| early.is_empty()) {
                                 let c = crate::brk::col_at(fr, lines[j - 1].0);
@@ -2049,7 +2059,7 @@ impl<'a> L<'a> {
                             asm.oof.clear()
                         }
                         _ => {
-                            // Un bord bas qui ne tient pas sous le dernier enfant l'emmène avec lui
+                            // A bottom edge that does not fit under the last child takes it along
                             let flow = |k: &&B| !k.oof() && !k.floating();
                             let l = b.kids.iter().rev().find(flow).filter(|_| frag.is_some() && bot > 0.0 && cs.fh.is_none() && hdef.is_none() && r.0 > 0.03);
                             if let Some(l) = l {
@@ -2086,12 +2096,12 @@ impl<'a> L<'a> {
         if content == 0.0 && self.typed(b) {
             content = self.lh(st)
         }
-        // La marge du dernier enfant ne sort que si rien ne la retient
+        // The margin of the last child only comes out if nothing holds it
         let v = st.wm.vertical();
         let auto_h = cs.fh.is_none() && hdef.is_none() && !cs.hstretch;
         let out = !root && auto_h && bot == 0.0;
         if out && self.ratio(b).is_some() {
-            // Hauteur donnée par le rapport de forme : la marge du dernier enfant ne compte pas
+            // Height given by the aspect ratio: the margin of the last child does not count
             end = Strut::default()
         }
         if !out {
@@ -2099,7 +2109,7 @@ impl<'a> L<'a> {
                 end.q = 0.0
             }
             let m = end.sum();
-            // Une marge ne passe pas la fin d'une colonne
+            // A margin does not go past the end of a column
             let m = match frag.filter(|_| m > 0.0 && content > 0.0) {
                 Some(f) => m.min((Self::next_col((f.0, f.1 + top), (content - 0.03).max(0.0)) - content).max(0.0)),
                 None => m,
@@ -2122,18 +2132,18 @@ impl<'a> L<'a> {
             content = 0.0
         }
         let mut h = self.bsize(b, cs, w, content + top + bot);
-        // Changé par sa hauteur minimale ou maximale, le bloc garde en lui la marge de son dernier enfant
+        // Changed by its minimum or maximum height, the block keeps the margin of its last child inside
         if h > content + top + bot + 0.02 || h < content + top + bot - 0.02 && !sz_max(st, !v).is_auto() {
             end = Strut::default()
         }
         if let Some(x) = self.quirk_fill(b, cs) {
             h = h.max(x)
         }
-        // Alignement du contenu dans un bloc plus haut que lui
+        // Alignment of the content in a block taller than it
         let free = h - top - bot - content;
         let mut foot = 0.0;
         if let Some(f) = frag.filter(|_| bot > 0.0 && !st.box_deco_clone && cs.fh.is_none() && !b.is_repl() && b.ctl.is_none()) {
-            // Le bord bas ne se coupe pas : il passe entier dans la colonne suivante
+            // The bottom edge does not break: it goes whole into the next column
             let c = h - bot;
             let e = Self::next_col(f, (c - 0.03).max(0.0));
             if h > e + 0.02 && c > 0.02 {
@@ -2166,9 +2176,9 @@ impl<'a> L<'a> {
                 _ => Al::Start,
             },
         };
-        // Dans une cellule ou une boîte défilante, un contenu trop grand reste au début sauf « unsafe »
+        // In a cell or a scrolling box, a content that is too large stays at the start unless "unsafe"
         let safe = st.ac.safe || !st.ac.hard && (st.scrolls() || st.display == Disp::Cell);
-        // Un bloc coupé entre des colonnes n'aligne pas son contenu
+        // A block broken between columns does not align its content
         let cut = frag.is_some_and(|f| {
             let e = Self::next_col((f.0, f.1), 0.0);
             top + content > e + 0.02 || h > e + 0.02
@@ -2184,7 +2194,7 @@ impl<'a> L<'a> {
             base = base.map(|(p, q)| (p + d, q + d))
         }
         if let Some(m) = &b.marker {
-            // La puce part du bord de l'élément, poussée par les flottants
+            // The marker starts from the edge of the element, pushed by the floats
             let (l, r) = lr0;
             let d = if st.rtl() { x0 + cw - r } else { l - x0 };
             self.put_marker(b, m, &mut asm, d.max(0.0), top, &mut base, &mut h, cs)
@@ -2195,7 +2205,7 @@ impl<'a> L<'a> {
                 base = Some((z, z))
             }
             Some((Ctl::Color, ..)) => {
-                // La pastille pose sa ligne de base
+                // The disc sits on its baseline
                 let foot = b.kids.first().map_or(4.0 * st.zoom, |k| k.st.padding[2].get(0.0));
                 let z = h - bot - foot;
                 base = Some((z, z))
@@ -2204,11 +2214,11 @@ impl<'a> L<'a> {
         }
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
         f.end = end;
-        // Coupée, elle n'a pas ses quatre bords dans la même colonne
+        // When broken, it does not have its four edges in the same column
         f.cut = if foot == 0.0 && frag.is_some_and(|f| h > Self::next_col(f, 0.0) + 0.02) { -1.0 } else { foot };
         f
     }
-    /// Bord bas d'un flex ou d'une grille entre des colonnes : entier, comme celui d'un bloc.
+    /// Bottom edge of a flex or grid container between columns: whole, like that of a block.
     fn footed(&self, b: &Bx, cs: &Cs, mut f: Frag) -> Frag {
         let st = &b.st;
         let Some(fr) = cs.frag.filter(|_| cs.fh.is_none() && !st.box_deco_clone && !st.scrolls() && st.contain & 1 == 0 && b.ctl.is_none()) else { return f };
@@ -2225,7 +2235,7 @@ impl<'a> L<'a> {
         }
         f
     }
-    /// Puce extérieure, posée sur la première ligne de base.
+    /// Outside marker, placed on the first baseline.
     #[allow(clippy::too_many_arguments)]
     pub fn put_marker(&self, b: &Bx, m: &B, asm: &mut Asm, start: f32, top: f32, base: &mut Option<(f32, f32)>, h: &mut f32, cs: &Cs) {
         let st = &b.st;
@@ -2235,7 +2245,7 @@ impl<'a> L<'a> {
                 let (asc, _) = self.fmet(&m.st);
                 let a = Ax::of(&m.st);
                 let me = if let Size::Len(l) = &m.st.margin[a.ie] { l.get(0.0) } else { 0.0 };
-                // Le décalage part du bord du contenu
+                // The offset starts from the edge of the content
                 (start - me, asc, f)
             }
             _ => {
@@ -2257,7 +2267,7 @@ impl<'a> L<'a> {
         };
         let y = match base {
             Some(p) => {
-                // Une puce plus haute que le contenu le pousse vers le bas
+                // A marker taller than the content pushes it down
                 let tall = if matches!(m.k, K::Sym(_)) { line_h.0 } else { asc };
                 let head = asm.v.iter().find(|k| !k.2.st.is_abs() && k.2.st.float == FloatK::None).map_or(top, |k| k.1);
                 let d = q(tall - (p.0 - head));
@@ -2272,7 +2282,7 @@ impl<'a> L<'a> {
                 p.0 - asc
             }
             None => {
-                // Sans ligne, la puce donne sa hauteur à l'élément
+                // Without a line, the marker gives its height to the element
                 let tall = if m.is_repl() { asc.max(line_h.0) } else { line_h.0 };
                 let y = top + tall - if m.is_repl() { asc } else { self.fmet(&m.st).0.max(asc) };
                 *base = Some((top + tall, top + tall));
@@ -2313,18 +2323,18 @@ impl<'a> L<'a> {
         void: None, cut: 0.0,
         })
     }
-    /// Pousse une position au début de la colonne suivante.
+    /// Pushes a position to the start of the next column.
     pub fn next_col(f: (f32, f32), y: f32) -> f32 {
         let c = crate::brk::col_at(f, y);
         c.1 + c.2 - f.1
     }
-    /// Un morceau de hauteur h posé en y traverse-t-il une limite de colonne ?
+    /// Does a piece of height h placed at y cross a column edge?
     pub fn crosses(f: (f32, f32), y: f32, h: f32) -> bool {
         let c = crate::brk::col_at(f, y);
         let r = f.1 + y - c.1;
         r > 0.02 && r + h > c.2 + 0.02 || h > c.2 + 0.02 && crate::brk::grows(f, y)
     }
-    /// Note ce qui manquait à la colonne pour garder ce morceau, marge du haut comprise.
+    /// Records what the column lacked to keep this piece, top margin included.
     pub fn lacks(&self, f: (f32, f32), y: f32, h: f32) {
         let c = crate::brk::col_at(f, y);
         let need = f.1 + y - c.1 + h - c.2;
@@ -2332,7 +2342,7 @@ impl<'a> L<'a> {
             self.short.set(self.short.get().min(need))
         }
     }
-    /// Première colonne suivante où ce morceau tient, ou la dernière qui grandit.
+    /// First following column where this piece fits, or the last one, which grows.
     pub fn push(f: (f32, f32), y: f32, h: f32) -> f32 {
         let mut y = Self::next_col(f, y);
         while Self::crosses(f, y, h) {
@@ -2340,7 +2350,7 @@ impl<'a> L<'a> {
         }
         y
     }
-    /// Enfants de niveau bloc. Rend (hauteur du contenu, lignes de base, marge de fin).
+    /// Block level children. Returns (height of the content, baselines, end margin).
     #[allow(clippy::too_many_arguments)]
     fn kids(&self, b: &Bx, cw: f32, hdef: Option<f32>, cs: &Cs, bfc: &mut Bfc, x0: f32, y0: f32, start: f32, top: f32, frag: Option<(f32, f32)>, root: bool, early: &[(usize, bool)], asm: &mut Asm) -> (f32, Option<(f32, f32)>, Strut) {
         let st = &b.st;
@@ -2349,7 +2359,7 @@ impl<'a> L<'a> {
         let mut y = 0f32;
         let gap = bfc.gap;
         let mut s = Strut::default();
-        // La marge du premier enfant est déjà dans celle du bloc
+        // The margin of the first child is already in the block's
         let mut at_top = !root && self.no_edge(b, cs.mp, a.bs);
         let mut base: Option<(f32, f32)> = None;
         let mut brk_after = false;
@@ -2357,22 +2367,22 @@ impl<'a> L<'a> {
         let (mut nob, mut nob_after, mut imposed) = (false, false, false);
         let mut seq: Vec<crate::brk::Seq> = vec![];
         let fr = frag.map(|f| (f.0, f.1 + top));
-        // x compté depuis la gauche de la ligne, qui est son début en sideways-lr aussi
+        // x counted from the left of the line, which is its start in sideways-lr too
         let rtl = st.rtl();
         let mut after_clr = false;
-        // Rognage transmis au premier et au dernier enfant dans le flux
+        // Trimming passed on to the first and last in-flow children
         let trim = (st.box_trim.0 || cs.trim.0, st.box_trim.1 || cs.trim.1);
         let flow = |k: &&B| !k.oof() && !k.floating() && !(k.anon && hollow(k));
         let (tf, tl) = if trim.0 || trim.1 { (b.kids.iter().find(flow).map(|k| k.id), b.kids.iter().rev().find(flow).map(|k| k.id)) } else { (None, None) };
         let mut at_first = true;
-        // Un enfant qui n'est pas qu'un blanc a déjà été posé
+        // A child that is not just white space has already been placed
         let mut seen = false;
         let mut quirky = self.quirky(b);
         for k in &b.kids {
             at_first &= k.oof() || k.floating();
             if k.oof() {
                 let p = if at_top { y } else { y + s.sum() };
-                // De niveau en ligne à l'origine : à sa place dans une ligne vide
+                // Inline level originally: at its place in an empty line
                 let (ax, ay) = (static_side(k.st.js, &k.st, a.is, st.rtl()), static_side(k.st.as_, &k.st, a.bs, false));
                 let mut i = [0.0, cw / 2.0, cw][ax as usize];
                 if k.st.orig_inline {
@@ -2390,7 +2400,7 @@ impl<'a> L<'a> {
                         _ => a,
                     }
                 }
-                // Après un contenu qui finit avec la colonne, sa place reste au bas de celle-ci
+                // After a content that ends with the column, its place stays at the bottom of that column
                 let low = fr.is_some_and(|f| seen && f.1 + p > 0.02 && crate::brk::within(f, p) == 0.0);
                 let p = if low { p - 1.0 / 64.0 } else { p };
                 asm.oof.push((start + i, top + p, Oof { bx: k.clone(), x: 0.0, y: 0.0, ax, ay, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }));
@@ -2408,12 +2418,12 @@ impl<'a> L<'a> {
             let mut kcs = self.child_cs(st, ks, cw, hdef, None);
             kcs.incell = st.display == Disp::Cell;
             if !root && let Some(h) = kcs.ah.filter(|_| wm.vertical() == ks.wm.vertical()) {
-                // `stretch` ignore les marges qui touchent un bord ouvert du parent
+                // `stretch` ignores the margins that touch an open edge of the parent
                 let m = self.margin(ks, cw);
                 let open = |i: usize| if self.no_edge(b, cs.mp, i) { m[i] } else { 0.0 };
                 kcs.ah = Some(h + open(a.bs) + open(a.be))
             }
-            // Dans une telle cellule, une boîte défilante haute de x % compte pour rien tant que la cellule n'a pas sa hauteur
+            // In such a cell, a scrolling box x % high counts for nothing until the cell has its height
             if hdef.is_none() && st.display == Disp::Cell && ks.scrolls() && matches!(sz(ks, !wm.vertical()), Size::Len(l) if l.has_pct()) && self.tight.borrow().contains(&b.id) {
                 kcs.ph = Some(0.0)
             }
@@ -2424,17 +2434,17 @@ impl<'a> L<'a> {
             }
             let ma = self.margin(ks, cw);
             let (mut mt, mut through) = self.top_strut(k, cw, wm);
-            // Une hauteur en pourcentage connue empêche les marges de se rejoindre à travers le bloc
+            // A known percentage height prevents the margins from meeting through the block
             if through && hdef.is_some_and(|h| [sz(ks, !wm.vertical()), sz_min(ks, !wm.vertical())].iter().any(|s| matches!(s, Size::Len(l) if l.has_pct() && l.get(h) > 0.0) || matches!(s, Size::Stretch) && h > 0.0)) {
                 through = false;
                 mt = Strut::default();
                 mt.put(ma[kax.bs], ks.quirky[kax.bs])
             }
-            // Position d'un bloc traversé : comme s'il avait un bord bas
+            // Position of a block collapsed through: as if it had a bottom edge
             if quirky {
                 mt.q = 0.0
             }
-            // Un enfant à dégager plus bas : ses marges ne remontent pas jusqu'ici
+            // A child to clear further down: its margins do not go up to here
             let mut stop_at = 0;
             if !bfc.fl.is_empty() && !bfc_root(k) && ks.wm == wm {
                 let bits = self.chain_clear(k, wm);
@@ -2466,17 +2476,17 @@ impl<'a> L<'a> {
                 t.join(own);
                 y + t.sum()
             };
-            // Coupure imposée
+            // Forced break
             if let Some(f) = fr {
                 let (eb, ea) = (crate::brk::edge(k, true), crate::brk::edge(k, false));
-                // Demandée avant le premier enfant, elle est déjà prise avant la boîte entière
+                // Requested before the first child, it is already taken before the whole box
                 let must = eb.0 && seen || brk_after || early.contains(&(seq.len(), false));
                 kcs.tail = early.contains(&(seq.len(), true));
                 nob = eb.1 || nob_after;
                 nob_after = ea.1;
                 imposed = must;
                 if must && f.1 + y <= 0.01 && seen {
-                    // Un premier enfant vide suffit pour que la coupure compte
+                    // An empty first child is enough for the break to count
                     y = Self::next_col(f, y);
                     s = Strut::default();
                     let mut t = Strut::default();
@@ -2495,7 +2505,7 @@ impl<'a> L<'a> {
                         pos = y + t.sum()
                     }
                 } else if pos > y {
-                    // Une marge qui touche une coupure est rognée
+                    // A margin that touches a break is trimmed
                     if crate::brk::within(f, y) == 0.0 && f.1 + y > 0.01 && !asm.v.is_empty() {
                         pos = y
                     } else if Self::next_col(f, y) <= pos {
@@ -2508,7 +2518,7 @@ impl<'a> L<'a> {
             if early.contains(&(seq.len() + LOOSE, false)) {
                 self.loose.set(true)
             }
-            // Dégagement
+            // Clearance
             let cl = self.clear_bits(ks.clear, st);
             let mut cleared = false;
             if cl != 0 {
@@ -2522,7 +2532,7 @@ impl<'a> L<'a> {
             }
             let kis = |f: &Frag| f.is(wm);
             let (mis, mie) = (&ks.margin[kax.is], &ks.margin[kax.ie]);
-            // Position en ligne d'un bloc de largeur w dans [l, l+aw]
+            // Inline position of a block of width w in [l, l+aw]
             let js = if ks.js.k == Al::Auto && st.ji.k != Al::Normal && self.own_kid(b, k) { st.ji } else { ks.js };
             let place_i = |w: f32, l: f32, aw: f32| -> f32 {
                 let free = aw - w - ma[kax.is] - ma[kax.ie];
@@ -2563,7 +2573,7 @@ impl<'a> L<'a> {
             let mut f;
             let i;
             if new {
-                // Nouveau contexte : à côté des flottants si la place suffit
+                // New context: beside the floats if there is enough room
                 let mut py = y0 + pos;
                 let (mut hh, mut tries, mut none) = (0.0f32, 0, false);
                 loop {
@@ -2574,7 +2584,7 @@ impl<'a> L<'a> {
                     let (il, ir) = (l - x0, x0 + cw - r);
                     let (ins, ine) = if rtl { (ir, il) } else { (il, ir) };
                     if blocked && ks.wm.vertical() == wm.vertical() {
-                        // La marge se superpose au flottant
+                        // The margin overlaps the float
                         let ms = ma[kax.is].max(ins);
                         let me = ma[kax.ie].max(ine);
                         let kv = wm.vertical();
@@ -2600,10 +2610,10 @@ impl<'a> L<'a> {
                     if blocked || l2 > x0 || r2 < x0 + cw {
                         let (il, ir) = (l2 - x0, x0 + cw - r2);
                         let (ins, ine) = if rtl { (ir, il) } else { (il, ir) };
-                        // La marge de début compte depuis le bord du conteneur
+                        // The start margin counts from the edge of the container
                         let ms = if ine > 0.0 && !mis.is_auto() { ma[kax.is].max(ins) } else { ins };
                         if w > cw - ms - ine + 0.02 && (w > 0.0 || l2 > r2 + 0.02) || none {
-                            // Plus haute que prévu : une place plus étroite au même niveau
+                            // Taller than expected: a narrower place at the same level
                             let can = soft || matches!(sz(ks, wm.vertical()), Size::Auto | Size::Stretch) && !k.is_repl();
                             if can && !none && f.bs(wm) > hh && (l2, r2) != (l, r) && tries < 6 {
                                 hh = f.bs(wm);
@@ -2677,7 +2687,7 @@ impl<'a> L<'a> {
                 if crate::brk::viol(&seq, fr) {
                     let j = (seq.len() - 1 + LOOSE, false);
                     if !early.contains(&j) && !self.solid2(k, wm) {
-                        // Mieux vaut des lignes trop seules qu'une coupure à éviter
+                        // Better too few lines than a break to avoid
                         self.redo.set(Some(j));
                         return (0.0, None, Strut::default());
                     }
@@ -2688,9 +2698,9 @@ impl<'a> L<'a> {
             if let Some(fr) = fr.filter(|_| self.mono(k, wm)) {
                 h = crate::brk::taken(fr, pos, h)
             }
-            // La dernière ligne de base d'un bloc défilant est le bas de sa marge
+            // The last baseline of a scrolling block is the bottom of its margin
             let low = (k.st.scrolls() && matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && k.ctl.is_none() && k.st.wm.vertical() == wm.vertical()).then(|| f.bs(wm) + ma[kax.be]);
-            // Un enfant qui s'écrit dans l'autre sens n'en donne pas
+            // A child written in the other direction gives none
             let along = k.st.wm.vertical() == wm.vertical();
             if let Some(bl) = f.base.filter(|_| along).or(low.filter(|_| st.display == Disp::Cell || !k.is_repl() && matches!(st.display, Disp::InlineBlock | Disp::InlineRootListItem)).map(|l| (l, l))) {
                 let o = top + pos;
@@ -2701,7 +2711,7 @@ impl<'a> L<'a> {
             asm.v.push((start + i, top + pos, f));
             if through && !new {
                 if cleared {
-                    // Un bloc vide dégagé : ses deux marges se rejoignent, sa place est donnée par celle du haut
+                    // An empty cleared block: its two margins meet, its place is given by the top one
                     y = pos - own.sum();
                     s = mt;
                     after_clr = true;
@@ -2727,31 +2737,31 @@ impl<'a> L<'a> {
             return (y, base, Strut::default());
         }
         if at_top {
-            // Tout est traversé : rien à rendre, la marge est dans celle du bloc
+            // Everything is collapsed through: nothing to return, the margin is in the block's
             return (y, base, Strut::default());
         }
         if after_clr {
-            // La marge d'un bloc dégagé ne sort pas par le bas du parent
+            // The margin of a cleared block does not come out at the bottom of the parent
             return ((y + s.sum()).max(0.0), base, Strut::default());
         }
         (y, base, s)
     }
-    /// Boîte qui déborde de sa colonne plutôt que d'être coupée.
+    /// Box that overflows its column rather than being broken.
     pub fn mono(&self, k: &Bx, wm: Wm) -> bool {
         k.is_repl() || k.st.scrolls() && !(k.st.display.table_part() && k.st.display != Disp::Cell) || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.wm.vertical() != wm.vertical()
     }
-    /// Boîte qui ne se coupe pas entre deux colonnes.
+    /// Box that does not break between two columns.
     pub fn solid2(&self, k: &Bx, wm: Wm) -> bool {
         self.solid(k) || k.st.wm.vertical() != wm.vertical()
     }
     pub fn solid(&self, k: &Bx) -> bool {
         k.is_repl() || k.st.br_inside != BreakK::Auto && !k.oof() || k.st.scrolls() || k.st.contain & 1 != 0 || k.ctl.is_some() || k.st.inline_block()
     }
-    /// Décale un bloc sorti d'une boîte en ligne positionnée.
+    /// Shifts a block that came out of a positioned inline box.
     fn shift_wrap(&self, _k: &B, f: Rc<Frag>) -> Rc<Frag> {
         f
     }
-    /// Pose un flottant. Rend sa position (bord gauche de ligne, haut) de boîte de bordure.
+    /// Places a float. Returns the position (left line edge, top) of its border box.
     #[allow(clippy::too_many_arguments)]
     pub fn float(&self, k: &B, p: &Style, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, frag: Option<(f32, f32)>) -> (f32, f32, Rc<Frag>) {
         let wm = p.wm;
@@ -2762,7 +2772,7 @@ impl<'a> L<'a> {
         let (mut ml, mut mr) = (ma[ax.is], ma[ax.ie]);
         let cap = k.letter && k.st.initial_letter.is_some();
         if cap {
-            // Le retrait de première ligne vaut aussi pour la lettrine
+            // The first line indent also applies to the drop cap
             let i = p.indent.0.get(cw);
             if self.float_left(k.st.float, p) { ml += i } else { mr += i }
         }
@@ -2781,7 +2791,7 @@ impl<'a> L<'a> {
             if Self::crosses(fr, y, th) && self.solid2(k, wm) {
                 y = Self::push(fr, y, th)
             } else if crate::brk::within(fr, y) > 0.0 && !self.solid2(k, wm) {
-                // Sa première ligne ne tient pas : le flottant entier passe à la colonne suivante
+                // Its first line does not fit: the whole float goes to the next column
                 let p = y + ma[ax.bs];
                 let g = self.layout_new(k, &Cs { fw: Some(w), frag: Some((fr.0, fr.1 + p)), ..c });
                 if self.stuck(&g, wm, fr, p, false) {
@@ -2802,7 +2812,7 @@ impl<'a> L<'a> {
             }
         }
         if let Some(fr) = frag.filter(|_| ma[ax.be] > 0.0) {
-            // Sa marge du bas s'arrête au bout de la colonne
+            // Its bottom margin stops at the end of the column
             let low = py + ma[ax.bs] + f.bs(wm);
             let end = Self::next_col(fr, low - 0.03);
             if let Some(l) = bfc.fl.last_mut().filter(|l| l.y1 > end) {
@@ -2830,7 +2840,7 @@ impl<'a> L<'a> {
         let lm = self.margin(&lg.st, cw);
         let lh = lf.bs(wm);
         let lw = lf.is(wm);
-        // La légende recouvre la bordure du haut
+        // The legend covers the top border
         let over = (lh - bo[a.bs]).max(0.0);
         let ly = if lh > bo[a.bs] { 0.0 } else { q((bo[a.bs] - lh) / 2.0) };
         let shift = lh.max(bo[a.bs]) - bo[a.bs] + lm[a.be].max(0.0) * 1.0;
@@ -2846,7 +2856,7 @@ impl<'a> L<'a> {
             _ => 0.0,
         };
         let li = bo[a.is] + pa[a.is] + lm[a.is] + al.max(0.0);
-        // Le reste du contenu, dans un bloc anonyme
+        // The rest of the content, in an anonymous block
         let mut inner = crate::boxes::clone(&share(b));
         inner.id = b.id | 1 << 40;
         inner.kids = b.kids[1..].to_vec();
@@ -2856,7 +2866,7 @@ impl<'a> L<'a> {
             is.margin[i] = Size::Len(LP::ZERO)
         }
         is.contain &= !1;
-        // Les positionnés se placent par rapport au groupe lui-même
+        // Positioned boxes are placed relative to the fieldset itself
         is.contain &= !6;
         is.will_cb = 0;
         is.preserve3d = false;
@@ -2886,7 +2896,7 @@ impl<'a> L<'a> {
         asm.v.push((li, ly, lf));
         asm.v.push((bo[a.is], top, bare(inf)));
         let mut f = self.make(b, FK::Box, w, h, asm, cs, base);
-        // Trou de la bordure derrière la légende : gardé dans rules
+        // Gap in the border behind the legend: kept in rules
         let k = &f.kids[0];
         f.rules = vec![(Rect::new(k.x, k.y, k.f.w, k.f.h), over > 0.0)].into();
         f
@@ -2895,9 +2905,9 @@ impl<'a> L<'a> {
         l.node.is_some_and(|n| self.c.dom.attr(n, "align").is_some())
     }
 
-    // ------------------------------------------------------------ colonnes
-    /// `box-decoration-break: clone` : bordures et marges intérieures répétées dans chaque
-    /// colonne. Le contenu suit sa propre bande, montrée morceau par morceau entre elles.
+    // ------------------------------------------------------------ columns
+    /// `box-decoration-break: clone`: borders and padding repeated in each
+    /// column. The content follows its own strip, shown piece by piece between them.
     fn cloned(&self, b: &Bx, cs: &Cs, bfc: &mut Bfc, bx: f32, by: f32) -> Option<Frag> {
         let st = &b.st;
         let (a, wm) = (Ax::of(st), st.wm);
@@ -2911,7 +2921,7 @@ impl<'a> L<'a> {
             return None;
         }
         let fr = cs.frag?;
-        // Tient-elle dans sa colonne ?
+        // Does it fit in its column?
         {
             let mut z = (**st).clone();
             z.box_deco_clone = false;
@@ -2935,7 +2945,7 @@ impl<'a> L<'a> {
         let hdef = self.bsize_def(b, cs).or(cs.fh).map(|h| {
             let mut c = (h - top - bot).max(0.0);
             if !own {
-                // Hauteur bords compris : ceux de chaque colonne s'en déduisent
+                // Height including edges: those of each column are deduced from it
                 for _ in 0..crate::brk::col_at(fr, (h - 0.03).max(0.0)).0 - crate::brk::col_at(fr, 0.0).0 {
                     c -= top + bot
                 }
@@ -2991,7 +3001,7 @@ impl<'a> L<'a> {
         }
         inner.st = Rc::new(z);
         let ofr = (fr.0, fr.1 + top);
-        // Colonne du dehors numéro i : début du contenu et hauteur, sans et avec les bords répétés
+        // Outer column number i: start of the content and height, without and with the repeated edges
         let row = |i: usize, last: usize| -> (f32, f32) {
             let mut y = 0.0;
             for _ in 0..i {
@@ -3047,7 +3057,7 @@ impl<'a> L<'a> {
         }
         Some(self.make(b, FK::Box, w, h, asm, cs, base))
     }
-    /// Morceaux d'une boîte aux bords répétés dans chaque colonne : (début, longueur) dans le sens des blocs.
+    /// Pieces of a box whose edges are repeated in each column: (start, length) in the block direction.
     pub fn pieces(f: &Frag) -> Vec<(f32, f32)> {
         if !f.st.box_deco_clone || !matches!(f.k, FK::Box) || multicol(&f.st) && f.kids.iter().any(|k| k.f.bx.is_some() && matches!(k.f.k, FK::Box)) {
             return vec![];
@@ -3060,7 +3070,7 @@ impl<'a> L<'a> {
             let p = if !wm.vertical() { k.y } else if wm.flipped() { f.w - k.x - k.f.w } else { k.x };
             (p - t, k.f.bs(wm) + t + z)
         }).filter(|p| p.0 < len - t - 0.01).collect();
-        // Un vrai multi-colonnes a ses colonnes côte à côte
+        // A real multi-column container has its columns side by side
         if v.len() < 2 || v.windows(2).any(|w| w[1].0 < w[0].0 + w[0].1 - 0.5) {
             return vec![];
         }
@@ -3089,9 +3099,9 @@ impl<'a> L<'a> {
         }
         .max(1);
         let colw = q(((cw - gap * (n - 1) as f32) / n as f32).max(0.0));
-        // La hauteur d'une case n'est qu'un minimum
+        // The height of a cell is only a minimum
         let hdef = self.bsize_def(b, cs).filter(|_| st.display != Disp::Cell).map(|h| (h - top - bot).max(0.0));
-        // Hauteur tirée du rapport de forme : les colonnes s'y tiennent aussi
+        // Height obtained from the aspect ratio: the columns stick to it too
         let hdef = hdef.or_else(|| self.ratio(b).filter(|_| cs.fh.is_none() && sz(st, !st.wm.vertical()).is_auto()).map(|(r, bb)| (self.ratio_bs(b, self.isize(b, cs), r, bb, &bo, &pa) - top - bot).max(0.0)));
         let hmax = {
             let m = self.clamp_bs(b, 1e7, cs, None);
@@ -3101,14 +3111,14 @@ impl<'a> L<'a> {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        // Hauteur imposée des colonnes, et rangées de colonnes
+        // Imposed height of the columns, and rows of columns
         let rowh = st.col_height.or(if st.col_wrap == 1 { hdef } else { None });
         let wrap = (st.col_wrap == 1 || (st.col_wrap == 0 && rowh.is_some())) && rowh.is_some();
         let rgap = if wrap || st.col_wrap == 1 { st.gap.0.as_ref().map(|g| g.get(hdef.unwrap_or(0.0))).unwrap_or(st.font_size) } else { 0.0 };
-        // Dans des colonnes : une rangée par colonne du dehors
+        // In columns: one row per outer column
         let ofr2 = cs.frag.map(|f| (f.0, f.1 + top));
         let ofr = cs.frag.filter(|_| rowh.is_none() && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + top));
-        // Rangées de hauteur imposée : début de la rangée en cours
+        // Rows of imposed height: start of the current row
         let rs = std::cell::Cell::new(0f32);
         let rfr = cs.frag.filter(|_| wrap && !st.scrolls() && st.contain & 1 == 0).map(|f| (f.0, f.1 + top));
         let after = |s: f32, h: f32| -> f32 {
@@ -3117,7 +3127,7 @@ impl<'a> L<'a> {
             let e = Self::next_col(fr, (s + h.max(1.0) - 0.03).max(0.0));
             if c >= e - 0.02 || c + h > e + 0.02 { e } else { c }
         };
-        // La rangée où tombe y
+        // The row where y falls
         let row_of = |y: f32, h: f32| -> f32 {
             let mut s = rs.get();
             for _ in 0..4000 {
@@ -3129,13 +3139,13 @@ impl<'a> L<'a> {
             }
             s
         };
-        // Rangée r d'un morceau posé en y0 : place, hauteur, et la dernière possible ?
+        // Row r of a piece placed at y0: place, height, and is it the last possible one?
         let row_at = |y0: f32, r: usize| -> (f32, f32, bool) {
             const INF: f32 = 1e7;
             let left = limit.map(|l| (l - y0).max(0.0));
             if let Some(h) = rowh {
                 return if wrap {
-                    // Les rangées suivent un pas fixe ; coupées par les colonnes du dehors, elles passent à la suivante
+                    // The rows follow a fixed step; when broken by the outer columns, they go to the next one
                     let hh = h.max(1.0);
                     let mut s = row_of(y0, h);
                     let mut y = y0.max(s);
@@ -3174,9 +3184,9 @@ impl<'a> L<'a> {
                 _ => (y, h, false),
             }
         };
-        // Le contenu est coupé en morceaux par les éléments qui traversent les colonnes
+        // The content is cut into pieces by the elements that span the columns
         let mut segs: Vec<(Vec<B>, Option<B>)> = vec![];
-        // Boîtes de hauteur donnée coupées par un tel élément : morceaux, hauteur à partager
+        // Boxes of given height cut by such an element: pieces, height to share
         let mut cutb: Vec<(Vec<usize>, f32)> = vec![];
         fn split(l: &L, kids: &[B], out: &mut Vec<(Vec<B>, Option<B>)>, ph: Option<f32>, cutb: &mut Vec<(Vec<usize>, f32)>) {
             let mut cur = vec![];
@@ -3242,7 +3252,7 @@ impl<'a> L<'a> {
             split(self, &b.kids, &mut segs, hdef, &mut cutb)
         }
         let mut eaten: crate::hash::HashMap<usize, f32> = Default::default();
-        /// Donne à chaque morceau ce qui reste de la hauteur de sa boîte.
+        /// Gives each piece what remains of the height of its box.
         fn share_h(kids: &mut [B], cutb: &[(Vec<usize>, f32)], eaten: &crate::hash::HashMap<usize, f32>) {
             let n = kids.len();
             for i in 0..n {
@@ -3323,7 +3333,7 @@ impl<'a> L<'a> {
                 let mut f;
                 let mut hb;
                 if bounded {
-                    // Toutes les rangées pleines : combien en faut-il ?
+                    // All rows full: how many are needed?
                     let fill = |y: f32| -> (usize, f32, Rc<Frag>) {
                         let mut k = 0;
                         loop {
@@ -3341,7 +3351,7 @@ impl<'a> L<'a> {
                                 let n = row_at(y, k + 1);
                                 n.1 > r.1 + 0.02 && (self.viol.get() || self.tallest(&f, wm, 0.0) > r.1 + 0.02)
                             };
-                            // Premier contenu trop haut : des colonnes du dehors plus grandes l'éviteraient
+                            // First content too tall: larger outer columns would avoid it
                             if k == 0 && !r.2 && ofr.is_some() && late.get() == 0.0 {
                                 let need = self.tallest(&f, wm, 0.0) - r.1;
                                 late.set(if need > 0.02 { need } else { 0.0 })
@@ -3353,17 +3363,17 @@ impl<'a> L<'a> {
                             if r.2 || u <= (k + 1) * nn || k > 400 {
                                 return (k, hb, f);
                             }
-                            // Rangées de même hauteur : aller tout droit à la bonne
+                            // Rows of the same height: go straight to the right one
                             k = if wrap && k > 0 && rfr.is_none() { ((u - 1) / nn).max(k + 1) } else { k + 1 }
                         }
                     };
                     (k, hb, f) = fill(y);
                     if let Some(fr) = ofr {
-                        // Rien n'a tenu dans la première rangée : tout part à la colonne suivante
+                        // Nothing fitted in the first row: everything leaves for the next column
                         let r0 = row_at(y, 0);
                         if !r0.2 && crate::brk::within(fr, y) > 0.0 && self.head_at(&f, wm).is_some_and(|l| l >= r0.1 - 0.02) {
                             y = r0.0 + r0.1;
-                            // Avec quelque chose au-dessus, ce passage est une coupure ordinaire
+                            // With something above, this move is an ordinary break
                             let own = cs.frag.is_some_and(|c| crate::brk::within(c, 0.0) < 0.02);
                             let was = late.replace(0.0);
                             (k, hb, f) = fill(y);
@@ -3376,7 +3386,7 @@ impl<'a> L<'a> {
                     f = run(None);
                     hb = 0.0;
                     if !balance {
-                        // Rien ne limite la hauteur : tout tient dans une colonne, sauf coupure imposée
+                        // Nothing limits the height: everything fits in one column, except for forced breaks
                         let v = self.fills(&run(Some(crate::brk::band(&[1e6]))), wm, crate::brk::band(&[1e6]));
                         solo = v.into_iter().fold(0.02, f32::max);
                         hb = crate::brk::band(&[solo]);
@@ -3391,7 +3401,7 @@ impl<'a> L<'a> {
                     v.push(h);
                     crate::brk::band(&v)
                 };
-                // Rangées aux coupures imposées : chacune a la hauteur de ses propres colonnes
+                // Rows with forced breaks: each one has the height of its own columns
                 let rows = wrap || st.col_wrap == 1 && !bounded;
                 let mut plan: Vec<(f32, f32)> = vec![];
                 if rows && balance && rfr.is_none() && ofr.is_none() && inner.kids.iter().any(|k| has_forced(k, 0)) {
@@ -3436,7 +3446,7 @@ impl<'a> L<'a> {
                     let mut lo = up((tot / n as f32).max(tall));
                     let mut most = (k + 1) * nn;
                     if inner.kids.iter().any(|k| has_forced(k, 0)) {
-                        // Coupures imposées : chaque suite a sa hauteur, les coupures libres vont aux plus hautes
+                        // Forced breaks: each run has its height, the free breaks go to the tallest ones
                         let hb = bands(k, 1e6);
                         let f = run(Some(hb));
                         let mut v = self.fills(&f, wm, hb);
@@ -3462,7 +3472,7 @@ impl<'a> L<'a> {
                     f = run(Some(hb));
                     let mut tries = 0;
                     while tot > 0.0 && (self.tied.replace(false) || count(&f, hb, true) > most
-                        // Rien ne permet de couper avant le tout premier contenu
+                        // Nothing allows a break before the very first content
                         || k == 0 && self.head_at(&f, wm).is_some_and(|l| l >= h - 0.02)) && avail.is_none_or(|m| h < m) && tries < 400 {
                         let top = self.short_top.replace(f32::MAX);
                         let step = self.shortage(&f, wm, hb, k * nn).map_or(f32::MAX, |s| s.min(top)).min(self.short.replace(f32::MAX));
@@ -3475,7 +3485,7 @@ impl<'a> L<'a> {
                         f = run(Some(hb));
                         tries += 1
                     }
-                    // Des lignes trop seules ici n'agrandissent pas les colonnes du dehors
+                    // Too few lines here do not enlarge the outer columns
                     if ofr.is_some() {
                         self.tied.set(out)
                     }
@@ -3489,7 +3499,7 @@ impl<'a> L<'a> {
                 }
                 let used = count(&f, hb, true);
                 let col = |i: usize| crate::brk::col_n(hb, i);
-                // Rangée d'une colonne : ce qui dépasse la dernière rangée s'y ajoute
+                // Row of a column: what goes past the last row is added to it
                 let place = |i: usize| -> (usize, f32) {
                     let r = i / nn;
                     if r <= k { (i % nn, row_at(y, r).0) } else if lastr.2 || !wrap { (i - k * nn, lastr.0) } else { (i % nn, row_at(y, r).0) }
@@ -3501,12 +3511,12 @@ impl<'a> L<'a> {
                 let last_h = if rowh.is_some() && (wrap || !balance) && si + 1 == ns { if rowh.is_some_and(|h| h < 1.0) { 0.0 } else if plan.is_empty() { lastr.1 } else { rowh.unwrap_or(0.0) } } else if balance { if one && limit.is_none() { rest } else { h } } else if hdef.is_none() && one { rest } else { h };
                 let seg_h = row_at(y, kr).0 - y + last_h;
                 if base.is_none() {
-                    // Ramenée à la colonne où elle tombe
+                    // Brought back to the column where it falls
                     let p = |x: f32| {
                         let c = crate::brk::col_at((hb, 0.0), x);
                         x - c.1 + top + place(c.0).1
                     };
-                    // Première ligne de base : la plus haute de toutes les colonnes
+                    // First baseline: the highest of all the columns
                     fn first(f: &Frag, wm: Wm, o: f32, d: u32, v: &mut Vec<f32>) {
                         for k in &f.kids {
                             let o = o + if !wm.vertical() { k.y } else if wm.flipped() { f.w - k.x - k.f.w } else { k.x };
@@ -3529,7 +3539,7 @@ impl<'a> L<'a> {
                     let (kk, _) = ka.finish(colw, ch);
                     let (pw, ph) = if wm.vertical() { (ch, colw) } else { (colw, ch) };
                     let cf = Frag { void: None, cut: 0.0, bx: None, st: inner.st.clone(), k: FK::Col(c0, i == 0, i + 1 == used), w: pw, h: ph, kids: kk, bor: [0.0; 4], pad: [0.0; 4], base: None, oof: RefCell::default(), rules: Default::default(), bars: Default::default(), cborders: Default::default(), cellbg: Default::default(), end: Strut::default(), base_syn: false, hide: false, ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX) };
-                    // Chaque positionné part de la colonne où tombe sa place
+                    // Each positioned box starts from the column where its place falls
                     let (kx, ky) = (cf.kids[0].x, cf.kids[0].y);
                     for o in &oofs {
                         let v = wm.vertical();
@@ -3551,7 +3561,7 @@ impl<'a> L<'a> {
                 if crate::gaps::any(st) {
                     let nr = kr + 1;
                     let nc = if st.col_count.is_none() && st.gaps.ax[0].vis == 1 { used.min(nn) } else if wrap || !lastr.2 { nn } else { used.saturating_sub(k * nn).max(nn) };
-                    // Le dernier filet va jusqu'au bas d'un bloc de hauteur connue
+                    // The last rule goes to the bottom of a block of known height
                     let low = if si + 1 == ns && !wrap && hdef.is_some() { row_at(y, kr).1.max(last_h) } else { last_h };
                     let rows: Vec<(f32, f32)> = (0..nr).map(|r| { let a = row_at(y, r); (a.0, if r < kr { a.1 } else { low }) }).collect();
                     let it: Vec<_> = (0..used).map(|i| (place(i).0, 1, (i / nn).min(kr), 1)).collect();
@@ -3566,7 +3576,7 @@ impl<'a> L<'a> {
                 let c = Cs { stretch: !matches!(sp.st.display, Disp::Table), ..self.child_cs(st, &sp.st, cw, hdef, None) };
                 let mut f = self.layout_new(&sp, &c);
                 if let Some(h) = rowh.filter(|_| wrap) {
-                    // Pas la place dans la rangée : la suivante
+                    // No room in the row: the next one
                     let s0 = row_of(y, h);
                     if y > s0 + 0.01 && y + f.bs(wm) > s0 + h + 0.01 {
                         y = after(s0, h)
@@ -3602,7 +3612,7 @@ impl<'a> L<'a> {
             }
         }
         y += s.sum();
-        // Filets de tous les espaces : autant que dans la partie qui a le plus de colonnes
+        // Rules of all the gaps: as many as in the part that has the most columns
         let most = parts.iter().map(|s| s.0).max().filter(|_| st.gaps.ax[0].vis == 1);
         let mut last: Option<f32> = None;
         for (nc, rows, it) in parts {
@@ -3612,7 +3622,7 @@ impl<'a> L<'a> {
             if g.ax[0].brk == 0 {
                 g.ax[0].brk = 2
             }
-            // Des morceaux qui se rejoignent aux croisements ne font qu'un filet
+            // Pieces that join at the crossings are a single rule
             if g.ax[1].brk == 0 || g.ax[1].inset[2].is_none() && g.ax[1].inset[3].is_none() {
                 g.ax[1].brk = 1
             }
@@ -3621,11 +3631,11 @@ impl<'a> L<'a> {
             }
             let mut l = crate::gaps::grid(&gs, &cols, &rows, [0.0, 0.0], &it, &crate::gaps::cut(ofr2), Some(rowh.unwrap_or(0.0)));
             if gs.gaps.ax[0].brk == 1 {
-                // Filets sans interruption : ils traversent les éléments qui couvrent toutes les colonnes
+                // Uninterrupted rules: they go through the elements that cover all the columns
                 l.retain(|b| b.ax == 1);
                 thru.push((nc, rows, it))
             } else if most.is_some() {
-                // Au-delà des colonnes de la boîte, aucun titre n'interrompt les filets
+                // Beyond the columns of the box, no heading interrupts the rules
                 if let (Some(e), Some(t)) = (last, rows.first().map(|r| r.0)) {
                     l.iter_mut().filter(|b| b.ax == 0 && b.pos > cw && (b.a - t).abs() < 0.02).for_each(|b| b.a = e)
                 }
@@ -3656,7 +3666,7 @@ impl<'a> L<'a> {
         }
         let h = self.bsize(b, cs, w, y.max(0.0) + top + bot);
         if st.display == Disp::Cell && cs.fh.is_some() && ofr.is_none() {
-            // Comme le contenu d'une cellule ordinaire
+            // Like the content of an ordinary cell
             let free = h - top - bot - y.max(0.0);
             let d = match (self.cell_asc.get(), &st.valign) {
                 (Some(x), _) => (x - base.map_or(top + y, |b: (f32, f32)| b.0)).max(0.0),
@@ -3676,7 +3686,7 @@ impl<'a> L<'a> {
         self.put_bars(&mut f, st, bars, start, top);
         f
     }
-    /// Étendue du contenu dans le sens des blocs (déborde compris).
+    /// Extent of the content in the block direction (overflow included).
     fn extent(&self, f: &Frag, wm: Wm, abs: bool, band: Option<f32>) -> f32 {
         fn go(l: &L, f: &Frag, wm: Wm, o: f32, m: &mut f32, depth: u32, abs: bool, band: Option<f32>) {
             let tall = depth > 0 && (matches!(f.k, FK::Line) || f.bx.as_ref().is_some_and(|b| l.mono(b, wm)));
@@ -3705,7 +3715,7 @@ impl<'a> L<'a> {
         go(self, f, wm, 0.0, &mut m, 0, abs, band);
         m
     }
-    /// Hauteur remplie dans chaque colonne.
+    /// Filled height in each column.
     fn fills(&self, f: &Frag, wm: Wm, hb: f32) -> Vec<f32> {
         fn go(f: &Frag, wm: Wm, o: f32, hb: f32, v: &mut Vec<f32>) {
             for k in &f.kids {
@@ -3730,26 +3740,26 @@ impl<'a> L<'a> {
         go(f, wm, 0.0, hb, &mut v);
         v
     }
-    /// Plus haut morceau insécable.
+    /// Tallest unbreakable piece.
     fn tallest(&self, f: &Frag, wm: Wm, from: f32) -> f32 {
         self.tallest_in(f, wm, from, false)
     }
-    /// `inner` : dans des colonnes à l'intérieur de colonnes, chaque ligne compte seule.
+    /// `inner`: in columns inside columns, each line counts alone.
     fn tallest_in(&self, f: &Frag, wm: Wm, from: f32, inner: bool) -> f32 {
         let mut m = 0f32;
-        // Les premières lignes et les dernières d'un texte restent ensemble
+        // The first lines and the last ones of a text stay together
         let lines: Vec<(f32, f32)> = f.kids.iter().filter(|k| matches!(k.f.k, FK::Line)).map(|k| (if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y }, k.f.bs(wm))).collect();
         if let (Some(l), true) = (lines.last().filter(|_| !inner), lines.first().is_some_and(|l| from - l.0 <= 0.02)) {
             let n = lines.len();
             let (o, w) = ((f.st.orphans as usize).clamp(1, n), (f.st.widows as usize).min(n));
-            // Trop peu de lignes pour les deux règles : celles du début passent d'abord
+            // Too few lines for both rules: those of the start come first
             let w = if n <= w { n } else { w.min(n - o) };
             m = m.max(lines[o - 1].0 + lines[o - 1].1 - lines[0].0);
             if w > 0 {
                 m = m.max(l.0 + l.1 - lines[n - w].0)
             }
         }
-        // Suite d'insécables que rien ne permet de séparer
+        // Run of unbreakable pieces that nothing allows to separate
         let (mut run, mut tied) = (0f32, false);
         for k in &f.kids {
             let at = from - if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
@@ -3776,9 +3786,9 @@ impl<'a> L<'a> {
         }
         m
     }
-    /// De combien agrandir les colonnes pour que quelque chose change.
+    /// How much to enlarge the columns for something to change.
     fn shortage(&self, f: &Frag, wm: Wm, h: f32, from: usize) -> Option<f32> {
-        // Pour chaque morceau posé en haut d'une colonne, ce qui manquait dans la précédente
+        // For each piece placed at the top of a column, what was missing in the previous one
         fn go(l: &L, f: &Frag, wm: Wm, o: f32, h: f32, from: usize, prev: &mut f32, best: &mut f32) {
             for k in &f.kids {
                 let b = o + if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
@@ -3811,7 +3821,7 @@ impl<'a> L<'a> {
         go(self, f, wm, 0.0, h, from, &mut p, &mut b);
         (b < f32::MAX).then_some(b)
     }
-    /// Place du tout premier contenu insécable.
+    /// Place of the very first unbreakable content.
     fn head_at(&self, f: &Frag, wm: Wm) -> Option<f32> {
         let mut best = None;
         for k in &f.kids {
@@ -3821,7 +3831,7 @@ impl<'a> L<'a> {
             let b = if wm.vertical() { if wm.flipped() { f.w - k.x - k.f.w } else { k.x } } else { k.y };
             let p = if matches!(k.f.k, FK::Line | FK::Repl | FK::Col(..)) || k.f.kids.iter().all(|k| k.f.st.is_abs()) || k.f.bx.as_ref().is_some_and(|b| self.solid2(b, wm)) { Some(0.0) } else { self.head_at(&k.f, wm) };
             if let Some(p) = p {
-                // Une boîte flexible ou une grille sans hauteur tient juste au bord de la colonne
+                // A flex or grid container without a height fits exactly at the edge of the column
                 let p = if k.f.kids.is_empty() && k.f.bs(wm) <= 0.0 && (k.f.st.display.is_flex() || k.f.st.display.is_grid()) { p - 0.05 } else { p };
                 best = Some(best.unwrap_or(f32::MAX).min(b + p))
             }
@@ -3829,7 +3839,7 @@ impl<'a> L<'a> {
         best
     }
 
-    // ------------------------------------------------------------ positionnés
+    // ------------------------------------------------------------ positioned boxes
     pub fn abs_cb(st: &Style, k: &FK, repl: bool) -> bool {
         if matches!(k, FK::Text(_) | FK::Line | FK::Bare | FK::Col(..)) {
             return false;
@@ -3839,9 +3849,9 @@ impl<'a> L<'a> {
     pub fn fixed_cb(st: &Style) -> bool {
         st.has_transform() || st.perspective.is_some() || !st.filter.is_empty() || !st.backdrop.is_empty() || st.contain & 6 != 0 || st.preserve3d || st.will_cb & 3 != 0
     }
-    /// Page entière : la racine dans une boîte de la taille de la fenêtre.
+    /// Whole page: the root in a box the size of the window.
     pub fn root(&self, r: &B, _aw: f32, _ah: f32) -> (f32, f32, Rc<Frag>) {
-        // Déjà notées par `resume` ; sinon, tout l'arbre
+        // Already recorded by `resume`; otherwise, the whole tree
         if !self.root_b.borrow().as_ref().is_some_and(|o| Rc::ptr_eq(o, r)) {
             fn know(b: &B, k: &mut Vec<Option<B>>) {
                 if b.id < 1 << 28 {
@@ -3875,7 +3885,7 @@ impl<'a> L<'a> {
         let cs = Cs { fw: Some(iw), fh: Some(ih), ..Cs::new(iw, Some(ih)) };
         let f = self.layout_new(&b, &cs);
         let mut f = Rc::try_unwrap(dup(&f)).ok().unwrap();
-        // La gouttière de la page réduit aussi la zone des éléments fixés
+        // The page's gutter also reduces the area of fixed elements
         let g = gutter(&r.st);
         let cb = Rect::new(0.0, 0.0, self.vw, self.vh).inset([0, 1, 2, 3].map(|i| g[i]));
         for _ in 0..50 {
@@ -3887,8 +3897,8 @@ impl<'a> L<'a> {
         }
         (0.0, 0.0, Rc::new(f))
     }
-    /// Pose des positionnés dans l'ordre de la page : ceux que contient un premier passent avant le suivant,
-    /// qui peut s'y ancrer.
+    /// Placement of the positioned boxes in page order: those contained by a first one go before the next,
+    /// which can be anchored to them.
     pub fn put_all(&self, f: &mut Frag, l: Vec<Oof>, cb: impl Fn(&Oof) -> Rect, st: &Style, frag: Option<(f32, f32)>) {
         let mut l: std::collections::VecDeque<Oof> = l.into();
         let kept: Vec<Oof> = f.oof.take().into_vec();
@@ -3900,7 +3910,7 @@ impl<'a> L<'a> {
             self.oof_frag.set(None);
             n += 1;
             let new = f.oof.take().into_vec();
-            // Seuls les fixes changent de repère ici : les autres attendent le tour suivant
+            // Only fixed ones change reference here: the others wait for the next round
             let root = f.bx.as_ref().is_none_or(|b| b.id == usize::MAX >> 1);
             if root && n < 10_000 {
                 for z in new.into_iter().rev() {
@@ -3918,7 +3928,7 @@ impl<'a> L<'a> {
         let abs = Self::abs_cb(&st, &f.k, matches!(f.k, FK::Repl));
         let fixed = Self::fixed_cb(&st) && !inl;
         for _ in 0..20 {
-            // Boîtes en ligne coupées par des blocs : leur place se lit ici, entre les morceaux
+            // Inline boxes split by blocks: their place is read here, between the pieces
             let list: Vec<Oof> = f.oof.take().into_vec();
             if list.is_empty() {
                 return;
@@ -3950,7 +3960,7 @@ impl<'a> L<'a> {
             self.put_all(f, mine, |o| o.area.filter(|_| st.display.is_grid() && o.inl.is_empty()).unwrap_or(cb), &st, frag)
         }
     }
-    /// Zone d'une boîte en ligne coupée par des blocs, et ses boîtes en ligne du dedans au dehors.
+    /// Area of an inline box split by blocks, and its inline boxes from the inside out.
     fn shell_rect(&self, f: &Frag, id: usize) -> Option<(Rect, Vec<B>)> {
         fn go(f: &Frag, id: usize, x: f32, y: f32, line: Option<(f32, f32)>, v: &mut Vec<(Rect, [f32; 4])>, w: &mut Vec<B>) {
             for k in &f.kids {
@@ -3987,11 +3997,11 @@ impl<'a> L<'a> {
         let r = crate::inline::span_of(&v, w[0].st.wm, f.st.rtl());
         Some((r, w))
     }
-    /// Met en page un positionné dans le rectangle donné et l'ajoute au fragment.
+    /// Lays out a positioned box in the given rectangle and adds it to the fragment.
     pub fn put_oof(&self, f: &mut Frag, o: &Oof, cb: Rect, cst: &Style) {
         let frag = self.oof_frag.take();
         let wide = if f.bx.as_ref().is_none_or(|b| b.id == usize::MAX >> 1) {
-            // Page : elle défile du côté de la fin des lignes et des blocs
+            // Page: it scrolls towards the end of the lines and of the blocks
             let a = Ax::of(cst);
             let far = |side: usize| if a.ie == side || a.be == side { 1e6 } else { 0.0 };
             let (t, r, b, l) = (far(0), far(1), far(2), far(3));
@@ -4008,13 +4018,13 @@ impl<'a> L<'a> {
         }
         f.kids.push(Kid { x, y, f: k })
     }
-    /// Coupe un positionné entre les colonnes. `fw` : largeur du repère, pour les sens inversés.
+    /// Breaks a positioned box between columns. `fw`: width of the reference, for reversed directions.
     pub fn oof_brk(&self, o: &Oof, cb: Rect, wm: Wm, fw: f32, frag: Option<(f32, f32)>, r: (f32, f32, Rc<Frag>)) -> (f32, f32, Rc<Frag>) {
         let (mut x, mut y, mut k) = r;
         if let Some(fr) = frag.filter(|_| o.bx.st.wm.vertical() == wm.vertical()) {
-            // Dans des colonnes : le positionné se coupe aussi
+            // In columns: the positioned box breaks too
             let p = if !wm.vertical() { y } else if wm.flipped() { fw - x - k.w } else { x };
-            // Placé par une ancre : le style résolu, pas celui d'origine
+            // Placed by an anchor: the resolved style, not the original one
             let bx = match k.bx.as_ref().filter(|_| crate::anchor::concerned(&o.bx)) {
                 Some(b) => {
                     let mut b = crate::boxes::clone(b);
@@ -4045,7 +4055,7 @@ impl<'a> L<'a> {
         }
         (x, y, k)
     }
-    /// Filets des espaces, ramenés aux coordonnées physiques du fragment.
+    /// Gap rules, brought to the physical coordinates of the fragment.
     pub fn put_bars(&self, f: &mut Frag, st: &Style, l: Vec<crate::gaps::Bar>, start: f32, top: f32) {
         let v = st.wm.vertical();
         let (w, h) = (f.is(st.wm), f.bs(st.wm));
@@ -4056,7 +4066,7 @@ impl<'a> L<'a> {
             f.bars.push((if v { Rect::new(x, y, wb, wi) } else { Rect::new(x, y, wi, wb) }, b.st, ((b.ax == 0) != v) as u8 | (b.own as u8) << 1))
         }
     }
-    /// None quand l'élément ne doit pas se voir (position-visibility).
+    /// None when the element must not be seen (position-visibility).
     pub fn absolute(&self, o: &Oof, cb: Rect, cst: &Style, seen: crate::anchor::Seen) -> Option<(f32, f32, Rc<Frag>)> {
         if crate::anchor::concerned(&o.bx) {
             return crate::anchor::absolute(self, o, cb, cst, seen);
@@ -4068,7 +4078,7 @@ impl<'a> L<'a> {
         let st = &b.st;
         let cis = if cst.wm.vertical() { cb.h } else { cb.w };
         let v = st.wm.vertical();
-        // Alignements propres : axe en ligne du conteneur = justify-self
+        // Own alignments: inline axis of the container = justify-self
         let (jx, jy) = if cst.wm.vertical() { (st.as_, st.js) } else { (st.js, st.as_) };
         let zero = |hz: bool| pl.area.is_some() || (pl.anchor.is_some() && (if hz { jx } else { jy }).k == Al::AnchorCenter);
         let ins = |i: usize, base: f32| match &st.inset[i] {
@@ -4079,7 +4089,7 @@ impl<'a> L<'a> {
         let (l, r, t, bt) = (ins(3, cb.w), ins(1, cb.w), ins(0, cb.h), ins(2, cb.h));
         let ma = self.margin(st, cis);
         let (sx, sy) = (o.x - cb.x, o.y - cb.y);
-        // Place disponible sur un axe, d'après les bords fixés ou la position statique
+        // Available room on an axis, from the fixed edges or the static position
         let avail = |a: Option<f32>, z: Option<f32>, s: f32, al: u8, size: f32| -> f32 {
             match (a, z) {
                 (None, None) => match al {
@@ -4099,7 +4109,7 @@ impl<'a> L<'a> {
         let (ai, ab, pi, pb, sti, stb) = if v { (ah, aw, cb.h, cb.w, sty, stx) } else { (aw, ah, cb.w, cb.h, stx, sty) };
         let mut cs = Cs { aw: ai, ah: Some(ab), pw: pi, ph: Some(pb), mp: cis, shrink: !sti, stretch: sti, hstretch: false, ..Cs::new(ai, Some(ab)) };
         if stb && sz(st, !v).is_auto() {
-            // Étiré sauf si le rapport de forme donne la hauteur
+            // Stretched unless the aspect ratio gives the height
             if self.ratio(b).is_none() || (sz(st, v).is_auto() && !sti) {
                 cs.hstretch = true
             }
@@ -4108,7 +4118,7 @@ impl<'a> L<'a> {
             cs.hstretch = false
         }
         if cs.hstretch && st.display.is_flex() && cs.shrink {
-            // Sa largeur peut dépendre de la hauteur que ses bords lui donnent
+            // Its width can depend on the height its edges give it
             let a = Ax::of(st);
             self.given_h.set(Some((b.id, (ab - sum(&ma, a.bs, a.be)).max(0.0))));
             self.mmc.borrow_mut().remove(&b.id);
@@ -4141,7 +4151,7 @@ impl<'a> L<'a> {
                         _ if pl.on && (z0 || !matches!(ali.k, Al::Normal | Al::Auto | Al::Stretch)) => {
                             let hz = i0 == 3;
                             let (o, lo, hi) = if hz { (cb.x, pl.limit.x, pl.limit.r()) } else { (cb.y, pl.limit.y, pl.limit.b()) };
-                            // 0 début, 1 milieu, 2 fin, 3 centré sur l'ancre
+                            // 0 start, 1 middle, 2 end, 3 centred on the anchor
                             let own = Ax::new(st.wm, st.dir);
                             let own_first = if hz { !(own.is == 1 || own.bs == 1) } else { !(own.is == 2 || own.bs == 2) };
                             let k = match ali.k {
@@ -4175,7 +4185,7 @@ impl<'a> L<'a> {
                                     c - o - (w + m0 + m1) / 2.0 + m0
                                 }
                             };
-                            // Débordement : on reste d'abord dans la zone, sinon dans la limite d'origine
+                            // Overflow: first stay in the area, otherwise within the original limit
                             let (mut p, tw) = (v - m0, w + m0 + m1);
                             let (z0, z1) = (a, size - z);
                             if ali.safe && tw > z1 - z0 {
@@ -4204,7 +4214,7 @@ impl<'a> L<'a> {
                                 k = 0
                             }
                             if free < 0.0 && matches!(k, 1 | 2) && !ali.hard && !pl.on {
-                                // Trop grand pour ses bords : il reste dans son conteneur, sinon il part du début
+                                // Too large for its edges: it stays in its container, otherwise it starts from the start
                                 let (l0, l1, tw) = (a.min(0.0), (size - z).max(size), w + m0 + m1);
                                 let p = a + if k == 1 { free / 2.0 } else if cb_end_first { 0.0 } else { free };
                                 return m0 + if tw <= l1 - l0 { p.min(l1 - tw).max(l0) } else if start_first { l0 } else { l1 - tw };
@@ -4221,11 +4231,11 @@ impl<'a> L<'a> {
                 }
             }
         };
-        // Sens du conteneur : quel bord gagne quand tout est fixé
+        // Direction of the container: which edge wins when everything is fixed
         let ax = Ax::new(cst.wm, cst.dir);
         let x_first = !(ax.is == 1 || ax.bs == 1);
         let y_first = !(ax.is == 2 || ax.bs == 2);
-        // « safe » : trop grand pour le conteneur, il se cale sur le bord de début
+        // "safe": too large for the container, it is aligned on the start edge
         let (mut sx, mut sy, mut oax, mut oay) = (sx, sy, o.ax, o.ay);
         if o.safe != (None, None) {
             let ca = Ax::new(o.wm, o.dir);
@@ -4243,7 +4253,7 @@ impl<'a> L<'a> {
         }
         let x = pos(l, r, sx, oax, cb.w, f.w, 3, 1, x_first, jx, !x_first);
         let y = pos(t, bt, sy, oay, cb.h, f.h, 0, 2, y_first, jy, !y_first);
-        // Tient-il dans la place laissée par ses bords ?
+        // Does it fit in the room left by its edges?
         let fit = |a: Option<f32>, z: Option<f32>, p: f32, w: f32, m0: f32, m1: f32, size: f32| p - m0 >= a.unwrap_or(0.0).min(size) - 0.02 && p + w + m1 <= size - z.unwrap_or(0.0) + 0.02;
         let fits = !pl.on || (fit(l, r, x, f.w, ma[3], ma[1], cb.w) && fit(t, bt, y, f.h, ma[0], ma[2], cb.h));
         (q(cb.x + x), q(cb.y + y), f, fits)
@@ -4257,18 +4267,18 @@ impl Style {
 fn has_span(b: &Bx) -> bool {
     b.kids.iter().any(|k| !k.oof() && !k.floating() && ((k.st.col_span && !k.inline_level()) || (matches!(k.k, K::Box) && !bfc_root(k) && !L::fixed_cb(&k.st) && has_span(k))))
 }
-/// Copie superficielle d'un fragment (les enfants sont partagés, la liste des positionnés est à soi).
-/// Boîtes d'avant et de maintenant qui ne diffèrent que par ce qui se peint, avec tous leurs descendants.
+/// Shallow copy of a fragment (the children are shared, the list of positioned boxes is its own).
+/// Boxes from before and now that only differ by what is painted, with all their descendants.
 #[derive(Default)]
 struct Inks {
     boxes: HashMap<usize, (B, B)>,
-    /// Styles déjà comparés
+    /// Styles already compared
     styles: HashMap<(usize, usize), bool>,
-    /// Fragments déjà repris
+    /// Fragments already taken back
     frags: RefCell<HashMap<usize, Option<Rc<Frag>>>>,
 }
 impl Inks {
-    /// Cherche ces boîtes sous `a` et `b`. Les parents dont le reste a changé n'en sont pas.
+    /// Looks for these boxes under `a` and `b`. The parents of which something else changed are not among them.
     fn pair(&mut self, a: &B, b: &B) {
         if !self.same(a, b) && a.node == b.node && a.kids.len() == b.kids.len() {
             for (x, y) in a.kids.iter().zip(&b.kids) {
@@ -4316,12 +4326,12 @@ impl Inks {
         if let Some(r) = self.styles.get(&k) {
             return *r;
         }
-        // Comparer deux styles en entier est long : au-delà, refaire la mise en page vaut mieux
+        // Comparing two whole styles is slow: beyond that, doing the layout again is better
         let r = self.styles.len() < 24 && a.same_layout(b);
         self.styles.insert(k, r);
         r
     }
-    /// Le fragment tel que la mise en page l'aurait refait, si rien d'autre que des couleurs ne l'en sépare.
+    /// The fragment as layout would have rebuilt it, if nothing but colours separates it from it.
     fn frag(&self, f: &Rc<Frag>, up: Option<&(B, B)>) -> Option<Rc<Frag>> {
         let k = Rc::as_ptr(f) as usize;
         if let Some(r) = self.frags.borrow().get(&k) {
@@ -4340,11 +4350,11 @@ impl Inks {
             },
             None => None,
         };
-        // Filets, traits et positionnés tiennent leurs propres couleurs ou leurs propres boîtes
+        // Rules, strokes and positioned boxes hold their own colours or their own boxes
         if !(f.rules.is_empty() && f.bars.is_empty() && f.cborders.is_empty() && f.cellbg.is_empty() && f.oof.borrow().is_empty()) || f.void.is_some() {
             return None;
         }
-        // Une ligne a le style de son bloc
+        // A line has the style of its block
         let from = to.or(up).filter(|p| Rc::ptr_eq(&p.0.st, &f.st))?;
         let mut g = Rc::try_unwrap(dup(f)).ok()?;
         g.st = from.1.st.clone();
@@ -4387,16 +4397,16 @@ pub fn dup(f: &Rc<Frag>) -> Rc<Frag> {
         cut: f.cut,
     })
 }
-/// Le même fragment s'il ne porte plus rien à placer, sinon une copie : ses positionnés vont à qui le reçoit.
+/// The same fragment if it no longer carries anything to place, otherwise a copy: its positioned boxes go to whoever receives it.
 pub fn reuse(f: &Rc<Frag>) -> Rc<Frag> {
     if f.oof.borrow().is_empty() { f.clone() } else { dup(f) }
 }
-/// `a` est-il le même dessin que `b` ? Ses enfants identiques à ceux de `b` les remplacent au passage.
+/// Is `a` the same drawing as `b`? Its children identical to those of `b` replace them along the way.
 fn twin(a: &mut Rc<Frag>, b: &Rc<Frag>) -> bool {
     if Rc::ptr_eq(a, b) {
         return true;
     }
-    // Gardé ailleurs : déjà comparé quand il a été fait
+    // Kept elsewhere: already compared when it was made
     let Some(a) = Rc::get_mut(a) else { return false };
     let mut same = a.kids.len() == b.kids.len();
     for (x, y) in a.kids.iter_mut().zip(&b.kids) {
@@ -4434,14 +4444,14 @@ fn twin(a: &mut Rc<Frag>, b: &Rc<Frag>) -> bool {
         && b.void.is_none()
         && [a, &**b].iter().all(|f| f.oof.borrow().is_empty() && f.rules.is_empty() && f.bars.is_empty() && f.cborders.is_empty() && f.cellbg.is_empty())
 }
-/// Même fragment, sans décor.
+/// Same fragment, without decoration.
 pub fn bare(f: Rc<Frag>) -> Rc<Frag> {
     let mut g = Rc::try_unwrap(f).unwrap_or_else(|f| Rc::try_unwrap(dup(&f)).ok().unwrap());
     g.k = FK::Bare;
     Rc::new(g)
 }
 pub fn share(b: &Bx) -> B {
-    // Une boîte n'est connue que par référence ici : copie légère qui garde l'identité
+    // A box is only known by reference here: light copy that keeps the identity
     let mut c = Bx {
         id: b.id,
         node: b.node,
@@ -4467,7 +4477,7 @@ pub fn share(b: &Bx) -> B {
 fn clone_repl(b: &Bx) -> Bx {
     Rc::try_unwrap(share(b)).ok().unwrap()
 }
-/// Table des tailles min/max de CSS 2.1 § 10.4.
+/// Table of min/max sizes of CSS 2.1 § 10.4.
 fn fit_repl(w: f32, h: f32, mnw: f32, mxw: f32, mnh: f32, mxh: f32) -> (f32, f32) {
     let (mxw, mxh) = (mxw.max(mnw), mxh.max(mnh));
     if w <= 0.0 || h <= 0.0 {
@@ -4498,7 +4508,7 @@ fn fit_repl(w: f32, h: f32, mnw: f32, mxw: f32, mnh: f32, mxh: f32) -> (f32, f32
         _ => (w, h),
     }
 }
-/// calc-size() : le mot « size » vaut la taille de base.
+/// calc-size(): the word "size" is worth the base size.
 fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
     use crate::css::T;
     fn sub(t: &[T], b: f32) -> Vec<T> {
@@ -4517,13 +4527,13 @@ fn calc_size(e: &[crate::css::T], base: f32, pct: Option<f32>) -> f32 {
     let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false, script: 1.0 };
     cx.len_(&st, &t, true).map(|l| l.get(pct.unwrap_or(0.0))).unwrap_or(base)
 }
-/// Une coupure de colonne est-elle imposée dans cette boîte ?
-/// Marque, dans la liste des coupures choisies, un enfant dont les lignes peuvent rester seules.
+/// Is a column break forced inside this box?
+/// Marks, in the list of chosen breaks, a child whose lines can stay alone.
 const LOOSE: usize = 1 << 32;
 fn has_forced(k: &Bx, d: usize) -> bool {
     crate::brk::forced(k.st.br_before) || crate::brk::forced(k.st.br_after) || d < 40 && k.kids.iter().any(|k| has_forced(k, d + 1))
 }
 #[test]
-fn tailles_zz() {
+fn box_sizes() {
     println!("Frag {} Kid {} Txt {} FK {} Bx {} Style {} Own {} Inh {} Glyph {} Ifc {} Node {}", std::mem::size_of::<Frag>(), std::mem::size_of::<Kid>(), std::mem::size_of::<Txt>(), std::mem::size_of::<FK>(), std::mem::size_of::<Bx>(), std::mem::size_of::<Style>(), std::mem::size_of::<crate::style::Own>(), std::mem::size_of::<crate::style::Inh>(), std::mem::size_of::<crate::fonts::Glyph>(), std::mem::size_of::<crate::inline::Ifc>(), std::mem::size_of::<crate::dom::Node>());
 }

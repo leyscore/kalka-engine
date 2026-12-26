@@ -1,4 +1,4 @@
-//! Arbre des boîtes : contenu généré, compteurs, boîtes anonymes.
+//! Box tree: generated content, counters, anonymous boxes.
 use crate::cascade::{input_type, Cascade};
 use crate::counter;
 use crate::dom::*;
@@ -13,11 +13,11 @@ pub type B = Rc<Bx>;
 #[derive(Clone)]
 pub enum RK {
     Img(Rc<Image>),
-    /// Élément <svg> du document
+    /// <svg> element of the document
     Svg(NodeId),
     Frame(Rc<crate::page::Inner>),
     Empty,
-    /// Image de couleur ou dégradé dans content
+    /// Colour or gradient image in content
     Paint(Img),
 }
 #[derive(Clone)]
@@ -26,9 +26,9 @@ pub struct Repl {
     pub w: Option<f32>,
     pub h: Option<f32>,
     pub ratio: Option<f32>,
-    /// Partie montrée : x, y, largeur, hauteur, en parts de l'image
+    /// Shown part: x, y, width, height, as fractions of the image
     pub view: Option<[f32; 4]>,
-    /// Commandes posées par-dessus
+    /// Controls placed on top
     pub over: Option<Rc<crate::page::Inner>>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -41,17 +41,17 @@ pub enum Ctl {
     Check,
     Radio,
     Range,
-    /// Curseur d'une réglette dont la page habille le rail ou le curseur
+    /// Thumb of a slider whose track or thumb is styled by the page
     Thumb,
     Color,
     Progress,
     Meter,
     File,
-    /// Icônes des champs de date et d'heure
+    /// Icons of date and time fields
     Cal,
     Clock,
 }
-/// Vignette d'une image absente : une page cornée et déchirée.
+/// Placeholder of a missing image: a torn page with a folded corner.
 const TORN: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='1' y2='11'><stop stop-color='%23dfe9fc'/><stop offset='.25' stop-color='%23cedef9'/><stop offset='.5' stop-color='%23c8d9f5'/><stop offset='1' stop-color='%23bfd0ef'/></linearGradient><linearGradient id='h' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='0' y2='16'><stop stop-color='%23a3a3a3'/><stop offset='1' stop-color='%23868687'/></linearGradient><clipPath id='c'><path d='M0 0H11L16 4.5V8L7 16H0ZM16 11V16H10Z'/></clipPath><g clip-path='url(%23c)'><path fill='url(%23g)' d='M0 0H11V4.5H16V16H0Z'/><path fill='%23fff' d='M2 6Q2 5 3.5 4.7Q4 3 5.5 3Q7 3 7.4 4.6Q8 5 8 6Z'/><path fill='%2358ae39' d='M1 15Q4 10 7.5 10Q10 10 12 13L13 13.5L15 15.5H1Z'/><path fill='none' stroke='url(%23h)' d='M.5 0V15.5H15.5V4.5H10.5V.5H0M10.5 .5L15.5 4.5'/></g></svg>";
 #[derive(Clone)]
 pub enum K {
@@ -60,7 +60,7 @@ pub enum K {
     Text(Rc<Vec<char>>),
     Br,
     Repl(Rc<Repl>),
-    /// Puce dessinée
+    /// Drawn marker
     Sym(u8),
 }
 pub struct Bx {
@@ -68,31 +68,31 @@ pub struct Bx {
     pub node: Option<NodeId>,
     pub anon: bool,
     pub st: Rc<Style>,
-    /// Style sur la première ligne, s'il change
+    /// Style on the first line, if it changes
     pub fl: Option<Rc<Style>>,
     pub k: K,
     pub kids: Vec<B>,
-    /// Bords de début et de fin présents (boîte en ligne coupée par un bloc)
+    /// Start and end edges that are present (inline box split by a block)
     pub edges: (bool, bool),
-    /// Boîtes en ligne qui contenaient ce bloc
+    /// Inline boxes that contained this block
     pub wrap: crate::thin::Thin<B>,
     pub ctl: Option<(Ctl, f32, Option<f32>)>,
     pub marker: Option<B>,
     pub legend: bool,
-    /// Body dont le débordement est devenu celui de la fenêtre
+    /// Body whose overflow became the window's
     pub lent: bool,
-    /// Lettrine
+    /// Drop cap
     pub letter: bool,
-    /// Racine du document
+    /// Root of the document
     pub root: bool,
-    /// Élément qui porte ce pseudo-élément
+    /// Element that carries this pseudo-element
     pub of: Option<NodeId>,
-    /// Morceau d'une boîte en ligne coupée par un bloc : numéro de la boîte entière
+    /// Piece of an inline box split by a block: number of the whole box
     pub shell: Option<usize>,
-    /// Puce d'un élément de liste
+    /// Marker of a list item
     pub mark: bool,
     pub ifc: crate::thin::Slot<crate::inline::Ifc>,
-    /// Nœud texte du document et premier caractère pris, u32::MAX sinon
+    /// Text node of the document and first character taken, u32::MAX otherwise
     pub src: (u32, u32),
 }
 impl Bx {
@@ -111,7 +111,7 @@ impl Bx {
     pub fn is_repl(&self) -> bool {
         matches!(self.k, K::Repl(_))
     }
-    /// Contient-elle des lignes de texte ?
+    /// Does it contain lines of text?
     pub fn has_lines(&self) -> bool {
         self.kids.first().is_some_and(|k| k.is_line_content()) || self.kids.iter().any(|k| k.is_line_content())
     }
@@ -120,10 +120,10 @@ impl Bx {
     }
 }
 
-/// Une instance de compteur : (nom, parent propriétaire, valeur, à l'envers)
+/// A counter instance: (name, owner parent, value, reversed)
 #[derive(Clone)]
 struct Inst {
-    /// Portée (contain: style) où il est né : on ne le change pas depuis une portée plus profonde
+    /// Scope (contain: style) where it was born: it cannot be changed from a deeper scope
     lvl: u32,
     owner: usize,
     val: i32,
@@ -137,28 +137,28 @@ pub struct Builder<'a> {
     lvl: std::cell::Cell<u32>,
     quote: RefCell<i32>,
     path: RefCell<Vec<usize>>,
-    /// Styles de première ligne : les éléments dont ils viennent
+    /// First line styles: the elements they come from
     firsts: RefCell<HashMap<*const Style, (Rc<Style>, Vec<NodeId>)>>,
-    /// Puces faites avant le contenu, qui peut changer les compteurs
+    /// Markers made before the content, which can change the counters
     early: RefCell<HashMap<NodeId, Option<B>>>,
-    /// Styles des boîtes anonymes, par style du parent
+    /// Styles of anonymous boxes, by parent style
     anons: RefCell<Anons>,
     pub depth: u32,
-    /// Body dont le débordement est devenu celui de la fenêtre
+    /// Body whose overflow became the window's
     lent: Option<NodeId>,
-    /// Boîtes gardées d'une version à l'autre de la page, et éléments à refaire
+    /// Boxes kept from one version of the page to the next, and elements to rebuild
     keep: Option<(RefCell<Vec<Option<Made>>>, Vec<bool>)>,
-    /// Emplois des compteurs et des guillemets : `list-item`, puis les autres
+    /// Uses of counters and quotes: `list-item`, then the others
     used: std::cell::Cell<(u32, u32)>,
 }
 type Anons = HashMap<(*const Style, Disp, bool), (Rc<Style>, Rc<Style>)>;
-/// Boîtes d'un élément qui ne dépendent que de lui et de ses descendants.
+/// Boxes of an element that depend only on itself and its descendants.
 struct Made {
     b: Vec<B>,
-    /// Valeur laissée au compteur des listes, à remettre pour la suite
+    /// Value left in the list counter, to restore for what follows
     li: Option<i32>,
 }
-/// Ce qu'un constructeur laisse au suivant.
+/// What a builder leaves to the next one.
 #[derive(Default)]
 pub struct Carry {
     pub next: usize,
@@ -173,10 +173,10 @@ impl<'a> Builder<'a> {
         let lent = root.and_then(|r| c.dom.nodes[r].children.iter().copied().find(|k| c.dom.is_html(*k, "body"))).filter(|b| st(*b).is_some_and(|s| s.scrolls() && s.contain == 0));
         Builder { lent, c, res, next: RefCell::new(0), counters: RefCell::default(), lvl: Default::default(), quote: RefCell::new(0), path: RefCell::new(vec![usize::MAX]), firsts: RefCell::default(), early: RefCell::default(), anons: RefCell::default(), depth, keep: None, used: Default::default() }
     }
-    /// Reprend les boîtes d'une version précédente, sauf celles des éléments de `dirty`.
+    /// Takes back the boxes of a previous version, except those of the elements in `dirty`.
     pub fn resume(&mut self, mut o: Carry, dirty: Vec<bool>) {
         o.made.resize_with(dirty.len(), || None);
-        // Une boîte modifiée pendant que son parent est caché ne resservira pas non plus
+        // A box changed while its parent is hidden will not be reused either
         o.made.iter_mut().zip(&dirty).filter(|(_, d)| **d).for_each(|(m, _)| *m = None);
         self.next = RefCell::new(o.next);
         self.anons = RefCell::new(o.anons);
@@ -203,7 +203,7 @@ impl<'a> Builder<'a> {
                 s.display = d;
                 s.orig_inline = d.inline_level();
                 if d == Disp::Block && matches!(p.ubidi, UBidi::Override | UBidi::IsolateOverride) {
-                    // Le sens forcé d'un bloc vaut pour tout son texte
+                    // The forced direction of a block applies to all of its text
                     s.ubidi = p.ubidi
                 }
                 (p.clone(), Rc::new(s))
@@ -211,7 +211,7 @@ impl<'a> Builder<'a> {
             .1
             .clone()
     }
-    /// Le style d'un champ : un bloc en ligne au moins.
+    /// The style of a field: at least an inline block.
     fn control_style(&self, st: &Rc<Style>) -> Rc<Style> {
         if st.display != Disp::Inline && !st.display.table_part() && !(st.in_ruby && st.display == Disp::InlineTable) {
             return st.clone();
@@ -242,7 +242,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         if self.c.dom.elem(r).is_some_and(|e| e.ns == Ns::Svg && e.name == "svg") {
-            // Document SVG : la racine remplit la fenêtre, sauf taille donnée
+            // SVG document: the root fills the window, unless a size is given
             let mut s = (*st).clone();
             s.display = Disp::Block;
             for v in [&mut s.width, &mut s.height] {
@@ -258,10 +258,10 @@ impl<'a> Builder<'a> {
         let at = v.iter().position(|b| b.node == Some(r)).unwrap_or(0);
         let mut b = clone(v.get(at)?);
         b.root = true;
-        // Repères et boutons de la page elle-même
+        // Markers and buttons of the page itself
         b.kids.splice(0..0, v[..at].iter().cloned());
         b.kids.extend(v[at + 1..].iter().cloned());
-        // Le sens d'écriture de body devient celui de la page
+        // The writing mode of body becomes the page's
         let dom = self.c.dom;
         let body = dom.nodes[r].children.iter().copied().find(|c| dom.is_html(*c, "body"));
         if let (true, Some(s)) = (dom.is_html(r, "html"), body.and_then(|n| self.c.styles[n].clone())) {
@@ -281,7 +281,7 @@ impl<'a> Builder<'a> {
         Some(Rc::new(b))
     }
 
-    /// Contenu HTML d'un foreignObject.
+    /// HTML content of a foreignObject.
     pub fn foreign(&self, n: NodeId, st: &Rc<Style>, w: f32, h: f32) -> Option<B> {
         let mut s = Style::child_of(st, &self.c.init);
         s.display = Disp::FlowRoot;
@@ -296,8 +296,8 @@ impl<'a> Builder<'a> {
         Some(Rc::new(b))
     }
 
-    // ------------------------------------------------------------ compteurs
-    /// Nombre d'éléments d'une liste, sans ceux des listes qu'elle contient.
+    // ------------------------------------------------------------ counters
+    /// Number of items of a list, without those of the lists it contains.
     fn items_of(&self, n: NodeId) -> i32 {
         let dom = self.c.dom;
         let own = |&&c: &&NodeId| self.c.styles[c].as_ref().is_some_and(|s| s.display != Disp::None);
@@ -362,7 +362,7 @@ impl<'a> Builder<'a> {
             l.last_mut().unwrap().val = *v
         }
     }
-    /// Referme les compteurs créés par les enfants d'un élément.
+    /// Closes the counters created by the children of an element.
     fn leave(&self, owner: usize) {
         for l in self.counters.borrow_mut().values_mut() {
             while l.last().is_some_and(|i| i.owner == owner) {
@@ -379,7 +379,7 @@ impl<'a> Builder<'a> {
             let p = &q[d.min(q.len() - 1)];
             return if open { p.0.to_string() } else { p.1.to_string() };
         }
-        // La langue est celle qui entoure l'élément cité
+        // The language is the one around the quoted element
         let up = el.and_then(|e| self.c.dom.parent(e)).and_then(|p| self.c.styles.get(p)?.clone());
         let q = crate::quotes::of(up.map(|p| p.lang.clone()).as_ref().unwrap_or(&st.lang));
         q[(d.min(1)) * 2 + !open as usize].to_string()
@@ -390,7 +390,7 @@ impl<'a> Builder<'a> {
         let r = Repl { w: r.w.map(|w| w * k * st.zoom), h: r.h.map(|w| w * k * st.zoom), ..r };
         let mut st = st.clone();
         if matches!(r.k, RK::Paint(_)) && node.is_none() {
-            // Un dégradé posé par content prend la taille de la boîte qui le contient
+            // A gradient set by content takes the size of the box that contains it
             let s = Rc::make_mut(&mut st);
             (s.width, s.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)))
         }
@@ -428,7 +428,7 @@ impl<'a> Builder<'a> {
                         if !s.is_empty() {
                             o.push(self.text(&ist, &std::mem::take(&mut s)))
                         }
-                        // Un triangle occupe 0,66 fois le texte
+                        // A triangle takes 0.66 times the text
                         o.push(Rc::new(self.bx(None, ist.clone(), K::Sym(k), vec![])))
                     } else {
                         s.push_str(&counter::text(self.c, sty, v))
@@ -497,7 +497,7 @@ impl<'a> Builder<'a> {
             })
             .collect()
     }
-    /// Le groupe des repères de défilement d'un élément, dans l'ordre de ses descendants.
+    /// The group of scroll markers of an element, in the order of its descendants.
     fn marker_group(&self, n: NodeId, st: &Rc<Style>) -> Vec<B> {
         if !self.c.marked || st.marks == 0 {
             return vec![];
@@ -545,7 +545,7 @@ impl<'a> Builder<'a> {
         }
         o
     }
-    /// Une boîte sans élément à elle, née de l'élément `n`.
+    /// A box without an element of its own, born from element `n`.
     fn of(&self, b: B, n: NodeId) -> B {
         let mut x = clone(&b);
         x.of = Some(n);
@@ -560,13 +560,13 @@ impl<'a> Builder<'a> {
         Rc::new(x)
     }
 
-    // ------------------------------------------------------------ éléments
+    // ------------------------------------------------------------ elements
     fn children(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Vec<B> {
         let mut o = vec![];
         let tst = OnceCell::new();
-        // Le texte d'un élément sans boîte garde sa hauteur de ligne et ses couleurs dans une boîte en ligne anonyme
+        // The text of an element without a box keeps its line height and colours in an anonymous inline box
         let own = st.display == Disp::Contents && self.c.flat_parent(n).and_then(|p| self.c.styles[p].as_ref()).is_some_and(|p| p.font_size != st.font_size || p.line_height != st.line_height || p.family != st.family || p.color != st.color);
-        // Seul un bloc que rien ne précède partage la première ligne de son parent
+        // Only a block that nothing precedes shares its parent's first line
         let mut fl = fl;
         let mut inl = false;
         for c in self.c.flat_children(n) {
@@ -602,7 +602,7 @@ impl<'a> Builder<'a> {
         }
         o
     }
-    /// `text-combine-upright` : un morceau de texte couché dans un carré d'un cadratin, serré s'il est trop large.
+    /// `text-combine-upright`: a piece of text laid flat in a one em square, squeezed if it is too wide.
     fn combined(&self, p: &Rc<Style>, t: &str, n: NodeId) -> B {
         let mut s = (**p).clone();
         s.display = Disp::InlineBlock;
@@ -631,7 +631,7 @@ impl<'a> Builder<'a> {
         let e = Size::Len(LP::Px((fs - w) / 2.0));
         s.margin[1] = e.clone();
         s.margin[3] = e;
-        // Le texte se centre dans son carré, au pixel du dessous, et le carré sur le vrai milieu de la ligne
+        // The text is centred in its square, to the pixel below, and the square on the true middle of the line
         let f = self.c.fonts.primary(&s);
         let tall = f.asc + f.desc;
         let half = |x: f32| x - x.floor();
@@ -648,7 +648,7 @@ impl<'a> Builder<'a> {
         o.src = (u32::MAX, u32::MAX);
         Rc::new(o)
     }
-    /// Dans une formule, seuls les éléments de formule ont une boîte.
+    /// Inside a formula, only formula elements have a box.
     fn parts(&self, kids: Vec<B>) -> Vec<B> {
         kids.into_iter().filter(|k| k.node.is_some_and(|n| self.c.dom.elem(n).is_some_and(|e| e.ns == Ns::MathMl))).collect()
     }
@@ -673,7 +673,7 @@ impl<'a> Builder<'a> {
         let e = dom.elem(n).unwrap();
         let html = e.ns == Ns::Html;
         let nm = e.name.as_str();
-        // Compteurs
+        // Counters
         let owner = *self.path.borrow().last().unwrap();
         let isolated = st.contain & 16 != 0;
         let mut implicit = None;
@@ -683,7 +683,7 @@ impl<'a> Builder<'a> {
         let mut pre = None;
         let mine = |s: &Style| s.c_reset.iter().map(|x| &x.0).chain(s.c_inc.iter().map(|x| &x.0)).chain(s.c_set.iter().map(|x| &x.0)).any(|x| &**x == "list-item");
         if implicit.is_some() && !mine(&st) {
-            // Sans liste autour, chaque parent compte ses propres éléments
+            // Without a list around, each parent counts its own items
             let list = |x: NodeId| ["ol", "ul", "menu"].iter().any(|k| dom.is_html(x, k)) || self.c.styles[x].as_ref().is_some_and(|s| mine(s));
             let up = dom.parent_elem(n);
             if !std::iter::successors(up, |&x| dom.parent_elem(x)).any(list) {
@@ -724,7 +724,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        // Compteur inversé posé en CSS : part du nombre d'éléments
+        // Reversed counter set in CSS: starts from the number of items
         let st = if st.c_reset.iter().any(|x| x.2 && x.1 == i32::MIN) {
             let mut s = (*st).clone();
             let k = self.items_of(n);
@@ -734,14 +734,14 @@ impl<'a> Builder<'a> {
             st
         };
         if st.display == Disp::Contents {
-            // Sans boîte : ses compteurs ne comptent pas, ceux de ses enfants vont au parent
+            // Without a box: its counters do not count, those of its children go to the parent
             let mut r = self.elem2(n, e, html, nm, st, fl);
             r.extend(self.scroll_buttons(n));
             return r;
         }
         let used = self.used.get();
         self.enter(&st, owner, implicit, pre);
-        // Une liste repart de zéro : ses numéros ne dépendent pas de ce qui la précède
+        // A list starts again from zero: its numbers do not depend on what comes before
         let list = pre.is_some() || st.c_reset.iter().any(|x| &*x.0 == "list-item");
         if let (Some((made, dirty)), None) = (&self.keep, fl) {
             if !dirty[n] {
@@ -799,7 +799,7 @@ impl<'a> Builder<'a> {
             k.extend(self.pseudo(n, "after", &f));
             return k;
         }
-        // content: url() sur un élément
+        // content: url() on an element
         if let ContentV::List(l) = &*st.content {
             if let [Content::Image(i)] = &l[..] {
                 if let Some(b) = self.image_box(&st, i, Some(n)) {
@@ -819,14 +819,14 @@ impl<'a> Builder<'a> {
                 return r;
             }
         }
-        // Un groupe de champs en ligne est un bloc en ligne, en morceau de tableau un bloc
+        // An inline fieldset is an inline block, as a table part it is a block
         let st = match html && nm == "fieldset" {
             true if st.display.table_part() => {
                 let mut s = (*st).clone();
                 s.display = Disp::FlowRoot;
                 Rc::new(s)
             }
-            // Il garde en lui marges et flottants
+            // It keeps margins and floats inside
             true if st.display == Disp::Block => {
                 let mut s = (*st).clone();
                 s.display = Disp::FlowRoot;
@@ -873,7 +873,7 @@ impl<'a> Builder<'a> {
         }
         self.wrap(Some(n), n, st, kids, fls)
     }
-    /// Style de première ligne vu par les enfants d'un élément.
+    /// First line style seen by the children of an element.
     fn first_line(&self, n: NodeId, st: &Rc<Style>, fl: &Option<Rc<Style>>) -> Option<Rc<Style>> {
         let root = matches!(st.display, Disp::InlineBlock | Disp::InlineRootListItem);
         let block = root || matches!(st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot | Disp::Cell | Disp::Caption);
@@ -881,8 +881,8 @@ impl<'a> Builder<'a> {
         if !block {
             return of.filter(|_| matches!(st.display, Disp::Inline | Disp::InlineListItem | Disp::Ruby | Disp::RubyText)).map(|f| self.c.with_parent(n, None, f));
         }
-        // La première ligne d'un bloc est aussi celle des blocs qui commencent par lui : leurs styles
-        // s'appliquent au plus près du texte, le plus lointain d'abord
+        // The first line of a block is also that of the blocks that start with it: their styles
+        // apply closest to the text, the farthest first
         let k: Rc<str> = "first-line".into();
         let mut by = of.and_then(|f| self.firsts.borrow().get(&Rc::as_ptr(f)).map(|x| x.1.clone())).unwrap_or_default();
         if self.c.pseudo.contains_key(&(n, k.clone())) {
@@ -895,7 +895,7 @@ impl<'a> Builder<'a> {
         self.firsts.borrow_mut().insert(Rc::as_ptr(&s), (s.clone(), by));
         Some(s)
     }
-    /// Crée la boîte d'un élément autour de ses enfants.
+    /// Creates the box of an element around its children.
     fn wrap(&self, node: Option<NodeId>, el: NodeId, st: Rc<Style>, kids: Vec<B>, fl: Option<Rc<Style>>) -> Vec<B> {
         use Disp::*;
         if st.display == Inline {
@@ -923,7 +923,7 @@ impl<'a> Builder<'a> {
         }
         if let Some(f) = self.c.pseudo.get(&(el, "first-letter".into())) {
             if node.is_some() && matches!(st.display, Block | ListItem | RootListItem | InlineBlock | InlineRootListItem | FlowRoot | Cell | Caption) {
-                // La première lettre hérite de la première ligne
+                // The first letter inherits from the first line
                 let f = fl.as_ref().map_or(f.clone(), |l| self.c.with_parent(el, Some("first-letter"), l));
                 self.first_letter(&mut kids, &f, el, Option::None);
             }
@@ -945,7 +945,7 @@ impl<'a> Builder<'a> {
         } else if matches!(st.display, Table | InlineTable | RowGroup | HeaderGroup | FooterGroup | Row) {
             let mut kids = self.table_kids(&st, st.display, kids);
             if matches!(st.display, Table | InlineTable) {
-                // Le sens d'écriture du tableau s'impose à ses groupes et à ses rangées
+                // The writing mode of the table applies to its groups and rows
                 fn same(k: &mut B, st: &Style) {
                     if !matches!(k.st.display, RowGroup | HeaderGroup | FooterGroup | Row | Column | ColumnGroup) {
                         return;
@@ -967,7 +967,7 @@ impl<'a> Builder<'a> {
         } else {
             let mut kids = self.block_kids(&st, kids);
             if let (Some(f), Some(k)) = (&fl, kids.iter_mut().find(|k| !k.oof() && !k.floating())) {
-                // La première ligne du bloc est celle du bloc anonyme qui la contient
+                // The first line of the block is that of the anonymous block that contains it
                 if k.anon && k.fl.is_none() && matches!(k.k, K::Box) {
                     let mut b = clone(k);
                     b.fl = Some(f.clone());
@@ -995,7 +995,7 @@ impl<'a> Builder<'a> {
         b.fl = fl;
         vec![Rc::new(b)]
     }
-    /// `<ruby>` : une boîte en ligne avec une colonne par annotation. Le texte sans annotation reste tel quel.
+    /// `<ruby>`: an inline box with one column per annotation. Text without annotation stays as is.
     fn ruby(&self, node: Option<NodeId>, st: Rc<Style>, kids: Vec<B>, fl: Option<Rc<Style>>) -> Vec<B> {
         let mut o: Vec<B> = vec![];
         let mut run: Vec<B> = vec![];
@@ -1007,7 +1007,7 @@ impl<'a> Builder<'a> {
                 let s = Rc::make_mut(&mut rt.st);
                 s.indent = (LP::ZERO, false, false);
                 s.line_height = Lh::Normal;
-                // C'est une boîte en ligne : pas de transformation
+                // It is an inline box: no transform
                 for p in ["transform", "translate", "rotate", "scale"] {
                     crate::copy::copy(s, &self.c.init, p);
                 }
@@ -1037,7 +1037,7 @@ impl<'a> Builder<'a> {
         b.fl = fl;
         vec![Rc::new(b)]
     }
-    /// Une boîte en ligne ; les blocs qu'elle contient la coupent en morceaux.
+    /// An inline box; the blocks it contains split it into pieces.
     fn inline_box(&self, node: Option<NodeId>, st: Rc<Style>, kids: Vec<B>, fl: Option<Rc<Style>>) -> Vec<B> {
         let kids = self.fix_parts(&st, kids);
         let is_blk = |k: &B| !k.inline_level() && !k.oof() && !k.floating();
@@ -1091,7 +1091,7 @@ impl<'a> Builder<'a> {
         };
         let ms = match self.c.pseudo.get(&(el, name.into())) {
             Some(p) => {
-                // Une puce n'accepte que les propriétés du texte et son contenu : ni marge, ni fond, ni taille
+                // A marker only accepts text properties and its content: no margin, background or size
                 let mut m = Style::child_of(p, &self.c.init);
                 m.display = Disp::InlineBlock;
                 for k in ["content", "unicode-bidi"] {
@@ -1155,7 +1155,7 @@ impl<'a> Builder<'a> {
             ListStyle::Symbols(k, l) => counter::symbols(k, l, v) + " ",
             ListStyle::Name(n) => match counter::marker(self.c, n, v) {
                 counter::Marker::Sym(k) => {
-                    // Un triangle mesure 0,66 fois le texte
+                    // A triangle measures 0.66 times the text
                     let (a, b) = if k >= 3 {
                         if inside { (0.0, q(fs * 0.4)) } else { (0.0, q(fs * 0.66) + 8.0) }
                     } else if inside { (-1.0, fs) } else { (0.0, (asc * 2.0 / 3.0).trunc() + 8.0) };
@@ -1173,7 +1173,7 @@ impl<'a> Builder<'a> {
         let k = vec![self.text(&ist, &t)];
         Some(Rc::new(self.bx(None, st, if inside { K::Inline } else { K::Box }, k)))
     }
-    /// Sépare la première lettre du premier texte.
+    /// Separates the first letter from the first text.
     fn first_letter(&self, kids: &mut Vec<B>, f: &Rc<Style>, el: NodeId, within: Option<&Rc<Style>>) -> bool {
         for i in 0..kids.len() {
             let k = kids[i].clone();
@@ -1188,7 +1188,7 @@ impl<'a> Builder<'a> {
                         use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
                         matches!(c.general_category(), G::OpenPunctuation | G::ClosePunctuation | G::InitialPunctuation | G::FinalPunctuation | G::OtherPunctuation | G::ConnectorPunctuation | G::DashPunctuation)
                     };
-                    // Après la lettre : ni ouvrante ni tiret, un blanc typographique seulement devant une ponctuation
+                    // After the letter: no opening punctuation or dash, a typographic space only before punctuation
                     let after = |c: char| {
                         use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
                         punct(c) && !matches!(c.general_category(), G::OpenPunctuation | G::DashPunctuation)
@@ -1198,7 +1198,7 @@ impl<'a> Builder<'a> {
                         let n = t[i..].iter().take_while(|c| ok(**c)).count();
                         n > 0 && t.get(i + n).is_some_and(|c| after(*c))
                     };
-                    // La première ligne est vide : elle n'a pas de première lettre
+                    // The first line is empty: it has no first letter
                     if t[..a].contains(&'\n') && matches!(k.st.ws, WsCollapse::Preserve | WsCollapse::PreserveBreaks | WsCollapse::BreakSpaces) {
                         return true;
                     }
@@ -1208,11 +1208,11 @@ impl<'a> Builder<'a> {
                         b += 1
                     }
                     if b < t.len() && !ws(t[b]) {
-                        // Un drapeau est fait de deux lettres régionales
+                        // A flag is made of two regional letters
                         let flag = |i: usize| t.get(i).is_some_and(|c| matches!(*c as u32, 0x1F1E6..=0x1F1FF));
                         b += 1 + (flag(b) && flag(b + 1)) as usize;
                         while b < t.len() {
-                            // Un virama lie la consonne suivante (écritures de l'Inde)
+                            // A virama binds the next consonant (scripts of India)
                             let bound = matches!(t[b - 1] as u32, 0x94D | 0x9CD | 0xACD | 0xB4D | 0xC4D | 0xD4D) && t[b].is_alphabetic();
                             if !bound && !mark(t[b]) {
                                 break;
@@ -1226,16 +1226,16 @@ impl<'a> Builder<'a> {
                     if b == a {
                         return true;
                     }
-                    // Les blancs gardés font partie de la première lettre
+                    // Preserved spaces are part of the first letter
                     let a = if matches!(k.st.ws, WsCollapse::Preserve | WsCollapse::BreakSpaces) && !t[..a].contains(&'\n') { 0 } else { a };
-                    // Elle hérite de la boîte qui contient ce texte
+                    // It inherits from the box that contains this text
                     let st = within.map_or(f.clone(), |p| self.c.with_parent(el, Some("first-letter"), p));
                     let mut s = (*st).clone();
                     if s.float != FloatK::None {
                         s.initial_letter = None
                     }
                     if let Some((size, sink)) = s.initial_letter {
-                        // Lettrine : un flottant dont la capitale couvre « size » lignes
+                        // Drop cap: a float whose capital covers "size" lines
                         let fonts = &self.c.fonts;
                         let ps = &k.st;
                         let pf = fonts.primary(ps);
@@ -1248,7 +1248,7 @@ impl<'a> Builder<'a> {
                         let lf = fonts.primary(&s);
                         let high = (size - 1.0) * lh + cap;
                         let central = ps.wm.vertical() && !matches!(ps.wm, Wm::Slr | Wm::Srl);
-                        // Une tabulation garde sa largeur dans le bloc
+                        // A tab keeps its width in the block
                         if let Ok(n) = s.tab_size {
                             let sp = pf.face.gid(32).map_or(0.0, |g| pf.face.adv(g) * pf.size);
                             s.tab_size = Err(n * sp)
@@ -1262,14 +1262,14 @@ impl<'a> Builder<'a> {
                         let ax = crate::layout::Ax::of(&s);
                         let m = if let Size::Len(l) = &s.margin[ax.bs] { l.raw(0.0) } else { 0.0 };
                         let own = lf.asc + lf.desc;
-                        // Au moins aussi haute que les lignes où elle s'enfonce
+                        // At least as tall as the lines it sinks into
                         let top = if central { (size * lh - own) / 2.0 } else { b1 + (size - 1.0) * lh - lf.asc };
                         s.margin[ax.bs] = Size::Len(LP::Px(m + top));
                         if size < sink {
                             let m = if let Size::Len(l) = &s.margin[ax.be] { l.raw(0.0) } else { 0.0 };
                             s.margin[ax.be] = Size::Len(LP::Px(m + (sink * lh - top - own).max(0.0)))
                         }
-                        // Le retrait de la ligne s'ajoute à celui que la lettre hérite
+                        // The indent of the line adds to the one the letter inherits
                         s.initial_letter = Some((push, if central { lh / 2.0 } else { b1 }));
                         s.float = FloatK::InlineStart;
                         s.clear = ClearK::None;
@@ -1311,7 +1311,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 K::Box => {
-                    // Un bloc, même vide, garde pour lui la première ligne
+                    // A block, even empty, keeps the first line for itself
                     if matches!(k.st.display, Disp::Block | Disp::ListItem | Disp::RootListItem | Disp::FlowRoot) && k.ctl.is_none() {
                         let mut x = clone(&k);
                         if self.first_letter(&mut x.kids, f, el, Some(&k.st)) {
@@ -1325,8 +1325,8 @@ impl<'a> Builder<'a> {
         false
     }
 
-    // ------------------------------------------------------------ boîtes anonymes
-    /// Enveloppe les morceaux de tableau isolés.
+    // ------------------------------------------------------------ anonymous boxes
+    /// Wraps isolated table parts.
     fn fix_parts(&self, st: &Rc<Style>, kids: Vec<B>) -> Vec<B> {
         if !kids.iter().any(|k| k.st.display.table_part() && matches!(k.k, K::Box)) {
             return kids;
@@ -1364,7 +1364,7 @@ impl<'a> Builder<'a> {
         let kids = self.fix_parts(st, kids);
         let blk = |k: &B| !k.inline_level() && !k.oof() && !k.floating();
         if !kids.iter().any(blk) {
-            // Rien que du blanc et des flottants : pas de ligne
+            // Only white space and floats: no line
             let real = kids.iter().any(|k| !k.oof() && !k.floating() && !blank(k));
             if !real && kids.iter().all(|k| k.oof() || k.floating() || blank(k)) && kids.iter().any(|k| k.oof() || k.floating()) {
                 return kids.into_iter().filter(|k| !blank(k)).collect();
@@ -1385,7 +1385,7 @@ impl<'a> Builder<'a> {
             }
             let mut r = std::mem::take(run);
             if r.iter().all(bare) {
-                // Pas de texte à côté des flottants : ils restent des enfants directs
+                // No text beside the floats: they stay direct children
                 let n = r.iter().take_while(|k| k.oof() || k.floating()).count();
                 o.extend(r.drain(..n));
                 if r.is_empty() {
@@ -1397,7 +1397,7 @@ impl<'a> Builder<'a> {
             } else {
                 let mut a = cutting(st, self.anon(st, Disp::Block, r));
                 if !st.indent.1 && !st.indent.2 && !st.indent.0.is_zero() && o.iter().any(|k| !k.oof() && !k.floating()) {
-                    // Seule la première ligne du bloc est en retrait
+                    // Only the first line of the block is indented
                     let mut b = clone(&a);
                     Rc::make_mut(&mut b.st).indent.0 = LP::ZERO;
                     a = Rc::new(b)
@@ -1412,7 +1412,7 @@ impl<'a> Builder<'a> {
             } else if run.is_empty() && k.oof() {
                 o.push(k)
             } else {
-                // Un flottant entre dans la ligne qui le suit : leurs largeurs s'ajoutent
+                // A float enters the line that follows it: their widths add up
                 run.push(k)
             }
         }
@@ -1456,8 +1456,7 @@ impl<'a> Builder<'a> {
         let mut run: Vec<B> = vec![];
         let flush = |run: &mut Vec<B>, o: &mut Vec<B>| {
             let r = std::mem::take(run);
-            if r.iter().all(|k| blank(k) || k.oof()) {
-                o.extend(r.into_iter().filter(|k| k.oof()));
+            if r.iter().all(blank) {
                 return;
             }
             if d == Row {
@@ -1474,17 +1473,16 @@ impl<'a> Builder<'a> {
             if ok(&k) {
                 flush(&mut run, &mut o);
                 o.push(k)
-            } else if matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))) && (run.is_empty() || !blank(&k)) {
-                // Du blanc entre les parties d'un tableau ne fait jamais de cellule
-            } else if run.is_empty() && k.oof() {
-                o.push(k)
+            } else if matches!(&k.k, K::Text(t) if t.iter().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))) {
+                // White space between table parts never makes a cell
             } else {
+                // Even a positioned box gets a cell of its own, empty
                 run.push(k)
             }
         }
         flush(&mut run, &mut o);
         if table {
-            // Les rangées directes vont dans un groupe anonyme
+            // Direct rows go into an anonymous group
             let mut p: Vec<B> = vec![];
             let mut rows: Vec<B> = vec![];
             let fl = |rows: &mut Vec<B>, p: &mut Vec<B>| {
@@ -1506,9 +1504,16 @@ impl<'a> Builder<'a> {
         o
     }
 
-    // ------------------------------------------------------------ éléments HTML particuliers
-    /// Image qui n'a pas pu être lue : une vignette et le texte de remplacement.
+    // ------------------------------------------------------------ special HTML elements
+    /// Image that could not be read: a placeholder and the alternative text.
     fn missing(&self, n: NodeId, st: &Rc<Style>, alt: &str, src: bool, quirks: bool) -> Option<Vec<B>> {
+        // Without a doctype, a single given side is worth both
+        let mut fit = st.clone();
+        if quirks && st.width.is_auto() != st.height.is_auto() {
+            let s = Rc::make_mut(&mut fit);
+            if s.width.is_auto() { s.width = s.height.clone() } else { s.height = s.width.clone() }
+        }
+        let st = if st.aspect.is_none() { &fit } else { st };
         let z = st.zoom;
         let hollow = |w: f32, h: f32| K::Repl(Rc::new(Repl { k: RK::Empty, w: Some(w), h: Some(h), ratio: None, view: None, over: None }));
         let nothing = || Some(vec![Rc::new(self.bx(Some(n), st.clone(), hollow(0.0, 0.0), vec![]))]);
@@ -1525,9 +1530,9 @@ impl<'a> Builder<'a> {
         let text = |p: &Rc<Style>| (!alt.is_empty()).then(|| self.text(&self.anon_style(p, Disp::Inline), alt));
         let whole = !(st.width.is_auto() && st.height.is_auto()) && (st.aspect.is_some() || !st.width.is_auto() && !st.height.is_auto());
         if whole && (quirks || alt.is_empty()) {
-            // Taille connue : un cadre, avec la vignette si elle y tient
+            // Known size: a frame, with the placeholder if it fits
             let small = |s: &Size| matches!(s, Size::Len(l) if !l.has_pct() && l.get(0.0) < 18.0 * z);
-            // Un `src` ou un `srcset` vide compte comme une image perdue
+            // An empty `src` or `srcset` counts as a lost image
             let e = self.c.dom.elem(n);
             let src = src || ["src", "srcset"].iter().any(|a| e.is_some_and(|e| e.attr(a).is_some_and(|v| v.is_empty() || !v.trim().is_empty())));
             let bare = (src || !alt.is_empty()) && (small(&st.width) || small(&st.height));
@@ -1535,10 +1540,10 @@ impl<'a> Builder<'a> {
                 return nothing();
             }
             let mut s = (*self.control_style(st)).clone();
-            // Un côté libre, tenu par `aspect-ratio` : la vignette compte alors dans la hauteur
+            // One free side, held by `aspect-ratio`: the placeholder then counts in the height
             let free = st.width.is_auto() || st.height.is_auto();
             if !free {
-                (s.ovx, s.ovy) = (Overflow::Hidden, Overflow::Hidden)
+                (s.ovx, s.ovy, s.ov_clip_margin) = (Overflow::Clip, Overflow::Clip, (BoxRef::Content, 0.0))
             }
             let s = Rc::new(s);
             let mut bs = Style::child_of(&s, &self.c.init);
@@ -1547,15 +1552,13 @@ impl<'a> Builder<'a> {
                 for b in bs.border.iter_mut() {
                     *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
                 }
-                bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
+                bs.padding = [LP::Px(z), LP::Px(z), LP::Px(z), LP::Px(z)];
             }
             bs.border_box = true;
             (bs.ovx, bs.ovy) = (Overflow::Hidden, Overflow::Hidden);
-            (bs.width, bs.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)));
-            if free {
-                // Le cadre reprend les tailles écrites
-                (bs.width, bs.height, bs.min_w, bs.max_w, bs.min_h, bs.max_h) = (st.width.clone(), st.height.clone(), st.min_w.clone(), st.max_w.clone(), st.min_h.clone(), st.max_h.clone())
-            }
+            // The frame takes the written sizes again, inside the image's own box: with a
+            // padding counted in the size, or a percentage, it is cut or falls short
+            (bs.width, bs.height, bs.max_w, bs.max_h) = (fit.width.clone(), fit.height.clone(), fit.max_w.clone(), fit.max_h.clone());
             let bs = Rc::new(bs);
             let mut kids = vec![];
             if !bare && (src || !alt.is_empty()) {
@@ -1573,7 +1576,7 @@ impl<'a> Builder<'a> {
             }
             return Some(vec![Rc::new(self.bx(Some(n), Rc::new(s), hollow(0.0, 0.0), vec![]))]);
         }
-        // Sinon un simple bout de texte précédé de la vignette
+        // Otherwise a simple piece of text preceded by the placeholder
         let input = self.c.dom.elem(n).is_some_and(|e| e.name == "input");
         let mut s = if input { (**st).clone() } else { (*self.control_style(st)).clone() };
         if st.display == Disp::Inline {
@@ -1611,7 +1614,7 @@ impl<'a> Builder<'a> {
                         return rep(r);
                     }
                 }
-                // Image absente : texte de remplacement
+                // Missing image: alternative text
                 let alt = e.attr("alt").unwrap_or("");
                 if nm == "img" {
                     return self.missing(n, st, alt, src.is_some(), dom.quirks);
@@ -1626,7 +1629,7 @@ impl<'a> Builder<'a> {
             "video" => {
                 let i = e.attr("poster").and_then(|p| self.res.image(&crate::res::join(&self.c.url, p)));
                 let over = e.attr("controls").map(|_| crate::media::controls(true, i.is_none(), self.depth));
-                rep(Repl { over, ..i.map_or(empty(Some(300.0), Some(150.0), Some(2.0)), repl) })
+                rep(Repl { over, ..i.map_or(empty(Some(300.0), Some(150.0), None), repl) })
             }
             "audio" => rep(Repl { over: Some(crate::media::controls(false, false, self.depth)), ..empty(Some(300.0), Some(54.0), None) }),
             "iframe" | "frame" | "object" | "embed" => {
@@ -1692,7 +1695,7 @@ impl<'a> Builder<'a> {
                     kids.push(Rc::new(self.bx(None, s, K::Box, k)))
                 }
                 let own = self.c.pseudo.get(&(n, "details-content".into())).cloned();
-                // Fermé, le contenu ne se voit que si la page le demande : reste une boîte vide, à part
+                // When closed, the content is only seen if the page asks for it: an empty box remains, apart
                 if !open && own.as_ref().is_none_or(|s| s.content_vis == 2) {
                     let mut s = (*own.unwrap_or(self.anon_style(st, Disp::Block))).clone();
                     s.contain |= 23;
@@ -1742,7 +1745,7 @@ impl<'a> Builder<'a> {
             _ => None,
         }
     }
-    /// Adresse et densité de l'image choisie (src, srcset, picture).
+    /// Address and density of the chosen image (src, srcset, picture).
     fn source(&self, n: NodeId, e: &Elem) -> Option<(String, f32)> {
         let dom = self.c.dom;
         let pick = |s: &str, sizes: Option<&str>| -> Option<(String, f32)> {
@@ -1819,7 +1822,7 @@ impl<'a> Builder<'a> {
         }
         e.attr("src").filter(|s| !s.trim().is_empty()).map(|s| (s.to_string(), 1.0))
     }
-    /// Liste déroulante en `appearance: base-select` : une boîte ordinaire, son choix et sa flèche.
+    /// Drop-down list with `appearance: base-select`: an ordinary box, its choice and its arrow.
     fn bare_select(&self, n: NodeId, st: &Rc<Style>, sel: Option<NodeId>, label: &dyn Fn(NodeId) -> String) -> Vec<B> {
         let dom = self.c.dom;
         let ist = self.anon_style(st, Disp::Inline);
@@ -1832,7 +1835,7 @@ impl<'a> Builder<'a> {
             }
         };
         let mut kids = self.pseudo(n, "before", &None);
-        // Un bouton en premier enfant remplace le contenu
+        // A button as first child replaces the content
         let own = dom.nodes[n].children.iter().copied().find(|&c| dom.elem(c).is_some()).filter(|&c| dom.is_html(c, "button"));
         match own {
             Some(b) => {
@@ -1864,12 +1867,12 @@ impl<'a> Builder<'a> {
         let ch = self.c.fonts.metrics(st)[1];
         let lh = match st.line_height {
             Lh::Normal => f.asc + f.desc + f.gap.round(),
-            Lh::Num(k) => k * st.font_size,
-            Lh::Px(v) => v,
+            Lh::Num(k) => q(k * (st.font_size * 64.0).round() / 64.0),
+            Lh::Px(v) => (v * 64.0).round() / 64.0,
         };
-        // Largeur moyenne d'un caractère, comme dans la table OS/2
+        // Average width of a character, as in the OS/2 table
         let avg = f.face.avg.map(|a| a * f.size).unwrap_or(ch);
-        // Le sens d'écriture reste celui du champ
+        // The writing mode stays the field's
         let ph = || self.c.pseudo.get(&(n, "placeholder".into())).map(|p| {
             let mut s = (**p).clone();
             s.wm = st.wm;
@@ -1890,11 +1893,11 @@ impl<'a> Builder<'a> {
             Rc::new(s)
         };
         let make = |ctl: Ctl, w: f32, h: Option<f32>, kids: Vec<B>| {
-            // Un bouton en flex ou en grille range son texte comme un enfant
+            // A flex or grid button arranges its text like a child
             let kids = if st.display.is_flex() || st.display.is_grid() { self.item_kids(st, kids) } else { kids };
             let mut b = self.bx(Some(n), self.control_style(st), K::Box, kids);
             if matches!(ctl, Ctl::Text) && (st.col_count.is_some() || st.col_width.is_some()) {
-                // Un champ d'une ligne n'a pas de colonnes
+                // A one-line field has no columns
                 let s = Rc::make_mut(&mut b.st);
                 (s.col_count, s.col_width) = (None, None)
             }
@@ -1905,7 +1908,7 @@ impl<'a> Builder<'a> {
             let ist = self.anon_style(s, Disp::Inline);
             let k = vec![self.text(&ist, if t.is_empty() { "\u{200b}" } else { t })];
             let mut s = s.clone();
-            // Un champ actif montre son texte sans points de suspension
+            // An active field shows its text without an ellipsis
             if st.text_overflow.is_some() && e.attr("autofocus").is_none() {
                 Rc::make_mut(&mut s).text_overflow = st.text_overflow.clone()
             }
@@ -1933,25 +1936,25 @@ impl<'a> Builder<'a> {
                 } else {
                     (block(st, st.ws != WsCollapse::Collapse, !st.nowrap), t)
                 };
-                // field-sizing: content : la taille du texte
+                // field-sizing: content: the size of the text
                 let dims = if st.field_content {
                     (t.split('\n').map(|l| self.width(&s, l)).fold(0.0, f32::max).ceil(), None)
                 } else {
-                    // Place des barres de défilement
+                    // Room for the scrollbars
                     let bar = [15.0, 10.0, 0.0][st.sb_width.min(2) as usize] * z;
                     let (ox, oy) = if st.wm.vertical() { (st.ovy, st.ovx) } else { (st.ovx, st.ovy) };
                     let side = if matches!(oy, Overflow::Hidden | Overflow::Clip) { 0.0 } else { bar };
                     ((cols * avg).ceil() + side, Some(rows * lh + if ox == Overflow::Scroll { bar } else { 0.0 }))
                 };
                 let mut v = make(Ctl::Area, dims.0, dims.1, vec![line(&s, &t)])?;
-                // Un champ ne se met pas en colonnes
+                // A field is not laid out in columns
                 if crate::layout::multicol(&v[0].st) {
                     let mut b = clone(&v[0]);
                     let s = Rc::make_mut(&mut b.st);
                     (s.col_count, s.col_width, s.col_height) = (None, None, None);
                     v[0] = Rc::new(b)
                 }
-                // « visible » vaut « auto » dans un champ
+                // "visible" means "auto" in a field
                 if v[0].st.ovx == Overflow::Visible || v[0].st.ovy == Overflow::Visible {
                     let mut b = clone(&v[0]);
                     let s = Rc::make_mut(&mut b.st);
@@ -1973,7 +1976,7 @@ impl<'a> Builder<'a> {
                 });
                 let label = |x: NodeId| -> String {
                     let t = dom.attr(x, "label").filter(|l| !l.is_empty());
-                    // Les blancs écrits dans l'attribut restent
+                    // Spaces written in the attribute stay
                     if let Some(l) = t {
                         return l.replace(['\n', '\t', '\r'], " ");
                     }
@@ -1999,7 +2002,7 @@ impl<'a> Builder<'a> {
                 }
                 let w = match sel.filter(|_| st.field_content) {
                     Some(o) => self.width(st, &label(o)),
-                    // Une option de groupe compte quatre espaces de plus, comme dans la liste ouverte
+                    // An option in a group counts four more spaces, as in the open list
                     None => opts.iter().map(|&o| self.width(st, &(if dom.ups(o).any(|p| dom.is_html(p, "optgroup")) { "    " } else { "" }.to_string() + &label(o)))).fold(0.0, f32::max),
                 };
                 let mut s = (*block(st, true, false)).clone();
@@ -2014,7 +2017,7 @@ impl<'a> Builder<'a> {
                 if let Lh::Normal = st.line_height {
                     s.line_height = Lh::Px(f.asc + f.desc)
                 }
-                // Le texte trop long s'arrête avant la flèche
+                // Text that is too long stops before the arrow
                 (s.ovx, s.ovy) = (Overflow::Clip, Overflow::Clip);
                 s.ov_clip_margin = (BoxRef::Content, 0.0);
                 make(Ctl::Select, w.ceil() + extra, None, vec![line(&Rc::new(s), &sel.map(label).unwrap_or_default())])
@@ -2025,7 +2028,7 @@ impl<'a> Builder<'a> {
                 if st.appearance && !st.themed {
                     return make(ctl, 0.0, None, vec![]);
                 }
-                // Sans l'apparence du système : une barre et sa part remplie
+                // Without the system look: a bar and its filled part
                 let part = |k: &str, kids: Vec<B>, w: Option<f32>| {
                     let mut s = (**self.c.pseudo.get(&(n, k.into()))?).clone();
                     if s.display == Disp::None {
@@ -2041,7 +2044,7 @@ impl<'a> Builder<'a> {
                 let v = part(kind, vec![], Some(t.unwrap_or(0.0)));
                 let mut kids: Vec<B> = part(if bar { "-webkit-progress-bar" } else { "-webkit-meter-bar" }, v.into_iter().collect(), None).into_iter().collect();
                 if !bar {
-                    // La jauge occupe la moitié du milieu
+                    // The gauge takes the middle half
                     let mut s = (*block(st, false, true)).clone();
                     (s.width, s.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(50.0)));
                     let mid = Rc::new(self.bx(None, Rc::new(s), K::Box, kids));
@@ -2057,13 +2060,13 @@ impl<'a> Builder<'a> {
                 let v = e.attr("value").unwrap_or("");
                 match t.as_str() {
                     "checkbox" | "radio" if !st.appearance => {
-                        // Sans l'apparence du système, une simple boîte
+                        // Without the system look, a simple box
                         let mut k = self.pseudo(n, "before", &None);
                         k.extend(self.pseudo(n, "after", &None));
                         Some(self.wrap(Some(n), n, self.control_style(st), k, None))
                     }
                     "checkbox" | "radio" => {
-                        // 13 px, sans marge intérieure ni bordure : l'apparence du système les efface. Rien sans elle
+                        // 13 px, without padding or border: the system look erases them. Nothing without it
                         let c = if st.appearance { 13.0 * z } else { 0.0 };
                         let v = make(if t == "radio" { Ctl::Radio } else { Ctl::Check }, c, Some(c), vec![]);
                         if st.padding.iter().all(|p| *p == LP::ZERO) && st.border.iter().all(|b| b.width() == 0.0) {
@@ -2084,7 +2087,7 @@ impl<'a> Builder<'a> {
                     "range" => {
                         let get = |k: &str| self.c.pseudo.get(&(n, k.into())).cloned();
                         let (Some(rail), Some(knob)) = (get("-webkit-slider-runnable-track"), get("-webkit-slider-thumb")) else {
-                            // Des graduations demandent plus de hauteur
+                            // Tick marks need more height
                             let tall = if crate::controls::marks(dom, n).is_some() { 22.0 } else { 16.0 };
                             return make(Ctl::Range, 129.0 * z, Some(tall * z), vec![]);
                         };
@@ -2145,7 +2148,7 @@ impl<'a> Builder<'a> {
                         let mut k = vec![];
                         k.push(self.text(&ist, if v.is_empty() { "\u{200b}" } else { v }));
                         if st.display.is_flex() || st.display.is_grid() {
-                            // Le texte d'un bouton input ne devient pas un enfant de grille
+                            // The text of an input button does not become a grid child
                             let mut s = (**st).clone();
                             s.display = if st.inline_block() { Disp::InlineBlock } else { Disp::Block };
                             let mut b = self.bx(Some(n), Rc::new(s), K::Box, k);
@@ -2173,7 +2176,7 @@ impl<'a> Builder<'a> {
                         let row = Rc::new(row);
                         let mut s = (*block(&row, true, false)).clone();
                         s.width = Size::Len(LP::Px(w.ceil()));
-                        // L'icône reste au bout du champ
+                        // The icon stays at the end of the field
                         (s.grow, s.shrink) = (1.0, 0.0);
                         s.padding = [LP::Px(z), LP::ZERO, LP::Px(z), LP::ZERO];
                         let s = Rc::new(s);
@@ -2215,18 +2218,19 @@ impl<'a> Builder<'a> {
                             };
                             (block(st, true, false), d)
                         };
-                        // Un interligne plus petit que celui de la police ne compte pas
+                        // A line height smaller than the font's does not count
                         let mut s = s;
                         let g = self.c.fonts.primary(&s);
                         let nat = g.asc + g.desc + g.gap.round();
                         if match s.line_height { Lh::Normal => false, Lh::Num(k) => k * s.font_size < nat, Lh::Px(v) => v < nat } {
                             Rc::make_mut(&mut s).line_height = Lh::Normal
                         }
-                        // Le texte se coupe au bord du contenu, pas dans la marge intérieure
+                        // The text is cut at the edge of the content, not in the padding
                         let ed = Rc::make_mut(&mut s);
                         (ed.ovx, ed.ovy) = (Overflow::Clip, Overflow::Clip);
-                        let lh = lh.max(f.asc + f.desc + f.gap.round());
-                        // Le champ réserve la place du caractère le plus large de la police
+                        // A height in percent or as a keyword brings the line height back to the font's
+                        let lh = if matches!(st.height, Size::Auto | Size::Stretch) { lh.max(nat) } else { f.asc + f.desc + f.gap.round() };
+                        // The field reserves room for the widest character of the font
                         let avg = avg.max(avg.round());
                         let mx = f.face.xmax.filter(|_| f.face.avg.is_some()).map(|a| (a * f.size).round()).unwrap_or(0.0);
                         let w = (size * avg + if mx > 0.0 { mx - avg } else { 0.0 }).ceil();
@@ -2246,7 +2250,7 @@ impl<'a> Builder<'a> {
     }
 }
 impl Repl {
-    /// object-view-box : une partie de l'image devient l'image.
+    /// object-view-box: a part of the image becomes the image.
     fn show(&mut self, v: &Option<Rc<Shape>>) {
         let (Some(v), Some(w), Some(h), RK::Img(_)) = (v.as_deref(), self.w, self.h, &self.k) else { return };
         let Shape::Inset(e, _) = v else { return };
@@ -2287,7 +2291,7 @@ pub fn clone(b: &B) -> Bx {
         src: b.src,
     }
 }
-/// Texte fait seulement de blancs qui s'effacent.
+/// Text made only of collapsing white space.
 pub fn blank(k: &B) -> bool {
     match &k.k {
         K::Text(t) => match k.st.ws {
@@ -2299,7 +2303,7 @@ pub fn blank(k: &B) -> bool {
     }
 }
 
-/// Texte d'un champ de date : morceaux affichés (vrai : partie modifiable), textes les plus longs, nombre de parties.
+/// Text of a date field: displayed pieces (true: editable part), longest texts, number of parts.
 fn dates(t: &str, v: &str) -> (Vec<(String, bool)>, Vec<String>, f32) {
     const M: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let num = |s: &str, n: usize| (s.len() >= n && s.bytes().all(|c| c.is_ascii_digit())).then(|| s.parse::<u32>().ok()).flatten();
@@ -2368,7 +2372,7 @@ fn no_margin(k: &B, s: &[usize]) -> B {
 fn flat(st: &Style, s: usize) -> bool {
     st.border[s].width() == 0.0 && matches!(st.padding[s], LP::Px(v) if v == 0.0)
 }
-/// Bloc vide que les marges traversent.
+/// Empty block that margins go through.
 fn hollow(k: &B, a: usize, z: usize) -> bool {
     let st = &k.st;
     match &k.k {
@@ -2383,7 +2387,7 @@ fn hollow(k: &B, a: usize, z: usize) -> bool {
         _ => false,
     }
 }
-/// Retire les marges collées à un bord du conteneur (`a` : ce côté, `z` : l'opposé).
+/// Removes the margins stuck to an edge of the container (`a`: this side, `z`: the opposite one).
 fn trim_edge(kids: &mut [B], a: usize, z: usize, back: bool) {
     let n = kids.len();
     for i in 0..n {
@@ -2409,7 +2413,7 @@ fn trim_edge(kids: &mut [B], a: usize, z: usize, back: bool) {
         return;
     }
 }
-/// Une boîte anonyme coupe ses lignes comme le bloc qui la contient.
+/// An anonymous box breaks its lines like the block that contains it.
 fn cutting(st: &Style, a: B) -> B {
     if st.text_overflow.is_none() || st.ovx == Overflow::Visible {
         return a;

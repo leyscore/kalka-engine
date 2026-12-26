@@ -1,4 +1,4 @@
-//! Interpolation entre deux styles.
+//! Interpolation between two styles.
 use crate::color::{mix, Color, Hue, Sp};
 use crate::copy::copy;
 use crate::style::*;
@@ -103,7 +103,7 @@ pub fn transforms(a: &[Tf], b: &[Tf], t: f32) -> Vec<Tf> {
                 Tf::Perspective(if v == 0.0 { None } else { Some(1.0 / v) })
             }
             _ => {
-                // Le reste passe par la décomposition d'une matrice
+                // The rest goes through the decomposition of a matrix
                 let ma = crate::geom::list_matrix(&a[i.min(a.len())..], 0.0, 0.0);
                 let mb = crate::geom::list_matrix(&b[i.min(b.len())..], 0.0, 0.0);
                 o.push(Tf::Matrix(crate::geom::mix(&ma, &mb, t).0));
@@ -164,9 +164,9 @@ fn shape(a: &Shape, b: &Shape, t: f32) -> Option<Shape> {
     })
 }
 
-/// Écrit dans d la valeur de la propriété k à la fraction t entre a et b.
+/// Writes in d the value of property k at fraction t between a and b.
 pub fn lerp(d: &mut Style, a: &Style, b: &Style, k: &str, t: f32) {
-    // Par défaut : saut à mi-chemin
+    // By default: jump halfway
     copy(d, if t < 0.5 { a } else { b }, k);
     if t == 0.0 || t == 1.0 {
         return;

@@ -1,94 +1,94 @@
-# Kalka Engine : mode d’emploi de la bibliothèque
+# Kalka Engine: library guide
 
-Exemples dans `examples/` : `hello.rs` (la plus simple), `une.rs` (une page), `vif.rs` et `edits.rs` (modifications), `lire.rs` (styles et lettres), `svg.rs` (export du texte), `seul.rs` (un seul élément).
+Programs in `examples/`: `hello.rs` (the simplest), `page.rs` (one page), `tiles.rs` and `edits.rs` (editing), `read.rs` (styles and letters), `svg.rs` (text export), `element.rs` (a single element).
 
 ```rust
-// Dans un fil avec une grande pile : std::thread::Builder::new().stack_size(kalka_engine::STACK)
+// In a thread with a large stack: std::thread::Builder::new().stack_size(kalka_engine::STACK)
 let e = kalka_engine::Engine::new(|url| documents.get(url).cloned()); // Option<Vec<u8>>
-let mut p = kalka_engine::Page::open(&e, html, "kalka://cadre/12", 390.0, 844.0);
-p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y en pixels de l'image agrandie ; RGBA prémultiplié, transparent hors du dessin
+let mut p = kalka_engine::Page::open(&e, html, "app://frame/12", 390.0, 844.0);
+p.paint(x, y, 512, 512, zoom, &mut rgba); // x, y in pixels of the zoomed image; premultiplied RGBA, transparent outside the drawing
 ```
 
-## Moteur et page
+## Engine and page
 
-- `Engine` : un par fil, avec ses pages. Les fichiers de police du système et les polices de page décodées sont partagés entre tous les fils.
-  - `kalka_engine::builtin(octets)` ajoute une police livrée avec l'app, avant la première page.
-  - `e.provide(url, octets)` : ressource arrivée après coup. `e.sweep()` : oublie images et polices inutilisées.
-- Lecture : `root`, `children`, `parent`, `name`, `attr`, `text`, `query`, `query_all`, `html`, `missing` (adresses sans réponse), `content_size`.
-- `set_ground(rgba)` : couleur sous la page, utile aux verres dépolis et aux fusions. `resize(w, h)`.
+- `Engine`: one per thread, with its pages. System font files and decoded web fonts are shared between all threads.
+  - `kalka_engine::builtin(bytes)` adds a font shipped with your app, before the first page opens.
+  - `e.provide(url, bytes)`: a resource that arrived later. `e.sweep()`: forgets unused images and fonts.
+- Reading: `root`, `children`, `parent`, `name`, `attr`, `text`, `query`, `query_all`, `html`, `missing` (addresses that got no answer), `content_size`.
+- `set_ground(rgba)`: the colour under the page, needed by backdrop filters and blend modes. `resize(w, h)`.
 
 ## Photos
 
-- Une photo n'est décodée qu'à la taille où elle est vue. Les pixels sont communs à tous les `Engine` du programme et limités à 256 Mo : au-delà, les grands les plus anciens partent d'abord, puis les petits niveaux. `kalka_engine::set_photo_budget(octets)` change la limite, `kalka_engine::photo_bytes()` dit où on en est.
-- `Engine::with(|url| -> Option<kalka_engine::Data>)` remplace `Engine::new` quand les contenus ne sont pas des `Vec<u8>` : `Data::file(chemin)` laisse la photo sur le disque et la relit au décodage (le plus léger), `Data::from(Arc<[u8]>)` partage des octets sans copie, `Data::new(x)` prend tout `AsRef<[u8]> + Send + Sync`. `provide` accepte aussi tout cela.
-- `Data::lazy(nom, longueur, |n| …)` : une photo rangée dans une archive, lue à chaque décodage. `nom` doit désigner l'archive, sa version et l'entrée (deux contenus de même nom et de même longueur sont tenus pour identiques) ; la fonction rend les `n` premiers octets ou davantage, tous pour `usize::MAX`, et peut être appelée de n'importe quel fil.
-- Quand toutes les photos ouvertes dépasseraient la moitié de la limite, un JPEG vu en petit est décodé directement à la moitié, au quart ou au huitième, sans passer par l'image entière.
-- Un fichier donné par `Data::file` puis modifié : rappeler `provide` avec un nouveau `Data::file`.
-- La même photo reçue par plusieurs moteurs n'est gardée et décodée qu'une fois, même si chacun apporte sa copie.
+- A photo is only decoded at the size where it is seen. Pixels are shared by every `Engine` of the program and limited to 256 MB: beyond that, the oldest large ones go first, then the small levels. `kalka_engine::set_photo_budget(bytes)` changes the limit, `kalka_engine::photo_bytes()` tells how much is in use.
+- `Engine::with(|url| -> Option<kalka_engine::Data>)` replaces `Engine::new` when contents are not `Vec<u8>`: `Data::file(path)` leaves the photo on disk and reads it again when decoding (the lightest), `Data::from(Arc<[u8]>)` shares bytes without a copy, `Data::new(x)` takes any `AsRef<[u8]> + Send + Sync`. `provide` accepts all of these too.
+- `Data::lazy(name, length, |n| …)`: a photo stored in an archive, read at each decoding. `name` must identify the archive, its version and the entry (two contents with the same name and length are taken as identical). The function returns the first `n` bytes or more, all of them for `usize::MAX`, and can be called from any thread.
+- When all the open photos would go over half the limit, a JPEG seen small is decoded straight to a half, a quarter or an eighth, without going through the full image.
+- If a file given through `Data::file` changes, call `provide` again with a new `Data::file`.
+- The same photo received by several engines is kept and decoded once, even if each brings its own copy.
 
-## Modifier
+## Editing
 
-- `keep(true)` sur la page en cours d'édition : prépare les modifications rapides (plus de mémoire, à éteindre avec `keep(false)`).
-- `set_attr`, `remove_attr`, `set_style(nœud, "propriété", "valeur")`, `set_text`, `insert_html(parent, avant, html)`, `remove`, `move_to(nœud, parent, avant)`. Rien n'est recalculé avant `update`.
-- `update()` : applique tout d'un coup et rend les zones de la page à repeindre. Toujours l'appeler avant `paint` ou une lecture.
-- Les numéros de nœuds ne changent pas quand d'autres nœuds sont ajoutés ou retirés.
+- `keep(true)` on the page being edited prepares fast changes (it uses more memory; turn it off with `keep(false)`).
+- `set_attr`, `remove_attr`, `set_style(node, "property", "value")`, `set_text`, `insert_html(parent, before, html)`, `remove`, `move_to(node, parent, before)`. Nothing is computed again before `update`.
+- `update()` applies everything at once and returns the areas of the page to repaint. Always call it before `paint` or a query.
+- Node numbers do not change when other nodes are added or removed.
 
 ## Places
 
-- `boxes()` : ordre de peinture ; `node`, `kind` (`Element`, `Pseudo`, `Text`), `rect` avant transformation, `matrix` vers la page (3 × 3, par lignes), `clip`. Un élément sur plusieurs lignes ou colonnes donne plusieurs morceaux, un texte un morceau par ligne (`node` : le nœud texte). `visibility: hidden` n'y est pas.
-- `rects(nœud)` : les rectangles d'un élément dans la page, transformations comprises.
-- `bounds(nœud)` : le rectangle qui entoure un élément, comme `getBoundingClientRect` (colonnes, légende d'un tableau et blocs dans une boîte en ligne compris). C'est celui à prendre pour un cadre de sélection.
-- `ink()` : étendue dessinée, ombres comprises, sans le fond de page.
-- `hit(x, y)`, `hit_all(x, y)` : du plus haut au plus bas, `pointer-events: none` respecté.
-- `lines(nœud) -> Vec<Trait>` : où est chaque lettre d'un élément ou d'un nœud texte. Un `Trait` par ligne, par nœud texte et par sens d'écriture.
-  - `node`, `from`, `to` : nœud texte et caractères (comptés en `char`) couverts.
-  - `rect`, `matrix` : place avant transformation, puis matrice vers la page.
-  - `xs` : `to - from + 1` positions du curseur, à partir du début du rectangle ; elles décroissent quand `rtl`. `vertical` : elles suivent la hauteur.
-  - Une ligne vide donne un morceau sans caractère ; un élément sans texte donne la place du curseur.
+- `boxes()`: every `Piece`, in painting order; `node`, `kind` (`Element`, `Pseudo`, `Text`), `rect` before transforms, `matrix` to the page (3 × 3, by rows), `clip`. An element on several lines or columns gives several pieces, a text gives one piece per line (`node` is the text node). `visibility: hidden` is not listed.
+- `rects(node)`: the rectangles of an element in the page, transforms included.
+- `bounds(node)`: the rectangle around an element, like `getBoundingClientRect` (columns, table captions and blocks inside an inline box included). Use this one for a selection frame.
+- `ink()`: the painted extent, shadows included, without the page background.
+- `hit(x, y)`, `hit_all(x, y)`: from topmost to bottommost, `pointer-events: none` respected.
+- `lines(node) -> Vec<TextLine>`: where each letter of an element or text node is. One `TextLine` per line, per text node and per writing direction.
+  - `node`, `from`, `to`: the text node and the characters covered (counted in `char`).
+  - `rect`, `matrix`: the place before transforms, then the matrix to the page.
+  - `xs`: `to - from + 1` caret positions, from the start of the rectangle; they decrease when `rtl`. `vertical`: they follow the height.
+  - An empty line gives a piece without characters; an element without text gives the place of the caret.
 
 ## Styles
 
-- `style(nœud, "propriété") -> Option<String>` : valeur calculée, comme `getComputedStyle` (`None` : propriété inconnue ou élément sans boîte). `styles(nœud, &["…", "…"])` : plusieurs d'un coup.
-- `box_styles(i, &["…"])` : les mêmes valeurs pour le morceau numéro `i` de `boxes()`, pseudo-éléments compris (`::before`, `::after`, `::marker`).
-- Différences voulues : les marges et positions `auto` restent `auto`, les pistes de grille restent comme écrites.
+- `style(node, "property") -> Option<String>`: the computed value, like `getComputedStyle` (`None`: unknown property or element without a box). `styles(node, &["…", "…"])`: several at once.
+- `box_styles(i, &["…"])`: the same values for piece number `i` of `boxes()`, pseudo-elements included (`::before`, `::after`, `::marker`).
+- Intended differences: `auto` margins and positions stay `auto`, grid tracks stay as written.
 
 ## Export
 
-- `text_runs() -> Vec<Ligne>` : tout le texte, dans l'ordre de peinture, un élément par morceau de ligne de même style.
-- `svg_text_runs() -> Vec<Ligne>` : la même chose pour les `<text>` des SVG du document, par nœud et par style. `x`, `y` et `axes` de chaque lettre suivent le tracé, `matrix` mène à la page, `after` range le texte avec son SVG. `color` est le remplissage s'il est uni, transparent sinon (dégradé, motif). Les textes repris par `<use>` n'y sont pas.
-- Pour un `<text>` SVG, `lines` donne un `Trait` par lettre : `rect` = `[0, haut, avance, hauteur]` dans le repère de la lettre, `matrix` de ce repère à la page (viewBox, transformations, rotation sur le tracé), `xs` = 0 et l'avance (partagée si la lettre couvre plusieurs caractères, inversée si `rtl`). Une lettre hors du tracé est absente. Un texte vide donne un `Trait` vide à l'endroit de sa première lettre, avec comme `node` l'élément à remplir (`text`, `tspan` ou `textPath`). Exemple : `examples/svgtexte.rs`.
-  - `node`, `text` (après `text-transform` et blancs réduits), `rect`, `baseline`, `matrix`, `clip`, `family` (réellement utilisée), `size`, `weight`, `italic`, `color`, `letter_spacing`, `underline`, `overline`, `strike` (couleur du trait s'il y en a un), `shape`.
-  - `after` : ce morceau vient après les `after` premières boîtes de `boxes()`.
-  - `letters` : `font` (petit numéro), `glyph`, `x`, `y`, `advance`, `axes` (matrice 2 × 2 de la lettre), `text` représenté.
-- `letter(font, glyph) -> Option<Forme>` : `Contour { path, bold }` ou `Image { png, rect }` pour les emojis en couleur, en 1/1000 de corps, y vers le bas. Le penché synthétique est dans le contour ; `bold` est l'épaisseur d'un trait à ajouter autour (0 le plus souvent).
-- `font_family(font)`. Les numéros de police ne valent que pour cette page.
-- `ink_of(nœud) -> [x, y, largeur, hauteur]` : étendue d'un seul élément avec ce qu'il contient. Largeur nulle s'il ne dessine rien.
-- `paint_node(nœud, x, y, w, h, zoom, &mut rgba)` : peint un seul élément, à sa place dans la page, mêmes mesures que `paint`. Ni le reste de la page, ni les découpes, l'opacité, les filtres et les masques de ses parents. Leurs transformations restent.
-- `paint_box(i, x, y, w, h, zoom, &mut rgba)` : peint le morceau `i` de `boxes()` seul (ombres, fond, bordure, contour, image ou SVG), sans son texte ni ses enfants, sans opacité, filtre, découpe ni masque. Transformations comprises.
+- `text_runs() -> Vec<TextRun>`: all the text, in painting order, one entry per piece of line with the same style.
+  - `node`, `text` (after `text-transform` and white space collapsing), `rect`, `baseline`, `matrix`, `clip`, `family` (the one really used), `size`, `weight`, `italic`, `color`, `letter_spacing`, `underline`, `overline`, `strike` (the colour of the line if there is one), `shape`.
+  - `after`: this run comes after the first `after` boxes of `boxes()`.
+  - `letters`, a list of `Letter`: `font` (a small number), `glyph`, `x`, `y`, `advance`, `axes` (2 × 2 matrix of the letter), `text` it stands for.
+- `svg_text_runs() -> Vec<TextRun>`: the same for the `<text>` elements of the document's SVGs, by node and by style. The `x`, `y` and `axes` of each letter follow the path, `matrix` leads to the page, `after` places the text with its SVG. `color` is the fill if it is plain, transparent otherwise (gradient, pattern). Texts repeated by `<use>` are not listed.
+- For an SVG `<text>`, `lines` gives one `TextLine` per letter: `rect` = `[0, top, advance, height]` in the letter's own space, `matrix` from that space to the page (viewBox, transforms, rotation along the path), `xs` = 0 and the advance (shared if the letter covers several characters, reversed if `rtl`). A letter outside the path is absent. An empty text gives an empty `TextLine` where its first letter would be, with the element to fill as `node` (`text`, `tspan` or `textPath`). Example: `examples/svg_text.rs`.
+- `letter(font, glyph) -> Option<Shape>`: `Contour { path, bold }`, or `Image { png, rect }` for colour emoji, in 1/1000 of the font size, y pointing down. Synthetic slant is part of the outline; `bold` is the width of a stroke to add around it (0 most of the time).
+- `font_family(font)`. Font numbers are only valid for this page.
+- `ink_of(node) -> [x, y, width, height]`: the extent of a single element with its content. The width is zero if it draws nothing.
+- `paint_node(node, x, y, w, h, zoom, &mut rgba)`: paints a single element, at its place in the page, with the same measures as `paint`. It leaves out the rest of the page, and the clips, opacity, filters and masks of its parents. Their transforms stay.
+- `paint_box(i, x, y, w, h, zoom, &mut rgba)`: paints piece `i` of `boxes()` alone (shadows, background, border, outline, image or SVG), without its text or children, and without opacity, filter, clip or mask. Transforms included.
 
-## Masques de calques
+## Layer masks
 
-`-kalka-mask: alpha | luminance | outline` sur un élément en fait un masque : il garde sa place mais ne se peint plus, et ses frères suivants (dans le même parent, jusqu'au prochain masque) ne se voient qu'à travers lui. `none` par défaut, non héritée.
+`-kalka-mask: alpha | luminance | outline` turns an element into a mask: it keeps its place but is no longer painted, and its following siblings (in the same parent, up to the next mask) are only seen through it. `none` by default, not inherited.
 
-- `alpha` : son opacité. `luminance` : sa luminosité multipliée par son opacité. `outline` : ses formes à plein, sans compter l'opacité ni les couleurs transparentes à moitié ; un élément vide compte par son contour arrondi.
-- Le masque et les masqués peuvent être tournés, arrondis, en texte ou en SVG. Un masque en `display: none` ou `visibility: hidden` ne masque rien. Un texte posé directement dans le parent, sans élément, n'est pas masqué.
-- `update()` rend les zones justes quand le masque bouge, change ou disparaît. `boxes()` et `hit` montrent toujours le masque et les masqués en entier.
-- `paint_node` d'un élément masqué ou d'un masque le montre sans masque ; d'un parent, avec ses masques. `paint_box` : jamais de masque.
+- `alpha`: its opacity. `luminance`: its brightness multiplied by its opacity. `outline`: its shapes, filled, ignoring opacity and half-transparent colours; an empty element counts by its rounded outline.
+- The mask and the masked elements can be rotated, rounded, text or SVG. A mask with `display: none` or `visibility: hidden` masks nothing. Text placed directly in the parent, without an element, is not masked.
+- `update()` returns the right areas when the mask moves, changes or disappears. `boxes()` and `hit` always show the mask and the masked elements in full.
+- `paint_node` on a masked element or a mask shows it unmasked; on a parent, with its masks. `paint_box`: never any mask.
 
-## Trous pour ce qui se dessine derrière la page
+## Holes for what is drawn behind the page
 
-`-kalka-hole: open` sur un élément efface tout ce qui est peint avant lui dans sa boîte de bordure (coins arrondis et découpes des parents compris) au lieu de peindre son fond. Ses ombres, sa bordure et ses enfants se peignent normalement. `none` par défaut, non héritée.
+`-kalka-hole: open` on an element erases everything painted before it inside its border box (rounded corners and clips of its parents included) instead of painting its background. Its shadows, border and children are painted normally. `none` by default, not inherited.
 
-- `holes() -> &[Trou]` : les trous réellement ouverts, dans l'ordre du document. `node` ; `rect` avant transformation, calé sur les pixels CSS comme le fond ; `matrix` vers la page ; `radii` (horizontal, vertical, depuis le coin haut gauche dans le sens horaire) ; `clip`, zone de la page où il reste visible ; `round`, le parent arrondi qui le découpe aussi (`rect`, `radii`, `matrix`), s'il y en a un. `seen()` donne le rectangle de la page à couvrir.
-- Un élément demandé mais absent de `holes()` peint son fond habituel. C'est le cas si lui ou un parent a une opacité, un filtre, un mélange, un masque, un `clip-path` ou un verre dépoli, si deux parents arrondis ou un parent tourné le découpent, si ses coins ont une autre forme que `round` ou `square`, s'il est en `inline`, coupé entre des colonnes, une partie de tableau (cellule comprise), `html` ou `body`.
-- `paint_under(nœud, x, y, w, h, zoom, &mut rgba)` : comme `paint`, arrêté juste avant cet élément. Les trous peints avant lui y restent des trous.
-- `update()` rend les bonnes zones quand un trou s'ouvre, bouge ou se ferme. `paint_node` et `paint_box` peignent le fond habituel, sans trou.
-- La couleur de `set_ground` est effacée aussi, sauf si la page a des mélanges (`mix-blend-mode`).
+- `holes() -> &[Hole]`: the holes that are really open, in document order. `node`; `rect` before transforms, snapped to CSS pixels like the background; `matrix` to the page; `radii` (horizontal, vertical, clockwise from the top left corner); `clip`, the area of the page where it stays visible; `round`, the `Rounded` parent that also clips it (`rect`, `radii`, `matrix`), if there is one. `seen()` gives the rectangle of the page to cover.
+- An element that asks for a hole but is absent from `holes()` paints its usual background. This happens if it or a parent has an opacity, a filter, a blend mode, a mask, a `clip-path` or a backdrop filter, if two rounded parents or a rotated parent clip it, if its corners have a shape other than `round` or `square`, or if it is `inline`, split between columns, a table part (cells included), `html` or `body`.
+- `paint_under(node, x, y, w, h, zoom, &mut rgba)`: like `paint`, stopped just before this element. Holes painted before it stay holes.
+- `update()` returns the right areas when a hole opens, moves or closes. `paint_node` and `paint_box` paint the usual background, without a hole.
+- The colour given to `set_ground` is erased too, unless the page has blend modes (`mix-blend-mode`).
 
-## Limites connues
+## Known limits
 
-- Un élément à l'intérieur d'un SVG ne se peint pas seul : prendre le `<svg>`.
-- Texte caché par des points de suspension : ses lettres sont au bord du texte visible.
-- Le contenu d'un champ de saisie n'a pas de nœud texte : `text_runs` donne le champ lui-même.
-- `ink` et `ink_of` peuvent oublier quelques pixels de soulignés très décalés, d'accents d'emphase et de SVG qui débordent : ajouter une petite marge.
-- Seul, un verre dépoli (`backdrop-filter`) n'a rien à flouter derrière lui.
+- An element inside an SVG cannot be painted alone: take the `<svg>`.
+- Text hidden by an ellipsis: its letters are placed at the edge of the visible text.
+- The content of an input field has no text node: `text_runs` gives the field itself.
+- `ink` and `ink_of` can miss a few pixels of far-offset underlines, emphasis marks and SVGs that overflow: add a small margin.
+- Painted alone, an element with a `backdrop-filter` has nothing to blur behind it.

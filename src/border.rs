@@ -1,4 +1,4 @@
-//! Bordures, contours et filets.
+//! Borders, outlines and rules.
 use crate::maths::Maths;
 use crate::color::Color;
 use crate::fonts::Seg;
@@ -21,7 +21,7 @@ fn light(c: &Color) -> Color {
     if s[0] == 0.0 && s[1] == 0.0 && s[2] == 0.0 {
         return Color::rgb8(84, 84, 84).with_alpha(s[3]);
     }
-    // Une couleur déjà très claire reste telle quelle
+    // A colour that is already very light stays as is
     if lum(c) > 0.833 {
         return *c;
     }
@@ -42,10 +42,10 @@ pub fn contrast(a: &Color, b: &Color) -> f32 {
     let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
     if x > y { x / y } else { y / x }
 }
-/// Couleur d'un côté en relief.
+/// Colour of an embossed side.
 pub fn relief(s: BStyle, side: usize, c: &Color) -> Color {
     let tl = side == 0 || side == 3;
-    // Une couleur presque noire n'a pas d'ombre : ses deux tons sont éclaircis
+    // An almost black colour has no shade: both of its tones are lightened
     let deep = contrast(c, &Color::BLACK) < 1.3;
     match (tl == (s == BStyle::Inset), deep) {
         (true, false) => dark(c),
@@ -54,7 +54,7 @@ pub fn relief(s: BStyle, side: usize, c: &Color) -> Color {
     }
 }
 
-/// Écart entre tirets pour qu'ils tombent juste.
+/// Gap between dashes so that they come out even.
 fn gap(len: f32, d: f32, g: f32, closed: bool) -> f32 {
     let av = if closed { len } else { len + g };
     let mn = (av / (d + g)).floor();
@@ -64,7 +64,7 @@ fn gap(len: f32, d: f32, g: f32, closed: bool) -> f32 {
     let b = (len - mx * d) / xg;
     if b <= 0.0 || !(b.is_finite()) || (a - g).abs() < (b - g).abs() { a } else { b }
 }
-/// Réglage des tirets d'un trait de longueur donnée.
+/// Dash settings for a line of a given length.
 pub fn dashes(st: BStyle, w: f32, len: f32, closed: bool) -> Option<(Vec<f32>, u8)> {
     if st == BStyle::Dashed {
         let (d, g) = if w >= 3.0 { (w * 2.0, w) } else { (w * 3.0, w * 2.0) };
@@ -75,24 +75,24 @@ pub fn dashes(st: BStyle, w: f32, len: f32, closed: bool) -> Option<(Vec<f32>, u
         return Some((vec![d, g.max(0.0)], 0));
     }
     if w <= 3.0 {
-        // Points carrés
+        // Square dots
         let g = gap(len, w, w, closed);
         return Some((vec![w, if g.is_finite() { g } else { w }], 0));
     }
-    // Points ronds : tirets de longueur nulle à bouts ronds
+    // Round dots: zero-length dashes with round caps
     let g = gap(len, w, w, closed) + w - 0.01;
     Some((vec![0.0, if g.is_finite() { g } else { len + w }], 1))
 }
 
-/// Petits points carrés (3 px au plus) d'un trait droit : un à chaque bout, posé net sur la grille, et entre eux des
-/// points espacés d'exactement leur largeur ; le reste de la longueur passe dans les premiers et derniers vides.
+/// Small square dots (3 px at most) of a straight line: one at each end, placed sharp on the grid, and between them
+/// dots spaced by exactly their width; the rest of the length goes into the first and last gaps.
 fn specks(l: &mut Layer, m: &H, r: &Rect, p: &Paint, horiz: bool, clip: &Clip, blend: Blend) {
     let (t, len) = if horiz { (r.h, r.w) } else { (r.w, r.h) };
     let w = t.round().max(1.0);
     let at = |a: f32, n: f32| if horiz { Rect::new(r.x + a, r.y, n, t) } else { Rect::new(r.x, r.y + a, t, n) };
     let mid = len.round() - 2.0 * w;
     let rest = mid.rem_euclid(2.0 * w);
-    // Un pixel de plus aux bouts quand rien ne tombe juste
+    // One more pixel at the ends when nothing comes out even
     let more = if rest == 0.0 && w != 2.0 { 1.0 } else { 0.0 };
     let first = match (w as i32, rest as i32) {
         (1, r) => if r == 0 { 2.0 } else { 1.0 },
@@ -123,7 +123,7 @@ fn specks(l: &mut Layer, m: &H, r: &Rect, p: &Paint, horiz: bool, clip: &Clip, b
     }
 }
 
-/// Trait droit d'une bordure ou d'un filet, dans le rectangle donné.
+/// Straight line of a border or a rule, in the given rectangle.
 #[allow(clippy::too_many_arguments)]
 pub fn bar(l: &mut Layer, m: &H, r: &Rect, st: BStyle, c: &Color, horiz: bool, side: usize, clip: &Clip, blend: Blend) {
     if r.empty() || c.is_clear() {
@@ -160,7 +160,7 @@ pub fn bar(l: &mut Layer, m: &H, r: &Rect, st: BStyle, c: &Color, horiz: bool, s
                 l.frect(m, &q, clip, &p, blend)
             }
         }
-        // Trop fin pour deux tons : la couleur telle quelle
+        // Too thin for two tones: the colour as is
         BStyle::Groove | BStyle::Ridge if t <= 1.0 => l.frect(m, r, clip, &p, blend),
         BStyle::Groove | BStyle::Ridge => {
             let (a, b) = if st == BStyle::Groove { (BStyle::Inset, BStyle::Outset) } else { (BStyle::Outset, BStyle::Inset) };
@@ -185,7 +185,7 @@ fn ring(o: &RRect, i: &RRect) -> Path {
     }
     p
 }
-/// Remplit l'anneau entre deux boîtes arrondies. D'épaisseur égale et aux coins ronds, c'est un trait.
+/// Fills the ring between two rounded boxes. With equal widths and round corners, it is a stroke.
 fn band(l: &mut Layer, m: &H, o: &RRect, i: &RRect, clip: &Clip, p: &Paint, blend: Blend) {
     let w = i.r.x - o.r.x;
     let eq = |a: f32, b: f32| (a - b).abs() < 1e-3;
@@ -199,20 +199,20 @@ fn band(l: &mut Layer, m: &H, o: &RRect, i: &RRect, clip: &Clip, p: &Paint, blen
         q.r = o.r.grow(-w / 2.0);
         q.rad = o.rad.map(|r| ((r.0 - w / 2.0).max(0.0), (r.1 - w / 2.0).max(0.0)));
         let v = q.rad;
-        // Des rayons trop grands pour le milieu du trait : l'anneau se remplit
+        // Radii too large for the middle of the stroke: the ring is filled
         if v[0].0 + v[1].0 <= q.r.w && v[2].0 + v[3].0 <= q.r.w && v[1].0 + v[2].0 <= q.r.h && v[3].0 + v[0].0 <= q.r.h {
             return l.stroke(m, &q.path(), &Stroke::new(w), clip, p, blend);
         }
     }
     l.fill(m, &ring(o, i), true, clip, p, blend)
 }
-/// Tour d'une boîte arrondie tel que le navigateur le mesure : chaque coin y vaut une, deux ou quatre cordes ou plus,
-/// et le nombre de tirets en dépend.
+/// Perimeter of a rounded box as the browser measures it: each corner is worth one, two, four or more chords,
+/// and the number of dashes depends on it.
 fn around(b: &RRect) -> f32 {
     if b.shape != [2.0; 4] {
         return path_len(&b.path());
     }
-    // Point du quart de cercle, comme conique de poids √½
+    // Point of the quarter circle, as a conic of weight √½
     fn at(t: f32) -> (f32, f32) {
         let (u, w) = (1.0 - t, std::f32::consts::FRAC_1_SQRT_2);
         let d = u * u + 2.0 * w * u * t + t * t;
@@ -229,15 +229,15 @@ fn around(b: &RRect) -> f32 {
     let sides = flat(b.r.w, r[0].0, r[1].0) + flat(b.r.w, r[2].0, r[3].0) + flat(b.r.h, r[0].1, r[3].1) + flat(b.r.h, r[1].1, r[2].1);
     sides + r.iter().map(|r| arc(*r, 0.0, 1.0)).sum::<f32>()
 }
-/// Bordure complète autour d'une boîte.
+/// Complete border around a box.
 #[allow(clippy::too_many_arguments)]
 pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [Color; 4], clip: &Clip, blend: Blend) {
     lined(l, m, o, w, st, c, clip, blend, false)
 }
-/// `spill` : le contour extérieur est déjà découpé, la bordure le dépasse pour ne pas être lissée deux fois.
+/// `spill`: the outer edge is already clipped, the border goes past it so that it is not smoothed twice.
 #[allow(clippy::too_many_arguments)]
 pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [Color; 4], clip: &Clip, blend: Blend, spill: bool) {
-    // Trop fins pour leur dessin, ces styles deviennent un trait plein
+    // Too thin for their pattern, these styles become a solid line
     let st: [BStyle; 4] = std::array::from_fn(|i| match st[i] {
         BStyle::Double if w[i] < 3.0 => BStyle::Solid,
         BStyle::Groove | BStyle::Ridge if w[i] < 2.0 => BStyle::Solid,
@@ -251,7 +251,7 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
     let i = o.inset(w);
     let same = vis.len() == 4 && st.iter().all(|s| *s == st[0]) && c.iter().all(|x| x.srgb() == c[0].srgb());
     let sq = o.square();
-    // Il ne la dépasse que là où elle existe : un coin entre deux côtés absents garde son arrondi
+    // It only goes past it where it exists: a corner between two absent sides keeps its rounding
     let far = &if spill && !sq {
         let mut q = RRect { r: o.r.inset(w.map(|x| if x > 0.0 { -2.0 } else { 0.0 })), ..o.clone() };
         for k in 0..4 {
@@ -290,12 +290,12 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
         band(l, m, &b, &i, clip, &p, blend);
         return;
     }
-    // Les côtés absents n'ont pas de largeur : les autres, tous pareils, forment un seul contour
+    // Absent sides have no width: the others, all alike, form a single outline
     let k = vis[0];
     if !sq && (0..4).all(|j| if vis.contains(&j) { st[j] == BStyle::Solid && c[j].srgb() == c[k].srgb() } else { w[j] <= 0.0 }) {
         return band(l, m, far, &i, clip, &solid(&c[k]), blend);
     }
-    // Côté par côté
+    // Side by side
     let mut order = vis.clone();
     let pri = |k: usize| [0, 2, 1, 3][k];
     let stp = |s: BStyle| match s {
@@ -305,7 +305,7 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
     };
     let al = |k: usize| (c[k].srgb()[3] * 255.0) as i32;
     order.sort_by_key(|k| (al(*k), stp(st[*k]), pri(*k)));
-    // Des côtés translucides de même couleur se dessinent en un seul groupe
+    // Translucent sides of the same colour are drawn as a single group
     let (oa, ia) = (&o.r, &i.r);
     let rect = |k: usize| match k {
         0 => Rect::new(oa.x, oa.y, oa.w, w[0]),
@@ -313,20 +313,20 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
         2 => Rect::new(oa.x, oa.b() - w[2], oa.w, w[2]),
         _ => Rect::new(oa.x, oa.y, w[3], oa.h),
     };
-    // Un côté dont les coins intérieurs sont droits se peint comme un rectangle, coupé par le contour extérieur
+    // A side whose inner corners are square is painted like a rectangle, cut by the outer edge
     let flat = |k: usize| sq || !matches!(st[k], BStyle::Double | BStyle::Groove | BStyle::Ridge) && [k, (k + 1) % 4].iter().all(|j| i.rad[*j].0 <= 0.0 && i.rad[*j].1 <= 0.0);
     let round = (!sq && !spill && (0..4).any(flat)).then(|| clip.path(m, &o.path(), false));
     let mut done = [false; 4];
     for k in order {
         done[k] = true;
         let (p, n) = ((k + 3) % 4, (k + 1) % 4);
-        // Biseau utile seulement si le voisin diffère
+        // A bevel is only useful if the neighbour differs
         let differs = |j: usize| w[j] > 0.0 && (c[j].srgb() != c[k].srgb() || st[j] != st[k] || c[k].srgb()[3] < 1.0 || matches!(st[k], BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge | BStyle::Double));
         let mitre = differs(p) || differs(n);
         let sq = flat(k);
         let mut cl = if let (Some(c), true) = (&round, sq) { c.clone() } else { clip.clone() };
         let quad = |k: usize| -> [(f32, f32); 4] {
-            // Trapèze : coin extérieur a, coin extérieur b, coin intérieur b, coin intérieur a
+            // Trapezoid: outer corner a, outer corner b, inner corner b, inner corner a
             let (a, b, bi, ai) = match k {
                 0 => ((oa.x, oa.y), (oa.r(), oa.y), (ia.r(), ia.y), (ia.x, ia.y)),
                 1 => ((oa.r(), oa.y), (oa.r(), oa.b()), (ia.r(), ia.b()), (ia.r(), ia.y)),
@@ -337,7 +337,7 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
         };
         if mitre || !sq {
             let mut v = quad(k);
-            // Prolonge les biseaux jusqu'au milieu pour couvrir les arrondis intérieurs
+            // Extends the bevels to the middle to cover the inner rounded corners
             if !sq {
                 let ext = |a: (f32, f32), b: (f32, f32)| -> (f32, f32) {
                     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -352,7 +352,7 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
                 v[3] = a;
                 v[2] = b
             }
-            // Un côté opaque couvre tout le coin quand son voisin, opaque, se peint après lui : le biseau du second suffit
+            // An opaque side covers the whole corner when its neighbour, opaque, is painted after it: the second bevel is enough
             let plain = |j: usize| w[j] > 0.0 && c[j].srgb()[3] == 1.0 && matches!(st[j], BStyle::Solid | BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge);
             let over = |j: usize| sq && plain(k) && plain(j) && !done[j];
             if over(p) {
@@ -372,7 +372,7 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
                 }
             }
             let same_c = |j: usize| w[j] > 0.0 && c[j].srgb() == c[k].srgb() && c[k].srgb()[3] == 1.0 && st[j] == st[k] && (matches!(j, 0 | 3) == matches!(k, 0 | 3) || !matches!(st[k], BStyle::Inset | BStyle::Outset | BStyle::Groove | BStyle::Ridge));
-            // Pas de couture entre deux côtés identiques et opaques
+            // No seam between two identical opaque sides
             if same_c(p) || w[p] == 0.0 && !sq {
                 let e = 1.0f32;
                 for i in [0, 3] {
@@ -388,14 +388,14 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
             bar(l, m, &rect(k), st[k], &c[k], k % 2 == 0, k, &cl, blend);
             continue;
         }
-        // Coins arrondis
+        // Rounded corners
         match st[k] {
             BStyle::Dotted | BStyle::Dashed => {
                 let cl = cl.path(m, &ring(far, &i), true);
-                // Tirets et petits points carrés suivent le bord extérieur, d'un trait assez large pour remplir la
-                // bordure ; les points ronds suivent son milieu
+                // Dashes and small square dots follow the outer edge, with a stroke wide enough to fill the
+                // border; round dots follow its middle
                 let flat = st[k] == BStyle::Dashed || w[k] <= 3.0;
-                // Le milieu, ramené au pixel entier inférieur
+                // The middle, brought down to a whole pixel
                 let mid = o.inset(w.map(|x| (x / 2.0).floor()));
                 let pth = mid.path();
                 let mut s = Stroke::new(if flat { w[k].max(w[p]).max(w[n]) * 2.2 } else { w[k] });
@@ -418,7 +418,7 @@ pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [
             BStyle::Groove | BStyle::Ridge => {
                 let (x, y) = if st[k] == BStyle::Groove { (BStyle::Inset, BStyle::Outset) } else { (BStyle::Outset, BStyle::Inset) };
                 let h = o.inset(w.map(|x| (x / 2.0).floor()));
-                // Le second ton se pose sur le premier, sans couture entre eux
+                // The second tone goes over the first, without a seam between them
                 let base = if p_opaque(&c[k]) { ring(far, &i) } else { ring(far, &h) };
                 l.fill(m, &base, true, &cl, &solid(&relief(x, k, &c[k])), blend);
                 l.fill(m, &ring(&h, &i), true, &cl, &solid(&relief(y, k, &c[k])), blend)

@@ -1,4 +1,4 @@
-//! SVG : lecture des tracés, formes, dégradés, motifs, marqueurs, texte, découpes et masques.
+//! SVG: reading paths, shapes, gradients, patterns, markers, text, clips and masks.
 use crate::maths::Maths;
 use crate::cascade::Cascade;
 use crate::color::Color;
@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 pub type Size3 = (Option<f32>, Option<f32>, Option<f32>);
 
-// ---------------------------------------------------------------- nombres
-/// Lit une suite de nombres séparés par des blancs ou des virgules.
+// ---------------------------------------------------------------- numbers
+/// Reads a sequence of numbers separated by spaces or commas.
 pub fn nums(s: &str) -> Vec<f32> {
     let mut l = Lex { b: s.as_bytes(), i: 0 };
     let mut o = vec![];
@@ -92,8 +92,8 @@ impl Lex<'_> {
         }
     }
 }
-/// Lit les données d'un tracé ; s'arrête à la première erreur.
-/// Tracé entre deux autres, s'ils ont les mêmes commandes.
+/// Reads the data of a path; stops at the first error.
+/// Path between two others, if they have the same commands.
 pub fn path_mix(a: &str, b: &str, t: f32) -> Option<String> {
     let read = |d: &str| {
         let mut l = Lex { b: d.as_bytes(), i: 0 };
@@ -123,8 +123,8 @@ pub fn path_mix(a: &str, b: &str, t: f32) -> Option<String> {
     }
     Some(o)
 }
-/// Cubique écrite dans un tracé. Celle qui suit un quart de cercle est décalée d'un rien :
-/// le navigateur la garde en cubique, alors que nos propres quarts de cercle deviennent des arcs exacts.
+/// Cubic written in a path. The one that follows a quarter circle is shifted by a trifle:
+/// the browser keeps it as a cubic, whereas our own quarter circles become exact arcs.
 fn cubic(c: (f32, f32), q: (f32, f32), r: (f32, f32), e: (f32, f32)) -> Seg {
     let k = if crate::trace::corner(c, q, r, e).is_some() {
         let tol = 1e-4 * (1.0 + (e.0 - c.0).abs() + (e.1 - c.1).abs() + 0.01 * (c.0.abs() + c.1.abs()));
@@ -137,7 +137,7 @@ fn cubic(c: (f32, f32), q: (f32, f32), r: (f32, f32), e: (f32, f32)) -> Seg {
 pub fn path(d: &str) -> Vec<Seg> {
     path_with(d, &mut None)
 }
-/// `inner` : reçoit les morceaux d'arc qui ne finissent pas sur un sommet ; les fermetures répétées sont alors gardées.
+/// `inner`: receives the pieces of arc that do not end on a vertex; repeated closings are then kept.
 fn path_with(d: &str, inner: &mut Option<Vec<usize>>) -> Vec<Seg> {
     let mut l = Lex { b: d.as_bytes(), i: 0 };
     let mut o: Vec<Seg> = vec![];
@@ -288,7 +288,7 @@ fn arc(o: &mut Path, x0: f32, y0: f32, rx: f32, ry: f32, rot: f32, large: bool, 
     } else if !sweep && d > 0.0 {
         d -= 2.0 * PI
     }
-    // Des arcs exacts, d'un tiers de tour au plus
+    // Exact arcs, of a third of a turn at most
     let n = (d / (2.0 * PI / 3.0)).abs().ceil().max(1.0) as i32;
     let s = d / n as f64;
     let (t, w) = ((s / 2.0).tan_(), (0.5 + s.cos_() * 0.5).sqrt());
@@ -351,7 +351,7 @@ fn uni(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
         (a, b) => a.or(b),
     }
 }
-/// viewBox et preserveAspectRatio.
+/// viewBox and preserveAspectRatio.
 fn vbox(v: Option<&str>) -> Option<[f32; 4]> {
     let n = nums(v?);
     if n.len() == 4 && n[2] >= 0.0 && n[3] >= 0.0 { Some([n[0], n[1], n[2], n[3]]) } else { None }
@@ -381,7 +381,7 @@ pub struct Doc {
     url: String,
     size: Size3,
 }
-/// Longueur absolue d'un attribut width ou height.
+/// Absolute length of a width or height attribute.
 fn abs_len(v: &str) -> Option<f32> {
     let v = v.trim();
     let mut l = Lex { b: v.as_bytes(), i: 0 };
@@ -406,7 +406,7 @@ fn abs_len(v: &str) -> Option<f32> {
 fn style_prop<'a>(s: Option<&'a str>, n: &str) -> Option<&'a str> {
     s?.split(';').filter_map(|d| d.split_once(':')).filter(|d| d.0.trim().eq_ignore_ascii_case(n)).last().map(|d| d.1.trim())
 }
-/// Vue choisie par le fragment de l'adresse : « #id » d'un <view>, ou « #svgView(…) ».
+/// View chosen by the fragment of the address: "#id" of a <view>, or "#svgView(…)".
 #[derive(Default)]
 struct View {
     vb: Option<[f32; 4]>,
@@ -418,7 +418,7 @@ fn view_of(dom: &Dom, url: &str) -> View {
     let Some((_, f)) = url.trim_end_matches('\0').split_once('#') else { return v };
     let f = String::from_utf8_lossy(&crate::res::pct_decode(f)).into_owned();
     if let Some(q) = f.strip_prefix("svgView(") {
-        // Parenthèse qui ferme la vue
+        // Parenthesis that closes the view
         let mut d = 1;
         let Some(end) = q.char_indices().find(|(_, c)| {
             d += (*c == '(') as i32 - (*c == ')') as i32;
@@ -455,7 +455,7 @@ fn view_of(dom: &Dom, url: &str) -> View {
     }
     v
 }
-/// Liste de transformations écrite comme dans un attribut.
+/// List of transforms written as in an attribute.
 fn tf_attr(s: &str) -> Option<H> {
     let mut m = H::ID;
     let mut s = s.trim();
@@ -503,7 +503,7 @@ impl Doc {
         let size = dims(&dom, r, &view_of(&dom, url));
         Some(Doc { size, dom, url: url.into() })
     }
-    /// La même image vue en thème sombre, si elle en tient compte.
+    /// The same image seen in dark theme, if it takes it into account.
     pub fn night(&self) -> Option<Doc> {
         let d = &self.dom;
         let asks = d.nodes.iter().any(|n| match &n.kind {
@@ -523,7 +523,7 @@ impl Doc {
         l.bitmap()
     }
     fn with<R>(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, w: f32, h: f32, go: impl FnOnce(&S) -> R) -> R {
-        // Un dessin montré comme image ne va rien chercher dehors
+        // A drawing shown as an image fetches nothing outside
         let was = res.shut.replace(true);
         let mut c = Cascade::new(&self.dom, f, res, &self.url, w, h);
         c.run();
@@ -535,13 +535,13 @@ impl Doc {
     pub fn draw(&self, p: &Painter, out: &mut Layer, m: &H, clip: &Clip, r: &Rect, z: f32) {
         self.paint(p.l.f, p.res, p.g, p.depth.get(), out, m, clip, r, &m.mul(&H::sc(z, z)))
     }
-    /// `host` : repère où l'image est posée, pour les traits qui ne suivent pas l'échelle.
+    /// `host`: space where the image is placed, for the strokes that do not follow the scale.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, f: &Fonts, res: &Res, g: &Glyphs, depth: u32, out: &mut Layer, m: &H, clip: &Clip, r: &Rect, host: &H) {
         if depth > 12 || r.empty() {
             return;
         }
-        // Le fragment de l'adresse peut choisir une vue
+        // The fragment of the address can choose a view
         let view = view_of(&self.dom, &self.url);
         let host = Some(*host);
         self.with(f, res, g, depth, r.w, r.h, |s| {
@@ -566,7 +566,7 @@ impl Doc {
             if st.filter.is_empty() && st.opacity >= 1.0 {
                 s.root(out, n, &st, r.w, r.h, &m, &k, &view, syn, host)
             } else {
-                // Effets de la racine : l'image entière, bornée à son cadre
+                // Effects of the root: the whole image, limited to its frame
                 let mut l = Layer::new(k.cut(out.bounds()).r);
                 s.root(&mut l, n, &st, r.w, r.h, &m, &k, &view, syn, host);
                 let e = Env::new(r.w, r.h);
@@ -593,8 +593,8 @@ pub fn intrinsic(d: &Dom, n: NodeId, _s: &Style) -> Size3 {
     let (w, h) = (g("width"), g("height"));
     let vb = vbox(d.attr(n, "viewBox")).filter(|b| b[2] > 0.0 && b[3] > 0.0);
     let ratio = match (vb, w, h) {
-        (Some(b), _, _) => Some(b[2] / b[3]),
         (_, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        (Some(b), _, _) => Some(b[2] / b[3]),
         _ => None,
     };
     (w, h, ratio)
@@ -608,19 +608,19 @@ pub fn inline(p: &Painter, out: &mut Layer, n: NodeId, st: &Rc<Style>, r: &Rect,
     }
     of(p).root(out, n, st, r.w, r.h, &m.mul(&H::tr(r.x, r.y)), clip, &View::default(), None, None)
 }
-/// Un élément text posé : ses lettres, ou la place de la première quand il est vide.
+/// A laid out text element: its letters, or the place of the first one when it is empty.
 pub struct Laid {
     pub node: NodeId,
     pub st: Rc<Style>,
     pub runs: Vec<Run>,
-    /// Texte vide : élément à remplir, matrice de la lettre, hauteurs au-dessus et au-dessous de la ligne de base
+    /// Empty text: element to fill, matrix of the letter, heights above and below the baseline
     pub void: Option<(NodeId, H, f32, f32)>,
-    /// Du repère du texte vers la page
+    /// From the space of the text to the page
     pub m: H,
-    /// Couleur de chaque lettre, si elle est unie
+    /// Colour of each letter, if it is plain
     pub ink: Vec<Option<Color>>,
 }
-/// Tous les textes d'un svg du document, dans l'ordre de peinture. `r` : sa zone de contenu.
+/// All the texts of an svg of the document, in painting order. `r`: its content area.
 pub fn laid(p: &Painter, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H) -> Vec<Laid> {
     let mut o = vec![];
     let s = of(p);
@@ -640,13 +640,13 @@ pub fn laid(p: &Painter, n: NodeId, st: &Rc<Style>, r: &Rect, m: &H) -> Vec<Laid
     s.laid_kids(n, st, &m, &e, &mut o);
     o
 }
-/// Découpe demandée par un élément HTML ; None si la référence n'existe pas.
+/// Clip requested by an HTML element; None if the reference does not exist.
 pub fn clip_path(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Option<Clip> {
     let s = of(p);
     let e = Env::new(p.vw, p.vh);
     s.at(u, |s, n| s.clip(n, &Some(Rect::new(0.0, 0.0, r.w / z, r.h / z)), &m.mul(&H::new(z, 0.0, 0.0, z, r.x, r.y)), c, &e)).flatten()
 }
-/// Tracé d'une forme désignée par une url.
+/// Path of a shape designated by a url.
 pub fn outline(p: &Painter, u: &str, z: f32) -> Option<Path> {
     let l = of(p).at(u, |s, n| s.line(n)).flatten()?;
     Some(map(&l, &H::sc(z, z)))
@@ -658,14 +658,14 @@ pub fn mask(p: &Painter, u: &str, r: &Rect, z: f32, m: &H, c: &Clip) -> Option<(
 }
 pub fn filter(p: &Painter, u: &str, l: Layer, h: &H, r: &Rect, st: &Style, raw: bool, taint: bool) -> Layer {
     let s = of(p);
-    // Les pourcentages se comptent sur la boîte filtrée
+    // Percentages are counted on the filtered box
     let e = Env::new(r.w, r.h);
     let mut l = Some(l);
     let o = s.at(u, |s, n| if s.c.dom.name(n) == "filter" { Some(crate::fx::run(s, n, l.take().unwrap(), taint, raw, &h.mul(&H::tr(r.x, r.y)), &Some(Rect::new(0.0, 0.0, r.w, r.h)), st, &e)) } else { None });
     o.flatten().or(l).unwrap()
 }
 
-/// Peintures de l'élément qui pose un marqueur ou un « use ».
+/// Paints of the element that places a marker or a "use".
 pub struct Ctx {
     st: Rc<Style>,
     bb: Option<Rect>,
@@ -674,12 +674,12 @@ pub struct Ctx {
 }
 #[derive(Clone)]
 pub struct Env {
-    /// Taille de la zone de vue courante
+    /// Size of the current viewport
     pub vp: (f32, f32),
     pub vo: (f32, f32),
-    /// Contenu d'un « use » : les styles héritent de lui
+    /// Content of a "use": the styles inherit from it
     pub inst: bool,
-    /// Repère du svg extérieur, pour les traits qui ne suivent pas l'échelle
+    /// Space of the outer svg, for the strokes that do not follow the scale
     pub host: H,
     pub ctx: Option<Rc<Ctx>>,
 }
@@ -691,7 +691,7 @@ impl Env {
         ((self.vp.0 * self.vp.0 + self.vp.1 * self.vp.1) / 2.0).sqrt()
     }
 }
-/// Rend la coupe précédente en sortant.
+/// Restores the previous clip when leaving.
 struct Back<'a>(&'a Cell<Option<NodeId>>, Option<NodeId>);
 impl Drop for Back<'_> {
     fn drop(&mut self) {
@@ -699,19 +699,19 @@ impl Drop for Back<'_> {
     }
 }
 pub struct S<'a> {
-    /// Pour les images de masque ; absent dans une image svg
+    /// For mask images; absent in an svg image
     p: Option<&'a Painter<'a>>,
     pub c: &'a Cascade<'a>,
     pub g: &'a Glyphs,
     pub res: &'a Res,
     pub f: &'a Fonts,
     pub depth: Cell<u32>,
-    /// Échelle du texte à l'écran
+    /// Scale of the text on screen
     pub k: Cell<f32>,
 }
 enum Pt {
     None,
-    /// Serveur inutilisable : la couleur de secours prend le relais
+    /// Unusable server: the fallback colour takes over
     Bad,
     Solid(Color),
     Sh(Box<dyn Shader>),
@@ -719,7 +719,7 @@ enum Pt {
 struct GSh {
     inv: H,
     g: GradF,
-    /// centre, rayon, foyer, rayon du foyer
+    /// centre, radius, focus, radius of the focus
     rad: Option<[f32; 6]>,
     spread: u8,
     op: f32,
@@ -797,7 +797,7 @@ impl S<'_> {
         let _back = Back(&self.c.cut, self.c.cut.replace(Some(k)));
         go()
     }
-    /// Attributs qui réservent un élément à certaines langues ou à des extensions.
+    /// Attributes that reserve an element for certain languages or extensions.
     fn fits(&self, n: NodeId) -> bool {
         let d = &self.c.dom;
         d.attr(n, "systemLanguage").is_none_or(|l| l.split(',').any(|x| x.trim().to_ascii_lowercase().starts_with("en"))) && d.attr(n, "requiredExtensions").is_none_or(|l| l.split_whitespace().next().is_some() && l.split_whitespace().all(|x| matches!(x, "http://www.w3.org/1998/Math/MathML" | "http://www.w3.org/1999/xhtml")))
@@ -805,7 +805,7 @@ impl S<'_> {
     pub fn style(&self, n: NodeId, p: &Rc<Style>, e: &Env) -> Option<Rc<Style>> {
         if e.inst { Some(self.c.with_parent(n, None, p)) } else { self.c.styles[n].clone() }
     }
-    /// Suit une adresse « #id » ou « fichier#id ».
+    /// Follows an address "#id" or "file#id".
     pub fn at<R>(&self, u: &str, go: impl FnOnce(&S, NodeId) -> R) -> Option<R> {
         let (f, id) = u.split_once('#')?;
         let id = String::from_utf8(crate::res::pct_decode(id)).ok()?;
@@ -825,13 +825,13 @@ impl S<'_> {
     fn href(&self, n: NodeId) -> Option<&str> {
         self.c.dom.attr(n, "href").or(self.c.dom.attr(n, "xlink:href"))
     }
-    /// Longueur d'un attribut : nombre, unité ou pourcentage.
+    /// Length of an attribute: number, unit or percentage.
     pub fn len(&self, v: &str, st: &Style, base: f32) -> Option<f32> {
         let v = v.trim();
         let mut l = Lex { b: v.as_bytes(), i: 0 };
         let Some(n) = l.num() else {
             if v.starts_with("calc(") {
-                // Somme de termes simples
+                // Sum of simple terms
                 let mut t = 0.0;
                 let mut sg = 1.0;
                 for w in v[5..].trim_end_matches(')').split_ascii_whitespace() {
@@ -872,11 +872,11 @@ impl S<'_> {
         if let Size::Len(l) = s { Some(l.raw(base).max(0.0)) } else { None }
     }
 
-    // ------------------------------------------------------------ racine
+    // ------------------------------------------------------------ root
     #[allow(clippy::too_many_arguments)]
     fn root(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, w: f32, h: f32, m: &H, clip: &Clip, view: &View, syn: Option<[f32; 4]>, host: Option<H>) {
         let pa = view.par.as_deref().or(self.c.dom.attr(n, "preserveAspectRatio"));
-        // Agrandi en bloc
+        // Enlarged as a block
         let z = st.zoom;
         let (w, h, m) = (w / z, h / z, &m.mul(&H::new(z, 0.0, 0.0, z, 0.0, 0.0)));
         let vb = view.vb.or(vbox(self.c.dom.attr(n, "viewBox")));
@@ -885,7 +885,7 @@ impl S<'_> {
         }
         let t = match (vb, syn) {
             (Some(b), _) => par(pa, b, w, h),
-            // Une image sans viewBox s'étire librement
+            // An image without a viewBox stretches freely
             (None, Some(b)) => par(Some("none"), b, w, h),
             _ => H::ID,
         };
@@ -899,14 +899,14 @@ impl S<'_> {
         self.children(out, n, st, &m, clip, &e)
     }
     fn children(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
-        // z-index n'existe pas en SVG : ordre du document
+        // z-index does not exist in SVG: document order
         for c in self.kids(n) {
             if let Some(s) = self.style(c, st, e) {
                 self.node(out, c, &s, m, clip, e)
             }
         }
     }
-    /// Rapport nombre de pixels par unité.
+    /// Ratio of pixels per unit.
     fn tol(m: &H) -> f32 {
         0.05 / m.scale_of().clamp(1e-3, 1e3)
     }
@@ -921,7 +921,7 @@ impl S<'_> {
         };
         self.tf_in(st, &r, e)
     }
-    /// Contour d'une forme et sa propre transformation.
+    /// Outline of a shape and its own transform.
     fn line(&self, n: NodeId) -> Option<Path> {
         let st = self.c.styles[n].clone()?;
         self.shape(n, &st, &Env::new(self.c.vw, self.c.vh))
@@ -949,7 +949,7 @@ impl S<'_> {
         m.mul(&list_matrix(&st.transform, r.w, r.h)).mul(&M4::translate(-ox, -oy, 0.0)).flat().h()
     }
 
-    // ------------------------------------------------------------ formes
+    // ------------------------------------------------------------ shapes
     fn shape(&self, n: NodeId, st: &Style, e: &Env) -> Option<Path> {
         let el = self.el(n);
         let l = |v: &Option<LP>, b: f32| v.as_ref().map(|l| l.raw(b)).unwrap_or(0.0);
@@ -1027,7 +1027,7 @@ impl S<'_> {
         }
         Some(Stroke { w, cap: st.line_cap, join: st.line_join, miter: st.miter, dash: d, off: st.dash_off.raw(e.diag()) * k })
     }
-    /// Boîte englobante dans le repère de l'élément (avant sa transformation).
+    /// Bounding box in the space of the element (before its transform).
     pub fn bbox(&self, n: NodeId, st: &Rc<Style>, e: &Env, strk: bool) -> Option<Rect> {
         if st.display == Disp::None || self.depth.get() > 40 || !self.fits(n) && self.el(n).name != "clipPath" {
             return None;
@@ -1089,10 +1089,10 @@ impl S<'_> {
             _ => None,
         }
     }
-    /// Zone de vue d'un svg imbriqué ou d'un symbole.
+    /// Viewport of a nested svg or a symbol.
     fn viewport(&self, n: NodeId, st: &Style, e: &Env, over: Option<(Option<f32>, Option<f32>)>) -> Option<(Rect, H, Env)> {
         let sym = self.el(n).name == "symbol";
-        // Seuls les attributs donnent la taille, pas les propriétés CSS
+        // Only the attributes give the size, not the CSS properties
         let (mut w, mut h) = (self.alen(n, "width", st, e.vp.0).unwrap_or(e.vp.0), self.alen(n, "height", st, e.vp.1).unwrap_or(e.vp.1));
         let (mut x, mut y) = (st.x.as_ref().map(|v| v.raw(e.vp.0)).unwrap_or(0.0), st.y.as_ref().map(|v| v.raw(e.vp.1)).unwrap_or(0.0));
         if sym {
@@ -1136,7 +1136,7 @@ impl S<'_> {
         if x.is_none() && y.is_none() { None } else { Some((x.unwrap_or(0.0), y.unwrap_or(0.0))) }
     }
 
-    // ------------------------------------------------------------ un élément
+    // ------------------------------------------------------------ an element
     pub fn node(&self, out: &mut Layer, n: NodeId, st: &Rc<Style>, m: &H, clip: &Clip, e: &Env) {
         if st.display == Disp::None || self.depth.get() > 60 || clip.empty() || !self.fits(n) {
             return;
@@ -1253,7 +1253,7 @@ impl S<'_> {
                 let bb = runs.iter().fold(None, |a, r| uni(a, Some(r.bounds())));
                 let mut a = 0;
                 while a < runs.len() {
-                    // Lettres à la suite, de même style : un seul trait de décoration
+                    // Consecutive letters of the same style: a single decoration line
                     let r = &runs[a];
                     let mut b = a + 1;
                     let mut w = r.g.adv;
@@ -1350,7 +1350,7 @@ impl S<'_> {
         let over = (self.alen(n, "width", st, e.vp.0), self.alen(n, "height", st, e.vp.1));
         let ctx = Rc::new(Ctx { st: st.clone(), bb: self.bbox(n, st, e, false).map(|b| b.off(-x, -y)), m, up: e.ctx.clone() });
         self.at(u, |s, k| {
-            // Un élément ne peut pas se contenir lui-même
+            // An element cannot contain itself
             if std::ptr::eq(s.c, self.c) {
                 let mut p = Some(n);
                 while let Some(q) = p {
@@ -1435,9 +1435,9 @@ impl S<'_> {
         p.page(out, &f, x, y, &m, &k)
     }
 
-    // ------------------------------------------------------------ peintures
+    // ------------------------------------------------------------ paints
     fn server(&self, p: &SvgPaint, st: &Rc<Style>, op: f32, bb: &Option<Rect>, m: &H, e: &Env) -> Pt {
-        // Contour d'un masque de calques : tout ce qui est peint l'est à plein
+        // Outline of a layer mask: everything painted is painted in full
         let flat = crate::paint::solid_on();
         if flat && matches!(p, SvgPaint::Url(..)) {
             return Pt::Solid(Color::BLACK);
@@ -1453,7 +1453,7 @@ impl S<'_> {
             SvgPaint::None => Pt::None,
             SvgPaint::Color(c) => solid(if tile::is_cur(c) { &st.color } else { c }),
             SvgPaint::Current => solid(&st.color),
-            // currentcolor se lit sur l'élément peint
+            // currentcolor is read on the painted element
             SvgPaint::Context(f) if e.ctx.as_ref().is_some_and(|c| matches!(if *f { &c.st.fill } else { &c.st.stroke }, SvgPaint::Current)) => solid(&st.color),
             SvgPaint::Context(f) => match &e.ctx {
                 None => Pt::None,
@@ -1475,7 +1475,7 @@ impl S<'_> {
             }
         }
     }
-    /// Suite d'éléments liés par href.
+    /// Chain of elements linked by href.
     fn chain(&self, n: NodeId) -> Vec<NodeId> {
         let mut v = vec![n];
         while let Some(k) = self.href(*v.last().unwrap()).and_then(|h| h.trim().strip_prefix('#')).and_then(|i| self.c.dom.by_id(i)) {
@@ -1535,7 +1535,7 @@ impl S<'_> {
         };
         let Some(inv) = t.inv() else { return Pt::Bad };
         let sp = if st.ci_linear { crate::color::Sp::SrgbLinear } else { crate::color::Sp::Legacy };
-        // Dégradé : première couleur prolongée avant, dernière après
+        // Gradient: first colour extended before, last one after
         let s = tile::ramp(&stops, sp, crate::color::Hue::Shorter);
         let mk = |k: GK, rad: Option<[f32; 6]>| Pt::Sh(Box::new(GSh { inv, g: GradF { k, s: s.clone(), rep: false }, rad, spread, op }));
         if self.c.dom.name(n) == "linearGradient" {
@@ -1589,7 +1589,7 @@ impl S<'_> {
         let (pw, ph) = (px(r.w, sx), px(r.h, sy));
         let k = H::sc(pw as f32 / r.w, ph as f32 / r.h);
         let mut e2 = Env { inst: false, ctx: e.ctx.clone(), ..e.clone() };
-        // Le contenu part du coin du carreau
+        // The content starts from the corner of the tile
         let mut cm = k;
         if let Some(vb) = vbox(a("viewBox")) {
             if vb[2] == 0.0 || vb[3] == 0.0 {
@@ -1604,7 +1604,7 @@ impl S<'_> {
         let c = Clip { r: l.bounds(), m: None };
         self.depth.set(self.depth.get() + 5);
         let ss = self.c.styles[src].clone().unwrap_or(st.clone());
-        // Ce qui dépasse du carreau est coupé
+        // What sticks out of the tile is cut
         self.children(&mut l, src, &ss, &cm, &c, &e2);
         self.depth.set(self.depth.get() - 5);
         let near = t.axis() && ((r.w * sx) - pw as f32).abs() < 0.01 && ((r.h * sy) - ph as f32).abs() < 0.01 && t.at(r.x, r.y).0.fract() == 0.0 && t.at(r.x, r.y).1.fract() == 0.0;
@@ -1612,13 +1612,13 @@ impl S<'_> {
         Pt::Sh(Box::new(OpSh { t: Tile { src: tile::Src::Bmp(b, pw as f32 / r.w, ph as f32 / r.h, near), inv, x: r.x, y: r.y, w: r.w, h: r.h, sx: Some(r.w), sy: Some(r.h) }, op: (op * 255.0).round() as u32 }))
     }
 
-    // ------------------------------------------------------------ marqueurs
+    // ------------------------------------------------------------ markers
     #[allow(clippy::too_many_arguments)]
     fn markers(&self, out: &mut Layer, n: NodeId, p: &Path, st: &Rc<Style>, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         if st.marker.iter().all(|x| x.is_none()) {
             return;
         }
-        // Sommets : position, direction d'arrivée, direction de départ
+        // Vertices: position, arrival direction, departure direction
         type D = Option<(f32, f32)>;
         let mut v: Vec<(f32, f32, D, D)> = vec![];
         let (mut cur, mut s) = ((0f32, 0f32), 0usize);
@@ -1626,7 +1626,7 @@ impl S<'_> {
         let mut inner = Some(vec![]);
         let full = if self.el(n).name == "path" { path_with(st.d.as_deref().unwrap_or(""), &mut inner) } else { p.clone() };
         let inner = inner.unwrap_or_default();
-        // Un arc fait de plusieurs courbes ne compte que pour un segment
+        // An arc made of several curves only counts as one segment
         let mut held: Vec<(f32, f32)> = vec![];
         for (i, g) in full.iter().enumerate() {
             let mut pts: Vec<(f32, f32)> = match *g {
@@ -1755,7 +1755,7 @@ impl S<'_> {
         self.depth.set(self.depth.get() - 10)
     }
 
-    // ------------------------------------------------------------ découpe et masque
+    // ------------------------------------------------------------ clip and mask
     fn clip(&self, n: NodeId, bb: &Option<Rect>, m: &H, c: &Clip, e: &Env) -> Option<Clip> {
         if self.c.dom.name(n) != "clipPath" {
             return None;
@@ -1786,7 +1786,7 @@ impl S<'_> {
         if c.empty() {
             return none;
         }
-        // Formes à réunir
+        // Shapes to join
         let mut one: Vec<(Path, H, bool, Clip)> = vec![];
         let mut txt: Vec<(Vec<Run>, H, Clip)> = vec![];
         for k in self.kids(n) {
@@ -1894,7 +1894,7 @@ impl S<'_> {
         }
         self.depth.set(self.depth.get() + 5);
         self.children(&mut l, n, &st, &t, &k, &Env { inst: false, ..e.clone() });
-        // Un masque peut lui-même être masqué
+        // A mask can itself be masked
         for g in st.mask.iter() {
             if let Img::Url(u) = &g.image {
                 if let Some(Some((z, lu))) = self.at(u, |s, z| s.mask(z, bb, m, &all, e)) {
@@ -1909,7 +1909,7 @@ impl S<'_> {
         Some((l, lum))
     }
 
-    // ------------------------------------------------------------ texte
+    // ------------------------------------------------------------ text
     #[allow(clippy::too_many_arguments)]
     fn run(&self, out: &mut Layer, r: &Run, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         let t = m.mul(&r.m);
@@ -1938,7 +1938,7 @@ impl S<'_> {
             }
         }
     }
-    /// Ombre d'une suite de lettres : les mêmes traits d'une seule couleur, décalés puis flous.
+    /// Shadow of a run of letters: the same strokes in a single colour, shifted then blurred.
     #[allow(clippy::too_many_arguments)]
     fn shade(&self, out: &mut Layer, runs: &[Run], w: f32, s: &Shadow, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         let c = s.ink(&runs[0].st);
@@ -1977,7 +1977,7 @@ impl S<'_> {
         draw(&mut l, &Clip { r: b, m: None });
         out.compose(&crate::raster::blur_layer(&l, sg, sg), clip, 1.0, Blend::Normal)
     }
-    /// Traits de décoration (0 dessous, 1 dessus, 2 en travers) d'une suite de lettres large de `w`.
+    /// Decoration lines (0 below, 1 above, 2 through) of a run of letters `w` wide.
     #[allow(clippy::too_many_arguments)]
     fn deco(&self, out: &mut Layer, r: &Run, w: f32, k: u8, bb: &Option<Rect>, m: &H, clip: &Clip, e: &Env) {
         if w <= 0.0 {
@@ -2030,7 +2030,7 @@ impl S<'_> {
         let lift = t.lift;
         if !ct {
             t.els.push((n, st.clone(), a, a));
-            // Indice et exposant : une demi-hauteur de lettre
+            // Subscript and superscript: half a letter height
             let half = || {
                 let sf = self.f.primary(st);
                 let k = self.k.get().clamp(1e-3, 1e4);
@@ -2049,7 +2049,7 @@ impl S<'_> {
                 Kind::Text(s) => {
                     let pre = st.ws != WsCollapse::Collapse || self.pre(n);
                     let raw: Vec<char> = s.chars().collect();
-                    // (rang dans le document, lettre)
+                    // (rank in the document, letter)
                     let list: Vec<(usize, char)> = if st.ttransform == (0, false, false) {
                         raw.iter().copied().enumerate().collect()
                     } else {
@@ -2134,7 +2134,7 @@ impl S<'_> {
         }
         self.depth.set(self.depth.get() - 1)
     }
-    /// Où irait la première lettre d'un text sans caractère.
+    /// Where the first letter of a text without characters would go.
     fn void(&self, n: NodeId, st: &Rc<Style>, e: &Env) -> Option<(NodeId, H, f32, f32)> {
         let mut t = Txt { lift: 0.0, ch: vec![], els: vec![], paths: vec![] };
         self.gather(n, st, e, None, &Rc::default(), &mut t);
@@ -2153,7 +2153,7 @@ impl S<'_> {
             let (x, y, a) = point_at(p, d.clamp(0.0, l))?;
             return Some(at(*k, s, H::tr(x, y).mul(&M4::rotate(0.0, 0.0, 1.0, a.to_degrees()).h())));
         }
-        // Le dernier élément qui donne une place l'emporte
+        // The last element that gives a place wins
         let (mut x, mut y, mut last) = (0.0, 0.0, (n, st.clone()));
         for (k, s, ..) in &t.els {
             let g = |nm: &str, b: f32| self.c.dom.attr(*k, nm).and_then(|v| v.split([' ', ',']).find(|v| !v.is_empty())).and_then(|v| self.len(v, s, b));
@@ -2183,13 +2183,13 @@ impl S<'_> {
         if len == 0 {
             return vec![];
         }
-        // Listes de positions, des éléments extérieurs vers l'intérieur
+        // Lists of positions, from the outer elements inwards
         for (k, s, a, b) in &t.els {
             let b = (*b).min(len);
             let l = |nm: &str, base: f32| -> Vec<f32> {
                 self.c.dom.attr(*k, nm).map(|v| v.split([' ', ',', '\n', '\t', '\r']).filter(|x| !x.is_empty()).map_while(|x| self.len(x, s, base)).collect()).unwrap_or_default()
             };
-            // Un accent combiné suit sa lettre : il n'a pas de place à lui
+            // A combining accent follows its letter: it has no place of its own
             let bare = |i: &usize| *i == *a || !unicode_normalization::char::is_combining_mark(t.ch[*i].c);
             let at: Vec<Option<usize>> = (*a..b).map(|i| Some(i).filter(bare)).collect();
             for (i, v) in l("x", e.vp.0).into_iter().enumerate().take(at.len()) {
@@ -2235,7 +2235,7 @@ impl S<'_> {
             if let Some(v) = t.ch[a].y {
                 py = v
             }
-            // Suites d'un même style, dans l'ordre visuel
+            // Runs of the same style, in visual order
             let s: String = tx[a..b].iter().collect();
             let base = if t.ch[a].st.dir == Dir::Rtl { 1 } else { 0 };
             let info = unicode_bidi::BidiInfo::new(&s, Some(unicode_bidi::Level::new(base).unwrap()));
@@ -2297,7 +2297,7 @@ impl S<'_> {
                     let adv = g.adv;
                     let j = cuts.get(cuts.partition_point(|c| *c <= i)).copied().unwrap_or(s1).max(i + 1);
                     let (from, past) = (t.ch[i].src, t.ch[j - 1].src);
-                    // Les blancs fondus vont à la lettre d'avant
+                    // Collapsed spaces go to the previous letter
                     let to = t.ch.get(j).filter(|c| c.src.0 == from.0 && c.src.1 > from.1).map_or(if past.0 == from.0 { past.1 + 1 } else { from.1 + 1 }, |c| c.src.1);
                     out.push(Run { src: (from.0, from.1, to), text: tx[i..j].iter().collect(), on: tpc.is_some(), rtl: l % 2 == 1, m: H::ID, st: t.ch[i].st.clone(), asc, desc, decos: t.ch[i].decos.clone(), u, off, sh, rot: t.ch[i].rot.unwrap_or(0.0), hide: false, g });
                     idx.push(i);
@@ -2394,7 +2394,7 @@ impl S<'_> {
         out
     }
 }
-/// Le même tracé parcouru depuis sa fin : dernier sous-tracé d'abord.
+/// The same path travelled from its end: last subpath first.
 fn backwards(p: &Path) -> Path {
     let mut subs: Vec<((f32, f32), Vec<Seg>)> = vec![];
     for g in p {
@@ -2430,7 +2430,7 @@ fn backwards(p: &Path) -> Path {
 }
 struct Ch {
     c: char,
-    /// Nœud texte et numéro du caractère
+    /// Text node and number of the character
     src: (NodeId, u32),
     st: Rc<Style>,
     pre: bool,
@@ -2442,7 +2442,7 @@ struct Ch {
     pos: bool,
     tp: Option<usize>,
     decos: Rc<Vec<Rc<Style>>>,
-    /// Décalage de la ligne de base, avec ceux des éléments autour
+    /// Baseline shift, with those of the elements around
     lift: f32,
 }
 struct Txt {
@@ -2451,17 +2451,17 @@ struct Txt {
     els: Vec<(NodeId, Rc<Style>, usize, usize)>,
     paths: Vec<(Option<Path>, NodeId, Rc<Style>, Option<f32>)>,
 }
-/// Un glyphe posé.
+/// A placed glyph.
 #[derive(Clone)]
 pub struct Run {
-    /// Nœud texte, premier caractère, fin
+    /// Text node, first character, end
     pub src: (NodeId, u32, u32),
     pub text: String,
-    /// Posé le long d'un tracé
+    /// Placed along a path
     pub on: bool,
     pub rtl: bool,
     pub g: Glyph,
-    /// Du glyphe vers le repère du texte
+    /// From the glyph to the space of the text
     pub m: H,
     pub st: Rc<Style>,
     pub asc: f32,
@@ -2478,13 +2478,13 @@ impl Run {
         map_rect(&Rect::new(-self.g.xo, -self.asc, self.g.adv, self.asc + self.desc), &self.m)
     }
 }
-/// Multiplie un calque par un masque.
+/// Multiplies a layer by a mask.
 pub fn apply_mask(l: &mut Layer, m: &Layer, lum: bool) {
     let row = l.w.max(0) as usize * 4;
     if row == 0 {
         return;
     }
-    // Colonnes communes aux deux calques
+    // Columns common to both layers
     let (a, b) = ((m.x - l.x).clamp(0, l.w), (m.x + m.w - l.x).clamp(0, l.w));
     for (y, r) in l.px.chunks_exact_mut(row).enumerate() {
         let my = y as i32 + l.y - m.y;

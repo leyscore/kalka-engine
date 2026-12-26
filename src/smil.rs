@@ -1,15 +1,15 @@
-//! Animations écrites dans un dessin SVG (animate, set, animateTransform, animateMotion), figées à un instant :
-//! celles qui se terminent sont montrées à leur fin, celles qui tournent sans fin à leur début.
+//! Animations written in an SVG drawing (animate, set, animateTransform, animateMotion), frozen at an instant:
+//! those that end are shown at their end, those that run forever at their start.
 use crate::dom::{Dom, Kind, NodeId, Ns};
 use crate::hash::HashMap;
 use std::rc::Rc;
 
-/// Attributs remplacés, par élément.
+/// Replaced attributes, by element.
 pub type Over = Rc<HashMap<NodeId, Vec<(String, String)>>>;
 
 const LATE: f32 = 60.0;
 
-/// Durée en secondes. None : événement ou syntaxe inconnue.
+/// Duration in seconds. None: event or unknown syntax.
 fn clock(s: &str) -> Option<f32> {
     let s = s.trim().trim_start_matches('+');
     if s.contains(':') {
@@ -18,14 +18,14 @@ fn clock(s: &str) -> Option<f32> {
     let (n, k) = [("ms", 0.001), ("min", 60.0), ("s", 1.0), ("h", 3600.0)].iter().find_map(|(u, k)| s.strip_suffix(u).map(|n| (n, *k))).unwrap_or((s, 1.0));
     n.trim().parse::<f32>().ok().map(|v| v * k)
 }
-/// Le nœud visé : href, sinon le parent.
+/// The target node: href, otherwise the parent.
 fn target(d: &Dom, ids: &HashMap<&str, NodeId>, n: NodeId) -> Option<NodeId> {
     match d.attr(n, "href").or(d.attr(n, "xlink:href")) {
         Some(h) => ids.get(h.strip_prefix('#')?).copied(),
         None => d.parent_elem(n),
     }
 }
-/// Moment montré : `Some(false)` au début, `Some(true)` à la fin, None : l'animation ne se voit pas.
+/// Moment shown: `Some(false)` at the start, `Some(true)` at the end, None: the animation is not seen.
 fn moment(d: &Dom, n: NodeId, set: bool) -> Option<bool> {
     let a = |k: &str| d.attr(n, k).map(str::trim);
     let begin = match a("begin") {
@@ -39,7 +39,7 @@ fn moment(d: &Dom, n: NodeId, set: bool) -> Option<bool> {
     let rep = a("repeatCount").map(|r| if r == "indefinite" { f32::INFINITY } else { r.parse().unwrap_or(1.0) });
     let lim = a("repeatDur").map(|r| if r == "indefinite" { f32::INFINITY } else { clock(r).unwrap_or(f32::INFINITY) });
     let Some(dur) = dur else {
-        // Sans durée, seul `set` agit
+        // Without a duration, only `set` acts
         return (set && begin <= 0.0).then_some(false);
     };
     let total = match (rep, lim) {
@@ -53,7 +53,7 @@ fn moment(d: &Dom, n: NodeId, set: bool) -> Option<bool> {
     }
     (begin <= 0.0).then_some(false)
 }
-/// Première ou dernière valeur.
+/// First or last value.
 fn value<'a>(d: &'a Dom, n: NodeId, end: bool) -> Option<&'a str> {
     if let Some(v) = d.attr(n, "values") {
         let mut l = v.split(';').map(str::trim).filter(|v| !v.is_empty());
@@ -61,13 +61,13 @@ fn value<'a>(d: &'a Dom, n: NodeId, end: bool) -> Option<&'a str> {
     }
     d.attr(n, if end { "to" } else { "from" }).map(str::trim)
 }
-/// Déplacement le long d'un tracé, en écriture `transform`.
+/// Displacement along a path, written as a `transform`.
 fn motion(d: &Dom, ids: &HashMap<&str, NodeId>, n: NodeId, end: bool) -> Option<String> {
     let of = d.nodes[n].children.iter().find(|&&c| d.elem(c).is_some_and(|e| e.name == "mpath"));
     let line = match of {
         Some(&m) => {
             let p = *ids.get(d.attr(m, "href").or(d.attr(m, "xlink:href"))?.trim().strip_prefix('#')?)?;
-            // La propriété CSS `d` passe avant l'attribut
+            // The CSS property `d` comes before the attribute
             let own = d.attr(p, "style").and_then(|s| s.split_once("path(").filter(|x| x.0.trim_end().ends_with("d:")).map(|x| x.1.trim_start()));
             let own = own.and_then(|s| {
                 let q = s.chars().next()?;
@@ -102,7 +102,7 @@ fn motion(d: &Dom, ids: &HashMap<&str, NodeId>, n: NodeId, end: bool) -> Option<
     };
     Some(format!("translate({x},{y}) rotate({a})"))
 }
-/// Lit les animations du document et note l'état montré.
+/// Reads the animations of the document and records the state shown.
 pub fn freeze(d: &mut Dom) {
     let kind = |k: &Kind| match k {
         Kind::Element(e) if e.ns == Ns::Svg => match e.name.as_str() {
@@ -147,7 +147,7 @@ pub fn freeze(d: &mut Dom) {
             k => {
                 let v = if k == 2 { d.attr(n, "to") } else { value(d, n, end) };
                 let (Some(a), Some(v)) = (d.attr(n, "attributeName"), v) else { continue };
-                // Une addition demande la valeur de base : laissée telle quelle
+                // An addition requires the base value: left as is
                 if sum || matches!(a, "id" | "class" | "style" | "href" | "xlink:href") {
                     continue;
                 }

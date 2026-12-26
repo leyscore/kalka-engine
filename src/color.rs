@@ -1,11 +1,11 @@
-//! Couleurs CSS : espaces, conversions, mélange.
+//! CSS colours: spaces, conversions, mixing.
 use crate::maths::Maths;
 use crate::css::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sp {
     Srgb,
-    /// sRGB écrit avec l'ancienne syntaxe (interpolation en sRGB par défaut)
+    /// sRGB written with the legacy syntax (interpolated in sRGB by default)
     Legacy,
     SrgbLinear,
     P3,
@@ -23,7 +23,7 @@ pub enum Sp {
     Hwb,
 }
 
-/// Composantes dans leur espace ; NaN représente `none`.
+/// Components in their space; NaN stands for `none`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
     pub s: Sp,
@@ -157,7 +157,7 @@ impl Color {
         if rgbish(s) && rgbish(self.s) {
             return Color { s, ..*self };
         }
-        // Raccourcis exacts entre sRGB et ses formes cylindriques
+        // Exact shortcuts between sRGB and its cylindrical forms
         if rgbish(s) && self.s == Sp::Hsl {
             let v = self.c.map(|x| if x.is_nan() { 0.0 } else { x as f64 });
             return Color { s, c: hsl_rgb(v[0], v[1] / 100.0, v[2] / 100.0).map(|x| x as f32), a: self.a };
@@ -226,7 +226,7 @@ impl Color {
         };
         Color { s, c: c.map(|x| x as f32), a: self.a }
     }
-    /// sRGB non prémultiplié, borné à [0, 1].
+    /// Unpremultiplied sRGB, clamped to [0, 1].
     pub fn srgb(&self) -> [f32; 4] {
         let c = self.to(Sp::Srgb);
         let f = |x: f32| if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
@@ -270,7 +270,7 @@ pub fn hue_index(s: Sp) -> Option<usize> {
     }
 }
 
-/// Nature de chaque composante : deux composantes de même nature se répondent d'un espace à l'autre.
+/// Nature of each component: two components of the same nature match from one space to another.
 fn kinds(s: Sp) -> [u8; 3] {
     match s {
         Sp::Hsl => [b'h', b'c', b'l'],
@@ -280,12 +280,12 @@ fn kinds(s: Sp) -> [u8; 3] {
         _ => [b'x', b'y', b'z'],
     }
 }
-/// Mélange a·(1-t) + b·t dans l'espace donné, alpha prémultiplié.
+/// Mix a·(1-t) + b·t in the given space, premultiplied alpha.
 pub fn mix(a: &Color, b: &Color, t: f32, s: Sp, hue: Hue) -> Color {
     let conv = |x: &Color| {
         let mut y = x.to(s);
         if x.s != s {
-            // `none` se transmet entre composantes analogues
+            // `none` carries over between analogous components
             if x.c.iter().any(|v| v.is_nan()) {
                 let (from, to) = (kinds(x.s), kinds(s));
                 for i in (0..3).filter(|i| x.c[*i].is_nan()) {
@@ -379,7 +379,7 @@ pub fn space(n: &str) -> Option<Sp> {
     })
 }
 
-/// Lit `in oklch longer hue`. Renvoie le nombre de jetons (sans blancs) consommés.
+/// Reads `in oklch longer hue`. Returns the number of tokens (without spaces) consumed.
 pub fn interp(t: &[T]) -> Option<(Sp, Hue, usize)> {
     if !t.first()?.is("in") {
         return None;
@@ -399,11 +399,11 @@ pub fn interp(t: &[T]) -> Option<(Sp, Hue, usize)> {
     Some((s, Hue::Shorter, 2))
 }
 
-/// Contexte pour lire une couleur.
+/// Context for reading a colour.
 pub struct Cc<'a> {
     pub current: Color,
     pub dark: bool,
-    /// Évalue un calc() : (jeton, base des pourcentages, mots-clés r/g/b…)
+    /// Evaluates a calc(): (token, base of percentages, keywords r/g/b…)
     pub num: &'a dyn Fn(&T, f32, &[(&str, f32)]) -> Option<f32>,
 }
 
@@ -516,7 +516,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                         aw = tot;
                     }
                     if s == Sp::Srgb {
-                        // Une couleur mêlée en srgb n'est plus « ancienne »
+                        // A colour mixed in srgb is no longer "legacy"
                         acc.s = Sp::Srgb
                     }
                     if matches!(acc.s, Sp::Hsl | Sp::Hwb) {
@@ -545,7 +545,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                     let legacy = v.iter().any(|x| matches!(x, T::Comma));
                     let v: Vec<&T> = v.iter().filter(|x| !matches!(x, T::Comma | T::Delim('/'))).collect();
                     let raw = |x: &T| !matches!(x, T::Func(..));
-                    // La teinte n'est jamais un pourcentage ; avec des virgules, les deux autres le sont toujours
+                    // The hue is never a percentage; with commas, the other two always are
                     if matches!(s, Sp::Hsl | Sp::Hwb) && (matches!(v.first(), Some(T::Pct(_))) || legacy && v.iter().skip(1).take(2).any(|x| raw(x) && !matches!(x, T::Pct(_)))) {
                         return None;
                     }
@@ -553,7 +553,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                         return None;
                     }
                     if legacy && v.len() >= 3 {
-                        // Ancienne écriture : pas de mélange entre nombres et pourcentages
+                        // Legacy syntax: no mixing of numbers and percentages
                         let p = v[..3].iter().filter(|x| matches!(x, T::Pct(_))).count();
                         let n = v[..3].iter().filter(|x| matches!(x, T::Num(..))).count();
                         if s == Sp::Legacy && p > 0 && n > 0 {
@@ -583,7 +583,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                     if v.len() < 3 || v.len() > 4 {
                         return None;
                     }
-                    // Base des pourcentages par composante
+                    // Base of percentages per component
                     let base: [f32; 3] = match (&**n, s) {
                         ("rgb" | "rgba", _) => [255.0; 3],
                         (_, Sp::Hsl | Sp::Hwb) => [360.0, 100.0, 100.0],
@@ -626,7 +626,7 @@ pub fn parse(t: &T, cx: &Cc) -> Option<Color> {
                         c[1] = c[1].max(0.0)
                     }
                     let mut col = Color { s, c, a };
-                    // `none` n'existe pas dans l'ancienne écriture
+                    // `none` does not exist in the legacy syntax
                     if s == Sp::Legacy && (a.is_nan() || c.iter().any(|x| x.is_nan())) {
                         col.s = Sp::Srgb
                     }

@@ -1,4 +1,4 @@
-//! Contour commun de plusieurs rectangles : lignes d'un même lien, contenu qui dépasse de sa boîte.
+//! Common outline of several rectangles: lines of the same link, content that sticks out of its box.
 use crate::border::dashes;
 use crate::geom::*;
 use crate::layout::*;
@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 type P = (f32, f32);
 
-/// Bords de la réunion, chacun fermé, l'intérieur à droite du sens de marche.
+/// Edges of the union, each one closed, the inside on the right of the direction of travel.
 pub fn loops(rs: &[Rect]) -> Vec<Vec<P>> {
     let axis = |f: &dyn Fn(&Rect) -> [f32; 2]| {
         let mut v: Vec<f32> = rs.iter().flat_map(f).collect();
@@ -29,7 +29,7 @@ pub fn loops(rs: &[Rect]) -> Vec<Vec<P>> {
         let (x, y) = ((xs[i as usize] + xs[i as usize + 1]) / 2.0, (ys[j as usize] + ys[j as usize + 1]) / 2.0);
         rs.iter().any(|r| r.x < x && x < r.r() && r.y < y && y < r.b())
     };
-    // Arêtes qui partent de chaque sommet
+    // Edges that leave each vertex
     let mut from: HashMap<(i32, i32), Vec<(i32, i32)>> = HashMap::default();
     let mut order = vec![];
     for j in 0..h as i32 {
@@ -57,7 +57,7 @@ pub fn loops(rs: &[Rect]) -> Vec<Vec<P>> {
         let (mut a, mut b) = (s, b);
         while b != s {
             let d = (b.0 - a.0, b.1 - a.1);
-            // Au toucher de deux coins, on reste sur le même rectangle
+            // Where two corners touch, we stay on the same rectangle
             let Some(e) = from.get_mut(&b).filter(|e| !e.is_empty()) else { break };
             let n = (0..e.len()).max_by_key(|n| d.0 * (e[*n].1 - b.1) - d.1 * (e[*n].0 - b.0)).unwrap();
             let c = e.remove(n);
@@ -66,7 +66,7 @@ pub fn loops(rs: &[Rect]) -> Vec<Vec<P>> {
             }
             (a, b) = (b, c)
         }
-        // Le départ peut tomber au milieu d'un côté
+        // The start can fall in the middle of a side
         let d = |p: (i32, i32), q: (i32, i32)| ((q.0 - p.0).signum(), (q.1 - p.1).signum());
         if v.len() > 2 && d(v[v.len() - 1], v[0]) == d(v[0], v[1]) {
             v.remove(0);
@@ -75,7 +75,7 @@ pub fn loops(rs: &[Rect]) -> Vec<Vec<P>> {
     }
     out
 }
-/// Tracé de ces bords, coins arrondis : `out` vers l'extérieur, `inn` dans les creux.
+/// Path of these edges, with rounded corners: `out` outwards, `inn` in the hollows.
 pub fn path(l: &[Vec<P>], out: f32, inn: f32) -> Path {
     let mut p = vec![];
     for v in l {
@@ -100,12 +100,12 @@ pub fn path(l: &[Vec<P>], out: f32, inn: f32) -> Path {
     }
     p
 }
-/// Longueur des bords.
+/// Length of the edges.
 fn long(l: &[Vec<P>]) -> f32 {
     l.iter().map(|v| (0..v.len()).map(|i| (v[i].0 - v[(i + 1) % v.len()].0).abs() + (v[i].1 - v[(i + 1) % v.len()].1).abs()).sum::<f32>()).sum()
 }
 impl Painter<'_> {
-    /// Rectangles qu'entoure le contour d'un fragment. Celui d'un contour automatique suit aussi son contenu.
+    /// Rectangles surrounded by the outline of a fragment. An automatic outline also follows its content.
     pub fn ringed(&self, f: &Frag, x: f32, y: f32) -> Vec<Rect> {
         fn go(f: &Frag, x: f32, y: f32, d: u32, v: &mut Vec<Rect>) {
             for k in f.kids.iter().filter(|k| !k.f.st.is_abs() && !k.f.hide) {
@@ -125,14 +125,14 @@ impl Painter<'_> {
         }
         v
     }
-    /// Dessine le contour commun, `main` étant les boîtes elles-mêmes ; faux si chaque rectangle garde le sien.
+    /// Draws the common outline, `main` being the boxes themselves; false if each rectangle keeps its own.
     pub fn ring_all(&self, out: &mut Layer, st: &Rc<Style>, rs: &[Rect], main: &[Rect], edge: bool, m: &H, clip: &Clip) -> bool {
         let rs: Vec<Rect> = rs.iter().map(snap).filter(|r| r.w > 0.0 && r.h > 0.0).collect();
         let w = if st.outline_auto { 2.0 } else { st.outline.width() };
         let least = rs.iter().map(|r| r.w.min(r.h)).fold(f32::MAX, f32::min);
         let off = st.outline_off.max(-least / 2.0) - if st.outline_auto && edge { 1.0 } else { 0.0 };
         let grown = |d: f32| loops(&rs.iter().map(|r| r.grow(d)).collect::<Vec<_>>());
-        // Sans contact entre eux, ils gardent chacun leur contour et leur arrondi
+        // Without contact between them, they each keep their outline and rounding
         let far = if st.outline_auto { off } else { off + w };
         let one = grown(far);
         let own = |l: &[Vec<P>]| l.iter().all(|v| v.len() == 4 && {

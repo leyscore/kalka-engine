@@ -1,4 +1,4 @@
-//! `ouvrir page.html [fois]` : durées médianes pour lire, ouvrir, peindre et libérer une page.
+//! `open page.html [times]`: median times to read, open, paint and free a page.
 #[global_allocator]
 static A: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() {
@@ -19,7 +19,7 @@ fn main() {
             let t = std::time::Instant::now();
             p.paint(0, 0, 1440, 900, 1.0, &mut px);
             v[1].push(t.elapsed().as_secs_f64() * 1e3);
-            for (i, z) in if std::env::var("SANS").is_ok() { &[][..] } else { &[(3, 0.5f32), (4, 0.04)][..] } {
+            for (i, z) in if std::env::var("FULL_ONLY").is_ok() { &[][..] } else { &[(3, 0.5f32), (4, 0.04)][..] } {
                 let (i, z) = (*i, *z);
                 let k = (4000.0 * z).min(1024.0) as u32;
                 let mut px = vec![0; (k * k * 4) as usize];
@@ -35,6 +35,6 @@ fn main() {
             v.sort_by(f64::total_cmp);
             v.get(if std::env::var("MIN").is_ok() { 0 } else { v.len() / 2 }).copied().unwrap_or(0.0)
         });
-        println!("{size} morceaux : ouvrir {:.2} ms, peindre {:.2} ms, à 50 % {:.2}, à 4 % {:.2}, libérer {:.2} ms", m[0], m[1], m[3], m[4], m[2])
+        println!("{size} pieces: open {:.2} ms, paint {:.2} ms, at 50% {:.2}, at 4% {:.2}, free {:.2} ms", m[0], m[1], m[3], m[4], m[2])
     }).unwrap().join().unwrap()
 }

@@ -1,5 +1,5 @@
-//! border-shape : une bordure qui suit une ou deux formes libres.
-//! Une forme : trait centré sur elle. Deux formes : l'espace entre elles.
+//! border-shape: a border that follows one or two free shapes.
+//! One shape: stroke centred on it. Two shapes: the space between them.
 use crate::color::Color;
 use crate::fonts::Seg;
 use crate::geom::{H, Rect};
@@ -10,7 +10,7 @@ use crate::stroke::{Stroke, stroke};
 use crate::style::*;
 use std::rc::Rc;
 
-/// Un bord : un tracé, décalé vers l'extérieur de `off`.
+/// An edge: a path, offset outwards by `off`.
 struct Edge {
     path: Path,
     eo: bool,
@@ -19,13 +19,13 @@ struct Edge {
 pub struct Shaped {
     out: Edge,
     inn: Edge,
-    /// Épaisseur du trait pour une seule forme
+    /// Stroke width for a single shape
     pen: Option<f32>,
     color: Color,
 }
 
 impl Edge {
-    /// Zone couverte par le tracé élargi de `more`, limitée à `b`.
+    /// Area covered by the path widened by `more`, limited to `b`.
     fn mask(&self, m: &H, more: f32, by: (f32, f32), b: [i32; 4]) -> Mask {
         let d = self.off + more;
         let m = m.mul(&H::tr(by.0, by.1));
@@ -35,8 +35,8 @@ impl Edge {
         }
         let line = pen(&m, &self.path, d.abs() * 2.0);
         let one = |p: &Path| p.iter().filter(|s| matches!(s, Seg::M(..))).count();
-        // Pour agrandir une forme d'un seul tenant, tout l'intérieur du bord extérieur est plein :
-        // un trait plus large que les courbes se replierait en laissant des trous
+        // To enlarge a shape in one piece, the whole inside of the outer edge is filled:
+        // a stroke wider than the curves would fold back and leave holes
         let (mut t, mut rest) = (None, &line[..]);
         if d > 0.0 && one(&self.path) == 1 && one(&line) == 2 {
             let n = line.iter().rposition(|s| matches!(s, Seg::M(..))).unwrap();
@@ -75,11 +75,11 @@ impl Edge {
     }
 }
 fn pen(m: &H, p: &Path, w: f32) -> Path {
-    // Des côtés droits gardent toutes leurs pointes
+    // Straight sides keep all their points
     let miter = if p.iter().any(|s| matches!(s, Seg::Q(..) | Seg::C(..))) { 4.0 } else { 1000.0 };
     stroke(p, &Stroke { miter, ..Stroke::new(w) }, m.scale_of())
 }
-/// Nouveau masque sur `b`, calculé point par point depuis `k`.
+/// New mask on `b`, computed point by point from `k`.
 fn merge(k: &Mask, b: [i32; 4], f: impl Fn(i32, i32, u32) -> u32) -> Mask {
     let (w, h) = ((b[2] - b[0]).max(0), (b[3] - b[1]).max(0));
     let mut a = Vec::with_capacity((w * h) as usize);
@@ -90,13 +90,13 @@ fn merge(k: &Mask, b: [i32; 4], f: impl Fn(i32, i32, u32) -> u32) -> Mask {
     }
     Mask { x: b[0], y: b[1], w, h, a }
 }
-/// Tout `b` sauf le masque.
+/// All of `b` except the mask.
 pub fn except(k: &Mask, b: [i32; 4]) -> Mask {
     merge(k, b, |_, _, v| 255 - v)
 }
 
 impl Painter<'_> {
-    /// La bordure en forme libre d'une boîte, si elle en a une.
+    /// The free-shape border of a box, if it has one.
     pub fn shaped(&self, f: &Frag, x: f32, y: f32) -> Option<Shaped> {
         let st = &f.st;
         let v = st.border_shape.as_ref()?;
@@ -108,7 +108,7 @@ impl Painter<'_> {
             let q = self.refbox(f, *b, &r).r;
             (shape_path(s, &q, &q), shape_eo(s))
         };
-        // Le premier côté qui a un style, dans l'ordre d'écriture
+        // The first side that has a style, in writing order
         let s = crate::inline::sides(st.wm);
         let (top, bot) = if st.wm.flipped() || !st.wm.vertical() { (s[0], s[2]) } else { (3, 1) };
         let (a, z) = if st.rtl() { (s[1], s[3]) } else { (s[3], s[1]) };
@@ -151,7 +151,7 @@ impl Painter<'_> {
             }
         }
         let r = Rect::new(x, y, f.w, f.h);
-        // Le fond passe sous la moitié intérieure du trait
+        // The background goes under the inner half of the stroke
         let base = Edge { path: s.inn.path.clone(), eo: s.inn.eo, off: 0.0 };
         if open {
             out.erase(&vis.with(Rc::new(base.mask(m, 0.0, (0.0, 0.0), b))))
@@ -190,7 +190,7 @@ impl Painter<'_> {
             }
         }
     }
-    /// Contour extérieur qui suit la forme ; faux si le style se dessine en rectangle.
+    /// Outer edge that follows the shape; false if the style is drawn as a rectangle.
     pub fn shaped_outline(&self, out: &mut Layer, f: &Frag, x: f32, y: f32, m: &H, clip: &Clip) -> bool {
         let st = &f.st;
         if !st.outline_auto && !matches!(st.outline.s, BStyle::Solid | BStyle::Double) {
@@ -221,7 +221,7 @@ impl Painter<'_> {
         }
         true
     }
-    /// Découpe du contenu par le bord intérieur.
+    /// Clips the content by the inner edge.
     pub fn shaped_clip(&self, s: &Shaped, m: &H, c: &Clip) -> Clip {
         if c.empty() || self.probe.is_some() {
             let e = s.inn.extent().grow(1.0).map(m);
@@ -237,10 +237,10 @@ impl Painter<'_> {
     }
 }
 impl Shaped {
-    /// Étendue du dessin hors contour, pointes comprises.
+    /// Extent of the drawing outside the outline, points included.
     pub fn extent(&self, st: &Style) -> Rect {
         let e = self.out.extent();
-        // Une pointe dépasse d'autant plus que l'angle est aigu
+        // A point sticks out more as the angle gets sharper
         let sharp = self.out.path.iter().any(|s| matches!(s, Seg::L(..)));
         let g = |v: f32| e.grow(if sharp { v.max(0.0) * 6.0 } else { v });
         let i = self.inn.extent();

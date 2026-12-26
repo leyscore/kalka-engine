@@ -1,9 +1,9 @@
-//! Césure automatique : où un mot peut se couper, avec les règles de Chromium.
-//! Anglais : motifs de tex-hyphen (src/hyph/), appliqués par la méthode de Liang. Autres langues : `hypher`.
+//! Automatic hyphenation: where a word can break, with Chromium's rules.
+//! English: tex-hyphen patterns (src/hyph/), applied with Liang's method. Other languages: `hypher`.
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// Motifs d'une langue : lettres → valeurs entre elles, et mots déjà coupés.
+/// Patterns of a language: letters → values between them, and words already split.
 struct Pats {
     p: HashMap<Vec<char>, Vec<u8>>,
     long: usize,
@@ -56,7 +56,7 @@ impl Pats {
         (1..t.len() - 2).filter(|i| v[i + 1] % 2 == 1).collect()
     }
 }
-/// Lettres connues de chaque langue, en plus de a à z : un mot qui en contient une autre ne se coupe pas.
+/// Known letters of each language, besides a to z: a word that contains another one does not break.
 fn extra(l: &str) -> Option<&'static str> {
     Some(match l {
         "af" => "äèêëîïôöûü'’",
@@ -80,22 +80,22 @@ fn extra(l: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-/// Coupes permises d'un mot, en nombre de caractères depuis son début. `min` : lettres à garder avant et après.
+/// Allowed breaks of a word, in characters from its start. `min`: letters to keep before and after.
 pub fn cuts(word: &[char], lang: &str, min: (usize, usize)) -> Vec<usize> {
     static US: OnceLock<Pats> = OnceLock::new();
     static GB: OnceLock<Pats> = OnceLock::new();
     let lang = lang.to_ascii_lowercase();
     let (l, region) = lang.split_once('-').unwrap_or((&lang, ""));
     let b = l.as_bytes();
-    // Chromium n'a pas de motifs pour ces langues
+    // Chromium has no patterns for these languages
     if b.len() != 2 || matches!(l, "ca" | "fi" | "is" | "ku" | "pl" | "sa" | "sr" | "tr") {
         return vec![];
     }
     let w: String = word.iter().flat_map(|c| c.to_lowercase().take(1)).collect();
-    // Au moins deux lettres avant et trois après
+    // At least two letters before and three after
     let (lo, hi) = (min.0.max(2), min.1.max(3));
     let all = if l == "en" {
-        // En anglais, un mot qui commence par une majuscule ne se coupe pas
+        // In English, a word that starts with a capital does not break
         if word[0].is_uppercase() || !w.bytes().all(|c| c.is_ascii_lowercase()) {
             return vec![];
         }

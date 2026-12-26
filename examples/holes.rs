@@ -1,4 +1,4 @@
-//! Vérifie les trous de la page : pixels effacés, trous refusés, dessin arrêté avant un élément, modifications.
+//! Checks the holes of the page: erased pixels, refused holes, drawing stopped before an element, edits.
 use kalka_engine::*;
 fn main() {
     std::thread::Builder::new().stack_size(STACK).spawn(run).unwrap().join().unwrap()
@@ -28,33 +28,33 @@ fn run() {
     let v = shot(&p);
     let names: Vec<_> = p.holes().iter().map(|h| p.attr(h.node, "id").unwrap().to_string()).collect();
     assert_eq!(names, ["a", "c", "d"]);
-    assert_eq!(px(&v, 60, 20), [0; 4], "trou");
-    assert_eq!(px(&v, 40, 2), [0, 0, 0, 255], "bordure par-dessus");
-    assert_eq!(px(&v, 28, 28), [0, 255, 0, 255], "enfant par-dessus");
-    assert_eq!(px(&v, 1, 1), [0, 0, 255, 255], "coin arrondi gardé");
-    assert_eq!(px(&v, 150, 50), [0, 0, 255, 255], "autour");
-    assert_eq!(px(&v, 40, 130)[3], 255, "trou refusé sous une opacité");
+    assert_eq!(px(&v, 60, 20), [0; 4], "hole");
+    assert_eq!(px(&v, 40, 2), [0, 0, 0, 255], "border on top");
+    assert_eq!(px(&v, 28, 28), [0, 255, 0, 255], "child on top");
+    assert_eq!(px(&v, 1, 1), [0, 0, 255, 255], "rounded corner kept");
+    assert_eq!(px(&v, 150, 50), [0, 0, 255, 255], "around");
+    assert_eq!(px(&v, 40, 130)[3], 255, "hole refused under an opacity");
     let a = id(&p, "#a");
     let mut u = vec![0; 300 * 500 * 4];
     p.paint_under(a, 0, 0, 300, 500, 1.0, &mut u);
-    assert_eq!(px(&u, 60, 20), [0, 0, 255, 255], "dessous");
-    assert_eq!(px(&u, 28, 28), [0, 0, 255, 255], "enfant absent");
-    assert_eq!(px(&u, 60, 300), [255; 4], "suite absente");
-    assert_eq!(shot(&p), v, "paint inchangé après paint_under");
-    // Modifications : les zones rendues couvrent toute différence
+    assert_eq!(px(&u, 60, 20), [0, 0, 255, 255], "under");
+    assert_eq!(px(&u, 28, 28), [0, 0, 255, 255], "child absent");
+    assert_eq!(px(&u, 60, 300), [255; 4], "what follows is absent");
+    assert_eq!(shot(&p), v, "paint unchanged after paint_under");
+    // Edits: the returned areas cover every difference
     for (sel, k, val) in [("#o2", "opacity", "1"), ("#r", "opacity", ".9"), ("#a", "-kalka-hole", "none"), ("#a", "-kalka-hole", "open"), ("#r", "opacity", "1"), ("#r", "overflow", "visible"), ("#wrap", "filter", "blur(1px)"), ("#a", "border-radius", "3px")] {
         let old = shot(&p);
         let n = id(&p, sel);
         p.set_style(n, k, val);
         let z = p.update();
         let new = shot(&p);
-        assert!(new == shot(&p.fresh()), "{sel} {k} {val} : diffère d'une page neuve");
+        assert!(new == shot(&p.fresh()), "{sel} {k} {val}: differs from a new page");
         let out = (0..300 * 500).filter(|i| old[i * 4..][..4] != new[i * 4..][..4]).filter(|i| {
             let (x, y) = ((i % 300) as f32 + 0.5, (i / 300) as f32 + 0.5);
             !z.iter().any(|r| x > r[0] - 1.0 && y > r[1] - 1.0 && x < r[0] + r[2] + 1.0 && y < r[1] + r[3] + 1.0)
         });
-        assert_eq!(out.count(), 0, "{sel} {k} {val} : zones {z:?}");
-        println!("{sel} {k}: {val} -> {} trous", p.holes().len())
+        assert_eq!(out.count(), 0, "{sel} {k} {val}: areas {z:?}");
+        println!("{sel} {k}: {val} -> {} holes", p.holes().len())
     }
-    println!("tout est bon")
+    println!("all good")
 }

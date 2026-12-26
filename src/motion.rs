@@ -1,4 +1,4 @@
-//! Tracé de mouvement (offset-path) : où il pose un élément, et avec quel angle.
+//! Motion path (offset-path): where it places an element, and at which angle.
 use crate::maths::Maths;
 use crate::geom::*;
 use crate::paint::shape_path;
@@ -8,16 +8,16 @@ use crate::stroke::{path_len, point_at, RRect};
 use crate::style::*;
 use std::rc::Rc;
 
-/// Bloc conteneur vu par le tracé : sa boîte de référence, son contour, et la place de l'élément dedans.
+/// Containing block seen by the path: its reference box, its outline, and the place of the element inside.
 pub struct Room {
     pub size: (f32, f32),
     pub outline: Path,
-    /// Coin de l'élément depuis celui de la boîte de référence
+    /// Corner of the element from that of the reference box
     pub off: (f32, f32),
 }
 
-/// Déplacement depuis le point de transformation `o` ; `own` : boîte de l'élément.
-/// Le résultat s'applique dans le repère du point de transformation.
+/// Displacement from the transform point `o`; `own`: box of the element.
+/// The result applies in the space of the transform point.
 pub fn place(st: &Style, own: (f32, f32), o: (f32, f32), room: &Room, svg: bool, url: impl Fn(&str) -> Option<Path>) -> Option<M4> {
     let p = st.offset_path.as_ref()?;
     let (w, h) = room.size;
@@ -33,14 +33,14 @@ pub fn place(st: &Style, own: (f32, f32), o: (f32, f32), room: &Room, svg: bool,
         let d = st.offset_dist.raw(len);
         let d = if matches!(p.last(), Some(Seg::Z)) && len > 0.0 && d != len { d.rem_euclid(len) } else { d.clamp(0.0, len) };
         let (x, y, a) = point_at(p, d).or_else(|| match p.first() {
-            // Sans longueur, l'élément reste au départ
+            // Without a length, the element stays at the start
             Some(Seg::M(x, y)) => Some((*x, *y, 0.0)),
             _ => None,
         })?;
         Some((x - off.0, y - off.1, a.to_degrees()))
     };
     let (x, y, a) = match &p.0 {
-        // Hors d'un dessin SVG, path() part du coin de l'élément lui-même
+        // Outside an SVG drawing, path() starts from the corner of the element itself
         Way::Shape(s @ Shape::Path(..)) => along(&shape_path(s, &r, &r), if svg { room.off } else { (0.0, 0.0) })?,
         Way::Shape(Shape::Circle(e, None)) => along(&shape_path(&Shape::Circle(e.clone(), here), &r, &r), room.off)?,
         Way::Shape(Shape::Ellipse(a, b, None)) => along(&shape_path(&Shape::Ellipse(a.clone(), b.clone(), here), &r, &r), room.off)?,
@@ -63,7 +63,7 @@ pub fn place(st: &Style, own: (f32, f32), o: (f32, f32), room: &Room, svg: bool,
                 Reach::FarthestSide => sides.into_iter().fold(0.0, f32::max),
                 Reach::ClosestCorner => corner(false),
                 Reach::FarthestCorner => corner(true),
-                // Jusqu'au bord de la boîte, dans la direction du rayon
+                // Up to the edge of the box, in the direction of the ray
                 Reach::Sides => {
                     if cx < 0.0 || cy < 0.0 || cx > w || cy > h {
                         0.0
@@ -83,7 +83,7 @@ pub fn place(st: &Style, own: (f32, f32), o: (f32, f32), room: &Room, svg: bool,
     Some(M4::translate(x - o.0, y - o.1, 0.0).mul(&M4::rotate(0.0, 0.0, 1.0, a)).mul(&M4::translate(o.0 - ax, o.1 - ay, 0.0)))
 }
 
-/// Boîte de référence faute de bloc conteneur connu.
+/// Reference box for want of a known containing block.
 pub fn page(w: f32, h: f32, off: (f32, f32)) -> Room {
     Room { size: (w, h), outline: RRect::rect(Rect::new(0.0, 0.0, w, h)).path(), off }
 }
@@ -107,10 +107,10 @@ pub enum Way {
     Shape(Shape),
     Ray(Ray),
     Url(Rc<str>),
-    /// Le contour de la boîte de référence
+    /// The outline of the reference box
     Box,
 }
-/// Point de départ des rayons et des cercles sans centre.
+/// Starting point of rays, and of circles without a centre.
 #[derive(Clone, PartialEq, Debug)]
 pub enum OffPos {
     Normal,

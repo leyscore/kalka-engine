@@ -1,4 +1,4 @@
-//! Lecture des propriétés CSS et application sur un style.
+//! Reading CSS properties and applying them to a style.
 use crate::maths::Maths;
 use crate::color::{self, Cc, Color, Hue, Sp};
 use crate::css::*;
@@ -14,16 +14,16 @@ pub struct Cx<'a> {
     pub vh: f32,
     pub cq: (f32, f32),
     pub quirks: bool,
-    /// (ex, ch, cap, ic, hauteur de ligne normale) pour un style
+    /// (ex, ch, cap, ic, normal line height) for a style
     pub metrics: &'a dyn Fn(&Style) -> [f32; 5],
     pub svg: bool,
-    /// Page regardée en thème sombre
+    /// Page viewed in dark theme
     pub night: bool,
-    /// Facteur de « font-size: math »
+    /// Factor of "font-size: math"
     pub script: f32,
 }
 
-/// Lecteur de jetons qui saute les blancs.
+/// Token reader that skips white space.
 #[derive(Clone)]
 pub struct P<'a> {
     pub t: &'a [T],
@@ -91,46 +91,54 @@ enum Ty {
 }
 
 thread_local! {
-    /// Mesures de la police de la racine : x, 0, capitale, idéogramme
+    /// Metrics of the root font: x, 0, capital, ideograph
     pub static ROOT_M: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([8.0, 8.0, 12.0, 16.0]) };
 }
 impl<'a> Cx<'a> {
     fn unit(&self, st: &Style, v: f32, u: &str) -> Option<(f32, Ty)> {
         let z = st.zoom;
+        // Products are made in double precision from the number as written, as in Chromium:
+        // `9.9vw` of 390 is 38.61, not 38.609997, and fonts are cut to a hundredth of a pixel
+        let w = {
+            let x = (v as f64 * 1e5).round() / 1e5;
+            if x as f32 == v { x } else { v as f64 }
+        };
+        let by = |x: f32| (w * x as f64) as f32;
         let abs = |x: f32| Some((x * z, Ty::Len));
+        let pc = |x: f32| Some(((w * (x as f64 / 100.0) * z as f64) as f32, Ty::Len));
         let fm = |i: usize, s: &Style| (self.metrics)(s)[i];
         match u {
             "px" => abs(v),
-            "em" | "__qem" => Some((v * st.font_size, Ty::Len)),
-            "rem" => Some((v * self.root_fs * z, Ty::Len)),
-            "ex" => Some((v * fm(0, st), Ty::Len)),
-            "ch" => Some((v * fm(1, st), Ty::Len)),
-            "cap" => Some((v * fm(2, st), Ty::Len)),
-            "ic" => Some((v * fm(3, st), Ty::Len)),
-            "lh" => Some((v * self.lh(st), Ty::Len)),
-            "rlh" => Some((v * self.root_lh, Ty::Len)),
-            "rex" => Some((v * ROOT_M.get()[0] * z, Ty::Len)),
-            "rch" => Some((v * ROOT_M.get()[1] * z, Ty::Len)),
-            "rcap" => Some((v * ROOT_M.get()[2] * z, Ty::Len)),
-            "ric" => Some((v * ROOT_M.get()[3] * z, Ty::Len)),
-            "vw" | "svw" | "lvw" | "dvw" => abs(v * self.vw / 100.0),
-            "vh" | "svh" | "lvh" | "dvh" => abs(v * self.vh / 100.0),
-            "vi" | "svi" | "lvi" | "dvi" => abs(v * if st.wm.vertical() { self.vh } else { self.vw } / 100.0),
-            "vb" | "svb" | "lvb" | "dvb" => abs(v * if st.wm.vertical() { self.vw } else { self.vh } / 100.0),
-            "vmin" | "svmin" | "lvmin" | "dvmin" => abs(v * self.vw.min(self.vh) / 100.0),
-            "vmax" | "svmax" | "lvmax" | "dvmax" => abs(v * self.vw.max(self.vh) / 100.0),
-            "cqw" => abs(v * self.cq.0 / 100.0),
-            "cqh" => abs(v * self.cq.1 / 100.0),
-            "cqi" => abs(v * if st.wm.vertical() { self.cq.1 } else { self.cq.0 } / 100.0),
-            "cqb" => abs(v * if st.wm.vertical() { self.cq.0 } else { self.cq.1 } / 100.0),
-            "cqmin" => abs(v * self.cq.0.min(self.cq.1) / 100.0),
-            "cqmax" => abs(v * self.cq.0.max(self.cq.1) / 100.0),
-            "cm" => abs(v * 96.0 / 2.54),
-            "mm" => abs(v * 96.0 / 25.4),
-            "q" => abs(v * 96.0 / 101.6),
-            "in" => abs(v * 96.0),
-            "pt" => abs(v * 96.0 / 72.0),
-            "pc" => abs(v * 16.0),
+            "em" | "__qem" => Some((by(st.font_size), Ty::Len)),
+            "rem" => Some((by(self.root_fs * z), Ty::Len)),
+            "ex" => Some((by(fm(0, st)), Ty::Len)),
+            "ch" => Some((by(fm(1, st)), Ty::Len)),
+            "cap" => Some((by(fm(2, st)), Ty::Len)),
+            "ic" => Some((by(fm(3, st)), Ty::Len)),
+            "lh" => Some((by(self.lh(st)), Ty::Len)),
+            "rlh" => Some((by(self.root_lh), Ty::Len)),
+            "rex" => Some((by(ROOT_M.get()[0] * z), Ty::Len)),
+            "rch" => Some((by(ROOT_M.get()[1] * z), Ty::Len)),
+            "rcap" => Some((by(ROOT_M.get()[2] * z), Ty::Len)),
+            "ric" => Some((by(ROOT_M.get()[3] * z), Ty::Len)),
+            "vw" | "svw" | "lvw" | "dvw" => pc(self.vw),
+            "vh" | "svh" | "lvh" | "dvh" => pc(self.vh),
+            "vi" | "svi" | "lvi" | "dvi" => pc(if st.wm.vertical() { self.vh } else { self.vw }),
+            "vb" | "svb" | "lvb" | "dvb" => pc(if st.wm.vertical() { self.vw } else { self.vh }),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => pc(self.vw.min(self.vh)),
+            "vmax" | "svmax" | "lvmax" | "dvmax" => pc(self.vw.max(self.vh)),
+            "cqw" => pc(self.cq.0),
+            "cqh" => pc(self.cq.1),
+            "cqi" => pc(if st.wm.vertical() { self.cq.1 } else { self.cq.0 }),
+            "cqb" => pc(if st.wm.vertical() { self.cq.0 } else { self.cq.1 }),
+            "cqmin" => pc(self.cq.0.min(self.cq.1)),
+            "cqmax" => pc(self.cq.0.max(self.cq.1)),
+            "cm" => abs((w * 96.0 / 2.54) as f32),
+            "mm" => abs((w * 96.0 / 25.4) as f32),
+            "q" => abs((w * 96.0 / 101.6) as f32),
+            "in" => abs((w * 96.0) as f32),
+            "pt" => abs((w * 96.0 / 72.0) as f32),
+            "pc" => abs((w * 16.0) as f32),
             "deg" => Some((v, Ty::Ang)),
             "grad" => Some((v * 0.9, Ty::Ang)),
             "rad" => Some((v.to_degrees(), Ty::Ang)),
@@ -145,7 +153,7 @@ impl<'a> Cx<'a> {
     }
     pub fn lh(&self, st: &Style) -> f32 {
         match st.line_height {
-            // La hauteur naturelle s'arrondit avant l'agrandissement
+            // The natural height is rounded before zooming
             Lh::Normal if st.zoom != 1.0 => (self.metrics)(&Style { font_size: st.font_size / st.zoom, ..st.clone() })[4] * st.zoom,
             Lh::Normal => (self.metrics)(st)[4],
             Lh::Num(n) => n * st.font_size,
@@ -155,7 +163,7 @@ impl<'a> Cx<'a> {
     fn atom(&self, st: &Style, t: &T, kw: &[(&str, f32)]) -> Option<(Calc, Ty)> {
         match t {
             T::Num(v, _) => Some((Calc::Num(*v), Ty::Num)),
-            // Un pourcentage nul reste un pourcentage
+            // A zero percentage remains a percentage
             T::Pct(v) => Some((Calc::Lp(0.0, if *v == 0.0 { f32::MIN_POSITIVE } else { *v }), Ty::Pct)),
             T::Dim(v, u) => {
                 let (x, ty) = self.unit(st, *v, u)?;
@@ -299,7 +307,7 @@ impl<'a> Cx<'a> {
         }
     }
     fn sum(&self, st: &Style, t: &[T], kw: &[(&str, f32)]) -> Option<(Calc, Ty)> {
-        // Découpe sur + et - entourés de blancs, puis sur * et /
+        // Splits on + and - surrounded by spaces, then on * and /
         let t = trim(t);
         let mut terms: Vec<(f32, Vec<T>)> = vec![(1.0, vec![])];
         for (i, x) in t.iter().enumerate() {
@@ -442,7 +450,7 @@ impl<'a> Cx<'a> {
         };
         let c = color::parse(t, &Cc { current: st.color, dark: st.dark, num: &f });
         if c.is_none() && self.quirks {
-            // Couleurs sans # en mode quirks
+            // Colours without # in quirks mode
             if let T::Ident(i) = t {
                 if i.len() == 6 && i.chars().all(|c| c.is_ascii_hexdigit()) {
                     return color::parse(&T::Hash(i.clone(), false), &Cc { current: st.color, dark: st.dark, num: &f });
@@ -451,13 +459,13 @@ impl<'a> Cx<'a> {
         }
         c
     }
-    /// Couleur, avec currentColor rendu comme None.
+    /// Colour, with currentColor returned as None.
     fn ocolor(&self, st: &Style, t: &T) -> Option<Option<Color>> {
         if t.is("currentcolor") { Some(None) } else { self.color(st, t).map(Some) }
     }
 
     fn position(&self, st: &Style, p: &mut P) -> Option<(LP, LP)> {
-        // Jusqu'à quatre composantes
+        // Up to four components
         #[derive(Clone, Debug)]
         enum C {
             K(u8),
@@ -537,7 +545,7 @@ impl<'a> Cx<'a> {
                 let ([l], [d]) = (&l[..], &d[..]) else { return None };
                 let (l, d) = (self.image(st, l)?, self.image(st, d)?);
                 Some(match if st.dark { d } else { l } {
-                    // « none » y devient une image vide : elle remplace la puce d'une liste
+                    // "none" becomes an empty image there: it replaces the marker of a list
                     Img::None => Img::Color(Color::CLEAR),
                     i => i,
                 })
@@ -627,7 +635,7 @@ impl<'a> Cx<'a> {
         let n = n.trim_start_matches("repeating-");
         let mut parts = split_comma(a);
         if n == "gradient" {
-            // Ancienne syntaxe -webkit-gradient(linear, …)
+            // Old syntax -webkit-gradient(linear, …)
             let ty = parts.first()?.first()?.ident()?.to_string();
             let pt = |p: &[T]| -> Option<(LP, LP)> {
                 let mut q = P::new(p);
@@ -669,7 +677,7 @@ impl<'a> Cx<'a> {
         }
         let mut space = None;
         let first = no_ws(parts.first()?);
-        // Retire « in <espace> » où qu'il soit
+        // Removes "in <space>" wherever it is
         let mut head = first.clone();
         if let Some(k) = head.iter().position(|x| x.is("in")) {
             let (s, h, c) = color::interp(&head[k..])?;
@@ -784,7 +792,7 @@ impl<'a> Cx<'a> {
                     match self.angle(st, t) {
                         Some(a) => Some(LP::Pct(a / 3.6)),
                         None => match t {
-                            // Un calcul peut mêler angles et pourcentages du tour
+                            // A calculation can mix angles and percentages of a turn
                             T::Func(..) => self.atom(st, &turns(t), &[]).filter(|c| c.1 == Ty::Pct).map(|c| LP::from_calc(c.0)),
                             T::Pct(v) => Some(LP::Pct(*v)),
                             _ => None,
@@ -890,7 +898,9 @@ impl<'a> Cx<'a> {
                     x if x.is("any") => Size::Len(LP::ZERO),
                     x => self.size(st, x, true)?,
                 };
-                return Some(Size::CalcSize(Box::new(b), Rc::new(p.get(1)?.to_vec())));
+                let e = trim(p.get(1)?);
+                // "size" alone: the keyword as is
+                return Some(if !self.quirks && matches!(e, [x] if x.is("size")) && !matches!(b, Size::Len(_)) { b } else { Size::CalcSize(Box::new(b), Rc::new(e.to_vec())) });
             }
         }
         if let T::Num(v, _) = t {
@@ -998,16 +1008,16 @@ impl<'a> Cx<'a> {
                 if matches!(min, Ts::Fr(_)) {
                     return None;
                 }
-                return Some(Track { min, max: self.track_breadth(st, p[1].first()?)?, fit: None });
+                return Some(Track { min, max: self.track_breadth(st, p[1].first()?)?, fit: None, grp: 0 });
             }
             if &**n == "fit-content" {
-                return Some(Track { min: Ts::Auto, max: Ts::Max, fit: Some(self.len_(st, trim(a).first()?, true)?) });
+                return Some(Track { min: Ts::Auto, max: Ts::Max, fit: Some(self.len_(st, trim(a).first()?, true)?), grp: 0 });
             }
         }
         let b = self.track_breadth(st, t)?;
         Some(match b {
-            Ts::Fr(_) => Track { min: Ts::Auto, max: b, fit: None },
-            _ => Track { min: b.clone(), max: b, fit: None },
+            Ts::Fr(_) => Track { min: Ts::Auto, max: b, fit: None, grp: 0 },
+            _ => Track { min: b.clone(), max: b, fit: None, grp: 0 },
         })
     }
     fn track_list(&self, st: &Style, t: &[T], sub: bool) -> Option<Vec<Tl>> {
@@ -1120,7 +1130,7 @@ impl<'a> Cx<'a> {
             }
             r.push(row)
         }
-        // Chaque zone doit être un rectangle
+        // Each area must be a rectangle
         let mut seen: Vec<(Rc<str>, [usize; 4])> = vec![];
         for (y, row) in r.iter().enumerate() {
             for (x, n) in row.iter().enumerate() {
@@ -1287,7 +1297,7 @@ impl<'a> Cx<'a> {
             (a, y[i - 1].clone())
         }))
     }
-    /// ray(angle taille? contain? at place?)
+    /// ray(angle size? contain? at place?)
     fn ray(&self, st: &Style, a: &[T]) -> Option<crate::motion::Ray> {
         use crate::motion::*;
         let mut p = P::new(a);
@@ -1573,7 +1583,7 @@ impl<'a> Cx<'a> {
         if v < 0.0 {
             return if matches!(t, T::Func(..)) { Some(0.0) } else { None };
         }
-        // Largeur ramenée au pixel : au moins 1, sinon arrondie vers le bas
+        // Width brought to the pixel: at least 1, otherwise rounded down
         Some(if v > 0.0 && v < 1.0 { 1.0 } else { v.floor() })
     }
     fn border_one(&self, st: &Style, t: &[T]) -> Option<Border> {
@@ -1595,7 +1605,7 @@ impl<'a> Cx<'a> {
         }
         (hw || hs || hc).then_some(b)
     }
-    /// Propriétés des filets entre pistes : column-rule-*, row-rule-*, rule-*.
+    /// Properties of the gap rules: column-rule-*, row-rule-*, rule-*.
     fn gap_rule(&self, st: &mut Style, name: &str, v: &[T]) -> Option<()> {
         use crate::gaps::Rep;
         fn list<X>(v: &[T], f: &dyn Fn(&[T]) -> Option<X>) -> Option<Rep<X>> {
@@ -1760,7 +1770,7 @@ impl<'a> Cx<'a> {
             None => Some((BgSize::Len(a, None), 1)),
         }
     }
-    /// Raccourci background ou mask.
+    /// background or mask shorthand.
     fn bg_short(&self, st: &Style, t: &[T], mask: bool) -> Option<(Vec<BgLayer>, Color)> {
         let parts = split_comma(t);
         let mut out = vec![];
@@ -1894,7 +1904,7 @@ fn join(a: Ty, b: Ty) -> Option<Ty> {
     }
 }
 fn fold(c: Calc) -> Calc {
-    // Réduit les parties constantes
+    // Reduces the constant parts
     let lin = |c: &Calc| match c {
         Calc::Num(v) => Some((*v, 0.0, true)),
         Calc::Lp(a, b) => Some((*a, *b, false)),
@@ -1905,7 +1915,7 @@ fn fold(c: Calc) -> Calc {
             if let Some(l) = v.iter().map(lin).collect::<Option<Vec<_>>>() {
                 let n = l.iter().all(|x| x.2);
                 let (a, b) = l.iter().fold((0.0, 0.0), |s, x| (s.0 + x.0, s.1 + x.1));
-                // Des pourcentages qui s'annulent restent une valeur en pourcentage
+                // Percentages that cancel out remain a percentage value
                 let b = if b == 0.0 && l.iter().any(|x| x.1 != 0.0) { 1e-12 } else { b };
                 return if n { Calc::Num(a) } else { Calc::Lp(a, b) };
             }
@@ -1950,10 +1960,10 @@ fn fold(c: Calc) -> Calc {
     c
 }
 
-/// Nom physique d'une propriété logique, selon le sens d'écriture.
+/// Physical name of a logical property, according to the writing mode.
 pub fn physical(n: &str, st: &Style) -> Option<String> {
     let v = st.wm.vertical();
-    // Côtés : 0 haut, 1 droite, 2 bas, 3 gauche
+    // Sides: 0 top, 1 right, 2 bottom, 3 left
     let bs = if !v { 0 } else if st.wm.flipped() { 1 } else { 3 };
     let ltr = (st.dir == Dir::Ltr) != (st.wm == Wm::Slr);
     let is = if !v { if ltr { 3 } else { 1 } } else if ltr { 0 } else { 2 };
@@ -2037,7 +2047,7 @@ fn try_order(s: &str) -> Option<u8> {
         _ => return None,
     })
 }
-/// Chaque repli : nom de règle, retournements, ou zone (mots réunis par une espace).
+/// Each fallback: rule name, flips, or area (words joined by a space).
 fn try_list(v: &[T]) -> Option<Vec<Vec<Rc<str>>>> {
     split_comma(v)
         .iter()
@@ -2069,7 +2079,7 @@ pub fn shape_box(b: BoxRef) -> bool {
     !matches!(b, BoxRef::Text | BoxRef::BorderArea | BoxRef::BorderText | BoxRef::NoClip | BoxRef::HalfBorder)
 }
 
-/// Ce que Chromium 159 ne reconnaît pas encore. Notre code existe : MOTEUR_ESSAIS=1 l'allume.
+/// What Chromium 159 does not recognise yet. Our code exists: KALKA_EXPERIMENTS=1 turns it on.
 fn absent(name: &str, v: &[T]) -> bool {
     let has = |k: &str| v.iter().any(|t| t.is(k));
     match name {
@@ -2080,11 +2090,11 @@ fn absent(name: &str, v: &[T]) -> bool {
         _ => name.starts_with("mask-border"),
     }
 }
-/// Propriétés à mots-clés : la valeur suit-elle la règle ? Les autres sont vérifiées à la lecture.
+/// Keyword properties: does the value follow the rule? The others are checked when read.
 fn sound(st: &Style, name: &str, v: &[T], cx: &Cx) -> bool {
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let word = |l: &[&str]| matches!(no_ws(v).as_slice(), [t] if l.iter().any(|k| t.is(k)));
-    // Chaque mot une seule fois, chacun dans une famille différente
+    // Each word only once, each in a different family
     let each = |t: &[T], l: &[&[&str]]| {
         let mut used = 0u32;
         !t.is_empty() && t.iter().all(|x| l.iter().position(|k| k.iter().any(|k| x.is(k))).is_some_and(|i| {
@@ -2094,7 +2104,7 @@ fn sound(st: &Style, name: &str, v: &[T], cx: &Cx) -> bool {
         }))
     };
     let wide = |i: &str| ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|k| i.eq_ignore_ascii_case(k));
-    // Nom choisi par l'auteur, hors mots réservés
+    // Name chosen by the author, reserved words excluded
     let named = |t: &T, no: &[&str]| t.ident().is_some_and(|i| !wide(i) && !no.iter().any(|k| i.eq_ignore_ascii_case(k)));
     let dashed = |t: &T| t.ident().is_some_and(|i| i.starts_with("--"));
     let list = |f: &dyn Fn(&[T]) -> bool| split_comma(v).iter().all(|p| f(&no_ws(p)));
@@ -2193,18 +2203,18 @@ fn sound(st: &Style, name: &str, v: &[T], cx: &Cx) -> bool {
         _ => true,
     }
 }
-/// Reconnue, mais sans effet sur une image fixe : rien à copier pour « inherit » et les autres.
+/// Recognised, but without effect on a still image: nothing to copy for "inherit" and the others.
 pub fn inert(name: &str) -> bool {
     matches!(name.strip_prefix("-webkit-").unwrap_or(name), "cursor" | "caret-color" | "interpolate-size" | "scrollbar-color" | "transition" | "user-select" | "pointer-events" | "scroll-behavior" | "touch-action" | "position-try-fallbacks" | "animation-duration" | "animation-timing-function" | "image-orientation" | "text-size-adjust" | "offset")
 }
-fn essais() -> bool {
+fn experiments() -> bool {
     static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *E.get_or_init(|| std::env::var_os("MOTEUR_ESSAIS").is_some())
+    *E.get_or_init(|| std::env::var_os("KALKA_EXPERIMENTS").is_some())
 }
 
-/// Applique une déclaration. Rend faux, sans rien changer, si la valeur n'est pas valable.
+/// Applies a declaration. Returns false, without changing anything, if the value is not valid.
 pub fn apply(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> bool {
-    if !essais() && absent(name, v) || !sound(st, name, v, cx) {
+    if !experiments() && absent(name, v) || !sound(st, name, v, cx) {
         return false;
     }
     let phys = physical(name, st);
@@ -2265,8 +2275,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "x-large" => 24.0 * z,
                     "xx-large" => 32.0 * z,
                     "xxx-large" | "-webkit-xxx-large" => 48.0 * z,
-                    "smaller" => pz / 1.2,
-                    "larger" => pz * 1.2,
+                    "smaller" => (pz as f64 / 1.2) as f32,
+                    "larger" => (pz as f64 * 1.2) as f32,
                     "math" => {
                         key = 0;
                         ab = cx.parent.fabs;
@@ -2355,7 +2365,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 }
                 return None;
             }
-            // Cherche la taille : premier jeton qui en est une
+            // Looks for the size: the first token that is one
             let mut t = st.clone();
             for p in ["font-style", "font-weight", "font-stretch", "font-variant", "line-height", "font-size-adjust", "font-kerning", "font-feature-settings", "font-variation-settings", "font-optical-sizing"] {
                 crate::copy::copy(&mut t, cx.init, p);
@@ -2409,7 +2419,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                         Lh::Num(n.max(0.0))
                     } else {
                         let base = Style { line_height: cx.parent.line_height.clone(), ..s.clone() };
-                        // lh : la hauteur de ligne du parent
+                        // lh: the line height of the parent
                         if let T::Dim(v, u) = t {
                             if &**u == "lh" {
                                 return if *v < 0.0 { None } else { set!(line_height = Lh::Px(v * cx.lh(cx.parent))) };
@@ -2723,7 +2733,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "uppercase" => r.0 = 2,
                     "lowercase" => r.0 = 3,
                     "math-auto" => r.0 = 4,
-                    // Chromium accepte ce mot sans rien changer au texte
+                    // Chromium accepts this word without changing anything in the text
                     "full-width" => {}
                     "full-size-kana" => r.2 = true,
                     _ => return None,
@@ -2758,7 +2768,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     return None;
                 }
             }
-            // Chaque « none » vaut pour une place encore libre
+            // Each "none" stands for a place still free
             if none > 2 - ty.is_some() as i32 - im.is_some() as i32 {
                 return None;
             }
@@ -3039,7 +3049,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             Some(())
         }
 
-        // ---------------------------------------------------- boîte
+        // ---------------------------------------------------- box
         "display" => {
             let d = match nw.as_slice() {
                 [t] if t.is("flow") => Disp::Block,
@@ -3481,7 +3491,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let mut p = P::new(v);
             let mut a = cx.align(&mut p, n.starts_with("justify"), n.ends_with("content"))?;
             if !p.end() {
-                // « legacy » peut suivre
+                // "legacy" can follow
                 if p.eat("legacy") {
                     a.legacy = true
                 } else {
@@ -3591,7 +3601,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                                         rows.push(Tl::Track(tr));
                                         k += 1
                                     }
-                                    None => rows.push(Tl::Track(Track { min: Ts::Auto, max: Ts::Auto, fit: None })),
+                                    None => rows.push(Tl::Track(Track { min: Ts::Auto, max: Ts::Auto, fit: None, grp: 0 })),
                                 }
                             }
                             _ => return None,
@@ -3708,7 +3718,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
         }
         "transform-origin" | "-webkit-transform-origin" | "perspective-origin" | "-webkit-perspective-origin" => {
             let mut p = P::new(&nw);
-            // La troisième valeur est une profondeur
+            // The third value is a depth
             let (a, z) = if nw.len() == 3 { (P::new(&nw[..2]), cx.px(s, &nw[2])?) } else { (p.clone(), 0.0) };
             p = a;
             let (x, y) = cx.position(s, &mut p)?;
@@ -3735,7 +3745,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let (mut sc, mut cb) = (false, st.will_cb & 16);
             for i in split_comma(v).iter().filter_map(|x| x.first().and_then(|t| t.ident())) {
                 match i.strip_prefix("-webkit-").unwrap_or(i) {
-                    "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "offset-path" | "contain" => (sc, cb) = (true, cb | 1),
+                    "transform" | "rotate" | "scale" | "perspective" | "transform-style" => (sc, cb) = (true, cb | 33),
+                    "translate" | "offset-path" | "contain" => (sc, cb) = (true, cb | 1),
                     "filter" | "backdrop-filter" => (sc, cb) = (true, cb | 2),
                     "position" => (sc, cb) = (true, cb | 4),
                     "z-index" => cb |= 8,
@@ -3747,7 +3758,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             set!(will_sc = sc)
         }
 
-        // ---------------------------------------------------- fonds
+        // ---------------------------------------------------- backgrounds
         "background-color" => set!(bgc = cx.color(s, one?)?),
         "background" => {
             let (l, c) = cx.bg_short(s, v, false)?;
@@ -3828,11 +3839,11 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "position-x" | "position-y" => {
                         let mut q = P::new(&p);
                         let x = sub.ends_with('x');
-                        // Une seule dimension : on complète avec 0
+                        // A single dimension: completed with 0
                         let r = if p.len() == 1 && cx.len_(s, &t, true).is_some() {
                             cx.len_(s, &t, true)?
                         } else if p.len() == 2 {
-                            // Un côté et sa distance
+                            // A side and its distance
                             let zero = T::Num(0.0, Some(0));
                             let k = |a: &str| T::Ident(a.into());
                             let v = if x { vec![p[0].clone(), p[1].clone(), k("top"), zero] } else { vec![k("left"), zero, p[0].clone(), p[1].clone()] };
@@ -3871,7 +3882,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 })
             }
             let ls = Rc::make_mut(if mask { &mut st.mask } else { &mut st.bg });
-            // Le nombre de couches suit background-image ; on garde les valeurs en plus pour l'image à venir
+            // The number of layers follows background-image; extra values are kept for the image to come
             if sub == "image" {
                 let old = ls.clone();
                 ls.clear();
@@ -3926,7 +3937,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 return None;
             }
             let a = no_ws(a);
-            // Des virgules partout ou nulle part
+            // Commas everywhere or nowhere
             let commas = a.iter().filter(|x| matches!(x, T::Comma)).count();
             if commas != 0 && (commas != 3 || a.len() != 7) {
                 return None;
@@ -4234,7 +4245,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                 let mut a = Anim { name: "".into(), dur: 0.0, delay: 0.0, iter: 1.0, dir: 0, fill: 0, paused: false, timing: Timing::Bezier(0.25, 0.1, 0.25, 1.0) };
                 let mut nt = 0;
                 let mut hn = false;
-                // Chaque sorte de valeur une seule fois
+                // Each kind of value only once
                 let mut seen = 0u32;
                 let mut once = |k: u32| {
                     let new = seen >> k & 1 == 0;
@@ -4480,8 +4491,8 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             if ids == Some("none") {
                 return set!(pos_area = None);
             }
-            // Bits : 1 début, 2 centre, 4 fin ; puis l'axe (0 au choix, 1 x, 2 y, 3 en ligne, 4 bloc, 5 et 6
-            // x et y dans le sens de l'écriture) ; 64 : écriture de l'élément lui-même. Résolu au placement.
+            // Bits: 1 start, 2 center, 4 end; then the axis (0 either, 1 x, 2 y, 3 inline, 4 block, 5 and 6
+            // x and y in the writing direction); 64: writing mode of the element itself. Resolved at placement.
             let f = |x: &str| -> Option<u8> {
                 let (span, r) = x.strip_prefix("span-").map_or((false, x), |r| (true, r));
                 if r == "all" && span {
@@ -4497,7 +4508,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
                     "x-end" => (0, 5, true),
                     "y-start" => (0, 6, false),
                     "y-end" => (0, 6, true),
-                    // L'ancien ordre des mots place « self » après l'axe
+                    // The old word order puts "self" after the axis
                     "x-self-start" => (64, 5, false),
                     "x-self-end" => (64, 5, true),
                     "y-self-start" => (64, 6, false),
@@ -4728,7 +4739,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             let is_turn = |x: &T| x.is("auto") || x.is("reverse") || cx.angle(s, x).is_some() && !matches!(x, T::Num(..));
             let from = t.iter().position(is_path);
             let (path, turn) = (of(&is_path), if from.is_some() { of(&is_turn) } else { vec![] });
-            // Avant le chemin : la place de départ ; après : la distance parcourue
+            // Before the path: the starting place; after: the distance travelled
             let (mut place, mut dist) = (vec![], vec![]);
             for (i, x) in t.iter().enumerate() {
                 if from.is_some_and(|f| i > f) {
@@ -4783,7 +4794,7 @@ fn apply2(st: &mut Style, name: &str, v: &[T], cx: &Cx) -> Option<()> {
             st.will_cb = st.will_cb & !16 | if ids == Some("none") { 0 } else { 16 };
             Some(())
         }
-        // Reconnues mais sans effet sur une image fixe
+        // Recognised but without effect on a still image
         "cursor" | "user-select" | "-webkit-user-select" | "scroll-behavior" | "touch-action" | "-webkit-font-smoothing" | "caret-color"
         | "overscroll-behavior" | "-webkit-tap-highlight-color" | "overflow-anchor"
         | "print-color-adjust" | "-webkit-print-color-adjust" | "shape-rendering" | "scrollbar-color" | "timeline-scope"
@@ -4818,7 +4829,7 @@ fn brk(name: &str, t: &T) -> Option<BreakK> {
     })
 }
 fn box_edge(nw: &[T]) -> Option<(u8, u8)> {
-    // 0 auto, 1 text, 2 cap, 3 ex, 4 alphabétique
+    // 0 auto, 1 text, 2 cap, 3 ex, 4 alphabetic
     let f = |t: &T| {
         Some(match t.ident()? {
             "auto" => 0,
@@ -4892,12 +4903,12 @@ pub fn parse_family(v: &[T]) -> Option<Vec<Family>> {
                     "fantasy" => "fantasy",
                     "system-ui" | "-apple-system" | "blinkmacsystemfont" => "system-ui",
                     "ui-sans-serif" if cfg!(any(not(windows), feature = "linux-fonts")) => "system-ui",
-                    // Chromium ne connaît ces trois noms que sur Mac
+                    // Chromium only knows these three names on Mac
                     "ui-rounded" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "system-ui",
                     "ui-serif" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "serif",
                     "ui-monospace" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "monospace",
                     "math" => "math",
-                    // Ces mots ne nomment pas une police : la déclaration entière tombe
+                    // These words do not name a font: the whole declaration is dropped
                     "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "revert-rule" | "default" => return None,
                     _ => {
                         l.push(Family::Name(i.clone()));
@@ -4977,8 +4988,8 @@ fn has_cur(t: &[T]) -> bool {
         x => x.is("currentcolor"),
     })
 }
-/// Longueur ramenée dans les bornes de Chromium.
-/// Les angles d'un calcul, écrits en pourcentages du tour.
+/// Length brought within Chromium's bounds.
+/// The angles of a calculation, written as percentages of a turn.
 fn turns(t: &T) -> T {
     match t {
         T::Dim(v, u) => {

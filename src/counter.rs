@@ -1,11 +1,11 @@
-//! Styles de compteur prédéfinis et @counter-style.
+//! Predefined counter styles and @counter-style.
 use crate::cascade::Cascade;
 use crate::css::*;
 
 pub enum Marker {
     /// disc, circle, square, disclosure-open, disclosure-closed
     Sym(u8),
-    /// préfixe + texte + suffixe
+    /// prefix + text + suffix
     Text(String),
 }
 
@@ -103,7 +103,7 @@ fn chars(s: &str) -> Vec<String> {
     s.chars().map(|c| c.to_string()).collect()
 }
 
-/// Nombres longs du chinois, du japonais et du coréen.
+/// Long numbers of Chinese, Japanese and Korean.
 fn cjk(n: i32, name: &str) -> Option<String> {
     let kind = match name {
         "simp-chinese-informal" | "cjk-ideographic" | "trad-chinese-informal" | "simp-chinese-formal" | "trad-chinese-formal" => 0,
@@ -284,7 +284,7 @@ fn builtin(name: &str, n: i32) -> Option<Option<String>> {
         }),
     })
 }
-/// (préfixe, suffixe) des styles prédéfinis
+/// (prefix, suffix) of the predefined styles
 fn affix(name: &str) -> &'static str {
     match name {
         "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed" => " ",
@@ -307,7 +307,7 @@ fn int(t: &T) -> Option<i32> {
     match t {
         T::Num(_, Some(n)) => Some(*n),
         T::Func(n, _) if &**n == "calc" => {
-            // Une valeur calculée hors des bornes est ramenée dans les bornes
+            // A computed value out of bounds is brought back within the bounds
             let st = crate::style::Style::default();
             let m = |_: &crate::style::Style| [8.0, 8.0, 12.0, 16.0, 18.0];
             let cx = crate::props::Cx { parent: &st, init: &st, root_fs: 16.0, root_lh: 18.0, vw: 0.0, vh: 0.0, cq: (0.0, 0.0), quirks: false, metrics: &m, svg: false, night: false, script: 1.0 };
@@ -370,15 +370,15 @@ fn ranges(v: &[T]) -> Option<Option<Vec<(i32, i32)>>> {
     Some(Some(o))
 }
 fn def(c: &Cascade, name: &str) -> Option<Def> {
-    // Ces noms ne se redéfinissent pas
+    // These names cannot be redefined
     if matches!(&*name.to_ascii_lowercase(), "decimal" | "disc" | "square" | "circle" | "disclosure-open" | "disclosure-closed" | "none") {
         return None;
     }
-    // Un nom prédéfini se lit sans tenir compte des majuscules
+    // A predefined name is read without regard to case
     let low = name.to_ascii_lowercase();
     let known = low != name && builtin(&low, 1).is_some();
     let d = c.counter_style(if known { &low } else { name })?;
-    // La dernière déclaration valable gagne
+    // The last valid declaration wins
     fn last<R>(d: &[Decl], k: &str, f: impl Fn(&[T]) -> Option<R>) -> Option<R> {
         d.iter().rev().filter(|x| &*x.name == k).find_map(|x| f(&no_ws(&x.value)))
     }
@@ -425,7 +425,7 @@ fn def(c: &Cascade, name: &str) -> Option<Def> {
     };
     ok.then_some(o)
 }
-/// Style dont `name` reprend l'algorithme ; un cercle d'héritages retombe sur decimal.
+/// Style whose algorithm `name` takes over; a circle of inheritance falls back to decimal.
 fn base_of(c: &Cascade, name: &str, d: &Def) -> Option<String> {
     if d.system != "extends" {
         return None;
@@ -449,7 +449,7 @@ fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
     if depth > 8 {
         return n.to_string();
     }
-    // Remonte les « extends » : chaque réglage vient du premier style qui le donne
+    // Follows the "extends": each setting comes from the first style that gives it
     let (mut neg, mut rng, mut pd, mut fall) = (None, None, None, None);
     let mut cur = name.to_string();
     let mut top = None;
@@ -502,7 +502,7 @@ fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
         let b = cur.to_ascii_lowercase();
         let simple = !b.contains("chinese") && !b.contains("japanese") && !b.contains("korean") && b != "cjk-ideographic";
         if n < 0 && simple && !(name == cur && b == "decimal-leading-zero") {
-            // Le signe se pose à part ; hors de sa plage d'origine, l'algorithme sert encore si une plage est donnée
+            // The sign is placed apart; outside its original range, the algorithm is still used if a range is given
             let own = matches!(b.as_str(), "decimal" | "decimal-leading-zero" | "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed") || NUMERIC.iter().any(|a| a.0 == b);
             if own || given == Some(true) {
                 if b == "decimal-leading-zero" && pd.is_none() {
@@ -515,7 +515,7 @@ fn rep(c: &Cascade, name: &str, n: i32, depth: u32) -> String {
             }
         } else {
             match builtin(&b, n) {
-                // Une plage donnée remplace celle d'origine
+                // A given range replaces the original one
                 Some(None) if given == Some(true) && b.ends_with("-roman") && n > 3999 => {
                     let l: Vec<(i32, String)> = ROMAN.iter().map(|x| (x.0, x.1.to_string())).collect();
                     additive(n, &l).map(|s| (if b == "upper-roman" { s.to_uppercase() } else { s }, false))
@@ -557,7 +557,7 @@ fn affixes(c: &Cascade, name: &str, depth: u32) -> (String, String) {
     (String::new(), if builtin(&l, 1).is_some() { affix(&l) } else { ". " }.to_string())
 }
 
-/// Style anonyme symbols() : (type, symboles).
+/// Anonymous style symbols(): (type, symbols).
 pub fn symbols(kind: &str, sy: &[std::rc::Rc<str>], n: i32) -> String {
     let s: Vec<String> = sy.iter().map(|x| x.to_string()).collect();
     let l = s.len() as i32;
@@ -571,7 +571,7 @@ pub fn symbols(kind: &str, sy: &[std::rc::Rc<str>], n: i32) -> String {
     .unwrap_or(n.to_string())
 }
 
-/// Texte de counter() dans un style donné (y compris les formes codées par `props`).
+/// Text of counter() in a given style (including the forms encoded by `props`).
 pub fn text(c: &Cascade, style: &str, n: i32) -> String {
     if let Some(s) = style.strip_prefix("\0s") {
         return s.to_string();
@@ -587,7 +587,7 @@ pub fn text(c: &Cascade, style: &str, n: i32) -> String {
     }
     rep(c, style, n, 0)
 }
-/// Triangle dessiné (3 ouvert, 4 fermé) : le style lui-même ou un style qui en hérite.
+/// Drawn triangle (3 open, 4 closed): the style itself or a style that inherits from it.
 pub fn triangle(c: &Cascade, name: &str) -> Option<u8> {
     let mut x = name.to_string();
     for _ in 0..50 {

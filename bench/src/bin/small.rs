@@ -1,4 +1,4 @@
-//! `petit page.html échelle fois` : peint une page réduite, pour les mesures.
+//! `small page.html scale times`: paints a reduced page, for measurements.
 #[global_allocator]
 static A: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() {

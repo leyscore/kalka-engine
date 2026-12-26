@@ -39,8 +39,8 @@ debug = 1
 panic = "unwind"
 codegen-units = 16
 
-# Pour itérer vite : même code, moins d'optimisations
-[profile.essai]
+# To iterate quickly: same code, fewer optimisations
+[profile.quick]
 inherits = "release"
 opt-level = 1
 incremental = true

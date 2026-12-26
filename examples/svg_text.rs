@@ -1,4 +1,4 @@
-//! Place de chaque lettre des textes SVG d'une page, une par ligne : nœud, caractères, début et fin sur la ligne de base.
+//! Place of each letter of the SVG texts of a page, one per line: node, characters, start and end on the baseline.
 use kalka_engine::*;
 fn main() {
     let h = std::fs::read_to_string(std::env::args().nth(1).expect("page.html")).unwrap();

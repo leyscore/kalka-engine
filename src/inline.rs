@@ -1,4 +1,4 @@
-//! Lignes de texte : mise en forme, coupures, bidi, alignements verticaux.
+//! Lines of text: shaping, breaks, bidi, vertical alignment.
 use crate::boxes::*;
 use crate::fonts::Glyph;
 use crate::geom::Rect;
@@ -26,46 +26,46 @@ pub struct It {
     pub st: Rc<Style>,
     pub lev: u8,
     pub gl: Rc<Vec<Glyph>>,
-    /// Élément Open qui contient celui-ci
+    /// Open element that contains this one
     pub up: usize,
 }
 const NO: usize = usize::MAX;
-/// Fin (`Li::b`) d'un bord qui n'en est pas un : boîte coupée, rouverte ou refermée autour d'une boîte clonée
+/// End (`Li::b`) of an edge that is not one: split box, reopened or closed around a cloned box
 const GHOST: usize = usize::MAX;
 pub struct Ifc {
     pub tx: Vec<char>,
     pub rtx: Rc<Words>,
-    /// Voir `Words::map`
+    /// See `Words::map`
     map: Vec<(u32, u32)>,
     pub it: Vec<It>,
-    /// Coupure possible avant le caractère : 1 oui, 2 avec un trait d'union
-    /// Coupes permises avant chaque caractère : 1 oui, 2 avec un trait d'union, 3 et 4 : pareil, seulement si le groupe de mots ne tient pas (`loose`)
+    /// Possible break before the character: 1 yes, 2 with a hyphen
+    /// Allowed breaks before each character: 1 yes, 2 with a hyphen, 3 and 4: the same, only if the word group does not fit (`loose`)
     pub brk: Vec<u8>,
-    /// Places où une espace avalée laisse passer à la ligne
+    /// Places where a swallowed space allows a line break
     opens: Vec<usize>,
-    /// Début du dernier mot du paragraphe : la césure automatique ne le coupe qu'en début de ligne
+    /// Start of the last word of the paragraph: automatic hyphenation only breaks it at the start of a line
     last: usize,
     pub loose: std::cell::Cell<bool>,
     pub phrase: bool,
-    /// Limites de graphèmes
+    /// Grapheme boundaries
     gb: Vec<bool>,
-    /// Avances cumulées
-    px: Vec<f32>,
+    /// Cumulated advances
+    px: Vec<f64>,
     uns: Vec<bool>,
-    /// Niveau de base par paragraphe : (fin, niveau)
+    /// Base level per paragraph: (end, level)
     paras: Vec<(usize, u8)>,
     bidi: bool,
     empty: bool,
-    /// Au moins une annotation
+    /// At least one annotation
     ruby: bool,
-    /// Colonnes de ruby qui peuvent passer à la ligne : morceaux d'ouverture et de fermeture, coupes dans la base
+    /// Ruby columns that can wrap: opening and closing pieces, breaks in the base
     rcut: Vec<(usize, usize, Vec<usize>)>,
-    /// Au style de la première ligne
+    /// In the style of the first line
     fl: bool,
-    /// Blancs ajoutés avant ces caractères, perdus si la ligne coupe là
+    /// White space added before these characters, lost if the line breaks there
     asp: Vec<(usize, f32)>,
 }
-/// Glyphes des caractères `a..b`, rangés dans le sens de l'écriture.
+/// Glyphs of the characters `a..b`, in writing direction.
 fn slice(g: &[Glyph], rtl: bool, a: usize, b: usize) -> &[Glyph] {
     let (i, j) = if rtl { (g.partition_point(|x| x.cl as usize >= b), g.partition_point(|x| x.cl as usize >= a)) } else { (g.partition_point(|x| (x.cl as usize) < a), g.partition_point(|x| (x.cl as usize) < b)) };
     &g[i.min(j)..j]
@@ -114,7 +114,7 @@ fn same_font(a: &Style, b: &Style) -> bool {
         && a.orient == b.orient
         && a.combine == b.combine
 }
-/// Paires de caractères ASCII entre lesquelles Chromium coupe.
+/// Pairs of ASCII characters between which Chromium breaks.
 fn ascii_break(prev2: Option<char>, a: char, b: char) -> bool {
     match a {
         '-' => {
@@ -128,7 +128,7 @@ fn ascii_break(prev2: Option<char>, a: char, b: char) -> bool {
         _ => false,
     }
 }
-/// Coupe entre deux signes ASCII sous `word-break: break-all`.
+/// Break between two ASCII signs under `word-break: break-all`.
 fn ascii_break_all(a: char, b: char) -> bool {
     match a {
         '$' => b == '%',
@@ -152,12 +152,12 @@ fn cjk(c: char) -> bool {
 fn rtl_char(c: char) -> bool {
     matches!(c as u32, 0x590..=0x8FF | 0x200F | 0x202B | 0x202E | 0x2067 | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
-/// Lettre d'une écriture liée : l'espacement des lettres n'y touche pas.
+/// Letter of a cursive script: letter spacing does not touch it.
 fn cursive(c: char) -> bool {
     use unicode_script::{Script as S, UnicodeScript};
     c >= '\u{600}' && matches!(c.script(), S::Arabic | S::Syriac | S::Mandaic | S::Mongolian | S::Nko | S::Phags_Pa | S::Hanifi_Rohingya | S::Adlam | S::Manichaean | S::Psalter_Pahlavi | S::Sogdian | S::Chorasmian)
 }
-/// Caractère qui ne se sépare pas du précédent.
+/// Character that does not separate from the previous one.
 pub(crate) fn joins(c: char) -> bool {
     use unicode_properties::{GeneralCategoryGroup as G, UnicodeGeneralCategory};
     matches!(c.general_category_group(), G::Mark) || matches!(c, '\u{200d}' | '\u{e33}' | '\u{eb3}')
@@ -165,15 +165,15 @@ pub(crate) fn joins(c: char) -> bool {
 fn invisible(c: char) -> bool {
     matches!(c as u32, 0xAD | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2069 | 0xFEFF)
 }
-/// Autres espaces (U+3000...) : pendent en fin de ligne, ou se coupent un à un avec break-spaces.
+/// Other spaces (U+3000...): hang at the end of the line, or break one by one with break-spaces.
 fn espace(c: char) -> bool {
     matches!(c as u32, 0x1680 | 0x2000..=0x2006 | 0x2008..=0x200A | 0x205F | 0x3000)
 }
-/// Espace que la fin de ligne efface.
+/// Space that the end of the line removes.
 fn soft(st: &Style, c: char) -> bool {
     c == ' ' && matches!(st.ws, WsCollapse::Collapse | WsCollapse::PreserveBreaks)
 }
-/// Majuscule de début de mot : une seule lettre capitale, même pour une ligature.
+/// Capital at the start of a word: a single title case letter, even for a ligature.
 fn title(c: char, o: &mut Vec<char>) {
     match c {
         'ǆ' | 'ǅ' | 'Ǆ' => o.push('ǅ'),
@@ -193,7 +193,7 @@ fn title(c: char, o: &mut Vec<char>) {
         }
     }
 }
-/// Lettre italique mathématique.
+/// Mathematical italic letter.
 fn math(c: char) -> char {
     let at = |b: u32, z: char| char::from_u32(b + c as u32 - z as u32).unwrap();
     match c {
@@ -216,7 +216,7 @@ fn math(c: char) -> char {
         c => c,
     }
 }
-/// Capitales grecques : sans accent, mais le tréma reste ou apparaît.
+/// Greek capitals: without accent, but the diaeresis stays or appears.
 fn greek_upper(t: &[char]) -> Vec<char> {
     use unicode_normalization::UnicodeNormalization;
     let mut o: Vec<char> = vec![];
@@ -296,7 +296,7 @@ pub fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
                     if l && !*prev_word {
                         if tr && c == 'i' { o.push('İ') } else { title(c, &mut o) }
                     } else if c == 'j' && nl && i > 0 && matches!(t[i - 1], 'i' | 'I') && (i < 2 || !t[i - 2].is_alphanumeric()) {
-                        // Le « ij » néerlandais est une seule lettre
+                        // The Dutch "ij" is a single letter
                         o.push('J')
                     } else {
                         o.push(c)
@@ -328,7 +328,7 @@ pub fn transform(st: &Style, t: &[char], prev_word: &mut bool) -> Vec<char> {
     o
 }
 
-/// Côtés physiques d'une ligne : au-dessus, à droite, en dessous, à gauche.
+/// Physical sides of a line: above, right, below, left.
 pub fn sides(wm: Wm) -> [usize; 4] {
     match wm {
         Wm::Htb => [0, 1, 2, 3],
@@ -336,7 +336,7 @@ pub fn sides(wm: Wm) -> [usize; 4] {
         _ => [1, 2, 3, 0],
     }
 }
-/// Position physique d'un morceau de ligne : x vers la droite de la ligne, y vers le dessous.
+/// Physical position of a piece of line: x to the right of the line, y downwards.
 pub fn line_phys(wm: Wm, x: f32, y: f32, w: f32, h: f32, lw: f32, lh: f32) -> (f32, f32) {
     match wm {
         Wm::Htb => (x, y),
@@ -350,7 +350,7 @@ struct Bld<'a, 'b> {
     fl: bool,
     f: Ifc,
     up: usize,
-    /// Le dernier caractère est un espace qui absorbe les suivants
+    /// The last character is a space that absorbs the following ones
     sp: bool,
     pend: bool,
     ctl: Vec<(Vec<char>, Vec<char>)>,
@@ -364,7 +364,35 @@ impl Bld<'_, '_> {
         let b = self.f.tx.len();
         self.f.it.push(It { k, a, b, bx: bx.clone(), st, lev: 0, gl: Rc::default(), up: self.up })
     }
+    /// A space that collapses goes away before the end of the text or a line break: it leaves no kerning.
+    fn trim(&mut self) {
+        let f = &mut self.f;
+        for n in (0..f.it.len()).rev() {
+            let it = &f.it[n];
+            match it.k {
+                IK::Open | IK::Close | IK::Oof | IK::Float => continue,
+                IK::Text if it.b == it.a => continue,
+                IK::Text if soft(&it.st, f.tx[it.b - 1]) => {}
+                _ => return,
+            }
+            let k = it.b - 1;
+            f.tx.remove(k);
+            for t in &mut f.it[n..] {
+                t.a -= (t.a > k) as usize;
+                t.b -= (t.b > k) as usize
+            }
+            f.opens.iter_mut().for_each(|o| *o -= (*o > k) as usize);
+            f.map.iter_mut().for_each(|m| m.0 -= (m.0 as usize > k) as u32);
+            f.map.dedup_by(|b, a| a.0 == b.0 && { *a = *b; true });
+            if f.it[n].a == f.it[n].b {
+                f.it.remove(n);
+                f.it[n..].iter_mut().map(|t| &mut t.up).chain([&mut self.up]).for_each(|u| *u -= (*u != NO && *u > n) as usize)
+            }
+            return;
+        }
+    }
     fn brk(&mut self, bx: &B, st: Rc<Style>) {
+        self.trim();
         for c in self.ctl.iter().rev() {
             self.f.tx.extend(&c.1)
         }
@@ -460,7 +488,7 @@ impl Bld<'_, '_> {
             }
         }
     }
-    /// Le prochain caractère vient du numéro `s` du nœud texte.
+    /// The next character comes from number `s` of the text node.
     fn from(&mut self, s: u32) {
         let i = self.f.tx.len() as u32;
         let m = &mut self.f.map;
@@ -494,7 +522,7 @@ impl Bld<'_, '_> {
                     }
                     let nl = t[s..i].iter().filter(|c| **c == '\n').count();
                     if nl > 0 && st.ws == PreserveBreaks {
-                        // Les espaces autour du saut disparaissent
+                        // The spaces around the line break disappear
                         if self.sp && self.f.tx.len() > a && self.f.tx.last() == Some(&' ') {
                             self.f.tx.pop();
                         }
@@ -560,7 +588,7 @@ impl Bld<'_, '_> {
         flush(self, &mut a)
     }
 }
-/// D'où vient chaque caractère d'un texte dont la casse a changé la longueur (« ß » donne « SS »).
+/// Where each character comes from in a text whose case changed its length ("ß" gives "SS").
 fn origins(st: &Style, t: &[char], n: usize) -> Vec<u32> {
     let mut o = vec![];
     for (i, c) in t.iter().enumerate() {
@@ -584,7 +612,7 @@ fn ctls(st: &Style) -> Option<(Vec<char>, Vec<char>)> {
 }
 
 // ---------------------------------------------------------------- text-fit
-/// Facteur qui donne à la ligne la largeur `room` : seul le texte et ses espacements en pourcentage changent.
+/// Factor that gives the line the width `room`: only the text and its percentage spacing change.
 fn fit_line(f: &Ifc, br: &Broken, w: f32, room: f32) -> Option<f32> {
     let mut text = w;
     for x in &br.li {
@@ -613,8 +641,8 @@ fn fit_cap(k: f32, grow: u8, cap: f32) -> f32 {
         (_, _) => k.max(cap).min(1.0),
     }
 }
-/// `whole` : tout grandit d'un bloc, sinon (espacements fixes) la police est prise à sa nouvelle taille.
-/// La même boîte, texte de ses lignes agrandi. Les boîtes posées dans les lignes gardent leur taille.
+/// `whole`: everything grows as a block, otherwise (fixed spacing) the font is taken at its new size.
+/// The same box, with the text of its lines enlarged. Boxes placed in the lines keep their size.
 fn fitted(b: &Bx, k: f32, whole: bool) -> Bx {
     let size = |s: &Rc<Style>| {
         let mut s = (**s).clone();
@@ -650,7 +678,7 @@ fn fitted(b: &Bx, k: f32, whole: bool) -> Bx {
     }
 }
 
-// ---------------------------------------------------------------- lignes
+// ---------------------------------------------------------------- lines
 #[derive(Clone)]
 enum LK {
     Text(bool),
@@ -673,7 +701,7 @@ struct Li {
 struct Pt {
     it: usize,
     off: usize,
-    /// Début de la suite d'une annotation coupée
+    /// Start of the rest of a broken annotation
     rt: usize,
 }
 #[derive(Clone)]
@@ -681,24 +709,24 @@ struct Snap {
     n: usize,
     w: f32,
     pt: Pt,
-    /// Le dernier morceau de texte s'arrête ici
+    /// The last piece of text stops here
     cut: Option<(usize, usize, usize)>,
     hy: bool,
     fl: usize,
     top: f32,
     pend: usize,
     placed: usize,
-    /// Coupe dans la colonne de ruby qui précède : (rang, premier caractère, début de l'annotation, morceau)
+    /// Break in the preceding ruby column: (rank, first character, start of the annotation, piece)
     ruby: Option<(usize, usize, usize, usize)>,
 }
-/// Meilleure coupe en m lignes à partir d'un point : coût, limites
+/// Best break into m lines from a point: cost, limits
 struct Seek<'a> {
     line: &'a dyn Fn(Pt, usize, bool, Option<f32>) -> Broken,
     size: &'a dyn Fn(&Broken, usize, bool) -> (f32, bool),
     cw: f32,
-    /// `text-wrap: balance` : la dernière ligne compte comme les autres
+    /// `text-wrap: balance`: the last line counts like the others
     even: bool,
-    /// Ce que coûte un trait d'union en bout de ligne
+    /// What a hyphen at the end of a line costs
     dash: f32,
     memo: Vec<((usize, usize, usize), Option<(f32, Vec<f32>)>)>,
 }
@@ -719,7 +747,7 @@ impl Seek<'_> {
         loop {
             let r = (self.line)(p, i, start, lim);
             let (w, _) = (self.size)(&r, i, start);
-            // Un flottant à côté rétrécit la ligne, pas la limite, qui se compte sur le bloc
+            // A float beside it narrows the line, not the limit, which is counted on the block
             let room = r.r - r.l;
             let side = self.cw - room;
             let d = (room - w).max(0.0).powi(2) + if hyphened(&r) { self.dash } else { 0.0 };
@@ -740,11 +768,11 @@ impl Seek<'_> {
         best
     }
 }
-/// La ligne finit-elle par un mot coupé ?
+/// Does the line end with a broken word?
 fn hyphened(r: &Broken) -> bool {
     r.li.iter().rev().find_map(|x| if let LK::Text(h) = x.k { Some(h) } else { None }) == Some(true)
 }
-/// Ce que coûte un mot seul sur la dernière ligne.
+/// What a word alone on the last line costs.
 const ALONE: f32 = 50000.0;
 struct Broken {
     li: Vec<Li>,
@@ -752,14 +780,20 @@ struct Broken {
     forced: bool,
     l: f32,
     r: f32,
-    /// Flottants posés (position, fragment) et flottants repoussés sous la ligne
+    /// Placed floats (position, fragment) and floats pushed below the line
     placed: Vec<(f32, f32, Rc<Frag>, usize)>,
     pend: Vec<usize>,
     content: bool,
-    /// Morceaux d'annotation de cette ligne : (ouverture de la colonne, début, fin)
+    /// Annotation pieces of this line: (opening of the column, start, end)
     rts: Vec<(usize, usize, usize)>,
-    /// Colonnes sans ouverture ou sans fermeture sur cette ligne : premier et dernier morceaux
+    /// Columns without an opening or a closing on this line: first and last pieces
     rcol: Vec<(usize, usize, usize)>,
+}
+impl Ifc {
+    /// Width of the text between two characters.
+    fn wd(&self, a: usize, b: usize) -> f32 {
+        (self.px[b] - self.px[a]) as f32
+    }
 }
 struct Node {
     bx: Option<B>,
@@ -775,9 +809,9 @@ pub fn cq(x: f32) -> f32 {
     ((x as f64 * 64.0 - 1e-3).ceil() / 64.0) as f32
 }
 
-/// Du début de la première boîte à la fin de la dernière, bordures ôtées.
+/// From the start of the first box to the end of the last one, borders removed.
 pub fn span_of(v: &[(Rect, [f32; 4])], wm: Wm, rtl: bool) -> Rect {
-    // Une ligne à deux sens peut couper la boîte en plusieurs morceaux
+    // A line with two directions can cut the box into several pieces
     let whole = |n: usize| {
         let at = |r: &Rect| if wm.vertical() { (r.x, r.w) } else { (r.y, r.h) };
         let o = at(&v[n].0);
@@ -798,7 +832,7 @@ pub fn span_of(v: &[(Rect, [f32; 4])], wm: Wm, rtl: bool) -> Rect {
 }
 
 impl L<'_> {
-    /// Ascendante et descendante du texte, selon la ligne de base du sens d'écriture.
+    /// Ascent and descent of the text, according to the baseline of the writing mode.
     pub fn fmet(&self, st: &Style) -> (f32, f32) {
         let f = self.f.primary(st);
         base_of(st, f.asc, f.desc)
@@ -813,11 +847,11 @@ impl L<'_> {
             Lh::Px(v) => (v * 64.0).round() / 64.0,
         }
     }
-    /// Avec l'interligne.
+    /// With the line gap.
     pub fn lead(&self, st: &Style) -> (f32, f32) {
         let (a, d) = self.fmet(st);
         if st.text_fit.0 == 9 && st.line_height == Lh::Normal {
-            // Chromium garde l'interligne entier sous le texte, et en ajoute la moitié au-dessus
+            // Chromium keeps the whole line gap under the text, and adds half of it above
             let g = self.lh(st) - a - d;
             return (a + (g / 2.0 + 0.01).floor(), d + g);
         }
@@ -837,6 +871,7 @@ impl L<'_> {
             d.ctl.push(c)
         }
         d.go(&b.kids);
+        d.trim();
         let mut f = d.f;
         self.levels(b, &mut f);
         self.shape_all(&mut f);
@@ -864,7 +899,7 @@ impl L<'_> {
             lv.push(info.levels[o].number());
             o += c.len_utf8()
         }
-        // Un caractère qui ouvre un sens d'écriture va avec le texte qui le suit
+        // A character that opens a writing direction goes with the text that follows it
         for i in (0..lv.len().saturating_sub(1)).rev() {
             if matches!(f.tx[i], '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}') {
                 lv[i] = lv[i + 1]
@@ -892,7 +927,7 @@ impl L<'_> {
             } else {
                 let mut lev = lv.get(it.a).copied().unwrap_or(base);
                 if it.k == IK::Oof {
-                    // Sans caractère à lui, il suit ses voisins s'ils sont d'accord, sinon la boîte isolée autour, ou le paragraphe
+                    // Without a character of its own, it follows its neighbours if they agree, otherwise the isolated box around, or the paragraph
                     let mut u = up;
                     while u != NO && out[u].st.ubidi == UBidi::Normal {
                         u = out[u].up
@@ -916,7 +951,7 @@ impl L<'_> {
                 i += 1;
                 continue;
             }
-            // Regroupe les morceaux voisins de même police
+            // Groups neighbouring pieces with the same font
             let mut run = vec![i];
             let mut j = i + 1;
             while j < f.it.len() {
@@ -975,10 +1010,10 @@ impl L<'_> {
         f.px.push(0.0);
         for a in adv {
             s += a as f64;
-            f.px.push(s as f32)
+            f.px.push(s)
         }
     }
-    /// Petit blanc entre un idéogramme et une lettre ou un chiffre, même d'un élément à l'autre.
+    /// Small space between an ideograph and a letter or digit, even from one element to another.
     fn autospace(&self, f: &mut Ifc, adv: &mut [f32]) {
         let on: Vec<usize> = (0..f.it.len()).filter(|i| f.it[*i].k == IK::Text && f.it[*i].b > f.it[*i].a).collect();
         if !on.iter().any(|i| f.it[*i].st.autospace) {
@@ -1004,7 +1039,7 @@ impl L<'_> {
                     continue;
                 }
                 let e = f.it[pi].st.font_size.min(f.it[i].st.font_size) / 8.0;
-                // Le blanc va du côté de la lettre écrite de gauche à droite
+                // The space goes on the side of the letter written from left to right
                 let ltr = f.it[pi].lev % 2 == 0;
                 if ltr || f.it[i].lev % 2 == 1 {
                     let g = Rc::make_mut(&mut f.it[pi].gl);
@@ -1027,7 +1062,7 @@ impl L<'_> {
             }
         }
     }
-    /// Glyphes d'un morceau, avec l'espacement des lettres et des mots.
+    /// Glyphs of a piece, with letter and word spacing.
     pub fn glyphs(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool) -> Vec<Glyph> {
         let mut g = self.f.shape(tx, a, b, st, rtl);
         let (ls, ws) = (st.letter.raw(st.font_size), st.word.raw(st.font_size));
@@ -1036,7 +1071,7 @@ impl L<'_> {
             for i in 0..n {
                 let c = tx[g[i].cl as usize];
                 let last = i + 1 == n || g[i + 1].cl != g[i].cl;
-                // Ni dans un groupe de caractères, ni entre des lettres liées
+                // Neither within a cluster of characters, nor between joined letters
                 let next = if rtl { i.checked_sub(1) } else { Some(i + 1) }.and_then(|j| g.get(j)).filter(|x| x.cl != g[i].cl);
                 let held = next.is_some_and(|x| joins(tx[x.cl as usize])) || cursive(c);
                 if last && ls != 0.0 && !invisible(c) && !held {
@@ -1064,7 +1099,7 @@ impl L<'_> {
                 ci[c] = i
             }
         }
-        // Style de l'élément qui contient chaque atome
+        // Style of the element that contains each atom
         let own = |i: usize| -> Option<&Rc<Style>> {
             let it = &f.it[i];
             match it.k {
@@ -1084,7 +1119,7 @@ impl L<'_> {
         if keys.is_empty() {
             keys.push((LineBreak::Auto, WordBreak::Normal, false))
         }
-        // Des caractères combinés se coupent comme leur texte
+        // Combined characters break like their text
         let mut tx = f.tx.clone();
         for it in f.it.iter().filter(|i| i.k == IK::Atom && i.bx.src.1 == u32::MAX) {
             if let Some(K::Text(t)) = it.bx.kids.first().map(|k| &k.k) {
@@ -1119,7 +1154,7 @@ impl L<'_> {
                     _ => W::Normal,
                 });
                 op.content_locale = Some(&loc);
-                // Le dictionnaire d'ICU coupe comme Chromium, sauf en khmer où le modèle appris est plus proche
+                // The ICU dictionary breaks like Chromium, except in Khmer where the learned model is closer
                 let khmer = tx.iter().any(|c| ('\u{1780}'..='\u{17ff}').contains(c));
                 let sg = if khmer { icu_segmenter::LineSegmenter::new_auto(op) } else { icu_segmenter::LineSegmenter::new_dictionary(op) };
                 for p in sg.segment_str(&s) {
@@ -1138,12 +1173,12 @@ impl L<'_> {
                 }
             }
         }
-        // Un atome qui n'est ni du ruby ni un caractère
+        // An atom that is neither ruby nor a character
         let atom = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Atom && f.it[ci[i]].bx.src.1 != u32::MAX && f.it[ci[i]].bx.st.display != Disp::RubyText;
         for i in 1..n {
             let (p, c) = (tx[i - 1], tx[i]);
             let e = |i: usize| if ci[i] == NO { None } else { own(ci[i]) };
-            // Entre deux boîtes en ligne, la boîte commune décide aussi
+            // Between two inline boxes, the common box also decides
             let common = || {
                 let (mut a, b) = (f.it[ci[i - 1]].up, f.it[ci[i]].up);
                 loop {
@@ -1163,7 +1198,7 @@ impl L<'_> {
             let st = match e(i - 1).or_else(|| e(i)) {
                 Some(s) => s,
                 None => {
-                    // Entre deux atomes du bloc lui-même
+                    // Between two atoms of the block itself
                     f.brk[i] = u8::from(!root.nowrap);
                     continue;
                 }
@@ -1185,13 +1220,13 @@ impl L<'_> {
             } else if st.line_break != LineBreak::Anywhere && ('!'..='~').contains(&p) && ('!'..='~').contains(&c) {
                 if st.word_break == WordBreak::BreakAll { ascii_break_all(p, c) } else { ascii_break(i.checked_sub(2).map(|j| tx[j]), p, c) }
             } else if atom(i - 1) || atom(i) {
-                // Une boîte se sépare de tout, sauf des caractères qui collent
+                // A box separates from everything, except sticky characters
                 let o = if atom(i) { p } else { c };
                 atom(i - 1) && atom(i) || !(matches!(o, '\u{2060}' | '\u{feff}' | '\u{200d}' | '\u{202f}' | '\u{2007}' | '\u{2011}' | '\u{34f}') || joins(o))
             } else if st.line_break == LineBreak::Anywhere {
                 f.gb[i]
             } else if matches!(p, '\u{201d}' | '\u{2019}') && i > 1 && wide(tx[i - 2]) && wide(c) && !keep() || matches!(c, '\u{201c}' | '\u{2018}') && wide(p) && i + 1 < n && wide(tx[i + 1]) && !keep() {
-                // Guillemets entourés d'idéogrammes
+                // Quotes surrounded by ideographs
                 true
             } else {
                 maps[k()][i]
@@ -1203,10 +1238,10 @@ impl L<'_> {
                 }
             }
         }
-        // Césure automatique
+        // Automatic hyphenation
         let mut i = if f.it.iter().any(|t| t.st.hyphens == Hyphens::Auto) { 0 } else { n };
         while i < n {
-            // Un mot : entre deux coupes ordinaires, sans la ponctuation autour
+            // A word: between two ordinary breaks, without the punctuation around
             let mut e = i + 1;
             while e < n && f.brk[e] != 1 && !matches!(f.tx[e], ' ' | '\n') {
                 e += 1
@@ -1238,7 +1273,7 @@ impl L<'_> {
                 f.brk[i] = 1
             }
         }
-        // Une coupe devant les marques d'isolement d'une boîte se fait devant le caractère qui suit
+        // A break before the isolation marks of a box is made before the character that follows
         for i in 1..n {
             if f.brk[i] == 1 && ci[i] != NO && matches!(f.it[ci[i]].k, IK::Open | IK::Close) {
                 f.brk[i] = 0;
@@ -1246,7 +1281,7 @@ impl L<'_> {
             }
         }
         if f.ruby {
-            // Une base ne se sépare pas de son annotation
+            // A base does not separate from its annotation
             for j in 0..f.it.len() {
                 if f.it[j].k == IK::Close && annot(&f.it[j].bx).is_some() {
                     let n = f.it[j].up;
@@ -1271,7 +1306,7 @@ impl L<'_> {
                 }
             }
         }
-        // Japonais coupé par groupes de mots : les autres coupes ne servent que si un groupe ne tient pas
+        // Japanese broken by word groups: the other breaks are only used if a group does not fit
         let phrase = |i: usize| ci[i] != NO && f.it[ci[i]].k == IK::Text && f.it[ci[i]].st.word_break == WordBreak::AutoPhrase;
         if (0..n).any(phrase) {
             let ja = (0..n).any(|i| phrase(i) && f.it[ci[i]].st.lang.starts_with("ja"));
@@ -1288,20 +1323,20 @@ impl L<'_> {
         f.phrase = f.brk.iter().any(|b| *b > 2)
     }
 
-    /// Largeur d'un morceau de texte coupé en a et b, comme `piece`.
+    /// Width of a piece of text cut at a and b, like `piece`.
     fn piece_w(&self, f: &Ifc, it: &It, a: usize, b: usize) -> f32 {
         if a >= b || a == it.a && b == it.b || !((a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b])) || !f.asp.is_empty() {
             return self.piece(f, it, a, b).1;
         }
         within(it, a, b).iter().map(|x| x.adv).sum()
     }
-    /// Glyphes et largeur d'un morceau de texte coupé en a et b.
+    /// Glyphs and width of a piece of text cut at a and b.
     fn piece(&self, f: &Ifc, it: &It, a: usize, b: usize) -> (Rc<Vec<Glyph>>, f32) {
         if a >= b {
             return (Rc::default(), 0.0);
         }
         if a == it.a && b == it.b {
-            return (it.gl.clone(), f.px[b] - f.px[a]);
+            return (it.gl.clone(), f.wd(a, b));
         }
         let safe = (a == it.a || !f.uns[a]) && (b == it.b || !f.uns[b]);
         let mut g: Vec<Glyph> = if safe {
@@ -1324,13 +1359,13 @@ impl L<'_> {
             Some(s) => s.chars().collect(),
             None => vec![if self.f.primary(st).face.gid(0x2010).is_some() { '\u{2010}' } else { '-' }],
         };
-        // Sans l'espacement des lettres
+        // Without letter spacing
         let mut g = self.f.shape(&t, 0, t.len(), st, t.iter().any(|c| rtl_char(*c)));
         g.shrink_to_fit();
         let w = g.iter().map(|x| x.adv).sum();
         (t, g, w)
     }
-    /// Taille prise à l'élément, largeur d'une espace prise au bloc.
+    /// Size taken from the element, width of a space taken from the block.
     fn tab(&self, own: &Style, st: &Style, x: f32) -> f32 {
         let f = self.f.primary(st);
         let sp = f.face.gid(32).map(|g| f.face.adv(g) * f.size).unwrap_or_else(|| self.f.shape(&[' '], 0, 1, st, false).iter().map(|g| g.adv).sum()) + st.letter.raw(st.font_size) + st.word.raw(st.font_size);
@@ -1373,8 +1408,8 @@ impl L<'_> {
     #[allow(clippy::too_many_arguments)]
     fn brkline(&self, b: &Bx, f: &Ifc, start: Pt, indent: f32, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y: f32, h: f32, limit: Option<f32>, fixed: &[(f32, f32, Rc<Frag>, usize)]) -> Broken {
         let mut o = self.brkraw(b, f, start, indent, cw, hdef, bfc, x0, y, h, limit, fixed);
-        // `box-decoration-break: clone` : ce qui reste ouvert se ferme en bout de ligne, avec ses bords
-        // (Chromium ne leur réserve pas de place : ils peuvent dépasser)
+        // `box-decoration-break: clone`: what stays open closes at the end of the line, with its edges
+        // (Chromium does not reserve room for them: they can stick out)
         if !f.ruby && f.it.iter().any(|t| t.k == IK::Open && t.st.box_deco_clone) {
             let mut open = vec![];
             for x in &o.li {
@@ -1401,15 +1436,15 @@ impl L<'_> {
         let before = (f.phrase && !f.loose.get()).then(|| bfc.clone());
         let (l, r) = bfc.bounds(y, h, x0, x0 + cw);
         let mut o = Broken { li: vec![], next: None, forced: false, l, r, placed: vec![], pend: vec![], content: false, rts: vec![], rcol: vec![] };
-        // La limite (text-wrap: balance) rétrécit le bloc, flottants compris
+        // The limit (text-wrap: balance) narrows the block, floats included
         let lim = |o: &Broken| o.r - o.l - limit.map_or(0.0, |w| (cw - w).max(0.0)) - indent + 0.0158;
         let mut w = 0f32;
         let mut i = start.it;
         let mut off = start.off;
         let mut best: Option<Snap> = None;
         let mut over = false;
-        // Boîtes ouvertes depuis le dernier contenu, et si l'une a un bord
-        let mut opened = false;
+        // Boxes opened since the last content, and whether one has an edge
+        let mut opened = 0;
         let mut edged = false;
         macro_rules! snap {
             ($pt:expr) => {
@@ -1417,7 +1452,7 @@ impl L<'_> {
             };
         }
         if start != (Pt { it: 0, off: 0, rt: 0 }) && !f.ruby && start.it < f.it.len() {
-            // Boîtes ouvertes plus haut : les clonées reprennent leur bord de début
+            // Boxes opened further up: cloned ones take their start edge again
             let mut up = vec![];
             let mut u = f.it[start.it].up;
             while u != NO {
@@ -1462,13 +1497,13 @@ impl L<'_> {
             }
             o
         };
-        // Colonnes de ruby ouvertes (rang sur la ligne, largeur avant), et place à la fin de la dernière
+        // Open ruby columns (rank on the line, width before), and place at the end of the last one
         let mut cols: Vec<(usize, f32)> = vec![];
         let mut tail: Option<(&B, f32)> = None;
         let mut tab = 0.0;
-        // Colonne de ruby entière sur cette ligne, mais qui peut se couper si la suite ne tient pas
+        // Ruby column that is whole on this line, but can break if what follows does not fit
         let mut whole: Option<Snap> = None;
-        // Suite d'une colonne coupée à la ligne d'avant
+        // Rest of a column broken on the previous line
         if let Some(c) = f.rcut.iter().find(|c| c.0 < i && i <= c.1) {
             let e = self.ifc(annot(&f.it[c.0].bx).unwrap()).tx.len();
             o.rts.push((c.0, start.rt, e));
@@ -1480,7 +1515,7 @@ impl L<'_> {
             }
             whole = Some(Snap { ruby: f.rcut.iter().position(|x| x.0 == c.0).map(|n| (n, off.max(f.it[i].a), start.rt, i)), ..snap!(start) })
         }
-        // Seulement un morceau de cette annotation
+        // Only a piece of this annotation
         let stop = self.rt_part.get().filter(|p| p.0 == b.id).map_or(usize::MAX, |p| p.2);
         while i < f.it.len() {
             let it = &f.it[i];
@@ -1521,7 +1556,7 @@ impl L<'_> {
                     let e = self.edge(it, cw);
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: e, k: LK::Open });
                     w += e;
-                    opened = true;
+                    opened += 1;
                     edged |= e != 0.0;
                 }
                 IK::Close => {
@@ -1550,7 +1585,7 @@ impl L<'_> {
                                 w += d - self.overhang(rt, a, self.near(f, o.li[..n].iter().rev(), true));
                                 tail = Some((rt, z));
                                 if w > lim(&o) {
-                                    // La fin peut encore déborder sur le texte qui suit
+                                    // The end can still overflow onto the text that follows
                                     let more = self.overhang(rt, z, self.ahead(b, f, i + 1, 0, w + indent));
                                     if w - more > lim(&o) {
                                         if let Some(s) = best.take() {
@@ -1561,7 +1596,7 @@ impl L<'_> {
                                 }
                             }
                             o.content = true;
-                            opened = false;
+                            opened = 0;
                             edged = false;
                             if let Some(s) = whole.take().filter(|_| f.bk(it.a) == 0) {
                                 let (c, p, r, _) = s.ruby.unwrap();
@@ -1572,17 +1607,19 @@ impl L<'_> {
                             }
                         }
                     }
-                    if !opened {
+                    // An empty box stays with what precedes it
+                    opened = if opened > 0 { opened - 1 } else { 0 };
+                    if opened == 0 {
                         cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                     }
                 }
                 IK::Oof => {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: 0.0, k: LK::Oof });
-                    // Après une coupe possible, il reste sur sa ligne avec les boîtes qui l'entourent
+                    // After a possible break, it stays on its line with the boxes around it
                     if o.content && f.bk(it.a) == 1 && !edged {
-                        opened = false
+                        opened = 0
                     }
-                    if !opened {
+                    if opened == 0 {
                         cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                     }
                 }
@@ -1596,14 +1633,14 @@ impl L<'_> {
                     let s = sides(b.st.wm);
                     let fw = self.layout_new(k, &c).is(b.st.wm) + ma[s[1]] + ma[s[3]];
                     let empty = !o.content && w == 0.0;
-                    // Les espaces de fin de ligne ne comptent pas
+                    // Spaces at the end of the line do not count
                     let mut sp = 0.0;
                     if let Some(Li { it: t, b: z, k: LK::Text(_), .. }) = o.li.last() {
                         let mut e = *z;
                         while e > f.it[*t].a && soft(&f.it[*t].st, f.tx[e - 1]) {
                             e -= 1
                         }
-                        sp = f.px[*z] - f.px[e]
+                        sp = f.wd(e, *z)
                     }
                     if o.pend.is_empty() && (empty || w - sp + fw <= lim(&o)) {
                         let (x, fy, fr) = self.float(k, &b.st, cw, hdef, bfc, x0, y, self.line_fr.get());
@@ -1614,7 +1651,7 @@ impl L<'_> {
                     } else {
                         o.pend.push(i)
                     }
-                    if !opened {
+                    if opened == 0 {
                         cand = Snap { pt: Pt { it: i + 1, off: 0, rt: 0 }, ..snap!(start) }
                     }
                 }
@@ -1650,7 +1687,7 @@ impl L<'_> {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: aw, k: LK::Atom(fr, ma) });
                     w += aw;
                     o.content = true;
-                    opened = false;
+                    opened = 0;
                     edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
@@ -1670,7 +1707,7 @@ impl L<'_> {
                     o.li.push(Li { it: i, a: it.a, b: it.b, w: tw, k: LK::Tab });
                     w += tw;
                     o.content = true;
-                    opened = false;
+                    opened = 0;
                     edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
@@ -1682,7 +1719,7 @@ impl L<'_> {
                             a += 1
                         }
                         if a == it.b {
-                            if !opened {
+                            if opened == 0 {
                                 cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                             }
                             i += 1;
@@ -1712,16 +1749,16 @@ impl L<'_> {
                             while te > cur && matches!(f.tx[te - 1], ' ' | '\u{1680}' | '\u{3000}') && (te > cur + 1 || f.tx[te - 1] == ' ') && !(f.tx[te - 1] != ' ' && st.ws != WsCollapse::Collapse && false) {
                                 te -= 1
                             }
-                            // Fin d'élément : l'espace pend seulement si la ligne peut couper après
+                            // End of an element: the space only hangs if the line can break after it
                         }
-                        let tw = cq(f.px[te] - f.px[a] - if te < it.b { f.asp.iter().find(|s| s.0 == te).map_or(0.0, |s| s.1) } else { 0.0 });
+                        let tw = cq(f.wd(a, te) - if te < it.b { f.asp.iter().find(|s| s.0 == te).map_or(0.0, |s| s.1) } else { 0.0 });
                         let av = lim(&o);
                         if w + tw > av && !over && (te > cur || !hang) {
                             if let Some(s) = best.take() {
                                 return done(o, s, bfc, self);
                             }
                             if let Some(z) = before {
-                                // Un groupe de mots ne tient pas : la ligne reprend avec les coupes ordinaires
+                                // A word group does not fit: the line starts over with ordinary breaks
                                 *bfc = z;
                                 f.loose.set(true);
                                 let o = self.brkline(b, f, start, indent, cw, hdef, bfc, x0, y, h, limit, fixed);
@@ -1730,14 +1767,14 @@ impl L<'_> {
                             }
                             let any = !st.nowrap && (st.ov_wrap != OvWrap::Normal || st.word_break == WordBreak::BreakWord || st.line_break == LineBreak::Anywhere);
                             if any {
-                                // Coupe dans le mot
+                                // Break inside the word
                                 let mut c = cur;
                                 let mut g = cur;
                                 for p in cur + 1..te.max(cur + 1) {
                                     if !f.gb[p] {
                                         continue;
                                     }
-                                    let pw = if f.uns[p] { self.piece_w(f, it, a, p) } else { f.px[p] - f.px[a] };
+                                    let pw = if f.uns[p] { self.piece_w(f, it, a, p) } else { f.wd(a, p) };
                                     if w + cq(pw) > av {
                                         break;
                                     }
@@ -1749,7 +1786,7 @@ impl L<'_> {
                                     if o.content && cur == a {
                                         return done(o, cand, bfc, self);
                                     }
-                                    // Au moins un caractère par ligne
+                                    // At least one character per line
                                     c = (cur + 1..=it.b).find(|p| f.gb[*p]).unwrap_or(it.b)
                                 }
                                 if c < it.b {
@@ -1770,7 +1807,7 @@ impl L<'_> {
                             }
                             continue;
                         }
-                        let sw = w + cq(f.px[e] - f.px[a]);
+                        let sw = w + cq(f.wd(a, e));
                         if !hy || sw + self.hyphen(st).2 <= av || best.is_none() {
                             best = Some(Snap { cut: Some((i, a, e)), w: sw, hy, pt: Pt { it: i, off: e, rt: 0 }, ..snap!(start) })
                         }
@@ -1778,11 +1815,11 @@ impl L<'_> {
                             return done(o, best.unwrap(), bfc, self);
                         }
                     }
-                    let tw = cq(if a == it.a { f.px[it.b] - f.px[a] } else { self.piece_w(f, it, a, it.b) });
+                    let tw = cq(if a == it.a { f.wd(a, it.b) } else { self.piece_w(f, it, a, it.b) });
                     o.li.push(Li { it: i, a, b: it.b, w: tw, k: LK::Text(false) });
                     w += tw;
                     o.content = true;
-                    opened = false;
+                    opened = 0;
                     edged = false;
                     cand = snap!(Pt { it: i + 1, off: 0, rt: 0 })
                 }
@@ -1793,7 +1830,7 @@ impl L<'_> {
         o
     }
 
-    /// Met en page toutes les lignes d'un bloc. Rend (hauteur, lignes de base).
+    /// Lays out all the lines of a block. Returns (height, baselines).
     #[allow(clippy::too_many_arguments)]
     pub fn lines(&self, b: &Bx, cw: f32, hdef: Option<f32>, bfc: &mut Bfc, x0: f32, y0: f32, frag: Option<(f32, f32)>, start: f32, top: f32, trim: (bool, bool), ctrim: (bool, bool), asm: &mut Asm) -> (f32, Option<(f32, f32)>) {
         let f0 = self.ifc(b);
@@ -1808,7 +1845,7 @@ impl L<'_> {
             pt.it = f0.it.iter().position(|t| t.k == IK::Text && t.b > a).unwrap_or(0);
             pt.off = a
         }
-        // La suite d'une boîte en ligne coupée par un bloc n'est plus la première ligne
+        // The rest of an inline box split by a block is no longer the first line
         let cont = b.anon && b.kids.first().is_some_and(|k| k.shell.is_some() && !k.edges.0);
         let mut first = !cont;
         let mut after_forced = true;
@@ -1816,17 +1853,17 @@ impl L<'_> {
         let mut oofs: Vec<(f32, f32, Oof)> = vec![];
         let mut floats: Vec<(usize, Vec<(usize, bool)>)> = vec![];
         let v0 = asm.v.len();
-        // Équilibrage : largeur la plus petite qui garde le même nombre de lignes
+        // Balancing: smallest width that keeps the same number of lines
         let balanced = matches!(st.wrap_style, WrapStyle::Balance) && !st.nowrap;
         let limit = if balanced { self.balance(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0) } else { None };
         let even = if balanced { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first, true) } else { vec![] };
         let limit = limit.filter(|_| even.is_empty());
         let pretty = if !even.is_empty() { even } else if matches!(st.wrap_style, WrapStyle::Pretty) && !st.nowrap { self.pretty(b, &f0, f1.as_ref(), cw, hdef, bfc, x0, y0, first, false) } else { vec![] };
-        // `text-fit` : sans effet à côté d'un flottant
+        // `text-fit`: no effect beside a float
         let fit = Some(st.text_fit).filter(|t| t.0 > 0 && !f0.it.iter().any(|i| i.k == IK::Float) && bfc.bounds(y0, 1.0, x0, x0 + cw) == (x0, x0 + cw));
         let mut all = 1.0;
         if let Some((grow, 0, _)) = fit {
-            // Un seul facteur : celui de la ligne la plus large
+            // A single factor: that of the widest line
             let mut widest: Option<f32> = None;
             let (mut p, mut bfc) = (pt, bfc.clone());
             let mut n = 0;
@@ -1851,7 +1888,7 @@ impl L<'_> {
         let mut clr = f32::MIN;
         let mut stop = None;
         let mut lines = 0;
-        // Lettrine qui dépasse au-dessus de la première ligne : le texte descend
+        // Drop cap that sticks out above the first line: the text moves down
         fn raise(b: &Bx) -> Option<(f32, f32)> {
             for k in &b.kids {
                 if k.letter {
@@ -1867,9 +1904,9 @@ impl L<'_> {
             None
         }
         let cap = raise(b);
-        // Elle passe sous les lettrines d'avant, avec sa ligne
+        // It goes below the previous drop caps, with its line
         let lift = cap.map_or(0.0, |c| c.0 + bfc.caps(None).map_or(0.0, |v| (v - y0 - y).max(0.0)));
-        // Place laissée par les flottants, dans le sens de la ligne
+        // Room left by the floats, in the direction of the line
         let room = |br: &Broken| if st.rtl() { (cw - (br.r - x0), cw - (br.l - x0)) } else { (br.l - x0, br.r - x0) };
         loop {
             let f: &Rc<Ifc> = if first { f1.as_ref().unwrap_or(&f0) } else { &f0 };
@@ -1879,7 +1916,7 @@ impl L<'_> {
                 let on = if *each { after_forced } else { first };
                 if on != *hanging { l.get(cw) } else { 0.0 }
             };
-            // Elle a déjà pris le retrait
+            // It has already taken the indent
             let ind = if first && cap.is_some() { 0.0 } else { ind };
             let limit = pretty.iter().find(|p| p.0 == turn).map(|p| p.1).or(limit);
             turn += 1;
@@ -1888,7 +1925,7 @@ impl L<'_> {
             let mut tries = 0;
             let mut closer = false;
             let mut save = bfc.clone();
-            // Flottants du début de ligne, posés avant que la ligne ne descende
+            // Floats at the start of the line, placed before the line moves down
             let mut fixed: Vec<(f32, f32, Rc<Frag>, usize)> = vec![];
             let mut big: Option<Rc<Style>> = None;
             let (br, line) = loop {
@@ -1914,7 +1951,7 @@ impl L<'_> {
                         for x in &mut br.li {
                             if matches!(x.k, LK::Text(_)) && x.b > x.a {
                                 let it = &f2.it[x.it];
-                                x.w = cq(if x.a == it.a && x.b == it.b { f2.px[x.b] - f2.px[x.a] } else { self.piece_w(f2, it, x.a, x.b) })
+                                x.w = cq(if x.a == it.a && x.b == it.b { f2.wd(x.a, x.b) } else { self.piece_w(f2, it, x.a, x.b) })
                             }
                         }
                         let root = if first { b2.fl.clone().unwrap_or(b2.st.clone()) } else { b2.st.clone() };
@@ -1928,10 +1965,10 @@ impl L<'_> {
                 }
                 let narrow = br.l > x0 + 0.01 || br.r < x0 + cw - 0.01;
                 if narrow && cw > 0.0 && !st.nowrap && br.content && line.w + ind > br.r - br.l + 0.02 {
-                    // Rien ne tient à côté des flottants : descendre
+                    // Nothing fits beside the floats: move down
                     if let Some(mut n) = bfc.next(ly) {
                         {
-                            // Le long d'un contour, passer d'un coup les hauteurs où cela ne tient pas non plus
+                            // Along a shape, skip at once the heights where it does not fit either
                             while let (true, Some(m)) = ({
                                 let (l, r) = bfc.bounds(n, line.h, x0, x0 + cw);
                                 (l > x0 + 0.01 || r < x0 + cw - 0.01) && line.w + ind > r - l + 0.02
@@ -1957,7 +1994,7 @@ impl L<'_> {
                         }
                     }
                 }
-                // Le long d'un contour, une ligne plus basse que la hauteur essayée se rapproche
+                // Along a shape, a line lower than the height tried moves closer
                 if br.content && tall < h && !closer && bfc.fl.iter().any(|f| f.shape.is_some()) {
                     closer = true;
                     h = tall;
@@ -1967,13 +2004,13 @@ impl L<'_> {
             };
             let mut lh = line.h;
             if br.content || line.h > 0.0 {
-                // Un ruby qui dépasse prend d'abord la place au-dessus
+                // A ruby that sticks out first takes the room above
                 let over = cap.map_or(0.0, |c| (line.asc - c.1).max(0.0));
                 y = ly - y0 + if first && br.content { (lift - over).max(0.0) } else { 0.0 }
             }
             let mut low = 0.0;
             if br.content && lh > 0.0 {
-                // L'annotation prend d'abord la place laissée au-dessus, puis la ligne descend
+                // The annotation first takes the room left above, then the line moves down
                 if let (Some(fr), true) = (frag, line.ann.is_some() || line.dots.is_some()) {
                     let s = line.sink(bfc, y0, y);
                     let all = s + lh.max(line.ann.map_or(0.0, |a| a.1));
@@ -1990,14 +2027,14 @@ impl L<'_> {
                 }
                 let at = y0 + y;
                 bfc.ann.0 = bfc.ann.0.max(at + line.em.1);
-                // L'interligne sous le texte reste libre
+                // The line spacing under the text stays free
                 let free = (line.h - line.asc - self.fmet(st).1).max(0.0);
                 bfc.low = bfc.low.max(at + line.h - free);
                 if let Some(a) = line.ann.filter(|a| a.1 > line.em.1) {
                     bfc.ann.1 = Some(at + a.1)
                 }
             }
-            // Rognage du haut et du bas de cette ligne
+            // Trimming of the top and bottom of this line
             let (hi, lo) = (line.asc - self.trim_edge(big.as_ref().unwrap_or(&lst), wm != Wm::Vlr), line.h - line.asc - self.trim_edge(big.as_ref().unwrap_or(st), wm == Wm::Vlr));
             let mut cut = trim.0 && base.is_none() && lh > 0.0;
             let mut z = f32::MAX;
@@ -2011,7 +2048,7 @@ impl L<'_> {
                     let n = lb.1.len();
                     let must = lb.0.contains(&n) && crate::brk::within(fr, y) > 0.0;
                     let y1 = y;
-                    // Descendue sous ses annotations tout en haut d'une colonne, elle y reste
+                    // Moved below its annotations at the very top of a column, it stays there
                     let held = low > 0.0 && line.ann.is_some() && crate::brk::within(fr, y - low) == 0.0;
                     let push = lh > 0.0 && !held && Self::crosses((fr.0, fr.1), y, lh);
                     if push || must {
@@ -2031,7 +2068,7 @@ impl L<'_> {
                     lb.1.push(at)
                 }
             }
-            // Une première ligne agrandie (ruby) descend la lettrine avec sa ligne de base
+            // An enlarged first line (ruby) moves the drop cap down with its baseline
             let sunk = cap.filter(|_| first && br.content).map_or(0.0, |c| (line.asc - c.1 - lift).max(0.0) + low);
             if sunk > 0.0 {
                 for f in bfc.fl.iter_mut().rev().filter(|f| f.cap).take(1) {
@@ -2039,7 +2076,7 @@ impl L<'_> {
                     f.y1 += sunk
                 }
             }
-            // Les flottants suivent le texte rogné
+            // The floats follow the trimmed text
             let up = if cut { hi } else if trim.1 && !br.content && br.next.is_none() { last_trim } else { 0.0 };
             if up != 0.0 {
                 let n = bfc.fl.len();
@@ -2057,7 +2094,7 @@ impl L<'_> {
                 }
                 asm.v.push((start + i, top + fy - y0, fr.clone()))
             }
-            // Rognage du haut de la première ligne
+            // Trimming of the top of the first line
             let mut shift = 0.0;
             if cut {
                 shift = hi;
@@ -2075,7 +2112,7 @@ impl L<'_> {
                 } else {
                     (start + if st.rtl() { cw - x } else { x }, top + y - shift)
                 };
-                // Sa place statique est haute d'une ligne
+                // Its static place is one line high
                 let p = if ay > 0 { (p.0, p.1 + self.lh(&bx.st) * ay as f32 / 2.0) } else { p };
                 oofs.push((p.0, p.1, Oof { bx, x: 0.0, y: 0.0, ax, ay, inl, wm, dir: st.dir, area: None, safe: Default::default() }))
             }
@@ -2097,7 +2134,7 @@ impl L<'_> {
                 asm.v.push((start, top + y, Rc::new(line_f)))
             }
             y = (y + frag.map(|fr| crate::brk::taken(fr, y, lh)).unwrap_or(lh)).min(z);
-            // Flottants qui ne tenaient pas sur la ligne
+            // Floats that did not fit on the line
             for p in &br.pend {
                 let k = &f.it[*p].bx;
                 let (x, fy, fr) = self.float(k, st, cw, hdef, bfc, x0, y0 + y, frag.map(|f| (f.0, f.1 - y0)));
@@ -2130,7 +2167,7 @@ impl L<'_> {
                     self.clamp.set(Some(c));
                     if c == 0 {
                         if self.clamp_dots.get() {
-                            // Dernière ligne visible : points de suspension
+                            // Last visible line: ellipsis
                             if let Some(l) = asm.v.pop() {
                                 let mut fr = Rc::try_unwrap(l.2).unwrap_or_else(|f| Rc::try_unwrap(dup(&f)).ok().unwrap());
                                 self.ellipsis(b, &mut fr, room(&br), "\u{2026}", true);
@@ -2150,7 +2187,7 @@ impl L<'_> {
             y = (y - last_trim).max(clr)
         }
         if let (Some(z), true) = (bfc.ann.1, f0.ruby && bfc_root(b)) {
-            // Annotation sous la dernière ligne : elle prend d'abord la marge intérieure
+            // Annotation under the last line: it first takes the padding
             let s = sides(wm)[if wm == Wm::Vlr { 0 } else { 2 }];
             y = y.max(z - y0 - st.padding[s].get(cw))
         }
@@ -2158,7 +2195,7 @@ impl L<'_> {
             strips(&mut asm.v[v0..], wm, st.dir)
         }
         for (i, bb, o) in oofs {
-            // Un positionné dans une boîte en ligne positionnée se cale sur elle
+            // A positioned box in a positioned inline box is aligned on it
             let (x, y) = Asm::phys(wm, st.dir, i, bb, 0.0, 0.0, 0.0, 0.0);
             let mut o2 = o.clone();
             o2.x = x;
@@ -2174,7 +2211,7 @@ impl L<'_> {
             }
             asm.oof.push((i, bb, o))
         }
-        // Ceux d'un flottant passent par les boîtes en ligne qui le contiennent
+        // Those of a float go through the inline boxes that contain it
         for (n, inl) in floats {
             let Some((li, lb, mut fr)) = asm.v.get(n).cloned() else { continue };
             if inl.is_empty() || fr.oof.borrow().is_empty() {
@@ -2191,7 +2228,7 @@ impl L<'_> {
                 }
             }
         }
-        // Et ceux que contiennent les blocs posés dans les lignes
+        // And those contained by the blocks placed in the lines
         for n in v0..asm.v.len() {
             let (li, lb, f) = asm.v[n].clone();
             if !matches!(f.k, FK::Line) || f.oof.borrow().is_empty() {
@@ -2207,7 +2244,7 @@ impl L<'_> {
         }
         stop.unwrap_or((y, base))
     }
-    /// Pose un positionné (place physique) dans la boîte en ligne qui le contient. Faux si elle n'est pas ici.
+    /// Places a positioned box (physical place) in the inline box that contains it. False if it is not here.
     #[allow(clippy::too_many_arguments)]
     fn in_inline(&self, asm: &mut Asm, v0: usize, o: &Oof, st: &Rc<Style>, cw: f32, hdef: Option<f32>, frag: Option<(f32, f32)>) -> bool {
         let (wm, dir) = (st.wm, st.dir);
@@ -2221,7 +2258,7 @@ impl L<'_> {
         let Some(r) = self.absolute(o, rect, &ist, &seen) else { return true };
         let (x, y, k) = self.oof_brk(o, rect, wm, 0.0, frag, r);
         let (x, y) = (x + rel.0, y + rel.1);
-        // Retour en coordonnées logiques (la conversion est son propre inverse)
+        // Back to logical coordinates (the conversion is its own inverse)
         let (wi, wb) = (k.is(wm), k.bs(wm));
         let (pi, pb) = if wm.vertical() { (y, x) } else { (x, y) };
         let li = if st.rtl() { -pi - wi } else { pi };
@@ -2229,7 +2266,7 @@ impl L<'_> {
         asm.v.push((li, lb, k));
         true
     }
-    /// Fond de ::first-line : une boîte en ligne autour du contenu de la ligne.
+    /// Background of ::first-line: an inline box around the content of the line.
     fn first_line_bg(&self, f: &mut Frag, b: &Bx, fs: &Rc<Style>, asc: f32, wm: Wm) {
         if f.kids.is_empty() {
             return;
@@ -2274,7 +2311,7 @@ impl L<'_> {
             _ => f.desc,
         }
     }
-    /// Rectangle (bord de retrait) couvert par une boîte en ligne, son style et son décalage relatif.
+    /// Rectangle (padding edge) covered by an inline box, its style and its relative offset.
     #[allow(clippy::too_many_arguments)]
     fn inline_rect(&self, asm: &Asm, v0: usize, id: usize, wm: Wm, dir: Dir, cw: f32, hdef: Option<f32>) -> Option<(Rect, Rc<Style>, (f32, f32))> {
         fn find(f: &Frag, id: usize, x: f32, y: f32, out: &mut Vec<(Rect, Rc<Style>, [f32; 4])>) {
@@ -2295,7 +2332,7 @@ impl L<'_> {
                 let n = v.len();
                 find(f, id, x, y, &mut v);
                 if f.bs(wm) == 0.0 {
-                    // Ligne sans hauteur : ses boîtes n'en ont pas non plus
+                    // Line without height: its boxes have none either
                     for (r, ..) in &mut v[n..] {
                         if wm.vertical() { (r.x, r.w) = (x, 0.0) } else { (r.y, r.h) = (y, 0.0) }
                     }
@@ -2338,7 +2375,7 @@ impl L<'_> {
         if n < 2 || n > 6 || self.clamp.get().is_some_and(|c| n > c as usize) || f0.it.iter().any(|i| i.k == IK::Br) {
             return None;
         }
-        // Un mot qui dépasse déjà : rien n'est équilibré
+        // A word already sticks out: nothing is balanced
         if self.mm(b).0 > cw + 0.02 {
             return None;
         }
@@ -2352,8 +2389,8 @@ impl L<'_> {
         }
         Some(hi.ceil().min(cw))
     }
-    /// `text-wrap: pretty` : pas de mot seul sur une courte dernière ligne. Les quatre dernières lignes du paragraphe
-    /// se coupent là où le blanc, au carré, est le plus petit ; un mot seul coûte 50 000. Rend (ligne, largeur à ne pas dépasser).
+    /// `text-wrap: pretty`: no lone word on a short last line. The last four lines of the paragraph
+    /// break where the squared white space is smallest; a lone word costs 50,000. Returns (line, width not to exceed).
     #[allow(clippy::too_many_arguments)]
     fn pretty(&self, b: &Bx, f0: &Rc<Ifc>, f1: Option<&Rc<Ifc>>, cw: f32, hdef: Option<f32>, bfc: &Bfc, x0: f32, y0: f32, fresh: bool, even: bool) -> Vec<(usize, f32)> {
         let mut out = vec![];
@@ -2363,7 +2400,7 @@ impl L<'_> {
             return out;
         }
         let (l, hanging, each) = &b.st.indent;
-        // Ligne : départ, début de paragraphe
+        // Line: start, start of paragraph
         let ind = |i: usize, start: bool| if (if *each { start } else { i == 0 && fresh }) != *hanging { l.get(cw) } else { 0.0 };
         let of = |i: usize| if i == 0 && fresh { f1.unwrap_or(f0) } else { f0 };
         let lh = self.lh(&b.st);
@@ -2375,14 +2412,14 @@ impl L<'_> {
             if floats == 0 {
                 return self.brkline(b, of(i), p, ind(i, start), cw, hdef, &mut bfc.clone(), x0, y0, 0.0, w, &[]);
             }
-            // Flottants placés avec la première ligne ; les suivantes passent à côté ou dessous
+            // Floats placed with the first line; the following ones go beside or below
             let mut own = if i == 0 { bfc.clone() } else { beside.clone() };
             self.brkline(b, of(i), p, ind(i, start), cw, hdef, &mut own, x0, y0 + i as f32 * lh, lh, w, &[])
         };
-        // Largeur sans les espaces de fin, et s'il n'y a qu'un mot
+        // Width without the trailing spaces, and whether there is only one word
         let size = |r: &Broken, i: usize, start: bool| -> (f32, bool) {
             let f = of(i);
-            // Un bord fermé juste avant la coupure ne compte pas
+            // An edge closed just before the break does not count
             let tail: f32 = if even && r.next.is_some() { r.li.iter().rev().take_while(|x| matches!(x.k, LK::Close | LK::Oof)).map(|x| x.w).sum() } else { 0.0 };
             let mut w = ind(i, start) + r.li.iter().map(|x| x.w).sum::<f32>() - tail;
             if hyphened(r) {
@@ -2391,15 +2428,15 @@ impl L<'_> {
             if let Some(x) = r.li.iter().rev().find(|x| !matches!(x.k, LK::Close | LK::Oof | LK::Br)) {
                 if matches!(x.k, LK::Text(_)) {
                     if x.b < f.it[x.it].b && f.bk(x.b) == 0 {
-                        // Coupé au milieu d'un mot : rien de plus court à essayer
+                        // Broken in the middle of a word: nothing shorter to try
                         return (0.0, false);
                     }
                     let mut e = x.b;
                     while e > x.a && soft(&f.it[x.it].st, f.tx[e - 1]) {
                         e -= 1
                     }
-                    // Même mesure que pour couper la ligne, avant tout crénage refait au bord
-                    w += (f.px[e] - f.px[x.a]).max(x.w - (f.px[x.b] - f.px[e])) - x.w
+                    // Same measure as for breaking the line, before any kerning redone at the edge
+                    w += (f.wd(x.a, e)).max(x.w - (f.wd(e, x.b))) - x.w
                 }
             }
             let mut some = false;
@@ -2423,17 +2460,17 @@ impl L<'_> {
             }
             (w, one)
         };
-        // Pénalités de Minikin : trait d'union, et ligne de plus
+        // Minikin's penalties: hyphen, and one more line
         let just = matches!(b.st.talign, TAlign::Justify);
         let dash = 2.0 * b.st.font_size * cw * if just { 0.25 } else { 1.0 };
         if even {
             let more = if just { 0.0 } else { dash * 2.0 };
-            // Trop peu de coupes possibles, ou `::first-line` : Chromium cherche plutôt la largeur la plus petite
+            // Too few possible breaks, or `::first-line`: Chromium looks for the smallest width instead
             let own = |p: &usize| f0.it.iter().any(|t| *p >= t.a && *p < t.b && !matches!(t.k, IK::Oof | IK::Float));
             if f1.is_some() || (1..f0.tx.len()).filter(|p| f0.bk(*p) > 0 && own(p)).count() < 3 {
                 return out;
             }
-            // Seulement jusqu'au premier retour forcé
+            // Only up to the first forced break
             let first = Pt { it: 0, off: 0, rt: 0 };
             let (mut p, mut n) = (first, 0);
             loop {
@@ -2462,7 +2499,7 @@ impl L<'_> {
             }
             return out;
         }
-        // Lignes telles qu'elles viennent
+        // Lines as they come
         let mut all: Vec<(Pt, bool, f32, bool)> = vec![];
         let mut p = Pt { it: 0, off: 0, rt: 0 };
         let mut start = true;
@@ -2497,25 +2534,25 @@ impl L<'_> {
     pub fn mm_inline(&self, b: &Bx) -> (f32, f32) {
         let f = self.ifc(b);
         let (mut min, mut max) = (0f32, 0f32);
-        // cur : mot en cours, line : ligne en cours ; t* : espaces de fin qui s'effacent
+        // cur: current word, line: current line; t*: trailing spaces that collapse
         let (mut cur, mut line, mut tc, mut tl) = (0f32, 0f32, 0f32, 0f32);
         let mut content = false;
-        // Bords ouverts depuis le dernier contenu : ils passent à la ligne avec la suite
+        // Edges opened since the last content: they wrap with what follows
         let mut po = 0f32;
         let (mut fl, mut fr) = (0f32, 0f32);
         let ind = if b.st.indent.1 { 0.0 } else { b.st.indent.0.get(0.0) };
         cur += ind;
         line += ind;
         let mut cols: Vec<(usize, f32, f32)> = vec![];
-        // Texte collé à ce qui précède : il ne passe pas seul à la ligne
+        // Text stuck to what precedes: it does not wrap alone
         let (mut glue, mut held) = (false, false);
-        // Débordement après une colonne, pour la largeur minimale
+        // Overflow after a column, for the minimum width
         let mut thin_z: Option<f32> = None;
         let mut tail: Option<(&B, f32)> = None;
-        // Ce qui est déjà posé, pour mesurer le texte avant une annotation
+        // What is already placed, to measure the text before an annotation
         let mut seen: Vec<Li> = vec![];
         let mut tab = 0.0;
-        // Bords que les boîtes clonées déjà ouvertes répètent de part et d'autre d'une coupure
+        // Edges that the cloned boxes already open repeat on either side of a break
         let clones = f.it.iter().any(|t| t.k == IK::Open && t.st.box_deco_clone);
         let around = |i: usize, fresh: bool| {
             let (mut s, mut e) = (0.0, 0.0);
@@ -2583,7 +2620,7 @@ impl L<'_> {
                     if let (true, Some(rt)) = (f.ruby, annot(&it.bx)) {
                         if it.k == IK::Open {
                             tail = None;
-                            // Le texte juste avant reste avec elle, sauf après une espace
+                            // The text just before stays with it, except after a space
                             glue = content && tc == 0.0;
                             if content && f.bk(it.a) > 0 && !glue {
                                 brk!()
@@ -2592,7 +2629,7 @@ impl L<'_> {
                             held = glue
                         } else if let Some((n, _, l0)) = cols.pop() {
                             let bw = line - l0;
-                            // Une colonne qui peut passer à la ligne ne compte que son plus grand morceau de base
+                            // A column that can wrap only counts its largest piece of base
                             let cut = f.rcut.iter().find(|c| c.0 == n && (it.a - f.it[n].a > 4 || self.ifc(rt).tx.len() > 8));
                             let mut thin = 0f32;
                             thin_z = None;
@@ -2600,10 +2637,10 @@ impl L<'_> {
                                 let mut p = f.it[n].a;
                                 let mut seg = 0f32;
                                 for e in c.2.iter().copied().chain([it.a]) {
-                                    seg = seg.max(cq(f.px[(p..e).rev().find(|x| f.tx[*x] != ' ').map_or(p, |x| x + 1)] - f.px[p]));
+                                    seg = seg.max(cq(f.wd(p, (p..e).rev().find(|x| f.tx[*x] != ' ').map_or(p, |x| x + 1))));
                                     p = e
                                 }
-                                // L'annotation déborde alors autour de ce morceau
+                                // The annotation then overflows around this piece
                                 let aw = self.annot_w(rt);
                                 thin = bw - seg.max(aw);
                                 if aw > seg {
@@ -2653,7 +2690,7 @@ impl L<'_> {
                     if self.float_left(it.bx.st.float, &b.st) { fl += c.1 } else { fr += c.1 }
                 }
                 IK::Br => {
-                    // Un retour forcé laisse sur sa ligne les bords ouverts juste avant lui
+                    // A forced break leaves on its line the edges opened just before it
                     po = 0.0;
                     brk!();
                     max = max.max(line - tl + fl + fr);
@@ -2697,7 +2734,7 @@ impl L<'_> {
                     cur += w;
                     po = 0.0;
                     tl = 0.0;
-                    // Une tabulation pend en fin de ligne
+                    // A tab hangs at the end of the line
                     tc = if it.st.nowrap || it.st.ws == WsCollapse::BreakSpaces { 0.0 } else { tc + w };
                     content = true
                 }
@@ -2730,22 +2767,22 @@ impl L<'_> {
                         while t > c && f.tx[t - 1] == ' ' && !matches!(st.ws, WsCollapse::BreakSpaces) && !(st.nowrap && !soft(st, ' ')) {
                             t -= 1
                         }
-                        let full = f.px[e] - f.px[c];
-                        // Coupée là, la dernière lettre garde son crénage avec l'espace ; en fin de texte elle le perd
+                        let full = f.wd(c, e);
+                        // Broken there, the last letter keeps its kerning with the space; at the end of the text it loses it
                         let last = st.ws == WsCollapse::Collapse && e == it.b && (e >= f.tx.len() || f.tx[e] == '\n');
                         let sp = if t > c && t < e && (f.uns[t] && last || f.uns[c]) {
                             let g = self.piece(&f, it, c, if last { t } else { e }).0;
                             full - g.iter().filter(|g| (g.cl as usize) < t).map(|g| g.adv).sum::<f32>()
                         } else {
-                            f.px[e] - f.px[t]
+                            f.wd(t, e)
                         };
-                        // Un mot va d'une place arrondie à l'autre dans son texte
-                        cur += cq(f.px[e] - f.px[a]) - cq(f.px[c] - f.px[a]);
-                        // Ce qui pend s'ôte d'une largeur déjà arrondie : le reste s'arrondit donc à part
+                        // A word goes from one rounded place to another in its text
+                        cur += cq(f.wd(a, e)) - cq(f.wd(a, c));
+                        // What hangs is removed from an already rounded width: the rest is therefore rounded apart
                         let hang = |w: f32| cq(w) - cq(w - sp);
-                        let sp = hang(f.px[e] - f.px[a]);
+                        let sp = hang(f.wd(a, e));
                         if t > c { tc = sp } else { tc += sp }
-                        line = l0 + cq(f.px[e] - f.px[a]);
+                        line = l0 + cq(f.wd(a, e));
                         if t > c { tl = 0.0 }
                         if soft(st, ' ') { tl += sp } else { tl = 0.0 }
                         if e < it.b {
@@ -2765,7 +2802,7 @@ impl L<'_> {
         (cq(min), cq(max.max(min)))
     }
 
-    /// Endroits où une ligne justifiée s'étire : (morceau, caractère).
+    /// Places where a justified line stretches: (piece, character).
     #[allow(clippy::too_many_arguments)]
     fn stretch(&self, f: &Ifc, li: &[Li], s: usize, end: usize, inter: bool, ideo: bool, ops: &mut Vec<(usize, usize)>) {
         for (n, x) in li.iter().enumerate().take(end).skip(s) {
@@ -2787,7 +2824,7 @@ impl L<'_> {
                     }
                 }
             } else if let LK::Atom(..) = x.k {
-                // Des lettres combinées comptent comme un idéogramme
+                // Combined letters count as one ideograph
                 let one = ideo && f.it[x.it].bx.src == (u32::MAX, u32::MAX) && n + 1 < end;
                 if one || inter && li.get(n + 1).is_some_and(|x| matches!(x.k, LK::Text(_))) {
                     ops.push((n, x.a))
@@ -2795,12 +2832,12 @@ impl L<'_> {
             }
         }
     }
-    /// Annotations d'une ligne : les bases plus étroites s'écartent. Rend les colonnes et l'écart après chaque caractère.
+    /// Annotations of a line: narrower bases spread out. Returns the columns and the gap after each character.
     fn rubies(&self, f: &Ifc, br: &Broken, li: &mut [Li]) -> (Vec<Col>, HashMap<usize, f32>) {
         let mut cols: Vec<Col> = vec![];
         let mut exp: HashMap<usize, f32> = Default::default();
         let mut open = vec![];
-        // Des morceaux ont pu s'ajouter à la fin (blancs mis à part) : la dernière colonne va jusqu'au bout
+        // Pieces may have been added at the end (spaces set apart): the last column goes to the end
         let end = |c: &(usize, usize, usize)| if c.2 + 1 == br.li.len() { li.len() - 1 } else { c.2 };
         let part: Vec<_> = br.rcol.iter().map(|c| (c.0, c.1, end(c))).collect();
         for n in 0..li.len() {
@@ -2842,11 +2879,11 @@ impl L<'_> {
         }
         (cols, exp)
     }
-    /// Largeur d'une base de ruby à partir du caractère `p`, dans le morceau `i`.
+    /// Width of a ruby base from character `p`, in piece `i`.
     fn base_w(&self, f: &Ifc, c: &(usize, usize, Vec<usize>), p: usize, i: usize) -> f32 {
-        f.it[i..=c.1].iter().map(|t| if t.k == IK::Text { cq(f.px[t.b] - f.px[p.max(t.a)]) } else { self.edge(t, 0.0) }).sum()
+        f.it[i..=c.1].iter().map(|t| if t.k == IK::Text { cq(f.wd(p.max(t.a), t.b)) } else { self.edge(t, 0.0) }).sum()
     }
-    /// Largeur d'un morceau d'annotation.
+    /// Width of a piece of annotation.
     fn part_w(&self, rt: &B, part: Option<(usize, usize, usize)>) -> f32 {
         let Some((_, a, z)) = part else { return self.annot_w(rt) };
         let f = self.ifc(rt);
@@ -2857,10 +2894,10 @@ impl L<'_> {
         while e > a && f.tx[e - 1] == ' ' {
             e -= 1
         }
-        cq(f.px[e] - f.px[a])
+        cq(f.wd(a, e))
     }
-    /// Une base trop large passe à la ligne avec son annotation : la place se partage selon leurs largeurs.
-    /// `must` : rien d'autre ne peut passer à la ligne. Rend vrai si la ligne finit là.
+    /// A base that is too wide wraps with its annotation: the room is shared according to their widths.
+    /// `must`: nothing else can wrap. Returns true if the line ends there.
     #[allow(clippy::too_many_arguments)]
     fn ruby_cut(&self, f: &Ifc, c: &(usize, usize, Vec<usize>), p: usize, r0: usize, i: usize, room: f32, must: bool, o: &mut Broken) -> bool {
         let rt = annot(&f.it[c.0].bx).unwrap();
@@ -2869,31 +2906,31 @@ impl L<'_> {
         let bw = self.base_w(f, c, p, i);
         let aw = self.part_w(rt, Some((c.0, r0, rn)));
         let total = bw.max(aw);
-        // Une colonne courte reste d'un seul tenant
-        // NaN : coupe demandée pour laisser passer la suite
+        // A short column stays in one piece
+        // NaN: break requested to let what follows pass
         let force = room.is_nan();
         if total <= room || f.it[c.1].a - p <= 4 && rn - r0 <= 8 {
             return false;
         }
-        // Largeur de la base jusqu'à une coupe, sans l'espace de fin
+        // Width of the base up to a break, without the trailing space
         let trim = |f: &Ifc, a: usize, mut e: usize| {
             while e > a && f.tx[e - 1] == ' ' {
                 e -= 1
             }
             e
         };
-        let wid = |e: usize| -> f32 { f.it[i..c.1].iter().take_while(|t| t.a < e).map(|t| if t.k == IK::Text { cq(f.px[trim(f, p.max(t.a), e.min(t.b))] - f.px[p.max(t.a)]) } else { self.edge(t, 0.0) }).sum() };
+        let wid = |e: usize| -> f32 { f.it[i..c.1].iter().take_while(|t| t.a < e).map(|t| if t.k == IK::Text { cq(f.wd(p.max(t.a), trim(f, p.max(t.a), e.min(t.b)))) } else { self.edge(t, 0.0) }).sum() };
         let lb = room * bw / total + 0.0158;
         let cuts: Vec<usize> = c.2.iter().copied().filter(|e| *e > p).collect();
         let Some(&least) = cuts.first() else { return false };
-        // Fin de l'annotation posée avec la base coupée là
+        // End of the annotation placed with the base broken there
         let end = |cut: usize| {
             let la = if force { aw * wid(cut) / bw } else { room * aw / total } + 0.0158;
             let mut rs = (r0 + 1..rn).filter(|e| rf.bk(*e) == 1).chain([rn]).filter(|e| *e > r0);
             let first = rs.next().unwrap_or(rn);
             rs.filter(|e| self.part_w(rt, Some((c.0, r0, *e))) <= la).max().unwrap_or(first)
         };
-        // Tient-elle, avec ce qui déborde de chaque côté ?
+        // Does it fit, with what overflows on each side?
         let fits = |cut: usize| {
             let (w, r) = (wid(cut), self.part_w(rt, Some((c.0, r0, end(cut)))));
             if r <= w {
@@ -2926,7 +2963,7 @@ impl L<'_> {
                 IK::Text if t.a < cut => {
                     let a = p.max(t.a);
                     let e = trim(f, a, cut.min(t.b));
-                    let w = if a == t.a && e == t.b { f.px[e] - f.px[a] } else { self.piece_w(f, t, a, e) };
+                    let w = if a == t.a && e == t.b { f.wd(a, e) } else { self.piece_w(f, t, a, e) };
                     o.li.push(Li { it: k, a, b: e, w: cq(w), k: LK::Text(false) });
                     if t.b > cut {
                         break;
@@ -2952,16 +2989,16 @@ impl L<'_> {
         let s = sides(rt.st.wm);
         self.mm(rt).1 + ma[s[1]] + ma[s[3]]
     }
-    /// Texte à côté d'une annotation : sa largeur, et celle des blancs qui la touchent.
+    /// Text beside an annotation: its width, and that of the spaces that touch it.
     fn near<'x>(&self, f: &Ifc, li: impl Iterator<Item = &'x Li>, before: bool) -> (f32, f32) {
         let blank = |c: char| c.is_whitespace();
         let (mut w, mut s) = (None, 0f32);
         for x in li {
             match x.k {
                 LK::Text(_) if x.b > x.a => {
-                    w.get_or_insert(f.px[x.b] - f.px[x.a]);
+                    w.get_or_insert(f.wd(x.a, x.b));
                     let n = if before { (x.a..x.b).rev().take_while(|c| blank(f.tx[*c])).count() } else { (x.a..x.b).take_while(|c| blank(f.tx[*c])).count() };
-                    s += if before { f.px[x.b] - f.px[x.b - n] } else { f.px[x.a + n] - f.px[x.a] };
+                    s += if before { f.wd(x.b - n, x.b) } else { f.wd(x.a, x.a + n) };
                     if n < x.b - x.a {
                         break;
                     }
@@ -2977,7 +3014,7 @@ impl L<'_> {
         }
         (w.unwrap_or(0.0), s)
     }
-    /// Le texte qui suivra, avant qu'il soit posé ; `x` : où il commence.
+    /// The text that will follow, before it is placed; `x`: where it starts.
     fn ahead(&self, b: &Bx, f: &Ifc, i: usize, off: usize, x: f32) -> (f32, f32) {
         let mut v = vec![];
         for (n, t) in f.it.iter().enumerate().skip(i) {
@@ -2991,7 +3028,7 @@ impl L<'_> {
             };
             let a = if n == i { off.max(t.a) } else { t.a };
             let w = match t.k {
-                IK::Text => f.px[t.b] - f.px[a],
+                IK::Text => f.wd(a, t.b),
                 IK::Tab => self.tab(&t.st, &b.st, x + v.iter().map(|l: &Li| l.w).sum::<f32>()),
                 _ => 0.0,
             };
@@ -3003,7 +3040,7 @@ impl L<'_> {
         }
         self.near(f, v.iter(), false)
     }
-    /// Débordement permis d'une annotation sur ce qui est à côté.
+    /// Allowed overflow of an annotation onto what is beside it.
     fn overhang(&self, rt: &B, room: f32, near: (f32, f32)) -> f32 {
         let w = match rt.st.ruby_over {
             1 => 0.0,
@@ -3012,7 +3049,7 @@ impl L<'_> {
         };
         cq(w.min(room).max(0.0))
     }
-    /// Ascendante et descendante ramenées au cadratin.
+    /// Ascent and descent brought to the em.
     pub fn em(&self, st: &Style) -> (f32, f32) {
         if central(st) {
             return (st.font_size / 2.0, st.font_size / 2.0);
@@ -3020,7 +3057,7 @@ impl L<'_> {
         let p = self.f.primary(st);
         p.face.em_box(p.size)
     }
-    /// Cadratin d'un texte, polices de secours comprises.
+    /// Em of a text, fallback fonts included.
     pub fn em_of(&self, st: &Style, gl: &[Glyph]) -> (f32, f32) {
         let mut e = self.em(st);
         if !central(st) {
@@ -3030,10 +3067,10 @@ impl L<'_> {
         }
         e
     }
-    /// Hauteurs d'un texte pour poser une annotation : le cadratin de chaque police utilisée, sans dépasser la première police.
+    /// Heights of a text to place an annotation: the em of each font used, without going past the first font.
     fn em_ruby(&self, st: &Style, gl: &[Glyph]) -> (f32, f32) {
         if central(st) {
-            // De part et d'autre du vrai milieu de la ligne, qui tombe parfois sur un demi-pixel
+            // On either side of the true middle of the line, which sometimes falls on a half pixel
             let f = self.f.primary(st);
             let t = f.asc + f.desc;
             let h = (st.font_size / 2.0).ceil().min(t / 2.0);
@@ -3056,7 +3093,7 @@ impl L<'_> {
         }
         o.unwrap_or_else(|| of(&self.f.primary(st)))
     }
-    /// Hauteurs des signes de text-emphasis, de part et d'autre de leur ligne : dessous, celle de la police qui les dessine.
+    /// Heights of the text-emphasis marks, on either side of their line: below, that of the font that draws them.
     pub fn mark_em(&self, s: &Style, g: &Glyph) -> (f32, f32) {
         let e = self.em(s);
         if central(s) { e } else { {
@@ -3064,7 +3101,7 @@ impl L<'_> {
             (e.0, (m.1 / (m.0 + m.1) * g.font.size - 0.001).ceil())
         } }
     }
-    /// Distance de la ligne de base au bord extérieur des signes de text-emphasis : contre le cadratin du texte.
+    /// Distance from the baseline to the outer edge of the text-emphasis marks: against the em of the text.
     fn mark_ext(&self, st: &Style, gl: &[Glyph]) -> Option<f32> {
         st.emphasis.as_ref()?.mark.as_ref()?;
         let mut s = st.clone();
@@ -3073,7 +3110,7 @@ impl L<'_> {
         let e = self.em(&s);
         Some(if st.emph_under { t.1 } else { t.0 } + e.0 + e.1)
     }
-    /// Étendue du texte d'une boîte, du dessus de la ligne vers le dessous.
+    /// Extent of the text of a box, from the top of the line downwards.
     fn em_box(&self, f: &Frag, wm: Wm, at: f32, o: &mut Option<(f32, f32)>) {
         for k in &f.kids {
             let y = at + match wm {
@@ -3096,13 +3133,13 @@ impl L<'_> {
         }
     }
 
-    // ------------------------------------------------------------ construction d'une ligne
+    // ------------------------------------------------------------ building a line
     #[allow(clippy::too_many_arguments)]
     fn build(&self, b: &Bx, f: &Ifc, br: &Broken, root: &Rc<Style>, ind: f32, cw: f32, x0: f32, _first: bool, hdef: Option<f32>) -> Line {
         let wm = b.st.wm;
         let mut li: Vec<Li> = br.li.clone();
         let _ = hdef;
-        // Espaces de fin
+        // Trailing spaces
         let (mut hang, mut always) = (0f32, 0f32);
         for x in li.iter_mut().rev() {
             match x.k {
@@ -3136,9 +3173,9 @@ impl L<'_> {
                     while e > x.a && (f.tx[e - 1] == ' ' || matches!(f.tx[e - 1], '\u{1680}' | '\u{3000}')) {
                         e -= 1
                     }
-                    hang += f.px[x.b] - f.px[e];
+                    hang += f.wd(e, x.b);
                     if !keep {
-                        always += f.px[x.b] - f.px[e]
+                        always += f.wd(e, x.b)
                     }
                     if e > x.a {
                         break;
@@ -3150,7 +3187,7 @@ impl L<'_> {
                 _ => {}
             }
         }
-        // Espaces de fin dans l'autre sens que le paragraphe : à part, au niveau du paragraphe
+        // Trailing spaces in the other direction than the paragraph: apart, at the paragraph's level
         if f.bidi {
             if let Some(n) = li.iter().rposition(|x| !matches!(x.k, LK::Close | LK::Br | LK::Oof)) {
                 let x = li[n].clone();
@@ -3165,7 +3202,7 @@ impl L<'_> {
                 }
             }
         }
-        // Trait d'union
+        // Hyphen
         let mut hyph = None;
         for (n, x) in li.iter_mut().enumerate() {
             if let LK::Text(true) = x.k {
@@ -3179,7 +3216,7 @@ impl L<'_> {
         let avail = br.r - br.l;
         let last = br.next.is_none() || br.forced;
         if last {
-            // Les espaces de fin ne pendent que s'ils dépassent
+            // Trailing spaces only hang if they stick out
             hang = hang.min((total + ind - avail).max(0.0)).max(always)
         }
         let base = f.base(br.li.first().map(|x| x.a).unwrap_or(0));
@@ -3197,13 +3234,13 @@ impl L<'_> {
         }
         let mut free = avail - ind - (total - hang);
         if matches!(al, TAlign::Justify | TAlign::JustifyAll) && free > 0.0 && root.tjustify != TJustify::None {
-            // Au bord d'une ligne justifiée, une base écartée touche le bord
+            // At the edge of a justified line, a spread base touches the edge
             let seen = |x: &Li| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..));
             for c in &cols {
                 let Some((d, ops)) = &c.fill else { continue };
                 let (first, end) = (!li[..c.o].iter().any(seen), !li[c.c + 1..].iter().any(seen));
                 if end {
-                    // Chromium ne compte pas ici ce que l'annotation a pris sur la lettre d'avant
+                    // Chromium does not count here what the annotation took from the previous letter
                     free = (free - c.ov.0).max(0.0)
                 }
                 let k = ops.len() as f32;
@@ -3229,19 +3266,19 @@ impl L<'_> {
             let inter = root.tjustify == TJustify::InterChar;
             let mut ops: Vec<(usize, usize)> = vec![];
             let mut end = li.iter().rposition(|x| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..))).map(|p| p + 1).unwrap_or(0);
-            // Après une tabulation seulement
+            // Only after a tab
             let s = li.iter().rposition(|x| matches!(x.k, LK::Tab)).map(|p| p + 1).unwrap_or(0);
             if s > end {
                 end = s
             }
             self.stretch(f, &li, s, end, inter, root.tjustify != TJustify::InterWord, &mut ops);
-            // Les espaces pendants ne s'étirent pas
+            // Hanging spaces do not stretch
             if hang > 0.0 {
                 while let Some(o) = ops.last() {
                     if f.tx[o.1] == ' ' && (o.1 + 1..li[o.0].b).all(|c| f.tx[c] == ' ') && li.iter().skip(o.0 + 1).all(|x| x.b <= x.a || matches!(x.k, LK::Close | LK::Br)) { ops.pop(); } else { break }
                 }
             }
-            // Une base écartée par son annotation ne s'étire pas ; après elle, l'espace est hors de la colonne
+            // A base spread by its annotation does not stretch; after it, the space is outside the column
             let mut outs = vec![];
             if cols.iter().any(|c| c.fill.is_some()) {
                 ops.retain(|o| {
@@ -3261,7 +3298,7 @@ impl L<'_> {
                 }
                 for o in &ops {
                     widths_extra[o.0] += each;
-                    // L'annotation ne s'étend pas sur l'espace qui suit sa base
+                    // The annotation does not extend over the space that follows its base
                     for c in cols.iter_mut().filter(|c| (c.o..=c.c).contains(&o.0) && o.1 + 1 >= li[o.0].b) {
                         if !li[o.0 + 1..=c.c].iter().any(|x| matches!(x.k, LK::Text(_)) && x.b > x.a) {
                             c.out += each
@@ -3273,7 +3310,7 @@ impl L<'_> {
         }
         let mut lead = 0.0;
         if b.st.display == Disp::RubyText && free > 0.0 {
-            // Texte d'une annotation plus étroite que sa base
+            // Text of an annotation narrower than its base
             let mut ops = vec![];
             let end = li.iter().rposition(|x| matches!(x.k, LK::Text(_)) && x.b > x.a || matches!(x.k, LK::Atom(..))).map_or(0, |p| p + 1);
             self.stretch(f, &li, 0, end, false, true, &mut ops);
@@ -3309,7 +3346,7 @@ impl L<'_> {
         if !ltr {
             x -= hang
         }
-        // Ordre visuel
+        // Visual order
         let mut lev: Vec<u8> = vec![0; li.len()];
         let mut order: Vec<usize> = (0..li.len()).collect();
         if f.bidi {
@@ -3336,7 +3373,7 @@ impl L<'_> {
                     _ => {}
                 }
             }
-            // Espaces et tabulations de fin : niveau du paragraphe
+            // Trailing spaces and tabs: level of the paragraph
             for n in (0..li.len()).rev() {
                 match li[n].k {
                     LK::Text(_) if li[n].b <= li[n].a => {}
@@ -3351,7 +3388,7 @@ impl L<'_> {
                     lev[n] = base
                 }
             }
-            // Les isolats ne se mêlent pas à ce qui les entoure : une borne au niveau du texte autour
+            // Isolates do not mix with what surrounds them: a boundary at the level of the text around
             let iso = |x: &Li| matches!(f.it[x.it].st.ubidi, UBidi::Isolate | UBidi::IsolateOverride | UBidi::Plaintext).then(|| f.it[x.it].lev);
             let mut ext: Vec<(usize, u8)> = vec![];
             for (n, x) in li.iter().enumerate() {
@@ -3366,7 +3403,7 @@ impl L<'_> {
             order = if ext.len() == li.len() { reorder(&lev) } else { reorder(&ext.iter().map(|e| e.1).collect::<Vec<_>>()).into_iter().map(|i| ext[i].0).filter(|i| *i != NO).collect() }
         }
         if f.bidi {
-            // Les bords d'une boîte vont à ses morceaux visuels extrêmes, quel que soit l'ordre logique
+            // The edges of a box go to its outermost visual pieces, whatever the logical order
             let inside = |n: usize, o: usize| {
                 let mut u = f.it[li[n].it].up;
                 while u != NO && u != o {
@@ -3395,13 +3432,13 @@ impl L<'_> {
             xs[*n] = x;
             x += li[*n].w
         }
-        // Boîtes de la ligne
+        // Boxes of the line
         let mut nodes: Vec<Node> = vec![];
         let mk = |it: usize, st: Rc<Style>, up: usize| Node { bx: f.it.get(it).map(|i| i.bx.clone()), tm: self.fmet(&st), lm: self.lead(&st), st, up, by: 0.0, text: false };
         nodes.push(mk(NO, root.clone(), NO));
         let mut chain = vec![];
         let mut u = li.first().map(|x| if matches!(x.k, LK::Close) { x.it } else { NO }).unwrap_or(NO);
-        // Boîtes déjà ouvertes au début de la ligne
+        // Boxes already open at the start of the line
         if let Some(x) = li.first() {
             u = f.it[x.it].up;
         }
@@ -3445,7 +3482,7 @@ impl L<'_> {
                 }
                 LK::Br => {
                     par[n] = cur;
-                    // Hors du mode standard, un retour à la ligne ne compte que si rien d'autre ne tient la ligne
+                    // In quirks mode, a line break only counts if nothing else holds the line
                     let under = |mut u: usize| {
                         while u != NO && u != cur {
                             u = nodes[u].up
@@ -3473,15 +3510,15 @@ impl L<'_> {
                         let none = if central(&b.st) { let t = h + o + u; t - (t / 2.0) - o } else { h + u };
                         let ortho = bx.st.wm.vertical() != wm.vertical();
                         match fr.base {
-                            // Couchée ou non, une réglette pose son bord bas sur la ligne
+                            // Lying down or not, a slider puts its bottom edge on the line
                             _ if ortho && wm == Wm::Htb && !central(&b.st) && matches!(bx.ctl, Some((crate::boxes::Ctl::Range, ..))) => h,
                             Some(z) if !ortho && !bx.is_repl() && !(bx.st.scrolls() && matches!(bx.st.display, Disp::InlineBlock) && matches!(bx.ctl, None | Some((crate::boxes::Ctl::Area, ..))) && bx.st.base_src == 0) && bx.st.contain & 2 == 0 && !(central(&b.st) && matches!(bx.ctl, Some((crate::boxes::Ctl::Check | crate::boxes::Ctl::Radio, ..)))) => {
                                 let v = if bx.st.base_src == 2 || bx.st.base_src == 0 && matches!(bx.st.display, Disp::InlineBlock | Disp::InlineRootListItem) { z.1 } else { z.0 };
-                                // Une boîte défilante garde la sienne dans ses bords
+                                // A scrolling box keeps its own within its edges
                                 let v = if bx.st.scrolls() { v.clamp(0.0, h) } else { v };
                                 if wm == Wm::Vlr { h - v } else { v }
                             }
-                            // Un bouton sans texte pose le bas de son contenu sur la ligne
+                            // A button without text puts the bottom of its content on the line
                             None if !ortho && !central(&b.st) && wm == Wm::Htb && matches!(bx.ctl, Some((crate::boxes::Ctl::Button, ..))) => h - fr.bor[2] - fr.pad[2],
                             _ => none,
                         }
@@ -3492,7 +3529,7 @@ impl L<'_> {
                 LK::Oof => par[n] = cur,
             }
         }
-        // Extensions verticales, des feuilles vers la racine
+        // Vertical extents, from the leaves to the root
         let nn = nodes.len();
         let mut ext: Vec<Option<(f32, f32)>> = (0..nn)
             .map(|i| {
@@ -3516,7 +3553,7 @@ impl L<'_> {
                 let it = &f.it[x.it];
                 let nd = par[n];
                 if it.st.line_height == Lh::Normal && x.b > x.a {
-                    // Polices de secours : leur interligne compte
+                    // Fallback fonts: their line height counts
                     let pk = self.f.primary(&it.st).face.id;
                     let mut seen = pk;
                     for g in it.gl.iter() {
@@ -3550,7 +3587,7 @@ impl L<'_> {
                 _ => 0.0,
             }
         };
-        // Alignés en haut ou en bas de la ligne : (noeud ou atome, extension)
+        // Aligned to the top or bottom of the line: (node or atom, extent)
         let mut top: Vec<(bool, usize, (f32, f32), bool)> = vec![];
         let mut rel = vec![0f32; nn];
         let mut arel = vec![0f32; li.len()];
@@ -3615,7 +3652,7 @@ impl L<'_> {
         // Fragments
         let mut dots: Option<f32> = None;
         let mut leaves: Vec<Leaf> = vec![];
-        // Dans l'ordre du document, pas dans l'ordre visuel
+        // In document order, not in visual order
         let (mut oof, mut oof_n) = (vec![], vec![]);
         let mut void = None;
         let mut before = false;
@@ -3636,12 +3673,12 @@ impl L<'_> {
                         let m = g.len();
                         let mut starts: Vec<usize> = g.iter().map(|g| g.cl as usize).collect();
                         starts.sort_unstable();
-                        // Un groupe peut couvrir plusieurs caractères : chacun compte
+                        // A cluster can cover several characters: each one counts
                         let ops: crate::hash::HashMap<usize, f32> = (x.a..x.b).filter(|c| ops.contains_key(c)).fold(Default::default(), |mut o, c| {
                             *o.entry(starts[starts.partition_point(|s| *s <= c).max(1) - 1]).or_insert(0.0) += ops[&c];
                             o
                         });
-                        // De droite à gauche, le blanc va après la lettre (à sa gauche) ; celui de la dernière passe au bord droit
+                        // From right to left, the space goes after the letter (to its left); that of the last one goes to the right edge
                         let back = it.lev % 2 == 1;
                         for i in 0..m {
                             if back {
@@ -3713,7 +3750,7 @@ impl L<'_> {
                     let inl = holders(f, x.it);
                     let blk = !it.st.orig_inline;
                     let real = |m: usize| matches!(li[m].k, LK::Text(_)) && li[m].b > li[m].a || matches!(li[m].k, LK::Atom(..) | LK::Tab) || matches!(li[m].k, LK::Open) && edged(&f.it[li[m].it].st, wm);
-                    // Seul compte ce qui le précède à l'écran
+                    // Only what precedes it on screen counts
                     let i = if !b.st.rtl() { order.iter().take_while(|m| *m != n).any(|m| real(*m)) } else { (0..*n).any(real) };
                     if blk && i {
                         before = true
@@ -3724,7 +3761,7 @@ impl L<'_> {
                     continue;
                 }
                 LK::Open | LK::Close => {
-                    // Bord d'une boîte : sans fragment, mais compte dans son étendue
+                    // Edge of a box: no fragment, but counts in its extent
                     let ax = Ax::of(&it.st);
                     let sd = if matches!(x.k, LK::Open) { ax.is } else { ax.ie };
                     let on = x.b != GHOST && if matches!(x.k, LK::Open) { it.bx.edges.0 } else { it.bx.edges.1 };
@@ -3748,24 +3785,24 @@ impl L<'_> {
                 u = nodes[u].up
             }
             path.reverse();
-            leaves.push(Leaf { em, free: false, x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: x.b != GHOST && matches!(x.k, LK::Open), close: x.b != GHOST && matches!(x.k, LK::Close) })
+            leaves.push(Leaf { em, free: false, out: (xs[*n], xs[*n] + x.w), x: xs[*n] + dx, w: fw, y: y + a, h: hh, f: fr, path, open: x.b != GHOST && matches!(x.k, LK::Open), close: x.b != GHOST && matches!(x.k, LK::Close) })
         }
         let mut ann: Option<(f32, f32)> = None;
-        // Les annotations d'un même étage partagent leur ligne de base
+        // Annotations of the same level share their baseline
         let mut deep: Vec<usize> = vec![];
         for (i, c) in cols.iter().enumerate() {
             deep.push((0..i).filter(|j| cols[*j].o > c.o).map(|j| deep[j] + 1).max().unwrap_or(0))
         }
         let sd = sides(wm);
         for level in 0..=deep.iter().max().copied().unwrap_or(0) {
-            // (nœud, position, boîte, étendue au-dessus et au-dessous de sa ligne de base), étendue des bases
+            // (node, position, box, extent above and below its baseline), extent of the bases
             let mut row = vec![];
             for (_, c) in cols.iter().enumerate().filter(|c| deep[c.0] == level) {
                 let rt = annot(&f.it[c.it].bx).unwrap();
                 if c.part.is_some_and(|p| p.1 > 0 && p.1 >= p.2) {
                     continue;
                 }
-                // Hors de la première ligne, elle n'en prend pas le style
+                // Outside the first line, it does not take its style
                 let bare = (!f.fl && rt.fl.is_some()).then(|| {
                     let mut r = crate::boxes::clone(rt);
                     r.fl = None;
@@ -3785,7 +3822,7 @@ impl L<'_> {
                         e = Some(e.map_or(m, |e| (e.0.min(m.0), e.1.max(m.1))))
                     }
                 }
-                // Sans texte, la base a la hauteur de la ligne
+                // Without text, the base has the height of the line
                 let e = e.filter(|_| text);
                 let (x0, x1) = (c.o..=c.c).fold((f32::MAX, f32::MIN), |r, i| (r.0.min(xs[i]), r.1.max(xs[i] + li[i].w)));
                 let (l, r) = if lev[c.o] % 2 == 1 { (c.ov.1, c.ov.0) } else { c.ov };
@@ -3809,7 +3846,7 @@ impl L<'_> {
                 } else {
                     r().map(|r| r.5.0).fold(f32::MAX, f32::min) - r().map(|r| r.3.1).fold(f32::MIN, f32::max)
                 };
-                // Un nombre entier de pixels sépare les lignes de base
+                // A whole number of pixels separates the baselines
                 let y = if central(root) { y } else { a + (y - a).round() };
                 for (nd, x, zb, e, _, _, fr) in r() {
                     let m = (y - e.0, y + e.1);
@@ -3817,7 +3854,7 @@ impl L<'_> {
                     let Some(at) = leaves.iter().rposition(|l| l.path.contains(nd)) else { continue };
                     let mut path = leaves[at].path.clone();
                     path.truncate(path.iter().position(|p| p == nd).unwrap() + 1);
-                    leaves.insert(at + 1, Leaf { em: Some(m), free: true, x: *x, w: fr.is(wm), y: y - zb, h: fr.bs(wm), f: Some(dup(fr)), path, open: false, close: false })
+                    leaves.insert(at + 1, Leaf { em: Some(m), free: true, out: (0.0, 0.0), x: *x, w: fr.is(wm), y: y - zb, h: fr.bs(wm), f: Some(dup(fr)), path, open: false, close: false })
                 }
             }
         }
@@ -3832,7 +3869,7 @@ impl L<'_> {
             Box::new(Void { bx: f.it[i].bx.clone(), text: f.rtx.clone(), at: f.it[i].a as u32, r })
         });
         (fr.w, fr.h) = if wm.vertical() { (h, cw) } else { (cw, h) };
-        // Positionnés trouvés dans les atomes : ils remontent avec la ligne
+        // Positioned boxes found in the atoms: they go up with the line
         for k in &kids {
             collect(&k.f, k.x, k.y, &fr, &mut vec![])
         }
@@ -3868,22 +3905,26 @@ impl L<'_> {
             let st = &n.st;
             let mine = |x: &&Leaf| x.path.len() == d + 1;
             let (open, close) = (g.iter().filter(mine).any(|x| x.open), g.iter().filter(mine).any(|x| x.close));
-            let full = g.iter().filter(|x| !x.free);
-            let x0 = full.clone().map(|x| x.x).fold(f32::MAX, f32::min);
-            let x1 = full.map(|x| x.x + x.w).fold(f32::MIN, f32::max);
+            // From its first to its last piece on screen, with their margins but without its own
+            let ends = |x: &Leaf| if (x.open || x.close) && x.path.len() == d + 1 { (x.x, x.x + x.w) } else { x.out };
+            let mut full = g.iter().filter(|x| !x.free);
+            let (x0, mut x1) = full.next().map_or((0.0, 0.0), ends);
+            if let Some(l) = full.next_back() {
+                x1 = ends(l).1
+            }
             let s = sides(wm);
             let cbw = if wm.vertical() { self.vh } else { lw };
             let pad: [f32; 4] = std::array::from_fn(|k| st.padding[k].get(cbw).max(0.0));
             let bor: [f32; 4] = std::array::from_fn(|k| st.border[k].width());
-            // text-box sur une boîte en ligne : son fond suit les bords choisis
+            // text-box on an inline box: its background follows the chosen edges
             let tm = (if st.box_trim.0 { self.trim_edge(st, true) } else { n.tm.0 }, if st.box_trim.1 { self.trim_edge(st, false) } else { n.tm.1 });
             let y = a + n.by - tm.0 - pad[s[0]] - bor[s[0]];
             let h = tm.0 + tm.1 + pad[s[0]] + bor[s[0]] + pad[s[2]] + bor[s[2]];
             let w = (x1 - x0).max(0.0);
             let (kids, _) = self.nest(g, d + 1, nodes, a, w, h, wm, x0, y);
-            // Bx d'origine
+            // Original Bx
             let bx = n.bx.clone();
-            // Une boîte coupée par un bloc n'a pas de bord à la coupure
+            // A box split by a block has no edge at the split
             let e = bx.as_ref().map(|b| b.edges).unwrap_or((true, true));
             let apart = (open && !e.0) as u8 + 2 * (close && !e.1) as u8;
             let (open, close) = (open && e.0, close && e.1);
@@ -3908,11 +3949,11 @@ impl L<'_> {
         }
         (out, ())
     }
-    /// Coupe une ligne trop large et pose les points de suspension.
+    /// Cuts a line that is too wide and places the ellipsis.
     fn ellipsis(&self, b: &Bx, line: &mut Frag, room: (f32, f32), t: &str, force: bool) {
         let wm = b.st.wm;
         if wm.vertical() {
-            // Couchée, la ligne se coupe comme les autres
+            // Laid flat, the line is cut like the others
             lay_down(line, wm == Wm::Slr, false);
             self.ellipsis_flat(b, line, room, t, force);
             lay_down(line, wm == Wm::Slr, true);
@@ -3922,7 +3963,7 @@ impl L<'_> {
     }
     fn ellipsis_flat(&self, b: &Bx, line: &mut Frag, room: (f32, f32), t: &str, force: bool) {
         let plain = b.st.ubidi == UBidi::Plaintext;
-        // Sens de la ligne : celui de son premier caractère fort quand il n'est pas imposé
+        // Direction of the line: that of its first strong character when it is not imposed
         let strong = |c: &char| match unicode_bidi::bidi_class(*c) {
             unicode_bidi::BidiClass::L => Some(true),
             unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => Some(false),
@@ -3945,7 +3986,7 @@ impl L<'_> {
         if st.emphasis.is_some() {
             Rc::make_mut(&mut st).emphasis = None
         }
-        // Les sauts de ligne et les espaces qui se suivent ne valent qu'une espace
+        // Line breaks and consecutive spaces are worth a single space
         let mut tx: Vec<char> = vec![];
         for c in t.chars() {
             let sp = matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}');
@@ -3971,7 +4012,7 @@ impl L<'_> {
         let ew: f32 = runs.iter().map(|r| self.glyphs(&tx, r.0, r.1, &st, r.2).iter().map(|g| g.adv).sum::<f32>()).map(cq).sum();
         let mut end = 0f32;
         let mut started = false;
-        // Garde ce qui tient dans [0, cw - ew] (ou l'inverse de droite à gauche)
+        // Keeps what fits in [0, cw - ew] (or the reverse from right to left)
         fn cut(kids: &mut Vec<Kid>, ox: f32, lo: f32, hi: f32, ltr: bool, end: &mut f32, started: &mut bool) {
             let mut out = vec![];
             let mut stop = false;
@@ -4060,7 +4101,7 @@ impl L<'_> {
             end = if ltr { ext.1 } else { ext.0 }
         }
         let tm = self.fmet(&st);
-        // Même ligne de base que la ligne
+        // Same baseline as the line
         let by = line.base.map(|b| b.0).unwrap_or(tm.0);
         let mut x = if ltr { end } else { end - ew };
         for (a, z, rl) in runs {
@@ -4079,7 +4120,7 @@ impl L<'_> {
         }
     }
 }
-/// Couche une ligne verticale (début du texte à gauche, dessus en haut) ou la redresse.
+/// Lays a vertical line flat (start of the text on the left, top above) or sets it upright again.
 fn lay_down(f: &mut Frag, slr: bool, back: bool) {
     let (w, h) = (f.w, f.h);
     for k in &mut f.kids {
@@ -4100,25 +4141,25 @@ fn lay_down(f: &mut Frag, slr: bool, back: bool) {
     }
     (f.w, f.h) = (h, w)
 }
-/// Colonne de ruby sur une ligne : morceaux d'ouverture et de fermeture, débordements au début et à la fin.
+/// Ruby column on a line: opening and closing pieces, overflows at the start and at the end.
 struct Col {
-    /// Morceau d'ouverture dans le texte
+    /// Opening piece in the text
     it: usize,
-    /// Morceau d'annotation, si elle est coupée
+    /// Piece of annotation, if it is broken
     part: Option<(usize, usize, usize)>,
     o: usize,
     c: usize,
     ov: (f32, f32),
-    /// Base plus étroite que l'annotation : place répartie, et endroits qui la prennent
+    /// Base narrower than the annotation: distributed room, and places that take it
     fill: Option<(f32, Vec<(usize, usize)>)>,
-    /// Espace de la ligne justifiée, posé après la colonne
+    /// Space of the justified line, placed after the column
     out: f32,
 }
-/// L'annotation d'une colonne de ruby.
+/// The annotation of a ruby column.
 pub fn annot(b: &Bx) -> Option<&B> {
     if b.anon && b.st.display == Disp::Ruby { b.kids.last().filter(|k| k.st.display == Disp::RubyText) } else { None }
 }
-/// `ruby-align` : place au début, à la fin, et après chacun des `n` endroits qui s'étirent.
+/// `ruby-align`: room at the start, at the end, and after each of the `n` places that stretch.
 fn spread(al: u8, d: f32, n: usize) -> (f32, f32, f32) {
     match al {
         1 => (0.0, d, 0.0),
@@ -4131,10 +4172,12 @@ fn spread(al: u8, d: f32, n: usize) -> (f32, f32, f32) {
     }
 }
 struct Leaf {
-    /// Étendue du texte, au cadratin
+    /// Extent of the text, at the em
     em: Option<(f32, f32)>,
-    /// Annotation : ne compte pas dans la largeur de sa boîte
+    /// Annotation: does not count in the width of its box
     free: bool,
+    /// Both ends, margins included
+    out: (f32, f32),
     x: f32,
     w: f32,
     y: f32,
@@ -4145,24 +4188,24 @@ struct Leaf {
     close: bool,
 }
 pub struct Line {
-    /// Parts de pixel où une ligne descendue peut commencer
+    /// Fractions of a pixel where a line moved down can start
     unit: f32,
-    /// Haut et bas des annotations, puis du texte
+    /// Top and bottom of the annotations, then of the text
     ann: Option<(f32, f32)>,
-    /// Haut des signes de text-emphasis
+    /// Top of the text-emphasis marks
     dots: Option<f32>,
     em: (f32, f32),
     f: Frag,
     h: f32,
     asc: f32,
     w: f32,
-    /// (position, de niveau bloc, boîte, boîtes en ligne autour)
+    /// (position, block level, box, inline boxes around)
     oof: Vec<(f32, bool, B, Vec<(usize, bool)>)>,
     before: bool,
 }
 
 impl Line {
-    /// Ce dont la ligne descend pour que ses annotations ne touchent pas ce qui est au-dessus.
+    /// How far the line moves down so that its annotations do not touch what is above.
     fn sink(&self, bfc: &Bfc, y0: f32, y: f32) -> f32 {
         let at = y0 + y;
         let over = bfc.ann;
@@ -4173,12 +4216,12 @@ impl Line {
         };
         let d = self.dots.map_or(0.0, |t| bfc.low - (at + t));
         let s = s.max(d);
-        // La ligne descendue commence sur un pixel entier de son bloc
+        // The line moved down starts on a whole pixel of its block
         if s > 0.02 { (((y + s) * self.unit).round() / self.unit - y).max(0.0) } else { 0.0 }
     }
 }
-/// Fait remonter à la ligne les positionnés des atomes ; `up` : les boîtes en ligne traversées, du dehors au dedans,
-/// qui peuvent leur servir de bloc conteneur.
+/// Brings the positioned boxes of the atoms up to the line; `up`: the inline boxes gone through, from the outside in,
+/// that can be their containing block.
 fn collect(f: &Frag, x: f32, y: f32, to: &Frag, up: &mut Vec<(usize, bool)>) {
     for mut o in f.oof.take().into_iter() {
         if !up.is_empty() {
@@ -4202,7 +4245,7 @@ fn collect(f: &Frag, x: f32, y: f32, to: &Frag, up: &mut Vec<(usize, bool)>) {
 pub fn central(st: &Style) -> bool {
     matches!(st.wm, Wm::Vrl | Wm::Vlr) && st.orient != TextOrient::Sideways
 }
-/// Boîtes en ligne qui servent de repère à un positionné posé en `it`, la plus proche en dernier.
+/// Inline boxes that serve as reference for a positioned box placed at `it`, the nearest one last.
 fn holders(f: &Ifc, it: usize) -> Vec<(usize, bool)> {
     let mut inl = vec![];
     let mut u = f.it[it].up;
@@ -4215,7 +4258,7 @@ fn holders(f: &Ifc, it: usize) -> Vec<(usize, bool)> {
     inl.reverse();
     inl
 }
-/// Une boîte en ligne qui a un bord, un retrait ou une marge à son début.
+/// An inline box that has a border, padding or margin at its start.
 fn edged(st: &Style, _wm: Wm) -> bool {
     let i = Ax::of(st).is;
     st.border[i].width() > 0.0 || !st.padding[i].is_zero() || matches!(&st.margin[i], Size::Len(l) if !l.is_zero())
@@ -4233,7 +4276,7 @@ fn leading(a: f32, d: f32, lh: f32) -> (f32, f32) {
     let up = ((lh - a - d) / 2.0).floor();
     (a + up, lh - a - up)
 }
-/// Ordre visuel d'après les niveaux (règle L2).
+/// Visual order from the levels (rule L2).
 pub fn reorder(lev: &[u8]) -> Vec<usize> {
     let mut o: Vec<usize> = (0..lev.len()).collect();
     let hi = lev.iter().copied().max().unwrap_or(0);
@@ -4257,8 +4300,8 @@ pub fn reorder(lev: &[u8]) -> Vec<usize> {
     o
 }
 
-/// Une boîte en ligne coupée en plusieurs lignes garde la place de chacune dans le tout :
-/// ses images se posent comme si les lignes étaient bout à bout.
+/// An inline box split over several lines keeps the place of each one in the whole:
+/// its images are placed as if the lines were end to end.
 fn strips(v: &mut [(f32, f32, Rc<Frag>)], wm: Wm, dir: Dir) {
     let asks = |f: &Frag| {
         let st = &f.st;

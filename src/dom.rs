@@ -1,4 +1,4 @@
-//! Arbre du document : un simple tableau de nœuds reliés par index.
+//! Document tree: a simple array of nodes linked by index.
 
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ pub enum Ns {
     Html,
     Svg,
     MathMl,
-    /// Un autre espace de noms, par son empreinte ; 0 : aucun.
+    /// Another namespace, by its fingerprint; 0: none.
     Other(u32),
 }
 
@@ -43,7 +43,7 @@ pub enum Kind {
     Text(String),
     Comment,
     ProcessingInstruction(String),
-    /// Racine d'un arbre d'ombre déclaratif, attachée à son hôte par `Dom::shadow`.
+    /// Root of a declarative shadow tree, attached to its host by `Dom::shadow`.
     ShadowRoot,
 }
 
@@ -54,7 +54,7 @@ pub struct Node {
     pub kind: Kind,
 }
 
-/// Les nœuds, copiés à la première écriture : une page peut montrer l'état d'avant pendant qu'on prépare le suivant.
+/// The nodes, copied at the first write: a page can show the previous state while the next one is prepared.
 #[derive(Clone, Default, Debug)]
 pub struct Nodes(Vec<Rc<Node>>);
 impl Nodes {
@@ -84,7 +84,7 @@ pub struct Dom {
     pub limited_quirks: bool,
     pub xml: bool,
     pub shadow: crate::hash::HashMap<NodeId, NodeId>,
-    /// Attributs remplacés par les animations d'un dessin SVG
+    /// Attributes replaced by the animations of an SVG drawing
     pub over: Option<crate::smil::Over>,
 }
 
@@ -135,7 +135,7 @@ impl Dom {
     pub fn parent(&self, n: NodeId) -> Option<NodeId> {
         self.nodes[n].parent
     }
-    /// Élément parent ; un arbre d'ombre remonte à son hôte.
+    /// Parent element; a shadow tree goes up to its host.
     pub fn parent_elem(&self, n: NodeId) -> Option<NodeId> {
         self.nodes[n].parent.filter(|&p| matches!(self.nodes[p].kind, Kind::Element(_)))
     }
@@ -164,23 +164,23 @@ impl Dom {
             self.walk(s, f)
         }
     }
-    /// Comme `walk`, sans entrer dans les arbres d'ombre.
+    /// Like `walk`, without entering shadow trees.
     pub fn walk_tree(&self, n: NodeId, f: &mut dyn FnMut(NodeId)) {
         f(n);
         for &c in &self.nodes[n].children {
             self.walk_tree(c, f)
         }
     }
-    /// Le nœud et ceux qui le contiennent, du plus proche à la racine.
+    /// The node and those that contain it, from the nearest to the root.
     pub fn ups(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(n), |&x| self.nodes[x].parent)
     }
-    /// Le nœud est-il dans le document ? Un nœud retiré garde son numéro.
+    /// Is the node in the document? A removed node keeps its number.
     pub fn held(&self, n: NodeId) -> bool {
         let top = self.ups(n).last();
         top == Some(0) || matches!(top.map(|t| &self.nodes[t].kind), Some(Kind::ShadowRoot))
     }
-    /// Copie sous `parent` un morceau d'un autre document.
+    /// Copies a piece of another document under `parent`.
     pub fn graft(&mut self, from: &Dom, n: NodeId, parent: NodeId, before: Option<NodeId>) -> NodeId {
         let k = self.push(from.nodes[n].kind.clone());
         match before {
@@ -192,7 +192,7 @@ impl Dom {
         }
         k
     }
-    /// HTML d'un nœud, balise comprise.
+    /// HTML of a node, tag included.
     pub fn html(&self, n: NodeId, o: &mut String) {
         let esc = |s: &str, q: bool, o: &mut String| {
             for c in s.chars() {

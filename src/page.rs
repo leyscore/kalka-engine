@@ -1,4 +1,4 @@
-//! Une page : lecture, styles, mise en page, dessin.
+//! A page: reading, styles, layout, drawing.
 use crate::style::Wm;
 use crate::boxes::{B, Builder};
 use crate::cascade::{Cascade, css_text};
@@ -14,7 +14,7 @@ use crate::res::Res;
 use crate::text::Glyphs;
 use std::rc::Rc;
 
-/// Outils partagés entre les pages : polices, images, lettres déjà dessinées.
+/// Tools shared between pages: fonts, images, letters already drawn.
 pub struct Tools {
     pub fonts: Fonts,
     pub glyphs: Glyphs,
@@ -25,12 +25,12 @@ impl Tools {
         Tools { fonts: Fonts::new(Rc::default()), glyphs: Glyphs::default(), res: Res::new(Box::new(move |u| load(u).map(Data::from))) }
     }
 }
-/// Lecture directe du disque, pour la ligne de commande et les essais.
+/// Direct disk reading, for the command line and the tests.
 pub fn disk() -> Box<dyn Fn(&str) -> Option<Vec<u8>>> {
     Box::new(crate::res::read_file)
 }
 
-/// Cadre (iframe) : lu et dessiné au moment de la peinture.
+/// Frame (iframe): read and drawn at paint time.
 pub struct Inner {
     src: String,
     url: String,
@@ -46,14 +46,14 @@ impl Inner {
             return;
         }
         let dom = if self.xml { parse_xml(&self.src) } else { parse_html(&self.src) };
-        // Un cadre a ses propres polices déclarées
+        // A frame has its own declared fonts
         let t = Fonts::new(p.l.f.store.clone());
         let c = clip.rect(m, r);
         paint((&t, p.res, p.g), &dom, &self.url, r.w, r.h, self.depth, out, &m.mul(&H::tr(r.x, r.y)), &c, true)
     }
 }
 
-/// Styles, boîtes puis fragments ; recommence tant que les conteneurs changent.
+/// Styles, boxes then fragments; starts over as long as the containers change.
 pub fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
     c.run();
     if !c.has_container && c.gauged.is_empty() {
@@ -75,7 +75,7 @@ pub fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
     }
     Some(())
 }
-/// Taille intérieure de chaque conteneur de la page.
+/// Inner size of each container of the page.
 pub fn containers(f: &Frag) -> crate::hash::HashMap<usize, (f32, f32)> {
     fn walk(f: &Frag, o: &mut crate::hash::HashMap<usize, (f32, f32)>) {
         if f.st.ctype > 0 && !matches!(f.k, FK::Inline(..)) {
@@ -89,7 +89,7 @@ pub fn containers(f: &Frag) -> crate::hash::HashMap<usize, (f32, f32)> {
     walk(f, &mut o);
     o
 }
-/// Colonnes et défilement possible des éléments qui ont des repères ou des boutons.
+/// Columns and possible scrolling of the elements that have markers or buttons.
 fn gauges(f: &Frag, c: &Cascade) -> crate::hash::HashMap<usize, crate::cascade::Gauge> {
     fn cols(f: &Frag) -> usize {
         f.kids.iter().map(|k| if matches!(k.f.k, FK::Col(..)) { 1 } else if matches!(k.f.k, FK::Bare) || k.f.bx.as_ref().is_none_or(|b| b.node.is_none()) { cols(&k.f) } else { 0 }).sum()
@@ -125,7 +125,7 @@ fn gauges(f: &Frag, c: &Cascade) -> crate::hash::HashMap<usize, crate::cascade::
     walk(f, c, &mut o);
     o
 }
-/// Défilement qui amène l'élément `n` en haut d'un écran haut de `h`.
+/// Scrolling that brings element `n` to the top of a screen `h` high.
 fn scroll_to(f: &Frag, n: usize, h: f32) -> Option<f32> {
     fn walk(f: &Frag, n: usize, y: f32, top: &mut Option<f32>, low: &mut f32) {
         for k in f.kids.iter().filter(|k| k.f.st.pos != crate::style::Pos::Fixed) {
@@ -154,8 +154,8 @@ pub fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {
 
 #[allow(clippy::too_many_arguments)]
 fn paint((fonts, res, glyphs): (&Fonts, &Res, &Glyphs), dom: &Dom, url: &str, w: f32, h: f32, depth: u32, out: &mut Layer, m: &H, clip: &Clip, frame: bool) {
-    // MOTEUR_TEMPS=1 : durée de chaque étape
-    let clock = (!frame && std::env::var("MOTEUR_TEMPS").is_ok()).then(|| std::cell::Cell::new(std::time::Instant::now()));
+    // KALKA_TIMES=1: duration of each step
+    let clock = (!frame && std::env::var("KALKA_TIMES").is_ok()).then(|| std::cell::Cell::new(std::time::Instant::now()));
     let lap = |n: &str| {
         if let Some(c) = &clock {
             let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(" ").nth(1).and_then(|v| v.parse::<usize>().ok())).unwrap_or(0) / 256;
@@ -171,34 +171,34 @@ fn paint((fonts, res, glyphs): (&Fonts, &Res, &Glyphs), dom: &Dom, url: &str, w:
     let mut l = L::new(&c, w, h);
     l.res = Some(res);
     let Some(root) = Builder::new(&c, res, depth).build() else { return };
-    lap("boîtes");
+    lap("boxes");
     let (x, y, mut f) = root_frag(&l, &root);
     if let Some(d) = url.split_once('#').and_then(|u| dom.by_id(u.1)).and_then(|n| scroll_to(&f, n, h)) {
-        // Page ouverte sur une ancre : tout défile, sauf ce qui est fixé
+        // Page opened on an anchor: everything scrolls, except what is fixed
         let mut g = Rc::try_unwrap(dup(&f)).ok().unwrap();
         g.kids.iter_mut().filter(|k| k.f.st.pos != crate::style::Pos::Fixed).for_each(|k| k.y -= d);
         f = Rc::new(g)
     }
-    lap("mise en page");
+    lap("layout");
     let p = Painter::new(&l, res, glyphs, &root, depth);
-    if std::env::var("MOTEUR_ARBRE").is_ok() && !frame {
+    if std::env::var("KALKA_TREE").is_ok() && !frame {
         dump(&f, x, y, 0)
     }
     p.page(out, &f, x, y, m, clip);
-    lap("dessin")
+    lap("paint")
 }
 fn dump(f: &Frag, x: f32, y: f32, d: usize) {
     let k = match &f.k {
-        FK::Box => "boîte".to_string(),
-        FK::Bare => "nue".into(),
-        FK::Line => "ligne".into(),
-        FK::Inline(..) => "en ligne".into(),
+        FK::Box => "box".to_string(),
+        FK::Bare => "bare".into(),
+        FK::Line => "line".into(),
+        FK::Inline(..) => "inline".into(),
         FK::Text(t) => {
             let s: String = t.gl.iter().filter_map(|g| t.text.get(g.cl as usize)).collect();
-            format!("texte « {s} »")
+            format!("text \"{s}\"")
         }
-        FK::Repl => "remplacée".into(),
-        FK::Col(..) => "colonne".into(),
+        FK::Repl => "replaced".into(),
+        FK::Col(..) => "column".into(),
     };
     println!("{}{k} {:?} {x},{y} {}x{} n={:?} id={}", "  ".repeat(d), f.st.display, f.w, f.h, f.bx.as_ref().and_then(|b| b.node), f.bx.as_ref().map(|b| b.id).unwrap_or(0));
     for c in &f.kids {

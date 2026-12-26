@@ -1,13 +1,13 @@
-//! Photos JPEG décodées directement à la moitié, au quart ou au huitième de leur taille.
-//! Un bloc de 8 × 8 est donné par ses fréquences ; la moyenne de deux, quatre ou huit pixels voisins s'en tire sans
-//! passer par les pixels. Le résultat est celui d'un décodage entier suivi de réductions, en bien moins de travail.
-//! Tout ce qui sort de l'ordinaire (abîmé, CMJN, 12 bits, codage arithmétique) rend `None` : le décodeur entier s'en charge.
+//! JPEG photos decoded directly to a half, a quarter or an eighth of their size.
+//! A block of 8 × 8 is given by its frequencies; the average of two, four or eight neighbouring pixels is obtained without
+//! going through the pixels. The result is that of a full decoding followed by reductions, with much less work.
+//! Anything out of the ordinary (damaged, CMYK, 12 bits, arithmetic coding) returns `None`: the full decoder takes over.
 
 use crate::maths::Maths;
 const ZIG: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
-/// Pour chaque rang dans l'ordre en zigzag, la plus grande ligne et la plus grande colonne déjà vues.
+/// For each rank in zigzag order, the largest row and the largest column already seen.
 const REACH: [(u8, u8); 64] = {
     let (mut o, mut k, mut v, mut u) = ([(0, 0); 64], 0, 0, 0);
     while k < 64 {
@@ -22,22 +22,22 @@ const REACH: [(u8, u8); 64] = {
     }
     o
 };
-/// Bits lus d'avance dans les tables
+/// Bits read ahead in the tables
 const FAST: u32 = 10;
-/// Et dans celles qui sautent plusieurs fréquences d'un coup
+/// And in those that skip several frequencies at once
 const LEAP: u32 = 13;
 
-/// Bien au-delà de ce qui s'affiche ; un fichier abîmé ne fait pas déborder les calculs
+/// Far beyond what is displayed; a damaged file does not overflow the computations
 const LOUD: f32 = 8000.0;
 
 struct Huff {
-    /// longueur << 8 | symbole, ou 0 si le code est plus long
+    /// length << 8 | symbol, or 0 if the code is longer
     sym: Vec<u16>,
-    /// valeur << 16 | zéros sautés << 8 | longueur totale, ou 0
+    /// value << 16 | skipped zeros << 8 | total length, or 0
     ac: Vec<i32>,
-    /// Fréquences dont la valeur ne sert pas : fin de bloc << 15 | rangs passés << 8 | longueur totale, ou 0
+    /// Frequencies whose value is not used: end of block << 15 | ranks passed << 8 | total length, or 0
     leap: Vec<u16>,
-    /// Dernier code de chaque longueur, et ce qu'il faut lui ajouter pour trouver son symbole
+    /// Last code of each length, and what to add to it to find its symbol
     last: [i32; 17],
     off: [i32; 17],
     vals: Vec<u8>,
@@ -110,17 +110,17 @@ fn extend(v: u32, t: u32) -> i32 {
     if t == 0 { 0 } else if v < 1 << (t - 1) { v as i32 - (1 << t) + 1 } else { v as i32 }
 }
 
-/// Lecture bit à bit d'un parcours, sans ses octets de bourrage.
+/// Reads a scan bit by bit, without its stuffing bytes.
 struct Bits<'a> {
     d: &'a [u8],
     i: usize,
     b: u64,
     n: u32,
-    /// Bits inventés après la fin
+    /// Bits made up after the end
     void: u32,
 }
 impl Bits<'_> {
-    /// Au moins 32 bits d'avance.
+    /// At least 32 bits ahead.
     #[inline(always)]
     fn fill(&mut self) {
         if self.n < 32 {
@@ -141,7 +141,7 @@ impl Bits<'_> {
     #[cold]
     #[inline(never)]
     fn slow(&mut self) {
-        // Ce qui dépasse des bits comptés serait lu deux fois
+        // What goes past the counted bits would be read twice
         self.b &= !(u64::MAX >> self.n);
         while self.n <= 56 {
             let c = match self.d.get(self.i) {
@@ -180,7 +180,7 @@ impl Bits<'_> {
         self.fill();
         self.get(1) == 1
     }
-    /// Symbole suivant ; il reste ensuite au moins 16 bits d'avance.
+    /// Next symbol; at least 16 bits remain ahead afterwards.
     #[inline(always)]
     fn sym(&mut self, h: &Huff) -> Option<u8> {
         self.fill();
@@ -201,7 +201,7 @@ impl Bits<'_> {
     fn over(&self) -> bool {
         self.void > self.n
     }
-    /// Passe la marque de reprise.
+    /// Skips the restart marker.
     fn again(&mut self) -> Option<()> {
         if self.over() {
             return None;
@@ -211,7 +211,7 @@ impl Bits<'_> {
         (0xd0..=0xd7).contains(&self.d[self.i + 1]).then(|| self.i += 2)
     }
 }
-/// Marque suivante à partir de `i`.
+/// Next marker from `i` on.
 fn next(d: &[u8], mut i: usize) -> Option<usize> {
     loop {
         i += d.get(i..)?.iter().position(|b| *b == 0xff)?;
@@ -222,7 +222,7 @@ fn next(d: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
-/// `m[k][x]` : part de la fréquence `k` dans la moyenne des pixels du groupe `x` ; en seizièmes de niveau dans un des deux sens.
+/// `m[k][x]`: share of frequency `k` in the average of the pixels of group `x`; in sixteenths of a level in one of the two directions.
 type Mat = [[f32; 8]; 8];
 fn matrix(shift: u32, across: bool) -> Mat {
     let n = 8usize >> shift;
@@ -244,23 +244,23 @@ struct Comp {
     h: usize,
     v: usize,
     tq: usize,
-    /// Blocs utiles, et blocs gardés (macroblocs entiers)
+    /// Useful blocks, and blocks kept (whole macroblocks)
     used: (usize, usize),
     size: (usize, usize),
-    /// Pixels tirés d'un bloc dans chaque sens
+    /// Pixels taken from a block in each direction
     n: (usize, usize),
     m: (Mat, Mat),
-    /// Seizièmes de niveau
+    /// Sixteenths of a level
     px: Vec<i16>,
     coef: Vec<i16>,
     pred: i32,
 }
 impl Comp {
-    /// Un seul pixel par bloc : seule la fréquence nulle compte.
+    /// A single pixel per block: only the zero frequency counts.
     fn flat(&self) -> bool {
         self.n == (1, 1)
     }
-    /// Pose un bloc dont les fréquences utiles s'arrêtent au rang `last`.
+    /// Places a block whose useful frequencies stop at rank `last`.
     #[inline]
     fn put(&mut self, bx: usize, by: usize, c: &[f32; 64], last: usize) {
         match self.n {
@@ -273,7 +273,7 @@ impl Comp {
             _ => self.lay::<8, 8>(bx, by, c, last),
         }
     }
-    /// `X` et `Y` : au moins autant que les pixels tirés du bloc.
+    /// `X` and `Y`: at least as many as the pixels taken from the block.
     fn lay<const X: usize, const Y: usize>(&mut self, bx: usize, by: usize, c: &[f32; 64], last: usize) {
         let (nx, ny) = self.n;
         let row = self.size.0 * nx;
@@ -308,7 +308,7 @@ impl Comp {
             px[..nx].copy_from_slice(&v[..nx])
         }
     }
-    /// L'agrandissement ordinaire d'une couleur sous-échantillonnée mêle un peu de ses voisins, même après réduction.
+    /// The ordinary enlargement of a subsampled colour mixes in a little of its neighbours, even after reduction.
     fn soften(&mut self, across: bool, down: bool) {
         let (w, h) = (self.size.0 * self.n.0, self.size.1 * self.n.1);
         let mix = |a: i16, b: i16, c: i16| ((a as i32 + 6 * b as i32 + c as i32 + 4) >> 3) as i16;
@@ -340,7 +340,7 @@ impl Comp {
     }
 }
 
-/// Bloc d'un codage simple ; donne le rang de la dernière fréquence lue.
+/// Block of a baseline coding; gives the rank of the last frequency read.
 #[inline(always)]
 fn block(b: &mut Bits, dc: &Huff, ac: &Huff, pred: &mut i32, q: &[f32; 64], o: &mut [f32; 64]) -> Option<usize> {
     let t = b.sym(dc)? as u32;
@@ -380,7 +380,7 @@ fn block(b: &mut Bits, dc: &Huff, ac: &Huff, pred: &mut i32, q: &[f32; 64], o: &
     }
     Some(last)
 }
-/// Bloc dont seule la fréquence nulle sert.
+/// Block of which only the zero frequency is used.
 #[inline(always)]
 fn mean(b: &mut Bits, dc: &Huff, ac: &Huff, pred: &mut i32) -> Option<()> {
     let t = b.sym(dc)? as u32;
@@ -393,7 +393,7 @@ fn mean(b: &mut Bits, dc: &Huff, ac: &Huff, pred: &mut i32) -> Option<()> {
         b.fill();
         let f = ac.leap[(b.b >> (64 - LEAP)) as usize] as u32;
         let to = k + (f >> 8 & 127);
-        // Au-delà du bloc, ce serait déjà le suivant
+        // Beyond the block, it would already be the next one
         if f != 0 && to + (f >> 15) <= 64 {
             b.eat(f & 255);
             if f >> 15 == 1 {
@@ -416,7 +416,7 @@ fn mean(b: &mut Bits, dc: &Huff, ac: &Huff, pred: &mut i32) -> Option<()> {
     }
     (k == 64).then_some(())
 }
-/// Bloc d'un parcours progressif : fréquences `s..=e`, bits à partir de `lo` ; `hi` : bits déjà connus.
+/// Block of a progressive scan: frequencies `s..=e`, bits from `lo` on; `hi`: bits already known.
 #[allow(clippy::too_many_arguments)]
 fn refine(b: &mut Bits, dc: Option<&Huff>, ac: Option<&Huff>, pred: &mut i32, eob: &mut u32, (s, e, hi, lo): (usize, usize, u32, u32), c: &mut [i16]) -> Option<()> {
     if s == 0 {
@@ -507,7 +507,7 @@ fn refine(b: &mut Bits, dc: Option<&Huff>, ac: Option<&Huff>, pred: &mut i32, eo
     Some(())
 }
 
-/// Largeur, hauteur, pixels RVBA et profil de couleurs, chaque côté divisé par 2^`s` (1 à 3), qui doit tomber juste.
+/// Width, height, RGBA pixels and colour profile, each side divided by 2^`s` (1 to 3), which must come out even.
 pub fn small(d: &[u8], s: u32) -> Option<(u32, u32, Vec<u8>, Option<Vec<u8>>)> {
     if !d.starts_with(&[0xff, 0xd8]) || !(1..=3).contains(&s) {
         return None;
@@ -521,7 +521,7 @@ pub fn small(d: &[u8], s: u32) -> Option<(u32, u32, Vec<u8>, Option<Vec<u8>>)> {
     let mut seen = false;
     let mut i = 2;
     loop {
-        // Sans marque de fin, ce qui a été lu suffit si tout y est
+        // Without an end marker, what was read is enough if everything is there
         let Some(at) = next(d, i) else {
             if seen { break } else { return None }
         };
@@ -562,7 +562,7 @@ pub fn small(d: &[u8], s: u32) -> Option<(u32, u32, Vec<u8>, Option<Vec<u8>>)> {
                     icc.push((*r.first()?, r.get(2..)?))
                 }
             }
-            // Adobe : rouge, vert, bleu sans transformation
+            // Adobe: red, green, blue without a transform
             0xee if p.starts_with(b"Adobe") && p.get(11) == Some(&0) => return None,
             0xc0..=0xc2 => {
                 if !comps.is_empty() || p.len() < 6 || p[0] != 8 {
@@ -580,13 +580,13 @@ pub fn small(d: &[u8], s: u32) -> Option<(u32, u32, Vec<u8>, Option<Vec<u8>>)> {
                 let hv = |c: &&[u8]| if c.len() == 3 && p[5] == 1 { (1, 1) } else { (c[1] as usize >> 4, c[1] as usize & 15) };
                 top = (c.iter().map(|c| hv(c).0).max()?, c.iter().map(|c| hv(c).1).max()?);
                 mcu = (w.div_ceil(8 * top.0), h.div_ceil(8 * top.1));
-                // Une taille que le fichier ne peut pas remplir
+                // A size the file cannot fill
                 if mcu.0 * mcu.1 > d.len() * 8 {
                     return None;
                 }
                 for c in &c {
                     let (x, y) = hv(c);
-                    // Réductions qui restent, une fois compté le sous-échantillonnage
+                    // Reductions that remain, once subsampling is counted
                     let left = |x: usize, t: usize| if x > 0 && t % x == 0 && (t / x).is_power_of_two() { s.checked_sub((t / x).ilog2()) } else { None };
                     let (a, b) = (left(x, top.0)?, left(y, top.1)?);
                     let size = (mcu.0 * x, mcu.1 * y);
@@ -616,7 +616,7 @@ pub fn small(d: &[u8], s: u32) -> Option<(u32, u32, Vec<u8>, Option<Vec<u8>>)> {
                     return None;
                 }
                 seen = true;
-                // Ces fréquences ne se verront pas
+                // These frequencies will not be seen
                 if prog && band.0 > 0 && comps[list[0].0].flat() {
                     continue;
                 }
@@ -694,7 +694,7 @@ pub fn small(d: &[u8], s: u32) -> Option<(u32, u32, Vec<u8>, Option<Vec<u8>>)> {
     }
     let (ow, oh) = (w >> s, h >> s);
     let mut px = vec![255u8; ow * oh * 4];
-    // Chaque réduction arrondit au-dessous : l'écart moyen est repris ici
+    // Each reduction rounds down: the average difference is made up here
     let half = (1i32 << 19) - (3i32 << 17) * s as i32;
     let rows = |c: &Comp, y: usize| -> std::ops::Range<usize> { let w = c.size.0 * c.n.0; y * w..y * w + ow };
     for (y, o) in px.chunks_exact_mut(ow * 4).enumerate() {

@@ -1,4 +1,4 @@
-//! Ce qu'une page ouverte dit d'elle-même : place de chaque lettre et valeurs calculées des styles.
+//! What an open page says about itself: place of each letter and computed values of the styles.
 use crate::maths::Maths;
 use crate::color::Hue;
 use crate::color::{Color, Sp};
@@ -15,27 +15,27 @@ use crate::style::*;
 use crate::svg::{Laid, Run};
 use std::rc::Rc;
 
-/// Un morceau de texte sur une ligne.
+/// A piece of text on one line.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Trait {
-    /// Nœud texte ; sur une ligne vide, le `<br>` ou l'élément sans texte
+pub struct TextLine {
+    /// Text node; on an empty line, the `<br>` or the element without text
     pub node: usize,
-    /// Caractères du nœud, comptés comme dans le document
+    /// Characters of the node, counted as in the document
     pub from: u32,
     pub to: u32,
-    /// Place avant transformation : x, y, largeur, hauteur
+    /// Place before transforms: x, y, width, height
     pub rect: [f32; 4],
-    /// Du repère de `rect` vers la page
+    /// From the space of `rect` to the page
     pub matrix: [f32; 9],
-    /// Bord avant chaque caractère, puis bord final, depuis le début de `rect`
+    /// Edge before each character, then the final edge, from the start of `rect`
     pub xs: Vec<f32>,
-    /// De droite à gauche : `xs` décroît
+    /// Right to left: `xs` decreases
     pub rtl: bool,
-    /// Écriture verticale : `xs` se compte vers le bas
+    /// Vertical writing: `xs` counts downwards
     pub vertical: bool,
 }
 
-/// Bords d'un morceau, avant chaque caractère du nœud de `from` à `to`.
+/// Edges of a piece, before each character of the node from `from` to `to`.
 pub(crate) fn edges(f: &Frag) -> Option<(u32, u32, u32, Vec<f32>, bool)> {
     let FK::Text(t) = &f.k else { return None };
     let bx = f.bx.as_ref().filter(|b| b.src.0 != u32::MAX)?;
@@ -44,7 +44,7 @@ pub(crate) fn edges(f: &Frag) -> Option<(u32, u32, u32, Vec<f32>, bool)> {
         return None;
     }
     let w = *t.pos.last()?;
-    // Début de chaque groupe de caractères, dans l'ordre du texte
+    // Start of each cluster of characters, in text order
     let mut g: Vec<(u32, f32, f32)> = vec![];
     for (x, p) in t.gl.iter().zip(t.pos.iter()).filter(|(x, _)| (a..b).contains(&x.cl)) {
         match g.iter_mut().rev().take(4).find(|k| k.0 == x.cl) {
@@ -53,7 +53,7 @@ pub(crate) fn edges(f: &Frag) -> Option<(u32, u32, u32, Vec<f32>, bool)> {
         }
     }
     g.sort_by_key(|k| k.0);
-    // Bord avant chaque caractère de la ligne
+    // Edge before each character of the line
     let start = if t.rtl { w } else { 0.0 };
     let mut e = vec![start; (b - a) as usize + 1];
     let mut last = start;
@@ -71,7 +71,7 @@ pub(crate) fn edges(f: &Frag) -> Option<(u32, u32, u32, Vec<f32>, bool)> {
         last = start
     }
     e[(b - a) as usize] = last;
-    // Vers les numéros du nœud : les blancs fondus gardent le bord précédent
+    // To the numbers of the node: collapsed spaces keep the previous edge
     let (from, to) = (t.text.from(a), t.text.from(b - 1) + 1);
     let mut xs = Vec::with_capacity((to - from) as usize + 1);
     for i in a..b {
@@ -87,14 +87,14 @@ pub(crate) fn edges(f: &Frag) -> Option<(u32, u32, u32, Vec<f32>, bool)> {
     xs.push(last);
     Some((bx.src.0, from, to, xs, t.rtl))
 }
-/// Bords d'une lettre de `n` caractères du document, répartis entre ceux qu'elle montre.
+/// Edges of a letter of `n` characters of the document, distributed among those it shows.
 pub(crate) fn spread(text: &str, w: f32, n: usize, rtl: bool) -> Vec<f32> {
     let c: Vec<char> = text.chars().collect();
     let s = steps(&c);
     let all = *s.last().unwrap() as f32;
     (0..=n).map(|i| s.get(i).map_or(w, |k| w * *k as f32 / all)).map(|x| if rtl { w - x } else { x }).collect()
 }
-/// Nombre de caractères visibles avant chaque caractère d'un groupe, puis en tout (au moins un).
+/// Number of visible characters before each character of a cluster, then in all (at least one).
 fn steps(t: &[char]) -> Vec<u32> {
     if t.len() < 2 {
         return vec![0, 1];
@@ -102,7 +102,7 @@ fn steps(t: &[char]) -> Vec<u32> {
     let s: String = t.iter().collect();
     let cut: Vec<usize> = icu_segmenter::GraphemeClusterSegmenter::new().segment_str(&s).collect();
     let mut o: Vec<u32> = s.char_indices().map(|(i, _)| cut.iter().filter(|c| **c > 0 && **c <= i).count() as u32).collect();
-    // Au milieu d'une lettre composée : son bord de fin
+    // In the middle of a composed letter: its end edge
     for (k, (i, _)) in s.char_indices().enumerate() {
         if !cut.contains(&i) {
             o[k] += 1
@@ -111,7 +111,7 @@ fn steps(t: &[char]) -> Vec<u32> {
     o.push((cut.len() as u32 - 1).max(1));
     o
 }
-/// Le morceau du document que montre un élément.
+/// The piece of the document that an element shows.
 pub(crate) fn find(f: &Rc<Frag>, n: usize) -> Option<Rc<Frag>> {
     if f.bx.as_ref().is_some_and(|b| b.node == Some(n)) && matches!(f.k, FK::Box | FK::Repl | FK::Inline(..) | FK::Bare) {
         return Some(f.clone());
@@ -120,7 +120,7 @@ pub(crate) fn find(f: &Rc<Frag>, n: usize) -> Option<Rc<Frag>> {
 }
 
 // ---------------------------------------------------------------- styles
-/// Six chiffres au plus, sans zéros inutiles.
+/// Six digits at most, without useless zeros.
 fn num(v: f32) -> String {
     if v == 0.0 || !v.is_finite() {
         return if v.is_nan() { "none".into() } else if v == 0.0 { "0".into() } else if v > 0.0 { "infinity".into() } else { "-infinity".into() };
@@ -131,7 +131,7 @@ fn num(v: f32) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 thread_local! {
-    /// `zoom` de l'élément lu : les longueurs se disent sans lui
+    /// `zoom` of the element read: lengths are told without it
     static ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
 }
 fn px(v: f32) -> String {
@@ -142,7 +142,7 @@ fn lp(l: &LP) -> String {
         LP::Px(v) => px(*v),
         LP::Pct(v) => num(*v) + "%",
         LP::Calc(c) => {
-            // Une somme s'écrit en deux parties ; un min() ou un clamp() aussi, aux deux bouts
+            // A sum is written in two parts; a min() or a clamp() too, at both ends
             let (a, b) = (c.eval(0.0), c.eval(100.0));
             let k = b - a;
             format!("calc({}% {} {})", num(k), if a < 0.0 { '-' } else { '+' }, px(a.abs()))
@@ -170,7 +170,7 @@ pub(crate) fn color(c: &Color) -> String {
     let name = match c.s {
         Sp::Legacy | Sp::Hsl | Sp::Hwb => {
             let [r, g, b, _] = c.to(Sp::Srgb).c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).into_iter().chain([0]).collect::<Vec<_>>()[..] else { return String::new() };
-            // L'opacité s'écrit avec deux chiffres quand ils suffisent à retrouver l'octet
+            // Opacity is written with two digits when they are enough to get the byte back
             let a = c.a.clamp(0.0, 1.0);
             let byte = (a * 255.0).round();
             let two = (byte / 255.0 * 100.0).round() / 100.0;
@@ -201,7 +201,7 @@ pub(crate) fn color(c: &Color) -> String {
 fn join<T>(v: &[T], sep: &str, f: impl Fn(&T) -> String) -> String {
     if v.is_empty() { "none".into() } else { v.iter().map(f).collect::<Vec<_>>().join(sep) }
 }
-/// Quatre côtés, écrits au plus court.
+/// Four sides, written in the shortest way.
 fn four(v: [String; 4]) -> String {
     let [t, r, b, l] = v;
     if r != l {
@@ -296,7 +296,7 @@ fn image(i: &Img) -> String {
                     (None, p) => p.unwrap_or_default(),
                 }
             };
-            // L'espace de mélange, seulement s'il n'est pas celui que les couleurs donnent d'elles-mêmes
+            // The mixing space, only if it is not the one the colours give by themselves
             let legacy = g.stops.iter().filter_map(|s| s.color).all(|c| c.s == Sp::Legacy);
             let mut head = head;
             if g.hue != Hue::Shorter || if legacy { !matches!(g.space, Sp::Srgb | Sp::Legacy) } else { g.space != Sp::Oklab } {
@@ -335,7 +335,7 @@ fn image(i: &Img) -> String {
         }
     }
 }
-/// Une forme de découpe. `shape()` ne donne que ses commandes, sans leurs mots.
+/// A clipping shape. `shape()` only gives its commands, without their words.
 fn shape(s: &Shape) -> String {
     let at = |p: &Option<(LP, LP)>| p.as_ref().map_or(String::new(), |p| format!("at {} {}", lp(&p.0), lp(&p.1)));
     let ext = |e: &Extent| if *e == Extent::ClosestSide { String::new() } else { extent(e) + " " };
@@ -356,7 +356,7 @@ fn shape(s: &Shape) -> String {
         Shape::Cmds(e, v) => format!("shape({}{})", rule(*e), v.iter().map(|c| format!("{} {}", c.0, c.1.iter().map(lp).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(", ")),
     }
 }
-/// Forme d'un coin : gardée en exposant, écrite en puissance de deux.
+/// Shape of a corner: kept as an exponent, written as a power of two.
 fn curve(v: f32) -> String {
     let k = v.log2_();
     format!("superellipse({})", if k.is_infinite() || k.abs() > 40.0 { if k > 0.0 { "infinity".into() } else { "-infinity".into() } } else { num((k * 1e4).round() / 1e4) })
@@ -440,7 +440,7 @@ fn line(l: &GridLine) -> String {
 }
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
-/// Valeur calculée d'une propriété, écrite comme le fait `getComputedStyle`. `f` : la boîte, pour les tailles réelles.
+/// Computed value of a property, written as `getComputedStyle` does. `f`: the box, for the real sizes.
 pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> {
     ZOOM.set(if st.zoom > 0.0 { st.zoom } else { 1.0 });
     if name.starts_with("--") {
@@ -449,7 +449,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
     let cur = |c: &Option<Color>| color(c.as_ref().unwrap_or(&st.color));
     let sides = |g: &dyn Fn(usize) -> String| four([0, 1, 2, 3].map(g));
     let inline = f.is_some_and(|f| matches!(f.k, FK::Inline(..)));
-    // Une taille réelle, bords ôtés si la boîte se mesure à son contenu
+    // A real size, edges removed if the box is measured by its content
     let used = |s: &Size, wide: bool| match f.filter(|_| !inline) {
         Some(f) => {
             let i = if wide { [1, 3] } else { [0, 2] };
@@ -554,7 +554,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         "-kalka-mask" => st.kmask.name().into(),
         "-kalka-hole" => if st.khole { "open" } else { "none" }.into(),
         "pointer-events" => if st.pointer_none { "none" } else { "auto" }.into(),
-        // Enfants alignés
+        // Aligned children
         "flex-direction" => st.fdir.name().into(),
         "flex-line-count" => st.flines.to_string(),
         "flex-wrap" => st.fwrap.name().into(),
@@ -588,7 +588,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         "grid-column-start" => line(&st.gline[1]),
         "grid-row-end" => line(&st.gline[2]),
         "grid-column-end" => line(&st.gline[3]),
-        // Texte
+        // Text
         "color" => color(&st.color),
         "font-family" => join(&st.family, ", ", |f| match f {
             Family::Name(n) if n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit()) => n.to_string(),
@@ -687,7 +687,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
         },
         "list-style-position" => if st.lst_in { "inside" } else { "outside" }.into(),
         "-webkit-line-clamp" => st.line_clamp.map_or("none".into(), |n| n.to_string()),
-        // Fonds et effets
+        // Backgrounds and effects
         "background-color" => color(&st.bgc),
         "background-image" => bg(&|l| image(&l.image)),
         "background-position" => bg(&|l| format!("{} {}", lp(&l.pos.0), lp(&l.pos.1))),
@@ -725,7 +725,7 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
             }
             let (w, h) = f.map_or((0.0, 0.0), |f| (f.w, f.h));
             let m = crate::geom::list_matrix(&st.transform, w, h).0;
-            // Une valeur infime n'est qu'un reste d'arrondi
+            // A tiny value is only a rounding leftover
             let n = |i: &usize| num(if m[*i].abs() < 1e-6 { 0.0 } else { m[*i] });
             if [2, 3, 6, 7, 8, 9, 11, 14].iter().all(|i| m[*i] == 0.0) && m[10] == 1.0 && m[15] == 1.0 {
                 format!("matrix({})", [0, 1, 4, 5, 12, 13].iter().map(n).collect::<Vec<_>>().join(", "))
@@ -775,58 +775,58 @@ pub(crate) fn value(st: &Style, f: Option<&Frag>, name: &str) -> Option<String> 
     })
 }
 
-// ---------------------------------------------------------------- textes à exporter
-/// Un texte affiché : une ligne, un style.
+// ---------------------------------------------------------------- texts to export
+/// A displayed text: one line, one style.
 #[derive(Clone, Debug)]
-pub struct Ligne {
-    /// Nœud texte du document, ou élément qui porte une puce, un champ, un `::before`
+pub struct TextRun {
+    /// Text node of the document, or the element that carries a marker, a field or a `::before`
     pub node: usize,
-    /// Nombre de boîtes de `boxes()` peintes avant ce texte : il passe juste devant la boîte `after - 1`
+    /// Number of boxes of `boxes()` painted before this text: it goes just in front of box `after - 1`
     pub after: usize,
-    /// Texte tel qu'il s'affiche
+    /// Text as displayed
     pub text: String,
-    /// Place avant transformation : x, y, largeur, hauteur
+    /// Place before transforms: x, y, width, height
     pub rect: [f32; 4],
-    /// Hauteur (ou abscisse, en écriture verticale) de la ligne de base
+    /// Height (or abscissa, in vertical writing) of the baseline
     pub baseline: f32,
     pub matrix: [f32; 9],
-    /// Zone de la page où il reste visible
+    /// Area of the page where it stays visible
     pub clip: [f32; 4],
-    /// Famille réellement utilisée par la première lettre
+    /// Family really used by the first letter
     pub family: String,
     pub size: f32,
     pub weight: f32,
     pub italic: bool,
-    /// Rouge, vert, bleu, opacité, de 0 à 1, en sRGB
+    /// Red, green, blue, opacity, from 0 to 1, in sRGB
     pub color: [f32; 4],
     pub letter_spacing: f32,
-    /// Couleur de chaque trait présent
+    /// Colour of each line that is present
     pub underline: Option<[f32; 4]>,
     pub overline: Option<[f32; 4]>,
     pub strike: Option<[f32; 4]>,
-    pub letters: Vec<Lettre>,
-    /// Puce dessinée (rond, carré, triangle) : son contour, au même repère que `rect`
+    pub letters: Vec<Letter>,
+    /// Drawn marker (disc, square, triangle): its outline, in the same space as `rect`
     pub shape: Vec<Seg>,
 }
 #[derive(Clone, Debug)]
-pub struct Lettre {
+pub struct Letter {
     pub font: u32,
     pub glyph: u32,
-    /// Origine sur la ligne de base, au même repère que `rect`
+    /// Origin on the baseline, in the same space as `rect`
     pub x: f32,
     pub y: f32,
-    /// Axes du glyphe : (a, b, c, d), soit (1, 0, 0, 1) sauf en écriture verticale
+    /// Axes of the glyph: (a, b, c, d), that is (1, 0, 0, 1) except in vertical writing
     pub axes: [f32; 4],
     pub advance: f32,
-    /// Ce que la lettre représente ; vide pour les morceaux suivants d'un même groupe
+    /// What the letter stands for; empty for the following pieces of the same cluster
     pub text: String,
 }
-/// Dessin d'un glyphe, en millièmes de la taille du texte, y vers le bas.
+/// Shape of a glyph, in thousandths of the text size, y pointing down.
 #[derive(Clone, Debug)]
-pub enum Forme {
-    /// Contour à remplir (règle non nulle), penché s'il le faut. `bold` : trait à ajouter autour, pour un faux gras.
+pub enum GlyphShape {
+    /// Outline to fill (non-zero rule), slanted if needed. `bold`: stroke to add around it, for synthetic bold.
     Contour { path: Vec<Seg>, bold: f32 },
-    /// Lettre en couleur : image PNG, x, y, largeur, hauteur
+    /// Colour letter: PNG image, x, y, width, height
     Image { png: Vec<u8>, rect: [f32; 4] },
 }
 fn map(p: &[Seg], f: &dyn Fn(f32, f32) -> (f32, f32)) -> Vec<Seg> {
@@ -856,7 +856,7 @@ fn map(p: &[Seg], f: &dyn Fn(f32, f32) -> (f32, f32)) -> Vec<Seg> {
         })
         .collect()
 }
-pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Ligne> {
+pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<TextRun> {
     let f = &w.f;
     let FK::Text(t) = &f.k else { return None };
     let st = &f.st;
@@ -864,9 +864,9 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
     let node = f.bx.as_ref().filter(|b| b.src.0 != u32::MAX).map_or(w.owner, |b| b.src.0 as usize);
     let first = l.f.primary(st);
     let base = |f: &SFont| axes(central(st), t.asc, &first, f);
-    let mut letters: Vec<Lettre> = vec![];
+    let mut letters: Vec<Letter> = vec![];
     let mut last = u32::MAX;
-    // Fin de chaque groupe de caractères : le début du suivant dans le texte
+    // End of each cluster of characters: the start of the next one in the text
     let mut cuts: Vec<u32> = t.gl.iter().map(|g| g.cl).collect();
     cuts.sort_unstable();
     cuts.dedup();
@@ -883,14 +883,14 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
             t.text.get(g.cl as usize..(e as usize).min(t.text.len())).map(|c| c.iter().collect()).unwrap_or_default()
         };
         last = g.cl;
-        letters.push(Lettre { font, glyph: g.id, x, y, axes: [m.0[0], m.0[3], m.0[1], m.0[4]], advance: g.adv, text })
+        letters.push(Letter { font, glyph: g.id, x, y, axes: [m.0[0], m.0[3], m.0[1], m.0[4]], advance: g.adv, text })
     }
     let mut order: Vec<(u32, &str)> = t.gl.iter().zip(&letters).map(|(g, l)| (g.cl, &*l.text)).collect();
     order.sort_by_key(|x| x.0);
     let text = order.iter().map(|x| x.1).collect();
     let b = lh.at(0.0, base(&first).1);
     let [under, over, through] = w.deco.map(|c| c.map(|c| c.srgb()));
-    Some(Ligne {
+    Some(TextRun {
         node,
         after: w.after,
         text,
@@ -911,9 +911,9 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
         shape: t.sym.map(|k| map(&crate::paint::symbol(st, first.asc, t.asc, k), &|x, y| lh.at(x, y))).unwrap_or_default(),
     })
 }
-/// Les lettres d'un `<text>` SVG, regroupées par nœud et par style.
-pub(crate) fn svg_runs(t: &Laid, after: usize, clip: Rect, fonts: &mut Vec<Rc<SFont>>) -> Vec<Ligne> {
-    let mut o: Vec<Ligne> = vec![];
+/// The letters of an SVG `<text>`, grouped by node and by style.
+pub(crate) fn svg_runs(t: &Laid, after: usize, clip: Rect, fonts: &mut Vec<Rc<SFont>>) -> Vec<TextRun> {
+    let mut o: Vec<TextRun> = vec![];
     let mut last: Option<&Run> = None;
     let mut order: Vec<Vec<(u32, String)>> = vec![];
     for (r, ink) in t.runs.iter().zip(&t.ink).filter(|(r, _)| r.st.vis == Vis::Visible) {
@@ -921,7 +921,7 @@ pub(crate) fn svg_runs(t: &Laid, after: usize, clip: Rect, fonts: &mut Vec<Rc<SF
         let bb = r.bounds();
         if last.is_none_or(|l| l.src.0 != r.src.0 || !Rc::ptr_eq(&l.st, st)) {
             let of = |on: &dyn Fn(&Deco) -> bool| r.decos.iter().rev().find(|d| on(&d.deco)).map(|d| d.deco.color.or(if let SvgPaint::Color(c) = &d.fill { Some(*c) } else { None }).unwrap_or(d.color).srgb());
-            o.push(Ligne {
+            o.push(TextRun {
                 node: r.src.0,
                 after,
                 text: String::new(),
@@ -951,7 +951,7 @@ pub(crate) fn svg_runs(t: &Laid, after: usize, clip: Rect, fonts: &mut Vec<Rc<SF
         let (gx, gy) = r.m.at(0.0, 0.0);
         let m = r.m.0;
         order.last_mut().unwrap().push((r.src.1, text.clone()));
-        l.letters.push(Lettre { font: number(fonts, &r.g.font), glyph: r.g.id, x: gx, y: gy, axes: [m[0], m[3], m[1], m[4]], advance: r.g.adv, text });
+        l.letters.push(Letter { font: number(fonts, &r.g.font), glyph: r.g.id, x: gx, y: gy, axes: [m[0], m[3], m[1], m[4]], advance: r.g.adv, text });
         last = Some(r)
     }
     for (l, mut v) in o.iter_mut().zip(order) {
@@ -960,7 +960,7 @@ pub(crate) fn svg_runs(t: &Laid, after: usize, clip: Rect, fonts: &mut Vec<Rc<SF
     }
     o
 }
-/// Numéro d'une police pour cette page.
+/// Number of a font for this page.
 fn number(fonts: &mut Vec<Rc<SFont>>, f: &Rc<SFont>) -> u32 {
     fonts.iter().position(|k| k.face.id == f.face.id && k.skew == f.skew && k.bold == f.bold && (!k.bold || k.size == f.size)).unwrap_or_else(|| {
         fonts.push(f.clone());
@@ -971,10 +971,10 @@ pub(crate) fn family(f: &SFont) -> String {
     use skrifa::{MetadataProvider, string::StringId};
     [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME].iter().find_map(|i| f.face.fref.localized_strings(*i).english_or_first()).map(|s| s.to_string()).unwrap_or_default()
 }
-pub(crate) fn letter(f: &Rc<SFont>, id: u32, g: &Glyphs) -> Option<Forme> {
+pub(crate) fn letter(f: &Rc<SFont>, id: u32, g: &Glyphs) -> Option<GlyphShape> {
     let unit = SFont { size: 1000.0, fine: 1000.0, key: usize::MAX, ..(**f).clone() };
     if f.face.bitmap || f.face.color {
-        // Dessinée une fois en grand, puis rognée
+        // Drawn once in large, then trimmed
         let s = 128.0;
         let big = Rc::new(SFont { size: s, fine: s, key: f.key | 1 << 40, ..unit.clone() });
         let mut l = Layer::new([-64, -192, 320, 128]);
@@ -994,7 +994,7 @@ pub(crate) fn letter(f: &Rc<SFont>, id: u32, g: &Glyphs) -> Option<Forme> {
                 }
             }
         }
-        // Une lettre sans couleur propre garde son contour
+        // A letter without its own colour keeps its outline
         if tint && b.0 > a.0 {
             let (w, h) = (b.0 - a.0, b.1 - a.1);
             let mut px = Vec::with_capacity((w * h * 4) as usize);
@@ -1011,8 +1011,8 @@ pub(crate) fn letter(f: &Rc<SFont>, id: u32, g: &Glyphs) -> Option<Forme> {
             use image::ImageEncoder;
             image::codecs::png::PngEncoder::new(&mut png).write_image(&px, w as u32, h as u32, image::ExtendedColorType::Rgba8).ok()?;
             let k = 1000.0 / s;
-            return Some(Forme::Image { png, rect: [(a.0 + l.x) as f32 * k, (a.1 + l.y) as f32 * k, w as f32 * k, h as f32 * k] });
+            return Some(GlyphShape::Image { png, rect: [(a.0 + l.x) as f32 * k, (a.1 + l.y) as f32 * k, w as f32 * k, h as f32 * k] });
         }
     }
-    Some(Forme::Contour { path: outline(&unit, id), bold: if f.bold { crate::text::embolden(f.size) / f.size * 1000.0 } else { 0.0 } })
+    Some(GlyphShape::Contour { path: outline(&unit, id), bold: if f.bold { crate::text::embolden(f.size) / f.size * 1000.0 } else { 0.0 } })
 }

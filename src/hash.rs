@@ -1,4 +1,4 @@
-//! Tables de hachage rapides : les clés viennent du moteur, pas besoin d'un hachage résistant.
+//! Fast hash tables: the keys come from the engine, no need for a resistant hash.
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Default, Clone, Copy)]
@@ -44,7 +44,7 @@ impl Hasher for Quick {
     }
     #[inline]
     fn finish(&self) -> u64 {
-        // Les tables lisent les bits du haut et du bas
+        // The tables read the high and low bits
         self.0 ^ self.0 >> 29
     }
 }

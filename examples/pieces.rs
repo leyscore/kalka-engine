@@ -1,4 +1,4 @@
-//! `morceaux page.html dossier` : chaque morceau de la page, ses styles et son dessin seul.
+//! `pieces page.html folder`: each piece of the page, its styles and its drawing alone.
 use kalka_engine::{Engine, Page};
 fn main() {
     std::thread::Builder::new().stack_size(kalka_engine::STACK).spawn(run).unwrap().join().unwrap()

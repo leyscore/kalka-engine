@@ -1,32 +1,32 @@
-//! Remplissage des tracés avec un bord adouci, au même rendu que Chromium :
-//! peu de morceaux par courbe, hauteurs calées au quart de pixel, couverture comptée en 256es.
+//! Filling paths with a smoothed edge, with the same result as Chromium:
+//! few pieces per curve, heights snapped to a quarter pixel, coverage counted in 256ths.
 use crate::geom::*;
 use crate::fonts::Seg;
 use crate::raster::{Mask, Path};
 
 type P = (f64, f64);
-/// Point tel que donné par le tracé
+/// Point as given by the path
 type Q = (f32, f32);
 fn wide(p: Q) -> P {
     (p.0 as f64, p.1 as f64)
 }
-/// Un côté du tracé, de haut en bas, avec ses morceaux.
+/// A side of the path, from top to bottom, with its pieces.
 struct Edge {
-    /// 1 s'il descend dans le sens du tracé, -1 s'il monte
+    /// 1 if it goes down in the direction of the path, -1 if it goes up
     dir: i32,
     v: Vec<Bit>,
-    /// Suite de la courbe après son premier morceau
+    /// Rest of the curve after its first piece
     g: Option<Gen>,
 }
 #[derive(Clone, Copy)]
 struct Bit {
     a: P,
     b: P,
-    /// Pente : déplacement de côté pour un pixel de haut
+    /// Slope: sideways movement for one pixel of height
     k: f64,
-    /// Hauteur parcourue pour un pixel de côté
+    /// Height covered for one pixel sideways
     i: f64,
-    /// La courbe continue après ce morceau : son virage est-il doux ?
+    /// The curve continues after this piece: is its turn gentle?
     soft: Option<bool>,
 }
 
@@ -34,24 +34,24 @@ type I = (i64, i64);
 fn snap(y: i64) -> i64 {
     (y + (1 << 13)) >> 14 << 14
 }
-/// Courbe avancée par pas réguliers, en 65536es de pixel : chaque pas donne un morceau droit.
+/// Curve advanced by regular steps, in 65536ths of a pixel: each step gives a straight piece.
 #[derive(Clone, Copy)]
 struct Gen {
-    /// Dernier point, puis ses écarts premier, second et troisième
+    /// Last point, then its first, second and third differences
     o: I,
     d: I,
     dd: I,
     ddd: I,
-    /// Décalages à appliquer aux écarts
+    /// Shifts to apply to the differences
     m: u32,
     q: u32,
-    /// Pas restants
+    /// Remaining steps
     n: u32,
     last: I,
     cubic: bool,
 }
 impl Gen {
-    /// Points en 256es, du haut vers le bas. Rien si la courbe est plate.
+    /// Points in 256ths, from top to bottom. Nothing if the curve is flat.
     fn quad(a: I, q: I, e: I) -> Option<Gen> {
         let n = halvings((2 * q.0 - a.0 - e.0) >> 2, (2 * q.1 - a.1 - e.1) >> 2).clamp(1, 6);
         let step = |a: i64, q: i64, e: i64| {
@@ -77,9 +77,9 @@ impl Gen {
         self.last = (e.0 << 8, snap(e.1 << 8));
         (self.o.1 != self.last.1).then_some(self)
     }
-    /// Morceau suivant, qui part de `s`.
+    /// Next piece, which starts from `s`.
     fn next(&mut self, mut s: I) -> Option<Bit> {
-        // Une courbe à quatre points repart de la place atteinte : ses petits écarts s'ajoutent
+        // A curve with four points starts again from the place reached: its small errors add up
         if self.cubic {
             self.o.0 = s.0
         }
@@ -95,7 +95,7 @@ impl Gen {
                 let y = self.o.1 + h;
                 v = (self.o.0 + (self.d.0 >> self.m), if self.cubic { y.max(self.o.1) } else { y });
                 z = if !self.cubic && h >= 2 << 16 {
-                    // Raide : le morceau s'arrête sur une ligne de pixels
+                    // Steep: the piece stops on a line of pixels
                     let h = (v.1 - s.1) >> 10;
                     let y = ((v.1 + (1 << 15)) >> 16 << 16).min(self.last.1);
                     let d = if h == 0 { 0 } else { div((v.0 - s.0) >> 10, h) };
@@ -126,11 +126,11 @@ impl Gen {
 fn quarter(y: f64) -> f64 {
     (y * 4.0 + 0.5).floor() * 0.25
 }
-/// Coordonnée coupée au 256e.
+/// Coordinate truncated to a 256th.
 fn cut(v: f64) -> f64 {
     (v * 256.0).trunc() / 256.0
 }
-/// Division rapide de Skia, entre 64es, rendue en 65536es : l'inverse est lu dans une table, donc coupé.
+/// Skia's fast division, between 64ths, returned in 65536ths: the inverse is read from a table, so it is truncated.
 fn div(a: i64, b: i64) -> i64 {
     if (8..1024).contains(&b.abs()) && a.abs() < 4096 { (a * ((1 << 22) / b)) >> 6 } else { (a << 16) / b }
 }
@@ -140,7 +140,7 @@ impl Bit {
         let k = div(dx, dy);
         Bit::new(a, b, k, k.abs(), None)
     }
-    /// Morceau de courbe : sa pente `k` est connue, en 65536es.
+    /// Piece of curve: its slope `k` is known, in 65536ths.
     fn curve(a: P, b: P, k: i64, soft: Option<bool>) -> Bit {
         Bit::new(a, b, k, k.abs() >> 10, soft)
     }
@@ -163,7 +163,7 @@ impl Bit {
         self.a.0 + slide(self.k, y - self.a.1)
     }
 }
-/// Déplacement de côté pour une hauteur `h`, coupé au 65536e.
+/// Sideways movement for a height `h`, truncated to a 65536th.
 fn slide(k: f64, h: f64) -> f64 {
     if h == 1.0 { k } else { (k * h * 65536.0).floor() / 65536.0 }
 }
@@ -173,7 +173,7 @@ fn mid(a: Q, b: Q, t: f32) -> Q {
 fn fine(p: Q) -> I {
     ((p.0 * 256.0) as i64, (p.1 * 256.0) as i64)
 }
-/// Nombre de fois où une courbe est coupée en deux, selon son écart à la corde, en 256es.
+/// Number of times a curve is cut in two, from its distance to the chord, in 256ths.
 fn halvings(dx: i64, dy: i64) -> u32 {
     let (a, b) = (dx.abs().max(dy.abs()), dx.abs().min(dy.abs()));
     let d = ((a + b / 2 + 16) >> 5) as u32;
@@ -208,7 +208,7 @@ impl Edges {
             self.push(up, vec![Bit::line(a, b)], None)
         }
     }
-    /// Courbe qui ne change pas de sens en hauteur.
+    /// Curve that does not change vertical direction.
     fn quad1(&mut self, a: Q, q: Q, e: Q) {
         let [a, q, e] = [a, q, e].map(fine);
         let up = a.1 > e.1;
@@ -233,7 +233,7 @@ impl Edges {
         self.curve(up, Gen::cubic(a, q, r, e))
     }
     fn cubic(&mut self, c: Q, q: Q, r: Q, e: Q) {
-        // Coupe aux sommets et aux creux
+        // Cuts at the peaks and hollows
         let (d0, d1, d2) = (q.1 - c.1, r.1 - q.1, e.1 - r.1);
         let (k2, k1, k0) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
         let mut ts = [2.0f32; 2];
@@ -263,7 +263,7 @@ impl Edges {
     }
 }
 
-/// Le tracé tourne-t-il toujours du même côté, en un seul tour ?
+/// Does the path always turn to the same side, in a single turn?
 fn convex(pts: &[Q]) -> bool {
     let (mut turn, mut first, mut last) = (0.0f32, None, None::<Q>);
     let (mut sx, mut sy, mut nx, mut ny) = (0.0f32, 0.0f32, 0, 0);
@@ -306,7 +306,7 @@ fn convex(pts: &[Q]) -> bool {
     first.is_some_and(&mut step) && nx <= 3 && ny <= 3
 }
 
-/// Compte des couvertures, en 256es, sur un rectangle de pixels.
+/// Counts coverage, in 256ths, over a rectangle of pixels.
 struct Acc {
     x: i32,
     y: i32,
@@ -320,10 +320,10 @@ impl Acc {
         let y = (y - self.y) as usize;
         &mut self.a[y * self.st..][..self.st]
     }
-    /// Un bord traverse une bande de hauteur `full` : de `a` à `b`, avec `dy` = hauteur par pixel de côté.
-    /// `enter` : on entre dans la forme, sinon on en sort.
+    /// An edge crosses a strip of height `full`: from `a` to `b`, with `dy` = height per pixel sideways.
+    /// `enter`: we enter the shape, otherwise we leave it.
     fn put(&mut self, y: i32, a: f64, b: f64, dy: f64, full: i32, enter: bool, dir: i32) {
-        // Aire d'un triangle, avec ses côtés au trente-deuxième
+        // Area of a triangle, with its sides to the thirty-second
         let tri = |a: f64, dy: f64| {
             let f = |v: f64| (v * 32.0) as i32;
             ((f(a) * f(a) * f(dy.min(1000.0))) >> 8).min(full)
@@ -357,7 +357,7 @@ impl Acc {
             put(0, if enter { part(2.0 - u - v) } else { full - part(u + v) })
         } else {
             let (first, end) = (1.0 - u, v - (n - 1) as f64);
-            // Colonnes du milieu, sans parcourir celles qui sont hors de l'image
+            // Middle columns, without going through those outside the image
             let mid = (-i).clamp(1, n - 1)..(w - i).clamp(1, n - 1);
             if n == 2 {
                 put(0, tri(first, dy));
@@ -383,7 +383,7 @@ fn part(d: f64) -> i32 {
     (d * 255.0 + 0.5) as i32
 }
 
-/// Couverture d'un tracé dans un rectangle de l'image. Rien si le cas demande le calcul général.
+/// Coverage of a path in a rectangle of the image. Nothing if the case needs the general computation.
 pub fn cover(m: &H, p: &Path, eo: bool, r: [i32; 4]) -> Option<Mask> {
     if !m.affine() {
         return None;
@@ -454,7 +454,7 @@ pub fn cover(m: &H, p: &Path, eo: bool, r: [i32; 4]) -> Option<Mask> {
     if pts.iter().any(|v| !(v.0.abs() < 1e6 && v.1.abs() < 1e6)) {
         return None;
     }
-    // Un rectangle droit garde ses bords exacts
+    // An axis-aligned rectangle keeps its exact edges
     let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
     if !curved && subs == 1 && pts.len() <= 5 && pts.windows(2).all(|w| near(w[0].0, w[1].0) || near(w[0].1, w[1].1)) {
         return None;
@@ -486,7 +486,7 @@ pub fn cover(m: &H, p: &Path, eo: bool, r: [i32; 4]) -> Option<Mask> {
     for (y, (row, line)) in a.chunks_exact_mut(w).zip(acc.a.chunks_exact(acc.st)).enumerate() {
         let (mut s, mut x) = (0, 0);
         let mut last = 0u8;
-        // Les grands tracés passent par des lignes compressées, où presque plein vaut plein
+        // Large paths go through compressed lines, where almost full means full
         let snap = !small && cuts[y] != 0;
         while x < w {
             if line[x] == 0 {
@@ -507,8 +507,8 @@ pub fn cover(m: &H, p: &Path, eo: bool, r: [i32; 4]) -> Option<Mask> {
     Some(Mask { x: bx[0], y: bx[1], w: w as i32, h: h as i32, a })
 }
 
-/// Tracé quelconque : les traits descendent ensemble, gardés de gauche à droite. Chaque ligne de pixels est
-/// coupée aux quarts où un trait commence, finit ou en croise un autre.
+/// Any path: the strokes go down together, kept from left to right. Each line of pixels is
+/// cut at the quarters where a stroke starts, ends or crosses another.
 fn bands(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], eo: bool, many: bool) {
     let key = |e: &Edge| (e.v[0].a.1, e.v[0].a.0, e.v[0].k);
     l.sort_by(|a, b| {
@@ -523,7 +523,7 @@ fn bands(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], eo: bool, many: bool) {
         g: Option<Gen>,
         x: f64,
     }
-    // Passe au morceau qui contient la hauteur `y`, en partant de la place atteinte
+    // Moves to the piece that contains height `y`, starting from the place reached
     let seat = |o: &mut On, y: f64| {
         while o.b.b.1 <= y {
             let Some(b) = o.g.as_mut().and_then(|g| g.next(((o.x * 65536.0) as i64, (y * 65536.0) as i64))) else { return false };
@@ -532,8 +532,8 @@ fn bands(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], eo: bool, many: bool) {
         }
         true
     };
-    // Trait qui entre en jeu à la hauteur `y` ; commencé plus haut, il est descendu ligne par ligne
-    // pour que chaque tuile de l'image tombe sur la même place
+    // Stroke that comes into play at height `y`; if it started higher, it is brought down line by line
+    // so that every tile of the image falls on the same place
     let enter = |e: usize, y: f64| {
         let b = l[e].v[0];
         let mut o = On { e: e as u32, b, g: l[e].g, x: b.a.0 };
@@ -587,7 +587,7 @@ fn bands(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], eo: bool, many: bool) {
             }
         } else {
             let mut ny = next.min(y.floor() + 1.0);
-            // Trois quarts d'un coup se font en deux fois
+            // Three quarters at once are done in two steps
             if ((ny - y) * 4.0) as i32 & 1 != 0 {
                 ny = y + 0.25
             }
@@ -666,7 +666,7 @@ fn bands(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], eo: bool, many: bool) {
     }
 }
 
-/// Tracé convexe : un bord gauche et un bord droit descendent ensemble, d'une ligne de pixels à l'autre.
+/// Convex path: a left edge and a right edge go down together, from one line of pixels to the next.
 fn walk(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], r: [i32; 4], b: [f64; 4]) {
     let key = |e: &Edge| (e.v[0].a.1, e.v[0].a.0, e.v[0].k);
     l.sort_by(|a, b| {
@@ -675,14 +675,14 @@ fn walk(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], r: [i32; 4], b: [f64; 4]
     });
     let stop = b[3].ceil();
     let l = &*l;
-    // Bord en cours : son numéro, son morceau
+    // Current edge: its number, its piece
     let (mut a, mut z, mut next) = ((0usize, 0usize), (1usize, 0usize), 2usize);
     let bit = |e: (usize, usize)| l[e.0].v[e.1];
     let at = |g: &Bit, y: f64| g.at(y);
     let mut y = bit(a).a.1.max(bit(z).a.1);
     let (lo, hi) = (b[0].floor(), b[2].ceil());
     let snap = |x: f64| ((x + 1.0 / 32.0) * 16.0).floor() / 16.0;
-    // Un virage est doux si la pente change peu et que la suite est assez haute
+    // A turn is gentle if the slope changes little and what follows is tall enough
     let soft = |e: (usize, usize), n: usize| match bit(e).soft {
         Some(s) => s,
         None => {
@@ -746,7 +746,7 @@ fn walk(l: &mut [Edge], acc: &mut Acc, cuts: &mut [u8], r: [i32; 4], b: [f64; 4]
                     cuts[(row - r[1]) as usize] = 1
                 }
                 if flat {
-                    // Bords droits : chaque part est arrondie
+                    // Straight edges: each part is rounded
                     let (u, v) = (x0.ceil(), x1.floor());
                     if u <= v {
                         let e = acc.x as f64;

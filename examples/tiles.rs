@@ -1,5 +1,5 @@
-//! Vérifie la page ouverte : tuiles et image entière doivent être identiques, et proches de l'image de la ligne de commande.
-//! `vif liste.tsv` ou `vif --cadres N page.html` pour mesurer beaucoup de petites pages.
+//! Checks the open page: tiles and whole image must be identical, and close to the command line image.
+//! `tiles list.tsv`, or `tiles --frames N page.html` to measure many small pages.
 use std::time::Instant;
 fn url(p: &str) -> String {
     if p.contains("://") { p.into() } else { format!("file://{p}") }
@@ -15,24 +15,24 @@ fn run() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let load = kalka_engine::disk();
     let e = kalka_engine::Engine::new(move |u| load(u));
-    if a[0] == "--cadres" {
+    if a[0] == "--frames" {
         let n: usize = a[1].parse().unwrap();
         let s = std::fs::read_to_string(&a[2]).unwrap();
         let u = url(&a[2]);
         let t = Instant::now();
         let first = kalka_engine::Page::open(&e, &s, &u, 400.0, 300.0);
-        println!("première page {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
+        println!("first page {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
         let m = mem();
         let t = Instant::now();
         let v: Vec<kalka_engine::Page> = (0..n).map(|_| kalka_engine::Page::open(&e, &s, &u, 400.0, 300.0)).collect();
         let d = t.elapsed().as_secs_f64() * 1e3;
-        println!("{n} pages : {d:.0} ms, soit {:.3} ms et {:.1} Ko chacune, {} morceaux", d / n as f64, (mem() - m) * 1e3 / n as f64, first.boxes().len());
+        println!("{n} pages: {d:.0} ms, that is {:.3} ms and {:.1} KB each, {} pieces", d / n as f64, (mem() - m) * 1e3 / n as f64, first.boxes().len());
         let mut px = vec![0u8; 512 * 512 * 4];
         let t = Instant::now();
         for p in &v {
             p.paint(0, 0, 512, 512, 1.0, &mut px)
         }
-        println!("une tuile de 512 : {:.3} ms", t.elapsed().as_secs_f64() * 1e3 / n as f64);
+        println!("one 512 tile: {:.3} ms", t.elapsed().as_secs_f64() * 1e3 / n as f64);
         return;
     }
     let (mut bad, mut far, mut all) = (0, 0, 0);
@@ -67,7 +67,7 @@ fn run() {
                 }
             }
             let d = one.chunks_exact(4).zip(many.chunks_exact(4)).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2)).count();
-            if std::env::var("OU").is_ok() {
+            if std::env::var("WHERE").is_ok() {
                 for (i, (a, b)) in one.chunks_exact(4).zip(many.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2)).take(12) {
                     eprintln!("{},{} {a:?} {b:?}", i % sw, i / sw)
                 }
@@ -87,10 +87,10 @@ fn run() {
             Ok((d, f)) => {
                 bad += (d > 0) as u32;
                 far += (f > 0) as u32;
-                println!("{}\ttuiles {d}\timage {f}", v[0])
+                println!("{}\ttiles {d}\timage {f}", v[0])
             }
-            Err(_) => println!("{}\tpanne", v[0]),
+            Err(_) => println!("{}\tcrash", v[0]),
         }
     }
-    println!("{all} pages, {bad} avec des tuiles différentes, {far} loin de la ligne de commande")
+    println!("{all} pages, {bad} with different tiles, {far} far from the command line")
 }

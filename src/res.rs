@@ -1,4 +1,4 @@
-//! Ressources : adresses, lecture de fichiers, images décodées.
+//! Resources: addresses, file reading, decoded images.
 use image::{ImageDecoder, ImageFormat};
 use std::cell::RefCell;
 use crate::hash::HashMap;
@@ -6,7 +6,7 @@ use crate::photos::{levels, Data, Photo, Pixels};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Rend une adresse absolue à partir d'une base.
+/// Makes an address absolute from a base.
 pub fn join(base: &str, u: &str) -> String {
     let u = u.trim();
     if u.is_empty() {
@@ -79,7 +79,7 @@ pub fn pct_decode(s: &str) -> Vec<u8> {
     o
 }
 
-/// Contenu et type d'une adresse « data: ».
+/// Content and type of a "data:" address.
 fn inline(r: &str) -> Option<(Vec<u8>, String)> {
     {
         let (h, d) = r.split_once(',')?;
@@ -100,7 +100,7 @@ fn inline(r: &str) -> Option<(Vec<u8>, String)> {
         Some((data, mime))
     }
 }
-/// Lit un fichier du disque : pour la ligne de commande seulement.
+/// Reads a file from the disk: for the command line only.
 pub fn read_file(url: &str) -> Option<Vec<u8>> {
     let p = url.split(['?', '#']).next()?.strip_prefix("file://")?;
     let p = String::from_utf8(pct_decode(p)).ok()?;
@@ -108,7 +108,7 @@ pub fn read_file(url: &str) -> Option<Vec<u8>> {
     let p = p.trim_start_matches('/').to_string();
     std::fs::read(&p).ok()
 }
-/// Type annoncé par l'extension d'une adresse.
+/// Type announced by the extension of an address.
 fn mime_of(url: &str) -> &'static str {
     let p = url.split(['?', '#']).next().unwrap_or("");
     match p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
@@ -121,14 +121,14 @@ fn mime_of(url: &str) -> &'static str {
     }
 }
 
-/// Image en pixels, prête à dessiner à n'importe quelle taille.
+/// Image in pixels, ready to draw at any size.
 pub struct Bitmap {
     pub w: u32,
     pub h: u32,
     from: From,
 }
 enum From {
-    /// Dessinée par le moteur, ou trop petite pour attendre ; avec ses niveaux réduits déjà demandés
+    /// Drawn by the engine, or too small to wait; with its reduced levels already requested
     Own(Arc<Pixels>, RefCell<Vec<(usize, Arc<Pixels>)>>),
     File(Arc<Photo>),
 }
@@ -136,26 +136,26 @@ impl Bitmap {
     pub fn new(w: u32, h: u32, px: Vec<u8>) -> Bitmap {
         Pixels::new(w, h, px).into()
     }
-    /// Le fichier, quand il se décode à la demande.
+    /// The file, when it is decoded on demand.
     pub fn photo(&self) -> Option<&Arc<Photo>> {
         match &self.from {
             From::File(p) => Some(p),
             _ => None,
         }
     }
-    /// L'image entière.
+    /// The whole image.
     pub fn full(&self) -> Arc<Pixels> {
         match &self.from {
             From::Own(p, _) => p.clone(),
             From::File(p) => p.at(0),
         }
     }
-    /// Image à lire pour une lettre : autant de moitiés entières que l'échelle le demande.
+    /// Image to read for a letter: as many whole halvings as the scale asks for.
     pub fn fit_glyph(&self, s: f32) -> Arc<Pixels> {
         use crate::maths::Maths;
         self.level(((-s.log2_()).floor().max(0.0) as usize).min((31 - self.w.min(self.h).max(1).leading_zeros()) as usize))
     }
-    /// Image à lire pour un dessin de `sx` × `sy` pixels par texel.
+    /// Image to read for a drawing of `sx` × `sy` pixels per texel.
     pub fn fit(&self, sx: f32, sy: f32) -> Arc<Pixels> {
         self.level(crate::photos::level(self.w, self.h, sx, sy))
     }
@@ -184,16 +184,16 @@ pub enum Image {
     Svg(Rc<crate::svg::Doc>),
 }
 
-/// Rotation écrite dans l'image (EXIF).
+/// Rotation written in the image (EXIF).
 fn exif(d: &[u8], f: Option<ImageFormat>) -> u8 {
     let t = match f {
         Some(ImageFormat::Jpeg) => d.windows(6).take(65536).position(|w| w == b"Exif\0\0").map(|p| &d[p + 6..]),
-        // Morceaux : taille, nom, contenu (et contrôle)
+        // Chunks: size, name, content (and checksum)
         Some(ImageFormat::Png) => {
             let mut i = 8;
             loop {
                 let Some(h) = d.get(i..i + 8) else { break None };
-                // Après les pixels, il est ignoré
+                // After the pixels, it is ignored
                 if &h[4..] == b"IDAT" {
                     break None;
                 }
@@ -246,7 +246,7 @@ pub fn premul(px: &mut [u8]) {
     }
 }
 
-/// JPEG en couleurs, le cas des photos : décodé droit vers sa forme finale, deux fois plus vite.
+/// Colour JPEG, the case of photos: decoded straight to its final form, twice as fast.
 fn photo(d: &[u8]) -> Option<Pixels> {
     use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     let o = DecoderOptions::default().set_strict_mode(false).set_max_width(usize::MAX).set_max_height(usize::MAX).jpeg_set_out_colorspace(ColorSpace::RGBA);
@@ -262,7 +262,7 @@ fn photo(d: &[u8]) -> Option<Pixels> {
     }
     Some(Pixels::solid(w as u32, h as u32, px))
 }
-/// Un JPEG décodé directement avec ses côtés divisés par 2^`s`.
+/// A JPEG decoded directly with its sides divided by 2^`s`.
 pub fn reduced(d: &[u8], s: u32) -> Option<Pixels> {
     let (w, h, mut px, icc) = crate::jpeg::small(d, s)?;
     if let Some(p) = icc {
@@ -311,7 +311,7 @@ pub fn decode(d: &[u8]) -> Option<Pixels> {
     premul(&mut px);
     Some(Pixels::new(w, h, px))
 }
-/// Image dont seule la taille est lue ; les pixels attendent le premier dessin.
+/// Image of which only the size is read; the pixels wait for the first drawing.
 fn later(d: Data) -> Option<Bitmap> {
     let size = |d: &[u8]| {
         if crate::avif::is_avif(d) {
@@ -322,32 +322,32 @@ fn later(d: Data) -> Option<Bitmap> {
         let (w, h) = r.into_dimensions().ok()?;
         Some(if turned { (h, w) } else { (w, h) })
     };
-    // La taille et la rotation d'un JPEG sont au début
+    // The size and rotation of a JPEG are at the beginning
     let head = d.head(1 << 18);
     let early = if head.starts_with(&[0xff, 0xd8]) { size(&head) } else { None };
     let (w, h) = early.or_else(|| size(&d.bytes()))?;
-    // Petite, elle coûte moins à décoder qu'à garder
+    // When small, it costs less to decode than to keep
     if d.len() < 8192 && w as u64 * h as u64 <= 128 * 128 {
         return Some(decode(&d.bytes())?.into());
     }
     Some(Bitmap { w, h, from: From::File(Photo::open(d, w, h)) })
 }
 
-/// Donne le contenu d'une adresse. Le moteur ne lit rien par lui-même.
+/// Gives the content of an address. The engine reads nothing by itself.
 pub type Loader = Box<dyn Fn(&str) -> Option<Data>>;
 
 pub struct Res {
     pub images: RefCell<HashMap<String, Option<Rc<Image>>>>,
     load: Loader,
-    /// Polices déjà ouvertes, par adresse
+    /// Fonts already open, by address
     fonts: RefCell<HashMap<String, std::sync::Arc<Vec<u8>>>>,
-    /// Contenus reçus après coup
+    /// Contents received later
     given: RefCell<HashMap<String, Data>>,
-    /// Adresses demandées sans réponse
+    /// Addresses requested without an answer
     pub missing: RefCell<Vec<String>>,
-    /// Avance à chaque contenu reçu
+    /// Moves forward at each content received
     pub version: std::cell::Cell<u64>,
-    /// Seules les adresses data: répondent
+    /// Only data: addresses answer
     pub shut: std::cell::Cell<bool>,
 }
 impl Res {
@@ -370,12 +370,12 @@ impl Res {
             m.push(u.into())
         }
     }
-    /// Oublie les images et les polices que plus aucune page n'utilise.
+    /// Forgets the images and fonts that no page uses any more.
     pub fn sweep(&self) {
         self.images.borrow_mut().retain(|_, i| i.as_ref().is_some_and(|i| Rc::strong_count(i) > 1));
         self.fonts.borrow_mut().retain(|_, f| std::sync::Arc::strong_count(f) > 1)
     }
-    /// Police prête à lire, ouverte une seule fois par adresse.
+    /// Font ready to read, opened only once per address.
     pub fn font(&self, url: &str) -> Option<std::sync::Arc<Vec<u8>>> {
         if let Some(f) = self.fonts.borrow().get(url) {
             return Some(f.clone());
@@ -404,7 +404,7 @@ impl Res {
             }
         }
     }
-    /// Y a-t-il au moins deux photos à décoder à la demande ?
+    /// Are there at least two photos to decode on demand?
     pub fn photos(&self) -> bool {
         self.images.borrow().values().filter(|i| matches!(i.as_deref(), Some(Image::Bitmap(b)) if b.photo().is_some())).nth(1).is_some()
     }
@@ -425,13 +425,13 @@ impl Res {
                     r = Some(Rc::new(Image::Svg(Rc::new(d))))
                 }
             }
-            // Une image pas encore arrivée sera redemandée
+            // An image that has not arrived yet will be requested again
             if r.is_some() {
                 self.images.borrow_mut().insert(url.into(), r.clone());
             }
             return r;
         }
-        // Coupe les boucles d'images SVG qui se citent elles-mêmes
+        // Cuts the loops of SVG images that refer to themselves
         self.images.borrow_mut().insert(url.into(), None);
         let r = self.data(url).and_then(|(d, mime)| {
             let head = d.head(1024);
@@ -447,7 +447,7 @@ impl Res {
     }
 }
 
-/// Adresse d'une image SVG vue par un élément en thème sombre : marquée d'un caractère nul, elle a sa propre version.
+/// Address of an SVG image seen by an element in dark theme: marked with a null character, it has its own version.
 pub fn themed(url: &str, dark: bool) -> std::borrow::Cow<'_, str> {
     if dark && !url.contains('#') && (url.starts_with("data:image/svg") || url.split('?').next().unwrap().ends_with(".svg")) {
         format!("{url}\0").into()

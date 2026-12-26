@@ -1,7 +1,7 @@
-//! Page ouverte : on la lit, on la dessine par morceaux, on la modifie.
+//! Open page: it is read, drawn piece by piece, and modified.
 //!
-//! Un `Engine` vit sur un fil d'exécution avec ses pages. Les octets des polices sont
-//! partagés entre tous les fils. Le fil doit avoir une grande pile (`STACK`).
+//! An `Engine` lives on one thread with its pages. The font bytes are
+//! shared between all threads. The thread must have a large stack (`STACK`).
 use crate::photos::Data;
 use crate::boxes::{B, Builder, Carry};
 use crate::cascade::Cascade;
@@ -11,9 +11,9 @@ use crate::geom::*;
 use crate::html::{parse_html, parse_xml};
 use crate::layout::{Ax, Frag, FK, Kept, L};
 use crate::svg::Laid;
-use crate::read::{self, Forme, Ligne, Trait};
+use crate::read::{self, GlyphShape, TextRun, TextLine};
 use crate::style::{Disp, FloatK, TAlign, WsCollapse};
-use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Trou, Written};
+use crate::paint::{Before, Kind, Look, Painter, Placed, Probe, Rec, Solo, Hole, Written};
 use crate::raster::{Clip, Layer};
 use crate::res::Res;
 use crate::text::Glyphs;
@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub type Node = usize;
-/// Pile conseillée pour le fil qui porte un `Engine` : les pages très imbriquées en demandent beaucoup.
+/// Recommended stack for the thread that holds an `Engine`: deeply nested pages need a lot of it.
 pub const STACK: usize = 256 << 20;
 
 struct Kit {
@@ -30,45 +30,45 @@ struct Kit {
     glyphs: Glyphs,
     res: Res,
 }
-/// Ce que les pages d'un même fil partagent : polices ouvertes, images décodées, lettres dessinées.
+/// What the pages of one thread share: open fonts, decoded images, drawn letters.
 #[derive(Clone)]
 pub struct Engine(Rc<Kit>);
 impl Engine {
-    /// `load` donne le contenu d'une adresse, ou rien. Le moteur ne lit ni disque ni réseau
-    /// pour une adresse écrite dans un document.
+    /// `load` gives the content of an address, or nothing. The engine reads neither the disk nor the network
+    /// for an address written in a document.
     pub fn new(load: impl Fn(&str) -> Option<Vec<u8>> + 'static) -> Engine {
         Engine::with(move |u| load(u).map(Data::from))
     }
-    /// Comme `new`, avec des contenus partagés ou laissés sur le disque (voir `Data`).
+    /// Like `new`, with contents that are shared or left on disk (see `Data`).
     pub fn with(load: impl Fn(&str) -> Option<Data> + 'static) -> Engine {
         Engine(Rc::new(Kit { store: Rc::default(), glyphs: Glyphs::default(), res: Res::new(Box::new(load)) }))
     }
-    /// Contenu arrivé après coup. Les pages qui l'attendaient le prennent à leur prochain `update`.
+    /// A content that arrived later. Pages waiting for it take it at their next `update`.
     pub fn provide(&self, url: &str, data: impl Into<Data>) {
         self.0.res.give(url, data.into())
     }
-    /// Oublie les images et les polices que plus aucune page n'utilise.
+    /// Forgets the images and fonts that no page uses any more.
     pub fn sweep(&self) {
-        // Les polices ouvertes tiennent leurs octets : elles partent avant eux
+        // Open fonts hold their bytes: they go away before them
         self.0.store.sweep();
         self.0.res.sweep()
     }
 }
 
-/// Un morceau d'élément, dans l'ordre de peinture.
+/// A piece of an element, in painting order.
 #[derive(Clone, Debug)]
-pub struct Boite {
+pub struct Piece {
     pub node: Node,
     pub kind: Kind,
-    /// x, y, largeur, hauteur avant transformation, en pixels CSS
+    /// x, y, width, height before transforms, in CSS pixels
     pub rect: [f32; 4],
-    /// Matrice vers la page, par lignes
+    /// Matrix to the page, by rows
     pub matrix: [f32; 9],
-    /// Zone de la page où il reste visible, découpes comprises
+    /// Area of the page where it stays visible, clips included
     pub clip: [f32; 4],
 }
 
-/// Tout ce qui se recalcule. Les champs tombent dans l'ordre : chacun emprunte aux suivants.
+/// Everything that can be recomputed. The fields are dropped in order: each one borrows from the following ones.
 struct View {
     painter: Painter<'static>,
     frag: Rc<Frag>,
@@ -80,14 +80,14 @@ struct View {
     _kit: Rc<Kit>,
     _dom: Rc<Dom>,
 }
-/// Prolonge un emprunt sur le contenu d'un `Rc`.
+/// Extends a borrow of the content of an `Rc`.
 ///
-/// # Sûreté
-/// L'appelant garde le `Rc` au moins aussi longtemps que l'emprunt et ne le modifie pas entre-temps.
+/// # Safety
+/// The caller keeps the `Rc` at least as long as the borrow and does not modify it in the meantime.
 unsafe fn long<T>(r: &Rc<T>) -> &'static T {
     unsafe { &*Rc::as_ptr(r) }
 }
-/// Ce qu'une version de la page laisse à la suivante.
+/// What one version of the page leaves to the next.
 struct Past {
     c: Cascade<'static>,
     kept: Kept,
@@ -96,14 +96,14 @@ struct Past {
     fonts: Rc<Fonts>,
 }
 impl View {
-    /// `keep` : garder de quoi refaire vite une petite partie.
+    /// `keep`: keep enough to quickly redo a small part.
     fn new(dom: &Rc<Dom>, kit: &Rc<Kit>, url: &str, w: f32, h: f32, keep: bool, past: Option<Past>) -> Option<View> {
         let k = unsafe { long(kit) };
         let (fonts, mut c, kept, boxes, dirty) = match past {
             Some(p) => (p.fonts, p.c, p.kept, p.boxes, p.dirty),
             None => {
                 let fonts = Rc::new(Fonts::new(kit.store.clone()));
-                // Sûreté : `View` garde chaque `Rc`, déclaré après ceux qui l'empruntent
+                // Safety: `View` keeps each `Rc`, declared after those that borrow it
                 let mut c = Cascade::new(unsafe { long(dom) }, unsafe { long(&fonts) }, &k.res, url, w, h);
                 crate::page::build(&mut c, &k.res, 0)?;
                 (fonts, c, Kept::default(), Carry::default(), vec![true; dom.nodes.len()])
@@ -134,7 +134,7 @@ impl View {
         let painter = Painter::new(rl, &k.res, &k.glyphs, &root, 0);
         Some(View { painter, frag, carry, _root: root, _l: l, _c: c, _fonts: fonts, _kit: kit.clone(), _dom: dom.clone() })
     }
-    /// Défait la page en gardant ce qui sert à la suivante, et ses fragments : leurs adresses restent ainsi à elles seules.
+    /// Takes the page apart, keeping what serves the next one, and its fragments: their addresses thus stay theirs alone.
     fn past(self) -> Option<(Past, Rc<Frag>)> {
         let View { painter, frag, carry, _root, _l, _c, _fonts, .. } = self;
         drop(painter);
@@ -142,12 +142,12 @@ impl View {
         drop(_l);
         Some((Past { c: Rc::try_unwrap(_c).ok()?, kept, boxes: carry?, dirty: vec![], fonts: _fonts }, frag))
     }
-    /// Place de la racine, quand le fond de la page a des images.
+    /// Place of the root, when the page background has images.
     fn sheet(&self) -> Option<[f32; 4]> {
         let k = self.frag.kids.first()?;
         self.painter.canvas_images().then_some([k.x, k.y, k.f.w, k.f.h])
     }
-    /// Parcours à blanc : ordre de peinture, places et étendues.
+    /// Dry run: painting order, places and extents.
     fn probe(&mut self, looks: bool, before: Option<Before>, spare: Option<Before>) -> Probe {
         let mut b = Probe::new(looks);
         if let Some(o) = spare {
@@ -167,21 +167,21 @@ impl View {
     }
 }
 
-/// Modifications faites depuis le dernier `update`.
+/// Changes made since the last `update`.
 #[derive(Default)]
 struct Edits {
     any: bool,
-    /// Tout refaire
+    /// Redo everything
     all: bool,
-    /// Repeindre toute la page
+    /// Repaint the whole page
     whole: bool,
-    /// Éléments dont les règles sont à revoir, avec leurs descendants, puis sans eux
+    /// Elements whose rules must be reviewed, with their descendants, then without them
     deep: Vec<Node>,
     own: Vec<Node>,
     moved: Vec<Node>,
-    /// Nœuds dont la boîte est à refaire
+    /// Nodes whose box must be redone
     boxes: Vec<Node>,
-    /// Nœuds à repeindre en entier, là où ils étaient et là où ils sont
+    /// Nodes to repaint in full, where they were and where they are
     seen: Vec<Node>,
 }
 
@@ -190,9 +190,9 @@ pub struct Page {
     placed: Vec<Placed>,
     parts: RefCell<Option<Vec<Rc<Frag>>>>,
     texts: Vec<Written>,
-    /// Polices données par `text_runs`
+    /// Fonts given by `text_runs`
     given_fonts: RefCell<Vec<Rc<SFont>>>,
-    holes: Vec<Trou>,
+    holes: Vec<Hole>,
     ink: Option<Rect>,
     reach: (f32, f32),
     dom: Rc<Dom>,
@@ -204,21 +204,21 @@ pub struct Page {
     edits: Edits,
     looks: Vec<Look>,
     looks_before: Vec<Look>,
-    /// Listes d'avant, pour en reprendre la place à la prochaine modification
+    /// Previous lists, to reuse their space at the next change
     spare: Option<Before>,
-    /// Souvenirs du dernier parcours, et ce qui en a été repris. Le fond de la page n'y compte pas :
-    /// `html` et `body` sont refaits à chaque modification.
+    /// Records of the last run, and what was reused from it. The page background does not count:
+    /// `html` and `body` are redone at each change.
     recs: Vec<Rec>,
     same: Vec<(u32, u32, u32)>,
-    /// Un positionné se peint dans un contexte qui n'est pas son bloc conteneur, avant puis maintenant
+    /// A positioned element is painted in a context that is not its containing block, before then now
     fled: (bool, bool),
     keep: bool,
-    /// Toujours refaire la page entière
+    /// Always redo the whole page
     tangled: bool,
     given: u64,
 }
 impl Page {
-    /// Ouvre un document HTML (ou XML s'il commence par « <?xml » ou si l'adresse le dit).
+    /// Opens an HTML document (or XML if it starts with `<?xml` or if the address says so).
     pub fn open(e: &Engine, html: &str, base: &str, w: f32, h: f32) -> Page {
         let p = base.split(['?', '#']).next().unwrap_or("");
         let xml = html.trim_start().starts_with("<?xml") || [".xhtml", ".xht", ".xml", ".svg"].iter().any(|x| p.ends_with(x));
@@ -229,7 +229,7 @@ impl Page {
         p.rebuild();
         p
     }
-    /// La même page, relue de zéro.
+    /// The same page, read again from scratch.
     #[doc(hidden)]
     pub fn fresh(&self) -> Page {
         let mut p = Page::of(&Engine(self.kit.clone()), (*self.dom).clone(), &self.url, self.size.0, self.size.1);
@@ -242,7 +242,7 @@ impl Page {
         self.view = None;
         self.kit.res.missing.borrow_mut().clear();
         self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, self.keep, None);
-        // Un ancrage ou une taille de conteneur relie des éléments éloignés
+        // An anchor or a container size links distant elements
         self.tangled = self.view.as_ref().is_some_and(|v| v._c.style_queries || v._c.styles.iter().flatten().any(|s| !s.anchor_name.is_empty()));
         self.measure(None);
         self.missing = std::mem::take(&mut *self.kit.res.missing.borrow_mut())
@@ -276,8 +276,8 @@ impl Page {
             v.painter.holes = self.holes.iter().map(|h| h.node).collect()
         }
     }
-    /// Prépare la page à être modifiée souvent : la première modification va alors aussi vite que les suivantes.
-    /// `false` rend la mémoire que cela occupe.
+    /// Prepares the page for frequent edits: the first edit is then as fast as the next ones.
+    /// `false` gives back the memory this takes.
     pub fn keep(&mut self, on: bool) {
         if on != self.keep {
             self.keep = on;
@@ -286,8 +286,8 @@ impl Page {
             self.edits = Edits { any: e.any, all: e.any, ..Edits::default() }
         }
     }
-    /// Applique les modifications et les ressources arrivées. Rend les zones de la page à repeindre (x, y, largeur, hauteur).
-    /// Jusque-là, `paint`, `boxes` et `hit` montrent la page d'avant.
+    /// Applies the edits and the resources that arrived. Returns the areas of the page to repaint (x, y, width, height).
+    /// Until then, `paint`, `boxes` and `hit` show the previous page.
     pub fn update(&mut self) -> Vec<[f32; 4]> {
         let late = self.given != self.kit.res.version.get() && self.missing.iter().any(|u| self.kit.res.has(u));
         if !self.edits.any && !late {
@@ -301,18 +301,18 @@ impl Page {
             return vec![before.union(&self.extent()).arr()];
         }
         let mut z = self.zones(before);
-        // Un trou qui s'ouvre ou se ferme à cause d'un parent
+        // A hole that opens or closes because of a parent
         z.extend(open.iter().filter(|o| self.holes.iter().all(|h| h.node != o.0)).map(|o| o.1));
         z.extend(self.holes.iter().filter(|h| open.iter().all(|o| h.node != o.0)).map(|h| h.seen()));
         z
     }
-    /// Tout ce que la page peut avoir peint, fenêtre comprise.
+    /// Everything the page may have painted, window included.
     fn extent(&self) -> Rect {
         let (w, h) = self.content_size();
         let r = Rect::new(0.0, 0.0, self.size.0.max(w), self.size.1.max(h));
         self.ink.map_or(r, |i| r.union(&i))
     }
-    /// Refait seulement ce qui a changé. Faux si la page doit être refaite en entier.
+    /// Redoes only what changed. False if the page must be redone in full.
     fn partly(&mut self) -> bool {
         self.parts.take();
         let Some(v) = self.view.take_if(|v| !v._c.marked) else { return false };
@@ -320,7 +320,7 @@ impl Page {
         let root = self.dom.root();
         let (masks, sheet) = (v.painter.masks.clone(), v.sheet());
         let Some((mut p, old)) = v.past() else { return false };
-        // Beaucoup de versions plus tard, les numéros de boîtes se sont espacés : on repart à neuf
+        // Many versions later, the box numbers have spread out: we start afresh
         if p.boxes.next > n * 8 + 4096 || self.edits.deep.iter().chain(&self.edits.own).any(|x| Some(*x) == root && self.edits.own.contains(x)) {
             return false;
         }
@@ -346,7 +346,7 @@ impl Page {
         self.kit.res.missing.borrow_mut().clear();
         let next = |p| View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, true, Some(p));
         self.view = next(p);
-        // Un conteneur a changé de taille : ses règles et ses unités aussi
+        // A container changed size: its rules and its units too
         let mut old = vec![old];
         for _ in 0..4 {
             let Some(v) = self.view.take_if(|v| v._c.has_container && crate::page::containers(&v.frag) != v._c.containers) else { break };
@@ -365,7 +365,7 @@ impl Page {
         let take = |r: &mut Vec<Rec>| std::mem::take(r);
         let (looks, mut recs) = (std::mem::take(&mut self.looks), take(&mut self.recs));
         if self.view.as_ref().is_none_or(|v| v.painter.masks != masks) {
-            // Un masque de calques est apparu, parti ou en couvre d'autres : l'ordre de peinture n'est plus le même
+            // A layer mask appeared, went away or covers others: the painting order is no longer the same
             recs.clear()
         }
         self.looks_before = looks;
@@ -382,12 +382,12 @@ impl Page {
             }
         }
         let body = root.and_then(|r| self.dom.nodes[r].children.iter().copied().find(|&c| self.dom.is_html(c, "body")));
-        // Une image de fond de la page se cale sur la racine : si elle change de taille, tout bouge
+        // A background image of the page is aligned on the root: if it changes size, everything moves
         let whole = e.whole || self.view.as_ref().is_some_and(|v| v.sheet() != sheet);
         self.edits = Edits { whole: whole || changed.iter().any(|n| Some(*n) == body || Some(*n) == root), seen: e.seen, ..Edits::default() };
         true
     }
-    /// Zones où l'aspect diffère entre deux versions.
+    /// Areas where the look differs between two versions.
     fn zones(&mut self, before: Rect) -> Vec<[f32; 4]> {
         let e = std::mem::take(&mut self.edits);
         let old = std::mem::take(&mut self.looks_before);
@@ -403,7 +403,7 @@ impl Page {
             return vec![all.arr()];
         }
         let mut z = Zones(vec![]);
-        // Les tranches reprises telles quelles n'ont pas changé
+        // The slices reused as they are have not changed
         let rest = |n: usize, mut v: Vec<(u32, u32)>| {
             v.sort_unstable();
             let mut o = vec![];
@@ -428,7 +428,7 @@ impl Page {
             *count.entry(l.sig).or_default() -= 1
         }
         let mut sizes: HashMap<(Node, u64), Rect> = HashMap::default();
-        // Devenir positionné, ou cesser de l'être, change l'ordre de peinture de tout le contenu
+        // Becoming positioned, or ceasing to be, changes the painting order of the whole content
         let mut placed: HashMap<Node, (bool, Rect)> = HashMap::default();
         for l in was.iter().filter(|l| count[&l.sig] != 0) {
             placed.insert(l.node, (l.placed, l.all));
@@ -447,11 +447,11 @@ impl Page {
             if count[&l.sig] == 0 {
                 continue;
             }
-            // Un effet touche aussi le positionné peint avec lui, où qu'il soit
+            // An effect also touches the positioned elements painted with it, wherever they are
             if l.deep > 0 && (self.fled.0 || self.fled.1) {
                 return vec![all.arr()];
             }
-            // Ni fond, ni trait : rien ne se voit
+            // Neither background nor stroke: nothing is seen
             if l.deep == 0 && l.skin.is_some_and(|s| !s.1) {
                 continue;
             }
@@ -460,7 +460,7 @@ impl Page {
                     if !new {
                         sizes.insert((l.node, s), l.own);
                     } else if let Some(o) = sizes.remove(&(l.node, s)) {
-                        // Un fond uni qui grandit : seule la différence se voit
+                        // A plain background that grows: only the difference is seen
                         for r in differ(&o, &l.own) {
                             z.add(r)
                         }
@@ -474,7 +474,7 @@ impl Page {
         for r in sizes.into_values() {
             z.add(r)
         }
-        // Un flou ou un fond relu répand ce qui change sous lui
+        // A blur or a backdrop read back spreads what changes under it
         for _ in 0..4 {
             let mut more = false;
             for l in old.iter().chain(&self.looks).filter(|l| l.deep & 2 != 0) {
@@ -495,12 +495,12 @@ impl Page {
             self.rebuild()
         }
     }
-    /// Adresses que le document demande et que l'appelant n'a pas données.
+    /// Addresses the document asks for that the caller did not provide.
     pub fn missing(&self) -> &[String] {
         &self.missing
     }
 
-    // ------------------------------------------------------------ lecture
+    // ------------------------------------------------------------ reading
     pub fn root(&self) -> Option<Node> {
         self.dom.root()
     }
@@ -510,7 +510,7 @@ impl Page {
     pub fn parent(&self, n: Node) -> Option<Node> {
         self.dom.parent(n)
     }
-    /// Nom de l'élément, vide pour un texte.
+    /// Name of the element, empty for a text.
     pub fn name(&self, n: Node) -> &str {
         self.dom.name(n)
     }
@@ -520,23 +520,23 @@ impl Page {
     pub fn text(&self, n: Node) -> String {
         self.dom.text_of(n)
     }
-    /// Premier élément qui répond au sélecteur, puis tous.
+    /// First element that matches the selector, then all of them.
     pub fn query(&self, css: &str) -> Option<Node> {
         self.query_all(css).into_iter().next()
     }
     pub fn query_all(&self, css: &str) -> Vec<Node> {
         self.view.as_ref().map(|v| v._c.query(css)).unwrap_or_default()
     }
-    /// Tous les éléments et textes visibles, dans l'ordre de peinture.
-    pub fn boxes(&self) -> impl ExactSizeIterator<Item = Boite> + '_ {
-        self.placed.iter().map(|p| Boite { node: p.node, kind: p.kind, rect: p.rect.arr(), matrix: p.m.0, clip: p.clip.arr() })
+    /// All visible elements and texts, in painting order.
+    pub fn boxes(&self) -> impl ExactSizeIterator<Item = Piece> + '_ {
+        self.placed.iter().map(|p| Piece { node: p.node, kind: p.kind, rect: p.rect.arr(), matrix: p.m.0, clip: p.clip.arr() })
     }
-    /// Étendue de tout ce qui se dessine, ombres comprises : x, y, largeur, hauteur.
-    /// Le fond de la page, qui couvre tout, n'y compte pas.
+    /// Extent of everything that is drawn, shadows included: x, y, width, height.
+    /// The page background, which covers everything, does not count.
     pub fn ink(&self) -> [f32; 4] {
         self.ink.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)).arr()
     }
-    /// Le peintre d'un seul élément, avec ce qu'il contient.
+    /// The painter of a single element, with what it contains.
     fn solo(&self, n: Node, clip: Clip) -> Option<(&View, Painter<'_>)> {
         let v = self.view.as_ref()?;
         let mut nodes = std::collections::HashSet::new();
@@ -547,8 +547,8 @@ impl Page {
         p.solo = Some(Solo { top: n, nodes, clip });
         Some((v, p))
     }
-    /// Étendue dessinée d'un seul élément avec ce qu'il contient, sans les découpes ni les effets de ses parents.
-    /// Un élément qui ne dessine rien donne une largeur et une hauteur nulles.
+    /// Painted extent of a single element with its content, without the clips or effects of its parents.
+    /// An element that draws nothing gives a zero width and height.
     pub fn ink_of(&self, n: Node) -> [f32; 4] {
         let all = 1 << 28;
         let clip = Clip { r: [-all, -all, all, all], m: None };
@@ -559,8 +559,8 @@ impl Page {
         p.page(&mut Layer::new([0; 4]), &v.frag, 0.0, 0.0, &H::ID, &clip);
         p.probe.take().and_then(|b| b.ink.get()).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)).arr()
     }
-    /// Peint un seul élément avec ce qu'il contient, à sa place dans la page : ni le reste de la page, ni les découpes,
-    /// l'opacité, les filtres et les masques de ses parents. Leurs transformations restent. Mêmes mesures que `paint`.
+    /// Paints a single element with its content, at its place in the page: without the rest of the page, or the clips,
+    /// opacity, filters and masks of its parents. Their transforms stay. Same measures as `paint`.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_node(&self, n: Node, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
         let r = [x, y, x + w as i32, y + h as i32];
@@ -571,7 +571,7 @@ impl Page {
         let k = l.px.len().min(px.len());
         px[..k].copy_from_slice(&l.px[..k])
     }
-    /// Les fragments des morceaux de `boxes()`, cherchés à la première demande.
+    /// The fragments of the pieces of `boxes()`, looked up at the first request.
     fn part(&self, i: usize) -> Option<Rc<Frag>> {
         let mut parts = self.parts.borrow_mut();
         if parts.is_none() {
@@ -587,13 +587,13 @@ impl Page {
         }
         parts.as_ref()?.get(i).cloned()
     }
-    /// Valeurs calculées du morceau `i` de `boxes()`, pseudo-éléments compris. Pour un texte : celles de sa ligne.
+    /// Computed values of piece `i` of `boxes()`, pseudo-elements included. For a text: those of its line.
     pub fn box_styles(&self, i: usize, names: &[&str]) -> Vec<Option<String>> {
         let Some(f) = self.part(i) else { return vec![None; names.len()] };
         names.iter().map(|x| read::value(&f.st, Some(&f), x)).collect()
     }
-    /// Peint le morceau `i` de `boxes()` seul : ombres, fond, bordure, contour, image ou SVG. Ni son texte, ni ses enfants,
-    /// ni opacité, filtre, découpe ou masque. Mêmes mesures que `paint`, transformations comprises.
+    /// Paints piece `i` of `boxes()` alone: shadows, background, border, outline, image or SVG. Without its text, its children,
+    /// or any opacity, filter, clip or mask. Same measures as `paint`, transforms included.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_box(&self, i: usize, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
         px.fill(0);
@@ -605,15 +605,15 @@ impl Page {
         let k = l.px.len().min(px.len());
         px[..k].copy_from_slice(&l.px[..k])
     }
-    /// Largeur et hauteur du contenu, débordement compris.
+    /// Width and height of the content, overflow included.
     pub fn content_size(&self) -> (f32, f32) {
         self.reach
     }
-    /// Élément le plus haut sous un point de la page.
+    /// Topmost element under a point of the page.
     pub fn hit(&self, x: f32, y: f32) -> Option<Node> {
         self.hits(x, y).next()
     }
-    /// Tous les éléments sous un point, du plus haut au plus bas.
+    /// All the elements under a point, from topmost to bottommost.
     pub fn hit_all(&self, x: f32, y: f32) -> Vec<Node> {
         let mut v = vec![];
         for n in self.hits(x, y) {
@@ -637,12 +637,12 @@ impl Page {
         })
     }
 
-    /// Morceaux d'un élément : x, y, largeur, hauteur dans la page, transformations comprises.
+    /// Pieces of an element: x, y, width, height in the page, transforms included.
     pub fn rects(&self, n: Node) -> Vec<[f32; 4]> {
         self.placed.iter().filter(|p| p.node == n && p.kind == Kind::Element).map(|p| p.part.map(&p.m).arr()).collect()
     }
-    /// Le rectangle qui entoure un élément, comme `getBoundingClientRect` : les morceaux vides ne comptent pas s'il y en a
-    /// d'autres, un tableau compte sa légende, une boîte en ligne les blocs qu'elle contient.
+    /// The rectangle around an element, like `getBoundingClientRect`: empty pieces do not count if there are
+    /// others, a table counts its caption, an inline box counts the blocks it contains.
     pub fn bounds(&self, n: Node) -> Option<[f32; 4]> {
         let v = self.rects(n);
         let mut o: Option<Rect> = None;
@@ -656,14 +656,14 @@ impl Page {
         self.bounds_in(n, &mut join);
         o.map(|r| r.arr()).or(v.first().copied())
     }
-    /// Blocs posés dans une boîte en ligne, à toute profondeur, et légendes d'un tableau.
+    /// Blocks placed in an inline box, at any depth, and captions of a table.
     fn bounds_in(&self, n: Node, join: &mut impl FnMut(&[f32; 4])) {
         let Some(d) = self.styled(n).map(|s| s.display).filter(|d| matches!(d, Disp::Inline | Disp::Table | Disp::InlineTable)) else { return };
         for k in self.dom.nodes[n].children.iter().copied() {
             let Some(s) = self.styled(k).filter(|s| !s.is_abs() && s.float == FloatK::None) else { continue };
             if d != Disp::Inline && s.display == Disp::Caption || d == Disp::Inline && s.display.blockify() == s.display && s.display != Disp::None {
                 let Some(mut r) = self.bounds(k) else { continue };
-                // Un bloc dans une ligne prend toute la largeur de son conteneur
+                // A block in a line takes the whole width of its container
                 if d == Disp::Inline && !s.wm.vertical() {
                     if let Some(c) = self.dom.ups(n).find(|u| self.styled(*u).is_some_and(|s| s.display != Disp::Inline && s.display != Disp::Contents)).and_then(|u| self.inner(u)) {
                         (r[0], r[2]) = (c.x, c.w)
@@ -675,22 +675,22 @@ impl Page {
             }
         }
     }
-    /// Les lignes de texte d'un élément (ou d'un nœud texte), dans l'ordre du document : un morceau par ligne,
-    /// par nœud texte et par sens d'écriture. Une ligne vide donne un morceau sans caractère, à la place du curseur.
-    pub fn lines(&self, n: Node) -> Vec<Trait> {
+    /// The lines of text of an element (or of a text node), in document order: one piece per line,
+    /// per text node and per writing direction. An empty line gives a piece without characters, where the caret goes.
+    pub fn lines(&self, n: Node) -> Vec<TextLine> {
         let mut rank: HashMap<Node, usize> = HashMap::default();
         self.dom.walk_tree(n, &mut |x| {
             let k = rank.len();
             rank.insert(x, k);
         });
-        let mut o: Vec<Trait> = vec![];
+        let mut o: Vec<TextLine> = vec![];
         for Written { f, x, y, m, .. } in &self.texts {
             let vertical = f.st.wm.vertical();
             if let Some(v) = &f.void {
                 let src = v.bx.src.0;
                 let (node, at) = if src != u32::MAX { (src as usize, v.text.from(v.at)) } else if let Some(b) = v.bx.node { (b, 0) } else { continue };
                 if rank.contains_key(&node) {
-                    o.push(Trait { node, from: at, to: at, rect: v.r.off(*x, *y).arr(), matrix: m.0, xs: vec![0.0], rtl: f.st.rtl(), vertical })
+                    o.push(TextLine { node, from: at, to: at, rect: v.r.off(*x, *y).arr(), matrix: m.0, xs: vec![0.0], rtl: f.st.rtl(), vertical })
                 }
                 continue;
             }
@@ -698,7 +698,7 @@ impl Page {
                 continue;
             }
             let Some((node, from, to, xs, rtl)) = read::edges(f) else { continue };
-            o.push(Trait { node: node as usize, from, to, rect: [*x, *y, f.w, f.h], matrix: m.0, xs, rtl, vertical })
+            o.push(TextLine { node: node as usize, from, to, rect: [*x, *y, f.w, f.h], matrix: m.0, xs, rtl, vertical })
         }
         o.sort_by_key(|t| (rank[&t.node], t.from, t.to));
         self.fill_gaps(&mut o);
@@ -708,8 +708,8 @@ impl Page {
         }
         o
     }
-    fn fill_gaps(&self, o: &mut [Trait]) {
-        // Les blancs effacés vont au morceau d'avant, ou au premier ; un saut de ligne n'est à personne
+    fn fill_gaps(&self, o: &mut [TextLine]) {
+        // Removed spaces go to the previous piece, or to the first one; a line break belongs to nobody
         let mut i = 0;
         while i < o.len() {
             let node = o[i].node;
@@ -750,7 +750,7 @@ impl Page {
             i = e
         }
     }
-    /// Les textes des svg du document, avec le numéro de boîte du svg et sa zone visible.
+    /// The texts of the svgs of the document, with the box number of the svg and its visible area.
     fn svg_texts(&self, keep: impl Fn(Node) -> bool) -> Vec<(usize, Laid)> {
         let Some(v) = &self.view else { return vec![] };
         let mut o = vec![];
@@ -767,13 +767,13 @@ impl Page {
         }
         o
     }
-    /// Les lettres des textes SVG : un morceau par lettre, tourné comme elle le long d'un tracé.
-    fn svg_lines(&self, n: Node, rank: &HashMap<Node, usize>, o: &mut Vec<Trait>) {
+    /// The letters of SVG texts: one piece per letter, rotated like it along a path.
+    fn svg_lines(&self, n: Node, rank: &HashMap<Node, usize>, o: &mut Vec<TextLine>) {
         let up: Vec<Node> = self.dom.ups(n).collect();
         let from = o.len();
         for (_, t) in self.svg_texts(|s| rank.contains_key(&s) || up.contains(&s)) {
             if let Some((k, m, a, d)) = t.void.filter(|v| rank.contains_key(&v.0) || self.dom.ups(v.0).any(|x| x == n)) {
-                o.push(Trait { node: k, from: 0, to: 0, rect: [0.0, -a, 0.0, a + d], matrix: t.m.mul(&m).0, xs: vec![0.0], rtl: t.st.rtl(), vertical: false })
+                o.push(TextLine { node: k, from: 0, to: 0, rect: [0.0, -a, 0.0, a + d], matrix: t.m.mul(&m).0, xs: vec![0.0], rtl: t.st.rtl(), vertical: false })
             }
             for (i, r) in t.runs.iter().enumerate() {
                 if !rank.contains_key(&r.src.0) || i > 0 && t.runs[i - 1].src == r.src {
@@ -781,19 +781,19 @@ impl Page {
                 }
                 let m = t.m.mul(&r.m).mul(&H::tr(-r.g.xo, -r.g.yo));
                 let w = r.g.adv;
-                o.push(Trait { node: r.src.0, from: r.src.1, to: r.src.2, rect: [0.0, -r.asc, w, r.asc + r.desc], matrix: m.0, xs: read::spread(&r.text, w, (r.src.2 - r.src.1) as usize, r.rtl), rtl: r.rtl, vertical: false })
+                o.push(TextLine { node: r.src.0, from: r.src.1, to: r.src.2, rect: [0.0, -r.asc, w, r.asc + r.desc], matrix: m.0, xs: read::spread(&r.text, w, (r.src.2 - r.src.1) as usize, r.rtl), rtl: r.rtl, vertical: false })
             }
         }
         o[from..].sort_by_key(|t| (rank.get(&t.node).copied().unwrap_or(0), t.from))
     }
-    /// L'intérieur d'un élément : sans bordure ni marge intérieure, dans la page.
+    /// The inside of an element: without border or padding, in the page.
     fn inner(&self, n: Node) -> Option<Rect> {
         let p = self.placed.iter().find(|p| p.node == n && p.kind == Kind::Element && !p.part.empty())?;
         let f = read::find(&self.view.as_ref()?.frag, n)?;
         Some(p.part.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])).map(&p.m))
     }
-    /// Place du curseur dans un élément sans texte.
-    fn caret(&self, n: Node) -> Option<Trait> {
+    /// Place of the caret in an element without text.
+    fn caret(&self, n: Node) -> Option<TextLine> {
         let v = self.view.as_ref()?;
         let st = self.styled(n)?;
         let p = self.placed.iter().find(|p| p.node == n && p.kind == Kind::Element)?;
@@ -807,7 +807,7 @@ impl Page {
         let vertical = wm.vertical();
         let (a, d) = v._l.fmet(st);
         let half = ((v._l.lh(st) - a - d) / 2.0).max(0.0);
-        // Où commence la ligne : 0 à gauche (ou en haut), 1 au bout
+        // Where the line starts: 0 on the left (or at the top), 1 at the end
         let end = matches!(ax.is, 1 | 2) as u8 as f32;
         let k = match st.talign {
             TAlign::Center | TAlign::WCenter | TAlign::ICenter => 0.5,
@@ -821,13 +821,13 @@ impl Page {
         } else {
             [r.x + r.w * k, r.y + half, 0.0, a + d]
         };
-        Some(Trait { node: n, from: 0, to: 0, rect, matrix: p.m.0, xs: vec![0.0], rtl: st.rtl(), vertical })
+        Some(TextLine { node: n, from: 0, to: 0, rect, matrix: p.m.0, xs: vec![0.0], rtl: st.rtl(), vertical })
     }
     fn styled(&self, n: Node) -> Option<&crate::style::Style> {
         self.view.as_ref()?._c.styles.get(n)?.as_deref()
     }
-    /// Tous les textes affichés, dans l'ordre de peinture : un par ligne et par style, lettres placées.
-    pub fn text_runs(&self) -> Vec<Ligne> {
+    /// All the displayed texts, in painting order: one per line and per style, with placed letters.
+    pub fn text_runs(&self) -> Vec<TextRun> {
         let Some(v) = &self.view else { return vec![] };
         let mut o = vec![];
         for t in &self.texts {
@@ -835,59 +835,59 @@ impl Page {
         }
         o
     }
-    /// Les textes des SVG du document : un par élément `<text>`, nœud texte et style. `text_runs` ne les donne pas,
-    /// car le SVG se peint d'un bloc. `x`, `y` et `axes` de chaque lettre suivent le tracé.
-    pub fn svg_text_runs(&self) -> Vec<Ligne> {
+    /// The texts of the document's SVGs: one per `<text>` element, text node and style. `text_runs` leaves them out
+    /// because an SVG is painted in one go. The `x`, `y` and `axes` of each letter follow the path.
+    pub fn svg_text_runs(&self) -> Vec<TextRun> {
         let mut fonts = self.given_fonts.borrow_mut();
         self.svg_texts(|_| true).iter().flat_map(|(i, t)| read::svg_runs(t, i + 1, self.placed[*i].clip, &mut fonts)).collect()
     }
-    /// Dessin d'un glyphe de `text_runs`, en millièmes de la taille du texte, y vers le bas, depuis la ligne de base.
-    /// Les numéros de police valent pour cette page seulement.
-    pub fn letter(&self, font: u32, glyph: u32) -> Option<Forme> {
+    /// Shape of a glyph from `text_runs`, in thousandths of the text size, y pointing down, from the baseline.
+    /// Font numbers are only valid for this page.
+    pub fn letter(&self, font: u32, glyph: u32) -> Option<GlyphShape> {
         read::letter(self.given_fonts.borrow().get(font as usize)?, glyph, &self.kit.glyphs)
     }
-    /// Famille d'une police de `text_runs`, telle que son fichier la nomme.
+    /// Family of a font from `text_runs`, as its file names it.
     pub fn font_family(&self, font: u32) -> Option<String> {
         self.given_fonts.borrow().get(font as usize).map(|f| read::family(f))
     }
-    /// Valeur calculée d'une propriété, écrite comme `getComputedStyle` : longueurs en pixels, couleurs résolues.
-    /// `width` et `height` donnent la taille réelle. Rien si le moteur ne connaît pas ce nom ou n'affiche pas l'élément.
+    /// Computed value of a property, written like `getComputedStyle`: lengths in pixels, colours resolved.
+    /// `width` and `height` give the real size. Nothing if the engine does not know the name or does not display the element.
     pub fn style(&self, n: Node, name: &str) -> Option<String> {
         self.styles(n, &[name]).pop()?
     }
-    /// Plusieurs valeurs d'un coup, plus vite qu'une à une.
+    /// Several values at once, faster than one by one.
     pub fn styles(&self, n: Node, names: &[&str]) -> Vec<Option<String>> {
         let Some(st) = self.styled(n) else { return vec![None; names.len()] };
         let f = self.view.as_ref().and_then(|v| read::find(&v.frag, n));
-        // La taille minimale automatique ne vaut que dans un flex ou une grille
+        // The automatic minimum size only applies in a flex or a grid
         let item = self.dom.parent(n).and_then(|p| self.styled(p)).is_some_and(|p| p.display.is_flex() || p.display.is_grid());
         names.iter().map(|x| read::value(st, f.as_deref(), x).map(|v| if !item && v == "auto" && matches!(*x, "min-width" | "min-height") { "0px".into() } else { v })).collect()
     }
-    /// HTML d'un nœud, balise comprise.
+    /// HTML of a node, tag included.
     pub fn html(&self, n: Node) -> String {
         let mut s = String::new();
         self.dom.html(n, &mut s);
         s
     }
 
-    // ------------------------------------------------------------ modifications
-    // Chacune change le document tout de suite ; `update` recalcule la page.
+    // ------------------------------------------------------------ edits
+    // Each one changes the document at once; `update` recomputes the page.
     fn tag(&self, n: Node) -> &str {
         self.dom.name(n)
     }
-    /// Une feuille de style, une adresse de base : tout en dépend.
+    /// A stylesheet, a base address: everything depends on it.
     fn global(&self, n: Node) -> bool {
         let mut g = false;
         self.dom.walk_tree(n, &mut |x| g |= matches!(self.tag(x), "style" | "link" | "base" | "meta" | "script"));
         g || matches!(self.dom.nodes[n].kind, NK::ProcessingInstruction(_)) || self.dom.ups(n).any(|x| matches!(self.tag(x), "style" | "head"))
     }
-    /// Un champ de formulaire peut changer l'état des autres, du groupe et du formulaire.
+    /// A form field can change the state of the others, of the group and of the form.
     fn field(&self, n: Node) -> bool {
         let mut g = false;
         self.dom.walk_tree(n, &mut |x| g |= matches!(self.tag(x), "input" | "button" | "select" | "option" | "optgroup" | "textarea" | "fieldset" | "form" | "summary" | "legend"));
         g
     }
-    /// Note ce qu'une modification de `n` peut changer. `kids` : sa place ou son contenu, `attr` : un attribut.
+    /// Records what a change of `n` can alter. `kids`: its place or its content, `attr`: an attribute.
     fn touch(&mut self, n: Node, attr: Option<&str>) {
         self.edits.any = true;
         if self.edits.all {
@@ -918,7 +918,7 @@ impl Page {
         } else if all || self.field(n) {
             self.edits.deep.extend(root)
         } else if kin {
-            // Les frères, et ceux du parent s'il devient vide
+            // The siblings, and those of the parent if it becomes empty
             self.edits.deep.extend(parent.and_then(|p| self.dom.parent(p)).filter(|p| self.dom.elem(*p).is_some()).or(parent).or(root))
         } else if !text {
             self.edits.deep.push(n)
@@ -928,19 +928,19 @@ impl Page {
         }
         self.edits.boxes.push(n);
         self.edits.boxes.extend(parent);
-        // Dans une formule, un signe s'étire selon ses voisins, et leur rang fixe la taille du texte : elle se refait en entier
+        // In a formula, a sign stretches according to its neighbours, and their rank sets the size of the text: it is redone in full
         if let Some(f) = self.dom.ups(n).filter(|&x| self.dom.elem(x).is_some_and(|e| e.ns == Ns::MathMl)).last() {
             self.dom.walk_tree(f, &mut |x| self.edits.boxes.push(x));
             self.edits.deep.push(f)
         }
-        // Les graduations d'une réglette viennent d'une liste placée ailleurs
+        // The tick marks of a slider come from a list placed elsewhere
         if self.dom.ups(n).any(|x| self.tag(x) == "datalist") || attr.is_some_and(|a| a == "id" || a == "list") {
             let l: Vec<Node> = (0..self.dom.nodes.len()).filter(|&x| self.tag(x) == "input" && self.dom.attr(x, "list").is_some()).collect();
             self.edits.boxes.extend(&l);
             self.edits.seen.extend(l)
         }
         if text {
-            // Un texte se reconnaît à ses lettres ; dans un champ, c'est le champ qui le dessine
+            // A text is recognised by its letters; in a field, the field draws it
             let f = self.dom.ups(n).skip(1).find(|&x| matches!(self.tag(x), "textarea" | "select" | "button" | "object" | "iframe" | "video"));
             self.edits.seen.extend(f)
         } else if attr != Some("style") {
@@ -961,11 +961,11 @@ impl Page {
         if e.attr(name) == value {
             return;
         }
-        // Première unité de conteneur de la page
+        // First container unit of the page
         if name == "style" && value.is_some_and(crate::cascade::cq_units) && self.view.as_ref().is_some_and(|v| !v._c.has_container) {
             self.edits.all = true
         }
-        // Avant et après : un sélecteur peut dépendre de l'ancienne valeur
+        // Before and after: a selector can depend on the old value
         self.touch(n, Some(name));
         if let NK::Element(e) = &mut self.dom_mut().nodes[n].kind {
             match (e.attrs.iter().position(|a| a.0 == name), value) {
@@ -979,7 +979,7 @@ impl Page {
         }
         self.touch(n, Some(name))
     }
-    /// Pose une propriété dans l'attribut `style` ; une valeur vide la retire.
+    /// Sets a property in the `style` attribute; an empty value removes it.
     pub fn set_style(&mut self, n: Node, name: &str, value: &str) {
         let old = self.dom.attr(n, "style").unwrap_or("").to_string();
         let mut o = String::new();
@@ -1009,7 +1009,7 @@ impl Page {
         }
         self.attribute(n, "style", (!o.is_empty()).then_some(o.as_str()))
     }
-    /// Change un texte ; sur un élément, remplace tout son contenu.
+    /// Changes a text; on an element, replaces all of its content.
     pub fn set_text(&mut self, n: Node, text: &str) {
         if let NK::Text(t) = &self.dom.nodes[n].kind {
             if t == text {
@@ -1038,7 +1038,7 @@ impl Page {
             self.touch(c, None)
         }
     }
-    /// Ajoute du HTML dans `parent`, avant `before` ou à la fin. Rend les nœuds créés.
+    /// Adds HTML inside `parent`, before `before` or at the end. Returns the created nodes.
     pub fn insert_html(&mut self, parent: Node, before: Option<Node>, html: &str) -> Vec<Node> {
         let wrap = match (self.tag(parent), self.dom.elem(parent).map(|e| e.ns)) {
             (_, Some(Ns::Svg)) if self.tag(parent) != "foreignObject" => "<svg>",
@@ -1067,7 +1067,7 @@ impl Page {
         }
         o
     }
-    /// Retire un nœud et son contenu.
+    /// Removes a node and its content.
     pub fn remove(&mut self, n: Node) {
         if self.dom.parent(n).is_none() {
             return;
@@ -1077,7 +1077,7 @@ impl Page {
         self.edits.boxes.retain(|x| *x != n);
         self.dom_mut().detach(n)
     }
-    /// Déplace un nœud dans `parent`, avant `before` ou à la fin.
+    /// Moves a node into `parent`, before `before` or at the end.
     pub fn move_to(&mut self, n: Node, parent: Node, before: Option<Node>) {
         if before == Some(n) || self.dom.ups(parent).any(|x| x == n) {
             return;
@@ -1095,22 +1095,22 @@ impl Page {
         self.touch(n, None)
     }
 
-    // ------------------------------------------------------------ dessin
-    /// Couleur RGBA prémultipliée posée sous la page, transparente au départ. Les verres dépolis
-    /// et les fusions qui touchent le fond en dépendent.
+    // ------------------------------------------------------------ drawing
+    /// Premultiplied RGBA colour placed under the page, transparent at first. Backdrop filters
+    /// and blend modes that reach the background depend on it.
     pub fn set_ground(&mut self, c: [u8; 4]) {
         self.ground = c
     }
-    /// Dessine une zone de la page agrandie `scale` fois. `x` et `y` sont en pixels de l'image agrandie ;
-    /// `px` reçoit `w * h` pixels RGBA prémultipliés, transparents là où rien n'est peint.
+    /// Draws an area of the page enlarged `scale` times. `x` and `y` are in pixels of the enlarged image;
+    /// `px` receives `w * h` premultiplied RGBA pixels, transparent where nothing is painted.
     pub fn paint(&self, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
         self.paint_to(None, x, y, w, h, scale, px)
     }
-    /// Les trous réellement ouverts par `-kalka-hole`, dans l'ordre du document.
-    pub fn holes(&self) -> &[Trou] {
+    /// The holes really opened by `-kalka-hole`, in document order.
+    pub fn holes(&self) -> &[Hole] {
         &self.holes
     }
-    /// Comme `paint`, arrêté juste avant le fond de cet élément : ce qui se voit derrière lui.
+    /// Like `paint`, stopped just before the background of this element: what is seen behind it.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_under(&self, n: Node, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
         self.paint_to(Some(n), x, y, w, h, scale, px)
@@ -1119,7 +1119,7 @@ impl Page {
     fn paint_to(&self, until: Option<Node>, x: i32, y: i32, w: u32, h: u32, scale: f32, px: &mut [u8]) {
         let Some(v) = &self.view else { return px.fill(0) };
         let p = &v.painter;
-        // Un fond relu et flouté dépend de ce qui entoure la tuile
+        // A backdrop read back and blurred depends on what surrounds the tile
         let e = (p.back_blur * scale).ceil().min(1500.0) as i32;
         let r = [x - e, y - e, x + w as i32 + e, y + h as i32 + e];
         let mut l = Layer::new(r);
@@ -1146,7 +1146,7 @@ impl Drop for Page {
         self.view = None
     }
 }
-/// Déclarations d'un attribut `style`, sans couper dans une chaîne ou des parenthèses.
+/// Declarations of a `style` attribute, without cutting inside a string or parentheses.
 fn declarations(s: &str) -> Vec<&str> {
     let (mut o, mut from, mut deep, mut quote) = (vec![], 0, 0, None);
     let mut it = s.char_indices();
@@ -1170,7 +1170,7 @@ fn declarations(s: &str) -> Vec<&str> {
     o.push(&s[from..]);
     o
 }
-/// Bandes couvertes par un seul des deux rectangles.
+/// Strips covered by only one of the two rectangles.
 fn differ(a: &Rect, b: &Rect) -> Vec<Rect> {
     if a.empty() || b.empty() || !a.meets(b) {
         return vec![*a, *b];
@@ -1178,7 +1178,7 @@ fn differ(a: &Rect, b: &Rect) -> Vec<Rect> {
     let (i, u) = (a.inter(b), a.union(b));
     [Rect::new(u.x, u.y, u.w, i.y - u.y), Rect::new(u.x, i.b(), u.w, u.b() - i.b()), Rect::new(u.x, u.y, i.x - u.x, u.h), Rect::new(i.r(), u.y, u.r() - i.r(), u.h)].into_iter().filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.grow(5.0)).collect()
 }
-/// Zones à repeindre, réunies quand elles se touchent ou deviennent nombreuses.
+/// Areas to repaint, joined when they touch or become numerous.
 struct Zones(Vec<Rect>);
 impl Zones {
     fn add(&mut self, r: Rect) {
@@ -1191,7 +1191,7 @@ impl Zones {
         }
         self.0.push(r);
         if self.0.len() > 24 {
-            // Réunit les deux dont l'union gaspille le moins
+            // Joins the two whose union wastes the least
             let v = &self.0;
             let area = |r: &Rect| r.w * r.h;
             let mut best = (f32::MAX, 0, 1);

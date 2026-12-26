@@ -1,16 +1,16 @@
-//! Lecture du CSS : jetons, blocs, règles, sélecteurs.
+//! Reading CSS: tokens, blocks, rules, selectors.
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum T {
     Ident(Rc<str>),
-    /// Fonction et ses arguments
+    /// Function and its arguments
     Func(Rc<str>, Rc<Vec<T>>),
     At(Rc<str>),
     Hash(Rc<str>, bool),
     Str(Rc<str>),
     Url(Rc<str>),
-    /// Nombre, et sa valeur exacte quand il est écrit comme un entier
+    /// Number, and its exact value when it is written as an integer
     Num(f32, Option<i32>),
     Pct(f32),
     Dim(f32, Rc<str>),
@@ -52,7 +52,7 @@ fn is_ws(c: char) -> bool {
     matches!(c, ' ' | '\n' | '\t')
 }
 
-/// Un nom déjà lu garde la même mémoire : « color » ou « var » reviennent des milliers de fois.
+/// A name already read keeps the same memory: "color" or "var" come back thousands of times.
 fn word(s: &[char]) -> Rc<str> {
     const N: usize = 4096;
     thread_local! {
@@ -114,7 +114,7 @@ impl<'a> Tokenizer<'a> {
         }
     }
     fn escape(&mut self) -> char {
-        // i est juste après la barre oblique inverse
+        // i is just after the backslash
         if self.i >= self.s.len() {
             return '\u{fffd}';
         }
@@ -156,7 +156,7 @@ impl<'a> Tokenizer<'a> {
             }
         }
     }
-    /// La déclaration en cours est-elle unicode-range ?
+    /// Is the current declaration unicode-range?
     fn in_range_decl(&self) -> bool {
         let st = self.s[..self.i].iter().rposition(|c| matches!(c, ';' | '{' | '}')).map(|x| x + 1).unwrap_or(0);
         self.s[st..self.i].iter().collect::<String>().to_ascii_lowercase().contains("unicode-range")
@@ -264,7 +264,7 @@ impl<'a> Tokenizer<'a> {
         self.i += 1;
         T::Bad
     }
-    /// Lit une suite de valeurs jusqu'au caractère fermant (ou la fin).
+    /// Reads a sequence of values up to the closing character (or the end).
     pub fn values(&mut self, close: char) -> Vec<T> {
         let mut out = vec![];
         while self.i < self.s.len() {
@@ -406,7 +406,7 @@ pub fn tokenize(s: &str) -> Vec<T> {
     v
 }
 
-/// Réécrit des jetons en texte (pour les comparaisons et attr()).
+/// Writes tokens back as text (for comparisons and attr()).
 pub fn to_text(t: &[T]) -> String {
     let mut o = String::new();
     for x in t {
@@ -497,7 +497,7 @@ pub fn has_var(t: &[T]) -> bool {
         _ => false,
     })
 }
-/// sibling-index() et sibling-count() : la place de l'élément parmi ses frères.
+/// sibling-index() and sibling-count(): the place of the element among its siblings.
 pub fn has_place(t: &[T]) -> bool {
     t.iter().any(|x| match x {
         T::Func(n, a) => matches!(&**n, "sibling-index" | "sibling-count") || has_place(a),
@@ -515,7 +515,7 @@ fn valid_custom(v: &[T], top: bool) -> bool {
         T::Func(n, a) if &**n == "var" => {
             let k = a.iter().position(|x| matches!(x, T::Comma));
             let head = trim(&a[..k.unwrap_or(a.len())]);
-            // La valeur de secours suit les règles du premier niveau
+            // The fallback value follows the rules of the first level
             matches!(head, [T::Ident(i)] if i.starts_with("--") && i.len() > 2) && k.is_none_or(|k| valid_custom(&a[k + 1..], true))
         }
         T::Func(_, a) => valid_custom(a, false),
@@ -559,7 +559,7 @@ pub enum Item {
     CounterStyle { name: Rc<str>, decls: Vec<Decl> },
     Property { name: Rc<str>, decls: Vec<Decl> },
     LayerOrder(Vec<Rc<str>>),
-    /// Valeurs nommées d'une police : (genre, nom, nombres)
+    /// Named values of a font: (kind, name, numbers)
     FontFeature { fams: Vec<String>, vals: Vec<(Rc<str>, Rc<str>, Vec<u32>)>, layer: Vec<Rc<str>> },
     FontPalette { name: Rc<str>, decls: Vec<Decl> },
     PositionTry { name: Rc<str>, decls: Vec<Decl> },
@@ -572,7 +572,7 @@ pub struct Scope {
     pub end: Vec<Selector>,
 }
 
-/// Conteneurs demandés (nom, condition), dont un suffit ; évalués pour chaque élément. Les autres sont tranchées à la lecture.
+/// Requested containers (name, condition), one of which is enough; evaluated for each element. The others are settled when reading.
 #[derive(Clone, Debug)]
 pub struct Cond(pub Vec<(Option<Rc<str>>, Rc<Vec<T>>)>);
 
@@ -609,7 +609,7 @@ impl<'a> Parser<'a> {
     }
     fn rules(&mut self, t: &[T], cx: &Ctx, top: bool) {
         let mut i = 0;
-        // @import, puis @namespace, seulement avant les autres règles
+        // @import, then @namespace, only before the other rules
         let (mut imports, mut spaces) = (top, top);
         while i < t.len() {
             match &t[i] {
@@ -648,7 +648,7 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    /// Faux si la règle est ignorée.
+    /// False if the rule is ignored.
     fn style_rule(&mut self, prelude: &[T], body: &[T], cx: &Ctx) -> bool {
         let sp = SelParser { ns: &self.ns, parent: cx.parent.as_ref(), forgiving: false, scope: cx.scope.is_some(), strict: false };
         let Some(sel) = sp.list(prelude, cx.parent.is_some()) else { return false };
@@ -657,7 +657,7 @@ impl<'a> Parser<'a> {
         self.body(body, &c2);
         true
     }
-    /// Contenu d'une règle : déclarations et règles imbriquées, dans l'ordre.
+    /// Content of a rule: declarations and nested rules, in order.
     fn body(&mut self, t: &[T], cx: &Ctx) {
         let mut decls = vec![];
         let mut i = 0;
@@ -887,8 +887,8 @@ impl<'a> Parser<'a> {
 fn layer_name(t: &[T]) -> Vec<Rc<str>> {
     t.iter().filter_map(|x| if let T::Ident(i) = x { Some(i.clone()) } else { None }).collect()
 }
-/// Déclarations d'un attribut style. Chacune est lue une seule fois : « position:absolute » ou « #fff » reviennent
-/// d'un élément et d'une page à l'autre, et partagent leur mémoire. `base` complète les adresses.
+/// Declarations of a style attribute. Each one is read only once: "position:absolute" or "#fff" come back
+/// from one element and one page to the next, and share their memory. `base` completes the addresses.
 pub fn style_attr(s: &str, base: &str) -> Vec<Decl> {
     thread_local! {
         static KNOWN: std::cell::RefCell<crate::hash::HashMap<Box<str>, Option<Decl>>> = std::cell::RefCell::default();
@@ -904,7 +904,7 @@ pub fn style_attr(s: &str, base: &str) -> Vec<Decl> {
         let old = KNOWN.with_borrow(|k| k.get(p).cloned());
         out.extend(old.unwrap_or_else(|| {
             let d = parse_decl(&read(p));
-            // Une adresse dépend de la page
+            // An address depends on the page
             if p.len() > 200 || p.to_ascii_lowercase().contains("url(") || p.contains("image-set") {
                 return d;
             }
@@ -919,7 +919,7 @@ pub fn style_attr(s: &str, base: &str) -> Vec<Decl> {
     }
     out
 }
-/// Coupe un attribut style à ses points-virgules, ou rien s'il faut le lire d'un bloc.
+/// Cuts a style attribute at its semicolons, or nothing if it must be read as a block.
 fn pieces(s: &str) -> Option<Vec<&str>> {
     let b = s.as_bytes();
     let (mut v, mut from, mut deep, mut i) = (Vec::with_capacity(8), 0, 0, 0);
@@ -955,10 +955,10 @@ pub fn decls(b: &[T]) -> Vec<Decl> {
     b.split(|x| matches!(x, T::Semi)).filter_map(parse_decl).collect()
 }
 
-// ---------------------------------------------------------------- Requêtes média
+// ---------------------------------------------------------------- Media queries
 
-/// Combine not / and / or ; `leaf` tranche une condition entre parenthèses.
-/// Sans parenthèses, `not` est seul, et `and` ne se mélange pas à `or`.
+/// Combines not / and / or; `leaf` settles a condition in parentheses.
+/// Without parentheses, `not` stands alone, and `and` does not mix with `or`.
 pub fn cond_expr(t: &[T], leaf: &mut dyn FnMut(&T) -> Option<bool>) -> Option<bool> {
     let nw = no_ws(t);
     if nw.first()?.is("not") {
@@ -969,7 +969,7 @@ pub fn cond_expr(t: &[T], leaf: &mut dyn FnMut(&T) -> Option<bool>) -> Option<bo
     if nw.len() % 2 == 0 || !nw.iter().skip(1).step_by(2).all(|w| w.is(if or { "or" } else { "and" })) || nw.iter().step_by(2).any(|x| x.ident().is_some()) {
         return None;
     }
-    // Le résultat certain d'un membre (vrai pour « ou », faux pour « et ») l'emporte sur l'inconnu
+    // The certain result of a member (true for "or", false for "and") wins over the unknown
     let mut acc = Some(!or);
     for x in nw.iter().step_by(2) {
         match cond_leaf(x, leaf) {
@@ -1117,7 +1117,7 @@ pub enum Fv {
     Id(&'static str),
 }
 
-/// Mots permis pour chaque critère ; un autre mot rend la requête inconnue.
+/// Words allowed for each feature; another word makes the query unknown.
 const MEDIA_WORDS: &[(&str, &str)] = &[
     ("orientation", "portrait landscape"), ("color-gamut", "srgb p3 rec2020"), ("hover any-hover", "none hover"), ("pointer any-pointer", "none coarse fine"),
     ("prefers-color-scheme", "light dark"), ("prefers-reduced-motion prefers-reduced-transparency prefers-reduced-data", "no-preference reduce"),
@@ -1131,7 +1131,7 @@ enum Unit {
     Len,
     Res,
 }
-/// Nombre, longueur ou définition, avec les fonctions de calcul.
+/// Number, length or resolution, with the math functions.
 fn math(t: &T, len: &dyn Fn(f32, &str) -> Option<f32>) -> Option<(f32, Unit)> {
     fn sum(t: &[T], len: &dyn Fn(f32, &str) -> Option<f32>) -> Option<(f32, Unit)> {
         let t = no_ws(t);
@@ -1191,13 +1191,13 @@ fn math(t: &T, len: &dyn Fn(f32, &str) -> Option<f32>) -> Option<(f32, Unit)> {
     }
 }
 
-/// Évalue `(min-width: 3px)`, `(400px <= width < 900px)`, `(hover)`…
+/// Evaluates `(min-width: 3px)`, `(400px <= width < 900px)`, `(hover)`…
 pub fn feature(a: &[T], get: &mut dyn FnMut(&str) -> Option<Fv>, len: &dyn Fn(f32, &str) -> Option<f32>) -> Option<bool> {
     let nw = no_ws(a);
     let one = |t: &T| math(t, len);
     let val = |t: &[T], like: &Fv| -> Option<f32> {
         match (t, like) {
-            // 0/0 et n/0 : infini
+            // 0/0 and n/0: infinite
             ([a, T::Delim('/'), b], Fv::Ratio(_)) => match (one(a)?, one(b)?) {
                 ((a, Unit::Num), (b, Unit::Num)) => Some(if b <= 0.0 { f32::INFINITY } else { a / b }),
                 _ => None,
@@ -1250,7 +1250,7 @@ pub fn feature(a: &[T], get: &mut dyn FnMut(&str) -> Option<Fv>, len: &dyn Fn(f3
             })
         }
         _ => {
-            // Forme avec comparaisons
+            // Form with comparisons
             let mut parts: Vec<Vec<T>> = vec![vec![]];
             let mut ops: Vec<(char, bool)> = vec![];
             let mut i = 0;
@@ -1294,7 +1294,7 @@ pub fn feature(a: &[T], get: &mut dyn FnMut(&str) -> Option<Fv>, len: &dyn Fn(f3
     }
 }
 
-// ---------------------------------------------------------------- Sélecteurs
+// ---------------------------------------------------------------- Selectors
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Comb {
@@ -1327,12 +1327,12 @@ pub enum Simple {
     Never,
 }
 
-/// Compound de droite à gauche : `parts[0]` est le sujet, chaque suivant porte le combinateur qui le relie.
+/// Compounds from right to left: `parts[0]` is the subject, each following one carries the combinator that links it.
 #[derive(Clone, Debug)]
 pub struct Selector {
     pub parts: Vec<(Comb, Vec<Simple>)>,
     pub pseudo: Option<Rc<str>>,
-    /// Pseudo-classes posées après le pseudo-élément (ex. ::before:hover) : jamais vraies ici.
+    /// Pseudo-classes placed after the pseudo-element (e.g. ::before:hover): never true here.
     pub spec: (u32, u32, u32),
 }
 
@@ -1345,7 +1345,7 @@ impl Selector {
     fn calc(&self) -> (u32, u32, u32) {
         let mut r = (0, 0, 0);
         fn best(l: &[Selector]) -> (u32, u32, u32) {
-            // Un pseudo-élément n'a pas sa place dans :is() ni derrière &
+            // A pseudo-element has no place in :is() or behind &
             l.iter().filter(|s| s.pseudo.is_none()).map(|s| s.spec).max().unwrap_or((0, 0, 0))
         }
         for (_, c) in &self.parts {
@@ -1378,7 +1378,7 @@ impl Selector {
     }
 }
 
-/// Liste de sélecteurs écrite à part ; vide si elle est fausse.
+/// List of selectors written apart; empty if it is wrong.
 pub fn selectors(s: &str) -> Vec<Selector> {
     SelParser { ns: &[], parent: None, forgiving: false, scope: false, strict: false }.list(&tokenize(s), false).unwrap_or_default()
 }
@@ -1387,7 +1387,7 @@ pub struct SelParser<'a> {
     pub parent: Option<&'a Rc<Vec<Selector>>>,
     pub forgiving: bool,
     pub scope: bool,
-    /// Dans @supports : une liste tolérante n'excuse plus un sélecteur inconnu.
+    /// In @supports: a forgiving list no longer excuses an unknown selector.
     pub strict: bool,
 }
 
@@ -1437,14 +1437,14 @@ impl<'a> SelParser<'a> {
     fn sub(&self, forgiving: bool) -> SelParser<'a> {
         SelParser { ns: self.ns, parent: self.parent, forgiving: forgiving && !self.strict, scope: self.scope, strict: self.strict }
     }
-    /// Renvoie aussi le combinateur initial (pour :has et l'imbrication).
+    /// Also returns the initial combinator (for :has and nesting).
     fn complex(&self, t: &[T], nested: bool) -> Option<(Option<Comb>, Selector)> {
         let mut parts: Vec<(Comb, Vec<Simple>)> = vec![];
         let mut comb: Option<Comb> = None;
         let mut lead: Option<Comb> = None;
         let mut pseudo: Option<Rc<str>> = None;
         let mut i = 0;
-        // Un & même au fond d'une fonction, ou dans un morceau refusé de :is(), compte
+        // An & even deep inside a function, or in a refused piece of :is(), counts
         fn amp(t: &[T]) -> bool {
             t.iter().any(|x| match x {
                 T::Delim('&') => true,
@@ -1458,7 +1458,7 @@ impl<'a> SelParser<'a> {
             return None;
         }
         while i < t.len() {
-            // Combinateur
+            // Combinator
             let mut ws = false;
             let mut c = None;
             while i < t.len() {
@@ -1577,7 +1577,7 @@ impl<'a> SelParser<'a> {
                                     if !PSEUDO_CLASSES.contains(&n.as_str()) {
                                         return None;
                                     }
-                                    // État d'un repère ou d'un bouton de défilement
+                                    // State of a scroll marker or button
                                     if let Some(p) = &pseudo {
                                         if n == "target-current" && p.ends_with("scroll-marker") || matches!(n.as_str(), "enabled" | "disabled") && p.starts_with("scroll-button(") {
                                             pseudo = Some(format!("{p}:{n}").into());
@@ -1687,7 +1687,7 @@ impl<'a> SelParser<'a> {
             parts[0].0 = l;
             parts.insert(0, (Comb::Desc, vec![Simple::Scope]));
         }
-        // parts est de gauche à droite, le combinateur précède ; on retourne la liste.
+        // parts goes from left to right, the combinator comes before; the list is reversed.
         let n = parts.len();
         let mut rev = vec![];
         for k in (0..n).rev() {
@@ -1699,13 +1699,13 @@ impl<'a> SelParser<'a> {
         Some((lead, s))
     }
     fn attr(&self, a: &[T]) -> Option<Simple> {
-        // Le préfixe et le nom se touchent
+        // The prefix and the name touch each other
         if a.windows(2).any(|w| matches!(w, [T::Delim('|'), T::Ws])) || a.windows(3).any(|w| matches!(w, [T::Ident(_), T::Ws, T::Delim('|')]) && !matches!(w[2], T::Delim('='))) && !a.iter().any(|x| matches!(x, T::Delim('='))) {
             return None;
         }
         let a = no_ws(a);
         let mut i = 0;
-        // Préfixe d'espace de noms ignoré
+        // Namespace prefix ignored
         if matches!(a.get(1), Some(T::Delim('|'))) && matches!(a.get(2), Some(T::Ident(_))) {
             i = 2
         } else if matches!(a.first(), Some(T::Delim('|'))) {
@@ -1747,7 +1747,7 @@ fn nth(a: i32, b: i32, last: bool, of_type: bool) -> Simple {
 pub fn an_b(t: &[T]) -> Option<(i32, i32)> {
     let s: String = to_text(trim(t)).to_ascii_lowercase();
     let s: String = {
-        // L'espace n'est permis qu'autour du signe
+        // Space is only allowed around the sign
         let mut o = String::new();
         let c: Vec<char> = s.chars().collect();
         for (i, &x) in c.iter().enumerate() {
@@ -1769,7 +1769,7 @@ pub fn an_b(t: &[T]) -> Option<(i32, i32)> {
     if s == "even" {
         return Some((2, 0));
     }
-    // to_text perd le signe + de « +3 » ; « 2n+1 » arrive comme 2n puis 1
+    // to_text loses the + sign of "+3"; "2n+1" arrives as 2n then 1
     if let Some(k) = s.find('n') {
         let a = match &s[..k] {
             "" | "+" => 1,

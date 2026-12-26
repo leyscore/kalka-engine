@@ -1,5 +1,5 @@
-//! `svg page.html largeur hauteur sortie.svg` : les textes d'une page en SVG, à partir de `text_runs` et `letter`.
-use kalka_engine::{Forme, Seg};
+//! `svg page.html width height output.svg`: the texts of a page as SVG, from `text_runs` and `letter`.
+use kalka_engine::{Shape, Seg};
 use std::fmt::Write;
 fn path(p: &[Seg]) -> String {
     let mut o = String::new();
@@ -9,7 +9,7 @@ fn path(p: &[Seg]) -> String {
             Seg::L(x, y) => write!(o, "L{x} {y}"),
             Seg::Q(a, b, x, y) => write!(o, "Q{a} {b} {x} {y}"),
             Seg::C(a, b, c, d, x, y) => write!(o, "C{a} {b} {c} {d} {x} {y}"),
-            // Les lettres ne contiennent jamais d'arc
+            // Letters never contain arcs
             Seg::K(a, b, _, x, y) => write!(o, "Q{a} {b} {x} {y}"),
             Seg::Z => write!(o, "Z"),
         };
@@ -36,8 +36,8 @@ fn main() {
                 let x = l.axes;
                 let t = format!("matrix({} {} {} {} {} {})", x[0] * k, x[1] * k, x[2] * k, x[3] * k, l.x, l.y);
                 let _ = match p.letter(l.font, l.glyph) {
-                    Some(Forme::Contour { path: q, bold }) => write!(o, "<path transform=\"{t}\" stroke-width=\"{bold}\" d=\"{}\"/>", path(&q)),
-                    Some(Forme::Image { png, rect: z }) => {
+                    Some(Shape::Contour { path: q, bold }) => write!(o, "<path transform=\"{t}\" stroke-width=\"{bold}\" d=\"{}\"/>", path(&q)),
+                    Some(Shape::Image { png, rect: z }) => {
                         use base64::Engine;
                         write!(o, "<image transform=\"{t}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" href=\"data:image/png;base64,{}\"/>", z[0], z[1], z[2], z[3], base64::engine::general_purpose::STANDARD.encode(png))
                     }

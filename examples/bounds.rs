@@ -1,4 +1,4 @@
-//! `places page.html [largeur]` : place à l'écran de chaque élément qui a un id.
+//! `bounds page.html [width]`: place on screen of each element that has an id.
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let e = kalka_engine::Engine::new(|u| std::fs::read(u.strip_prefix("file://")?).ok());

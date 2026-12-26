@@ -1,8 +1,8 @@
-//! Géométrie : matrices, rectangles.
+//! Geometry: matrices, rectangles.
 use crate::maths::Maths;
 use crate::style::*;
 
-/// Matrice 4×4 rangée par colonnes, comme en CSS.
+/// 4×4 matrix stored by columns, as in CSS.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct M4(pub [f32; 16]);
 impl M4 {
@@ -39,7 +39,7 @@ impl M4 {
             return M4::ID;
         }
         let (x, y, z) = (x / l, y / l, z / l);
-        // Angles droits exacts
+        // Exact right angles
         let d = deg.rem_euclid(360.0);
         let (s, c) = match d {
             v if v == 0.0 => (0.0, 1.0),
@@ -63,7 +63,7 @@ impl M4 {
         m.0[11] = -1.0 / d;
         m
     }
-    /// Aplatie dans le plan z = 0, perspective gardée sur x et y.
+    /// Flattened in the plane z = 0, perspective kept on x and y.
     pub fn flat(&self) -> M4 {
         let mut m = *self;
         for i in [2, 6, 8, 9, 11, 14] {
@@ -75,10 +75,10 @@ impl M4 {
     pub fn is_id(&self) -> bool {
         *self == M4::ID
     }
-    /// Homographie du plan z = 0.
+    /// Homography of the plane z = 0.
     pub fn h(&self) -> H {
         let m = &self.0;
-        // Une perspective vue de face n'est qu'une échelle
+        // A perspective seen from the front is only a scale
         let k = if m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0 && m[15] != 1.0 { 1.0 / m[15] } else { 1.0 };
         H([m[0] * k, m[4] * k, m[12] * k, m[1] * k, m[5] * k, m[13] * k, m[3], m[7], if k != 1.0 { 1.0 } else { m[15] }])
     }
@@ -89,7 +89,7 @@ impl M4 {
         let (c5, c4, c3, c2, c1, c0) = (s(10, 11, 14, 15), s(9, 11, 13, 15), s(9, 10, 13, 14), s(8, 11, 12, 15), s(8, 10, 12, 14), s(8, 9, 12, 13));
         (s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0) as f32
     }
-    /// La face avant est-elle tournée vers l'arrière ?
+    /// Is the front face turned backwards?
     pub fn back_facing(&self) -> bool {
         let m = self.0.map(|x| x as f64);
         let a = m[0] * (m[5] * m[15] - m[13] * m[7]) - m[4] * (m[1] * m[15] - m[13] * m[3]) + m[12] * (m[1] * m[7] - m[5] * m[3]);
@@ -97,7 +97,7 @@ impl M4 {
         d != 0.0 && a.abs() > 1e-9 && a * d < 0.0
     }
 }
-/// Homographie 3×3 rangée par lignes.
+/// 3×3 homography stored by rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct H(pub [f32; 9]);
 impl H {
@@ -139,7 +139,7 @@ impl H {
     pub fn is_tr(&self) -> bool {
         self.affine() && self.0[0] == 1.0 && self.0[4] == 1.0 && self.0[1] == 0.0 && self.0[3] == 0.0
     }
-    /// Échelle et translation, ou quart de tour.
+    /// Scale and translation, or quarter turn.
     pub fn axis(&self) -> bool {
         self.affine() && ((self.0[1] == 0.0 && self.0[3] == 0.0) || (self.0[0] == 0.0 && self.0[4] == 0.0))
     }
@@ -173,7 +173,7 @@ pub fn list_matrix(l: &[Tf], w: f32, h: f32) -> M4 {
     }
     m
 }
-/// Mélange de matrices 2D par décomposition (translation, échelle, inclinaison, rotation).
+/// Mix of 2D matrices by decomposition (translation, scale, skew, rotation).
 pub fn mix(a: &M4, b: &M4, t: f32) -> M4 {
     use std::f32::consts::PI;
     let dec = |m: &M4| {
@@ -207,7 +207,7 @@ pub struct Rect {
     pub h: f32,
 }
 impl Rect {
-    /// Partout, et nulle part
+    /// Everywhere, and nowhere
     pub const ALL: Rect = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
     pub const NONE: Rect = Rect { x: 1e9, y: 1e9, w: -2e9, h: -2e9 };
     pub fn arr(&self) -> [f32; 4] {
@@ -219,11 +219,11 @@ impl Rect {
     pub fn meets(&self, o: &Rect) -> bool {
         self.x < o.r() && o.x < self.r() && self.y < o.b() && o.y < self.b()
     }
-    /// Plus petit rectangle droit qui contient ce rectangle transformé.
+    /// Smallest upright rectangle that contains this transformed rectangle.
     pub fn map(&self, m: &H) -> Rect {
         let h = &m.0;
         if h[1] == 0.0 && h[3] == 0.0 && h[6] == 0.0 && h[7] == 0.0 && h[8] == 1.0 {
-            // Agrandissement et déplacement seuls
+            // Scaling and translation only
             let (a, b) = (h[0] * self.x + h[2], h[0] * self.r() + h[2]);
             let (c, d) = (h[4] * self.y + h[5], h[4] * self.b() + h[5]);
             return Rect { x: a.min(b), y: c.min(d), w: a.max(b) - a.min(b), h: c.max(d) - c.min(d) };
@@ -262,7 +262,7 @@ impl Rect {
         let (x, y) = (self.x.max(o.x), self.y.max(o.y));
         Rect { x, y, w: (self.r().min(o.r()) - x).max(0.0), h: (self.b().min(o.b()) - y).max(0.0) }
     }
-    /// Arrondi au pixel, bords un par un.
+    /// Rounding to the pixel, edge by edge.
     pub fn snap(&self) -> Rect {
         let r = |v: f32| (v + 0.5).floor();
         let (x, y) = (r(self.x), r(self.y));
@@ -273,15 +273,15 @@ impl Rect {
     }
 }
 
-/// Un rectangle posé dans l'espace, vu de face depuis z infini : x et y en pixels, z la profondeur.
+/// A rectangle placed in space, seen from the front from infinite z: x and y in pixels, z the depth.
 #[derive(Clone, Debug)]
 pub struct Poly {
-    /// Numéro du plan d'origine
+    /// Number of the original plane
     pub n: usize,
     p: Vec<[f64; 3]>,
-    /// Normale unité et distance
+    /// Unit normal and distance
     k: [f64; 4],
-    /// Demi-plans de l'image qui restent : a·x + b·y + c ≥ 0
+    /// Half planes of the image that remain: a·x + b·y + c ≥ 0
     pub cuts: Vec<[f32; 3]>,
 }
 impl Poly {
@@ -290,7 +290,7 @@ impl Poly {
         let m = m.0.map(|v| v as f64);
         let at = |x: f32, y: f32| -> [f64; 4] { std::array::from_fn(|i| m[i] * x as f64 + m[4 + i] * y as f64 + m[12 + i]) };
         let q = [at(r.x, r.y), at(r.x + w, r.y), at(r.x + w, r.y + h), at(r.x, r.y + h)];
-        // Ce qui passe derrière l'œil ne se voit pas
+        // What goes behind the eye is not seen
         const E: f64 = 1e-3;
         let mut p = vec![];
         for i in 0..4 {
@@ -307,7 +307,7 @@ impl Poly {
         if p.len() < 3 {
             return None;
         }
-        // Normale par la somme des produits (Newell)
+        // Normal by the sum of products (Newell)
         let mut k = [0.0; 3];
         for i in 0..p.len() {
             let (a, b) = (p[i], p[(i + 1) % p.len()]);
@@ -324,10 +324,10 @@ impl Poly {
         Some(Poly { n, k: [k[0], k[1], k[2], k[0] * c[0] + k[1] * c[1] + k[2] * c[2]], p, cuts: vec![] })
     }
 }
-/// Range des plans du plus loin au plus proche (arbre binaire de l'espace), en coupant ceux qui se
-/// traversent. Des plans confondus gardent leur ordre.
+/// Sorts the planes from the farthest to the nearest (binary space partitioning), cutting those that go
+/// through each other. Coinciding planes keep their order.
 pub fn order(mut v: Vec<Poly>, out: &mut Vec<Poly>, depth: usize) {
-    // Tolérance de Chromium, en pixels
+    // Chromium's tolerance, in pixels
     const E: f64 = 0.05;
     if v.len() < 2 || depth > 200 {
         out.append(&mut v);
@@ -362,7 +362,7 @@ pub fn order(mut v: Vec<Poly>, out: &mut Vec<Poly>, depth: usize) {
                 }
                 let mut r = q.clone();
                 r.p = o;
-                // Vu de face, le côté du plan devient un demi-plan de l'image
+                // Seen from the front, the side of the plane becomes a half plane of the image
                 if q.k[2].abs() > 1e-9 {
                     let z = [-q.k[0] / q.k[2], -q.k[1] / q.k[2], q.k[3] / q.k[2]];
                     let c = [k[0] + k[2] * z[0], k[1] + k[2] * z[1], k[2] * z[2] - k[3]];
@@ -380,7 +380,7 @@ pub fn order(mut v: Vec<Poly>, out: &mut Vec<Poly>, depth: usize) {
     out.append(&mut same);
     order(near, out, depth + 1)
 }
-/// La part d'un polygone convexe du bon côté d'une droite.
+/// The part of a convex polygon on the right side of a line.
 pub fn half(p: &[(f32, f32)], c: &[f32; 3]) -> Vec<(f32, f32)> {
     let d = |a: &(f32, f32)| c[0] * a.0 + c[1] * a.1 + c[2];
     let mut o = vec![];

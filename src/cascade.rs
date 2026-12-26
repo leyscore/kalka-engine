@@ -1,4 +1,4 @@
-//! Cascade : choix des règles, héritage, variables, animations.
+//! Cascade: rule matching, inheritance, variables, animations.
 use crate::copy;
 use crate::css::*;
 use crate::dom::*;
@@ -18,21 +18,21 @@ struct Rule {
     sel: Selector,
     decls: Rc<Vec<Decl>>,
     cond: Vec<Cond>,
-    /// Couche, puis la même à l'envers pour !important
+    /// Layer, then the same reversed for !important
     layer: [Rc<[u32]>; 2],
-    /// A des déclarations ordinaires, importantes
+    /// Has ordinary, important declarations
     has: [bool; 2],
-    /// Id, classes ou balises qu'un ancêtre doit porter, en empreintes
+    /// Ids, classes or tags that an ancestor must carry, as fingerprints
     need: Vec<u32>,
     scope: Option<Rc<Scope>>,
-    /// 0 navigateur, 2 auteur
+    /// 0 browser, 2 author
     origin: u8,
     order: u32,
-    /// Peut viser un hôte vu depuis son arbre d'ombre
+    /// Can target a host seen from its shadow tree
     hostish: bool,
     links: bool,
 }
-/// Règles d'un arbre (document ou arbre d'ombre), rangées par id, classe ou balise.
+/// Rules of a tree (document or shadow tree), sorted by id, class or tag.
 #[derive(Default)]
 pub struct Tree {
     rules: Vec<Rule>,
@@ -52,32 +52,32 @@ pub struct M {
     decls: Rc<Vec<Decl>>,
     origin: u8,
     important: bool,
-    /// Racine de l'arbre qui porte la règle
+    /// Root of the tree that carries the rule
     tree: NodeId,
 }
 type Matched = Rc<Vec<M>>;
-/// Colonnes d'un bloc, et s'il peut défiler vers la fin de l'axe de bloc et de l'axe en ligne.
+/// Columns of a block, and whether it can scroll towards the end of the block axis and of the inline axis.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Gauge {
     pub cols: usize,
     pub block: bool,
     pub inline: bool,
 }
-/// Style d'origine d'un bouton de défilement : celui d'un bouton ordinaire.
+/// Original style of a scroll button: that of an ordinary button.
 const SCROLL_BUTTON: &str = "writing-mode:horizontal-tb;margin:0;font:400 13.3333333px Arial;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;display:inline-block;appearance:auto;align-items:flex-start;text-align:center;padding:1px 6px;border:2px outset ButtonBorder;box-sizing:border-box;background-color:ButtonFace;color:ButtonText";
 const SCROLL_BUTTON_OFF: &str = "color:light-dark(rgba(16,16,16,.3),rgba(255,255,255,.3));border-color:light-dark(rgba(118,118,118,.3),rgba(195,195,195,.3));background-color:light-dark(rgba(239,239,239,.3),rgba(19,1,1,.3))";
-/// Les déclarations retenues, par adresse, avec la nature de l'élément (SVG, pseudo-élément).
+/// The retained declarations, by address, with the nature of the element (SVG, pseudo-element).
 type ShareKey = (Vec<(usize, bool)>, u8);
-/// Styles déjà calculés, réutilisés pour les éléments aux mêmes règles et aux parents équivalents.
+/// Styles already computed, reused for elements with the same rules and equivalent parents.
 #[derive(Default)]
 struct Shared {
-    /// Nature d'une liste de déclarations : 0 partageable, 1 avec le même parent seulement, 2 jamais
-    /// Par bloc de déclarations : lui-même, `share_kind`, variables lues
+    /// Nature of a list of declarations: 0 shareable, 1 with the same parent only, 2 never
+    /// Per declaration block: itself, `share_kind`, variables read
     kinds: HashMap<usize, (Rc<Vec<Decl>>, u8, Rc<Vec<Rc<str>>>)>,
     styles: HashMap<ShareKey, Vec<(Rc<Style>, Rc<Style>)>>,
     maps: HashMap<Vec<(Option<Rc<str>>, usize, bool)>, Rc<MatchMap>>,
 }
-/// Variables lues par une valeur, replis compris.
+/// Variables read by a value, fallbacks included.
 fn refs(t: &[T], r: &mut Vec<Rc<str>>) {
     for x in t {
         match x {
@@ -110,18 +110,18 @@ fn share_kind(d: &[Decl]) -> u8 {
         0
     }
 }
-/// Portée des sélecteurs d'une page : ce qu'une modification peut changer au-delà de l'élément et de ses descendants.
+/// Reach of a page's selectors: what an edit can change beyond the element and its descendants.
 #[derive(Default)]
 pub struct Reach {
-    /// `:has()`, `@scope` : tout le document
+    /// `:has()`, `@scope`: the whole document
     pub all: bool,
-    /// Voisins, rang parmi les frères, `:empty` : les frères et leurs descendants
+    /// Neighbours, rank among siblings, `:empty`: the siblings and their descendants
     pub kin: bool,
     pub attrs: Vec<Rc<str>>,
 }
-/// Style de départ d'une liste déroulante en `appearance: base-select`.
+/// Starting style of a drop-down list with `appearance: base-select`.
 const BARE: &str = "opacity:1;display:inline-flex;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:.5em;padding-block:.25em;padding-inline:.5em;gap:.5em;min-inline-size:calc-size(auto,max(size,24px));min-block-size:calc-size(auto,max(size,24px,1lh));box-sizing:border-box;align-items:normal;white-space:normal";
-/// Le même pour une liste ouverte (`size`, `multiple`), puis pour ce qu'elle contient.
+/// The same for an open list (`size`, `multiple`), then for what it contains.
 const LIST: &str = "opacity:1;font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit;background-color:transparent;border:1px solid currentColor;border-radius:0;overflow-inline:auto;overflow-block:auto;box-sizing:content-box;align-items:normal;vertical-align:baseline;white-space:normal;block-size:calc(max(24px,1lh)*";
 const ITEM: &str = "background-color:transparent;min-inline-size:24px;min-block-size:max(24px,1lh);padding:0 .5em;display:flex;align-items:center;gap:.5em;white-space:nowrap;font-weight:inherit";
 const TITLE: &str = "font-weight:bolder;padding:0 .5em;min-block-size:1lh";
@@ -148,7 +148,7 @@ impl Reach {
         }
     }
 }
-/// La dernière règle, dans l'ordre, demande `appearance: base-select`.
+/// The last rule, in order, asks for `appearance: base-select`.
 fn bare(l: &[M]) -> bool {
     l.iter().rev().find_map(|m| m.decls.iter().rev().find(|d| d.important == m.important && matches!(&*d.name, "appearance" | "-webkit-appearance")).map(|d| d.value.iter().any(|t| t.is("base-select")))) == Some(true)
 }
@@ -165,14 +165,14 @@ pub struct Cascade<'a> {
     pub fonts: &'a Fonts,
     pub res: &'a crate::res::Res,
     pub vw: f32,
-    /// Image SVG vue par un élément en thème sombre (voir `res::themed`).
+    /// SVG image seen by an element in dark theme (see `res::themed`).
     pub dark: bool,
     pub vh: f32,
     pub url: String,
     trees: HashMap<NodeId, Tree>,
     ua: Rc<Tree>,
     pub props: HashMap<Rc<str>, Prop>,
-    /// Une propriété enregistrée ne s'hérite pas
+    /// A registered property is not inherited
     own_props: bool,
     pub init: Rc<Style>,
     inits: RefCell<Vec<Rc<Style>>>,
@@ -181,47 +181,47 @@ pub struct Cascade<'a> {
     matched: Vec<Option<Rc<MatchMap>>>,
     pub containers: HashMap<NodeId, (f32, f32)>,
     pub has_container: bool,
-    /// La page a des repères ou des boutons de défilement ; éléments dont il faut mesurer le défilement, et ces mesures
+    /// The page has scroll markers or buttons; elements whose scrolling must be measured, and those measures
     pub marked: bool,
     pub gauged: Vec<NodeId>,
-    /// Élément défilant dont le groupe reçoit le repère de cet élément
+    /// Scrolling element whose group receives the marker of this element
     pub homes: HashMap<NodeId, NodeId>,
     pub gauges: HashMap<NodeId, Gauge>,
-    /// Une règle @container regarde des styles, pas seulement des tailles
+    /// An @container rule looks at styles, not only at sizes
     pub style_queries: bool,
-    /// Éléments dont une règle retenue dépend d'un conteneur
+    /// Elements for which a retained rule depends on a container
     fluid: RefCell<HashSet<NodeId>>,
     pub root_fs: f32,
     pub root_lh: f32,
-    /// Mesures de la police de la racine, que lisent les unités rex, rch, rcap et ric
+    /// Metrics of the root font, read by the units rex, rch, rcap and ric
     root_m: [f32; 4],
     reach: std::cell::OnceCell<Reach>,
     classes: Vec<Vec<Rc<str>>>,
-    /// Emplacement (slot) qui reçoit un nœud
+    /// Slot that receives a node
     pub slot_of: HashMap<NodeId, NodeId>,
     pub assigned: HashMap<NodeId, Vec<NodeId>>,
     hosts: HashMap<NodeId, NodeId>,
     vis: std::cell::Cell<bool>,
     in_has: std::cell::Cell<bool>,
     has_cache: RefCell<HashMap<(usize, NodeId), bool>>,
-    /// Pour chaque portée, le dernier élément regardé et les racines qui le contiennent
+    /// For each scope, the last element looked at and the roots that contain it
     scopes: RefCell<HashMap<usize, ((NodeId, bool, Option<NodeId>), Rc<[(i64, NodeId)]>)>>,
     nth_cache: RefCell<HashMap<(NodeId, bool, bool), i32>>,
     pub target: Option<NodeId>,
     meta_lang: Cell<Option<NodeId>>,
-    /// Attributs style déjà lus
+    /// style attributes already read
     inline: RefCell<HashMap<String, Rc<Vec<Decl>>>>,
     shared: RefCell<Shared>,
-    /// Variables déjà passées d'un parent à ses enfants
+    /// Variables already passed from a parent to its children
     handed: RefCell<HashMap<(usize, usize), (Vars, Vars)>>,
-    /// Élément copié par un « use » : ses règles se cherchent comme dans un arbre à part
+    /// Element copied by a "use": its rules are looked up as in a separate tree
     pub cut: Cell<Option<NodeId>>,
     copies: RefCell<HashMap<(NodeId, NodeId), Rc<MatchMap>>>,
-    /// Marques des ancêtres du dernier élément vu, un étage par ancêtre
+    /// Marks of the ancestors of the last element seen, one level per ancestor
     above: RefCell<Vec<(NodeId, Box<Bloom>)>>,
 }
 
-/// Le sélecteur distingue les liens visités.
+/// The selector tells visited links apart.
 fn links(s: &Selector) -> bool {
     s.parts.iter().flat_map(|p| p.1.iter()).any(|x| match x {
         Simple::Pseudo(p) => matches!(&**p, "visited" | "link"),
@@ -239,7 +239,7 @@ fn hostish(s: &Selector) -> bool {
     })
 }
 
-/// Ce qui range une règle : toute cible porte forcément une de ces marques.
+/// What a rule is sorted by: any target necessarily carries one of these marks.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Mark {
     Tag,
@@ -277,7 +277,7 @@ fn print(kind: u8, s: &str) -> u32 {
     s.bytes().for_each(|b| h.write_u8(b.to_ascii_lowercase()));
     (h.finish() >> 20) as u32
 }
-/// Empreintes que doivent porter les ancêtres d'une cible.
+/// Fingerprints that the ancestors of a target must carry.
 fn needs(s: &Selector, above: bool, v: &mut Vec<u32>) {
     for (i, (c, l)) in s.parts.iter().enumerate() {
         if i > 0 && matches!(c, Comb::Next | Comb::Later) {
@@ -296,7 +296,7 @@ fn needs(s: &Selector, above: bool, v: &mut Vec<u32>) {
         }
     }
 }
-/// Marques des ancêtres d'un élément, rangées en bits : absente veut dire absente.
+/// Marks of the ancestors of an element, stored as bits: absent means absent.
 type Bloom = [u64; 64];
 fn bits(h: u32) -> [(usize, u64); 2] {
     [h, h >> 13].map(|h| ((h >> 6) as usize % 64, 1 << (h % 64)))
@@ -329,7 +329,7 @@ impl Tree {
     }
 }
 
-/// Rend absolues les adresses d'une feuille de style.
+/// Makes the addresses of a style sheet absolute.
 pub fn absolutize(t: &mut [T], base: &str) {
     for x in t {
         match x {
@@ -374,7 +374,7 @@ impl Layers {
             };
             k.push(n as u32)
         }
-        // Hors couche : après toutes les couches
+        // Outside layers: after all the layers
         k.push(u32::MAX);
         k
     }
@@ -383,14 +383,14 @@ impl Layers {
 pub fn css_text(d: Vec<u8>) -> String {
     css_text_as(d, None)
 }
-/// `hint` : encodage annoncé par l'élément qui charge la feuille.
+/// `hint`: encoding announced by the element that loads the sheet.
 pub fn css_text_as(d: Vec<u8>, hint: Option<&str>) -> String {
     if d.starts_with(&[0xFF, 0xFE]) || d.starts_with(&[0xFE, 0xFF]) {
         let le = d[0] == 0xFF;
         let u: Vec<u16> = d[2..].chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
         return String::from_utf16_lossy(&u);
     }
-    // Encodage annoncé : @charset, <?xml encoding>, <meta charset>
+    // Announced encoding: @charset, <?xml encoding>, <meta charset>
     let head: String = d[..d.len().min(1024)].iter().map(|&b| (b as char).to_ascii_lowercase()).collect();
     let mut label = None;
     if d.starts_with(b"@charset \"") {
@@ -489,7 +489,7 @@ impl<'a> Cascade<'a> {
         c.load();
         c
     }
-    /// Oublie ce qui ne sert qu'à recalculer les styles.
+    /// Forgets what is only used to compute styles again.
     pub fn forget(&mut self) {
         self.shared = RefCell::default();
         self.inline = RefCell::default();
@@ -558,7 +558,7 @@ impl<'a> Cascade<'a> {
             }
         }
     }
-    /// Encodage écrit dans la page, quand ce n'est pas UTF-8 : il vaut pour ses feuilles sans encodage à elles.
+    /// Encoding written in the page, when it is not UTF-8: it applies to its sheets without their own encoding.
     fn charset(&self) -> Option<String> {
         let dom = self.dom;
         let clean = |s: &str| {
@@ -578,7 +578,7 @@ impl<'a> Cascade<'a> {
         }
         l.filter(|l| encoding_rs::Encoding::for_label(l.as_bytes()).is_some_and(|e| e != encoding_rs::UTF_8 && e != encoding_rs::UTF_16LE && e != encoding_rs::UTF_16BE))
     }
-    /// Feuilles de style d'un arbre, dans l'ordre du document : (texte, adresse de base).
+    /// Style sheets of a tree, in document order: (text, base address).
     fn sheets(&self, r: NodeId) -> Vec<(String, String)> {
         let dom = self.dom;
         let mut src: Vec<(String, String)> = vec![];
@@ -637,7 +637,7 @@ impl<'a> Cascade<'a> {
         props::ROOT_M.set([8.0, 8.0, 12.0, 16.0]);
         let mut anon = 0;
         let mut order = 0;
-        // La feuille du navigateur ne dépend pas de la page : lue une fois par fil d'exécution
+        // The browser's sheet does not depend on the page: read once per thread
         thread_local! {
             static UA: RefCell<[Option<(Rc<Tree>, u32, u32)>; 2]> = const { RefCell::new([None, None]) };
         }
@@ -732,7 +732,7 @@ impl<'a> Cascade<'a> {
             p.initial = st.vars.get(n).cloned()
         }
         let vars = st.vars;
-        // <meta name=color-scheme> : le thème de départ de la page
+        // <meta name=color-scheme>: the page's starting theme
         let meta = |n: NodeId, k: &str| self.dom.attr(n, k).unwrap_or("").to_ascii_lowercase();
         let dark = (0..self.dom.nodes.len()).find(|&n| self.dom.is_html(n, "meta") && meta(n, "name") == "color-scheme").is_some_and(|n| {
             let c = meta(n, "content");
@@ -812,7 +812,7 @@ impl<'a> Cascade<'a> {
         t
     }
 
-    // ------------------------------------------------------------ correspondance des sélecteurs
+    // ------------------------------------------------------------ selector matching
     fn root_of(&self, mut n: NodeId) -> NodeId {
         while let Some(p) = self.dom.parent(n) {
             n = p
@@ -834,7 +834,7 @@ impl<'a> Cascade<'a> {
         }
         None
     }
-    /// Éléments du document qui répondent à une liste de sélecteurs, dans l'ordre.
+    /// Elements of the document that match a list of selectors, in order.
     pub fn query(&self, css: &str) -> Vec<NodeId> {
         let l = crate::css::selectors(css);
         let mut v = vec![];
@@ -848,7 +848,7 @@ impl<'a> Cascade<'a> {
     fn any(&self, l: &[Selector], n: NodeId, sc: NodeId) -> bool {
         l.iter().any(|s| s.pseudo.is_none() && self.matches(s, 0, n, sc))
     }
-    /// Le sélecteur (à partir du composé i) correspond-il à n ?
+    /// Does the selector (from compound i) match n?
     pub fn matches(&self, s: &Selector, i: usize, n: NodeId, sc: NodeId) -> bool {
         let p = &s.parts[i].1;
         if !p.iter().all(|x| self.simple(x, n, sc)) || matches!(p[..], [Simple::Has(_)]) && self.dom.shadow.get(&n) == Some(&sc) {
@@ -857,9 +857,9 @@ impl<'a> Cascade<'a> {
         if i + 1 == s.parts.len() {
             return true;
         }
-        // Un arbre d'ombre remonte jusqu'à son hôte pour « :host x »
+        // A shadow tree goes up to its host for ":host x"
         let up = |n: NodeId| -> Option<NodeId> {
-            // rien au-delà de l'hôte
+            // nothing beyond the host
             if self.cut.get() == Some(n) || self.dom.shadow.get(&n) == Some(&sc) {
                 return None;
             }
@@ -900,7 +900,7 @@ impl<'a> Cascade<'a> {
         let c = self.meta_lang.get().and_then(|m| self.dom.attr(m, "content")).unwrap_or("").trim();
         if c.contains(',') { String::new() } else { c.to_string() }
     }
-    /// Vrai si l'élément se lit de droite à gauche d'après ses attributs.
+    /// True if the element reads from right to left according to its attributes.
     pub fn dir_of(&self, n: NodeId) -> bool {
         let mut c = Some(n);
         while let Some(x) = c {
@@ -966,7 +966,7 @@ impl<'a> Cascade<'a> {
     }
     fn simple(&self, s: &Simple, n: NodeId, sc: NodeId) -> bool {
         let Some(e) = self.dom.elem(n) else { return false };
-        // Un hôte n'est visible depuis son arbre d'ombre que par :host
+        // A host is only visible from its shadow tree through :host
         if self.dom.shadow.get(&n) == Some(&sc) {
             return self.on_host(s, n, sc) == Some(true);
         }
@@ -1005,7 +1005,7 @@ impl<'a> Cascade<'a> {
             }
             Simple::Is(l) | Simple::Where(l) => self.any(l, n, sc),
             Simple::Not(l) => !self.any(l, n, sc),
-            // Un :has() dans un autre, même par &, ne correspond jamais
+            // A :has() inside another one, even through &, never matches
             Simple::Has(_) if self.in_has.get() => false,
             Simple::Has(l) => {
                 let k = (Rc::as_ptr(l) as *const () as usize, n);
@@ -1046,8 +1046,8 @@ impl<'a> Cascade<'a> {
             Simple::Never => false,
         }
     }
-    /// Sélecteur simple face à un hôte vu de son arbre d'ombre. `None` : il ne peut pas le désigner,
-    /// et `:not()` ne le rend pas vrai pour autant.
+    /// Simple selector against a host seen from its shadow tree. `None`: it cannot designate it,
+    /// and `:not()` does not make it true either.
     fn on_host(&self, s: &Simple, n: NodeId, sc: NodeId) -> Option<bool> {
         let of = |l: &[Selector]| {
             let mut r = None;
@@ -1071,7 +1071,7 @@ impl<'a> Cascade<'a> {
             _ => None,
         }
     }
-    /// `:host:has(x)` cherche dans l'arbre d'ombre.
+    /// `:host:has(x)` searches in the shadow tree.
     fn has_in(&self, c: Comb, s: &Selector, n: NodeId, sc: NodeId) -> bool {
         matches!(c, Comb::Desc | Comb::Child) && {
             let mut r = false;
@@ -1089,7 +1089,7 @@ impl<'a> Cascade<'a> {
             _ => self.siblings(n).skip_while(|&x| x != n).skip(1).any(|x| test(x) || (s.parts.len() > 1 && walk(self.dom, x, &test))),
         }
     }
-    /// Comme `matches`, mais le dernier composé doit être relié à l'ancre par le combinateur donné.
+    /// Like `matches`, but the last compound must be linked to the anchor by the given combinator.
     fn has_match(&self, s: &Selector, i: usize, n: NodeId, anchor: NodeId, lead: Comb) -> bool {
         if !s.parts[i].1.iter().all(|x| if matches!(x, Simple::Scope) { n == anchor } else { self.simple(x, n, anchor) }) {
             return false;
@@ -1142,7 +1142,7 @@ impl<'a> Cascade<'a> {
         let ty = || input_type(e);
         match p {
             "root" => self.dom.root() == Some(n) && self.cut.get() != Some(n),
-            // Au repos, le premier lien d'un groupe de cibles est l'actuel
+            // At rest, the first link of a target group is the current one
             "target-current" => {
                 let to = |x: NodeId| self.dom.is_html(x, "a") && self.dom.attr(x, "href").and_then(|h| h.strip_prefix('#')).is_some_and(|h| self.dom.by_id(h).is_some());
                 let mut u = self.flat_parent(n).filter(|_| to(n));
@@ -1263,7 +1263,7 @@ impl<'a> Cascade<'a> {
         });
         first == Some(n)
     }
-    /// Première option d'une liste fermée sans choix.
+    /// First option of a closed list without a choice.
     pub fn default_option(&self, n: NodeId) -> bool {
         let Some(s) = std::iter::successors(self.dom.parent_elem(n), |&x| self.dom.parent_elem(x)).find(|&x| self.dom.is_html(x, "select")) else { return false };
         if self.dom.attr(s, "multiple").is_some() || self.dom.attr(s, "size").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1) > 1 {
@@ -1284,8 +1284,8 @@ impl<'a> Cascade<'a> {
         (0..self.dom.nodes.len()).any(|x| self.dom.is_html(x, "input") && self.dom.held(x) && self.dom.attr(x, "checked").is_some() && (x == n || (name.is_some() && self.dom.attr(x, "name") == name)))
     }
 
-    // ------------------------------------------------------------ collecte des règles
-    /// Tient à jour les marques des ancêtres de `n`.
+    // ------------------------------------------------------------ collecting rules
+    /// Keeps the marks of the ancestors of `n` up to date.
     fn climb(&self, n: NodeId) {
         let mut v = self.above.borrow_mut();
         let p = self.dom.parent_elem(n);
@@ -1299,7 +1299,7 @@ impl<'a> Cascade<'a> {
             }
         }
     }
-    /// Liste toujours ouverte : plusieurs choix, ou plusieurs lignes.
+    /// List that is always open: several choices, or several lines.
     fn open_list(&self, n: NodeId) -> bool {
         self.dom.attr(n, "multiple").is_some() || self.dom.attr(n, "size").and_then(crate::hints::int).unwrap_or(0) > 1
     }
@@ -1323,7 +1323,7 @@ impl<'a> Cascade<'a> {
         if let Some(t) = self.trees.get(&root) {
             self.gather(t, n, root, 0, 0, &mut out)
         }
-        // Règles venues de l'arbre d'ombre porté par l'élément
+        // Rules coming from the shadow tree carried by the element
         if let Some(&sr) = self.dom.shadow.get(&n) {
             if let Some(t) = self.trees.get(&sr) {
                 self.gather(t, n, sr, 1, 1, &mut out)
@@ -1375,7 +1375,7 @@ impl<'a> Cascade<'a> {
             own.push(ua("font:inherit;color:inherit;letter-spacing:inherit;word-spacing:inherit;line-height:inherit;text-transform:inherit;text-indent:inherit;text-shadow:inherit;text-align:inherit"))
         }
         if e.name == "select" && e.ns == Ns::Html && e.attr("multiple").is_none() && e.attr("size").and_then(crate::hints::int).unwrap_or(0) <= 1 {
-            // `appearance: base-select` change le style de départ du navigateur
+            // `appearance: base-select` changes the browser's starting style
             own.sort_by(|a, b| a.key.cmp(&b.key));
             if bare(own) {
                 own.retain(|m| m.origin != 0 || !m.important);
@@ -1396,7 +1396,7 @@ impl<'a> Cascade<'a> {
             }
         } else if e.ns == Ns::Html && matches!(e.name.as_str(), "option" | "optgroup" | "legend") {
             let up = |x: NodeId, t: &str| self.dom.ups(x).find(|&p| self.dom.is_html(p, t));
-            // La liste qui le contient a déjà ses règles
+            // The list that contains it already has its rules
             let list = up(n, "select").filter(|&s| self.open_list(s) && self.matched[s].as_ref().and_then(|m| m.get(&None)).is_some_and(|m| bare(m)));
             if let Some(s) = list {
                 let dim = |x: NodeId| self.disabled(x) && !self.disabled(s);
@@ -1410,7 +1410,7 @@ impl<'a> Cascade<'a> {
                         own.push(ua("font-weight:inherit;color:inherit"));
                         let t = out.entry(Some("before".into())).or_default();
                         t.push(ua(TITLE));
-                        // Un titre écrit remplace celui de l'attribut
+                        // A written title replaces the one of the attribute
                         if e.attr("label").is_none_or(|l| l.is_empty()) || self.dom.nodes[n].children.iter().any(|&c| self.dom.is_html(c, "legend")) {
                             t.push(ua("display:none"))
                         }
@@ -1431,7 +1431,7 @@ impl<'a> Cascade<'a> {
             })
             .collect()
     }
-    /// mode : 0 même arbre, 1 hôte vu de son ombre, 2 ::slotted, 3 ::part
+    /// mode: 0 same tree, 1 host seen from its shadow, 2 ::slotted, 3 ::part
     fn gather(&self, t: &Tree, n: NodeId, sc: NodeId, ctx: i32, mode: u8, out: &mut HashMap<Option<Rc<str>>, Vec<M>>) {
         let e = self.dom.elem(n).unwrap();
         let mut cand: Vec<u32> = vec![];
@@ -1492,7 +1492,7 @@ impl<'a> Cascade<'a> {
                     },
                 },
             };
-            // Un lien visité : la règle est essayée comme s'il ne l'était pas ; l'état réel ne change que des couleurs
+            // A visited link: the rule is tried as if it were not; the real state only changes colours
             let mut decls = r.decls.clone();
             let hit = if r.links {
                 self.vis.set(true);
@@ -1528,7 +1528,7 @@ impl<'a> Cascade<'a> {
             }
         }
     }
-    /// Les couleurs que :visited peut changer, ou tout le reste.
+    /// The colours :visited can change, or everything else.
     fn colors(d: &Rc<Vec<Decl>>, keep: bool) -> Rc<Vec<Decl>> {
         const OK: [&str; 16] = ["color", "background-color", "border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-block-start-color", "border-block-end-color", "border-inline-start-color", "border-inline-end-color", "column-rule-color", "outline-color", "text-decoration-color", "fill", "stroke"];
         let mut v: Vec<Decl> = d.iter().filter(|d| OK.contains(&&*d.name) == keep).cloned().collect();
@@ -1536,7 +1536,7 @@ impl<'a> Cascade<'a> {
             v.splice(0..0, OK.iter().map(|k| Decl { name: (*k).into(), ..a.clone() }));
         }
         if keep {
-            // Une liste de couleurs ne passe pas par :visited
+            // A list of colours does not go through :visited
             for d in v.iter_mut().filter(|d| &*d.name == "column-rule-color" && format!("{:?}", d.value).contains("Comma")) {
                 d.value = Rc::new(crate::css::tokenize("currentcolor"))
             }
@@ -1546,7 +1546,7 @@ impl<'a> Cascade<'a> {
     fn visited(&self, e: &Elem) -> bool {
         self.vis.get() && (e.name == "a" || e.name == "area") && e.attr("href").is_some_and(|h| h.trim().is_empty() || crate::res::join(&self.url, h) == self.url)
     }
-    /// Distance à la racine de portée (@scope) la plus proche qui convient.
+    /// Distance to the nearest suitable scope root (@scope).
     fn scoped(&self, sel: &Selector, s: &Scope, n: NodeId, sc: NodeId) -> Option<i64> {
         let key = (n, self.vis.get(), self.cut.get());
         let known = self.scopes.borrow().get(&(s as *const Scope as usize)).filter(|x| x.0 == key).map(|x| x.1.clone());
@@ -1557,7 +1557,7 @@ impl<'a> Cascade<'a> {
         });
         roots.iter().find(|r| self.matches(sel, 0, n, r.1)).map(|r| r.0)
     }
-    /// Racines d'une portée qui contient l'élément, de la plus proche à la plus lointaine, avec leur distance.
+    /// Roots of a scope that contains the element, from nearest to farthest, with their distance.
     fn scope_roots(&self, s: &Scope, n: NodeId, sc: NodeId) -> Vec<(i64, NodeId)> {
         let mut l = vec![];
         let mut c = Some(n);
@@ -1639,7 +1639,7 @@ impl<'a> Cascade<'a> {
             _ => None,
         })
     }
-    /// style(--x: valeur), seul ou combiné.
+    /// style(--x: value), alone or combined.
     fn style_query(&self, a: &[T], vars: &Vars, st: Option<&Rc<Style>>) -> Option<bool> {
         if trim(a).first().is_some_and(|x| matches!(x, T::Block('(', _)) || x.is("not")) {
             return cond_expr(a, &mut |x| if let T::Block('(', b) = x { self.style_query(b, vars, st) } else { None });
@@ -1683,11 +1683,11 @@ impl<'a> Cascade<'a> {
         Some(props::apply(&mut t, name, trim(&a[k? + 1..]), &cx) && format!("{t:?}") == format!("{:?}", **st))
     }
 
-    // ------------------------------------------------------------ valeurs
+    // ------------------------------------------------------------ values
     fn cx<'b>(&'b self, parent: &'b Style, m: &'b dyn Fn(&Style) -> [f32; 5], svg: bool) -> Cx<'b> {
         Cx { parent, init: &self.init, root_fs: self.root_fs, root_lh: self.root_lh, vw: self.vw, vh: self.vh, cq: (self.vw, self.vh), quirks: self.dom.quirks, metrics: m, svg, night: self.dark, script: 1.0 }
     }
-    /// Remplace var(), env(), attr() et if(). None si une référence manque sans valeur de secours.
+    /// Replaces var(), env(), attr() and if(). None if a reference is missing without a fallback value.
     fn subst(&self, t: &[T], vars: &Vars, el: Option<NodeId>, depth: u32) -> Option<Vec<T>> {
         if depth > 32 {
             return None;
@@ -1709,7 +1709,7 @@ impl<'a> Cascade<'a> {
                             Some(T::Func(_, a)) => {
                                 let i = Style::default();
                                 let cx = Cx { parent: &i, init: &i, root_fs: 16.0, root_lh: 18.0, vw: self.vw, vh: self.vh, cq: (0.0, 0.0), quirks: false, metrics: NO_METRICS, svg: false, night: false, script: 1.0 };
-                                // Une valeur du mauvais type laisse la place à celle de secours
+                                // A value of the wrong type gives way to the fallback
                                 !matches!(typed(to_text(a).trim(), v, &i, &cx), Some(None)) || v.iter().any(|t| matches!(t, T::Func(n, _) if matches!(&**n, "var" | "attr" | "env")))
                             }
                             _ => true,
@@ -1759,8 +1759,8 @@ impl<'a> Cascade<'a> {
         Some(o)
     }
 
-    /// Variables d'un élément : cascade, références entre elles, cycles.
-    /// Ce qu'un enfant reçoit des variables de son parent, avant ses propres règles.
+    /// Variables of an element: cascade, references between them, cycles.
+    /// What a child receives from its parent's variables, before its own rules.
     fn passed(&self, from: &Vars) -> Vars {
         if !self.own_props {
             return from.clone();
@@ -1776,7 +1776,7 @@ impl<'a> Cascade<'a> {
             }
         }
         let mut h = self.handed.borrow_mut();
-        // La clé est une adresse : les variables qui la portent restent en vie avec elle
+        // The key is an address: the variables that carry it stay alive with it
         h.insert(from.place(), (from.clone(), v.clone()));
         h.insert(v.place(), (v.clone(), v.clone()));
         v
@@ -1808,7 +1808,7 @@ impl<'a> Cascade<'a> {
                 raw.insert(n.clone(), x.clone());
             }
         }
-        // Une variable prise dans un cycle devient invalide
+        // A variable caught in a cycle becomes invalid
         let deps: HashMap<Rc<str>, Vec<Rc<str>>> = raw
             .iter()
             .filter(|(_, t)| has_var(t))
@@ -1864,7 +1864,7 @@ impl<'a> Cascade<'a> {
         v
     }
 
-    /// Agrandissement effectif de l'élément.
+    /// Effective zoom of the element.
     fn zoom_of(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)], svg: bool) -> f32 {
         let any = |n: &str| n == "zoom";
         if !m.iter().any(|m| m.decls.iter().any(|d| any(&d.name))) && !over.iter().any(|o| any(&o.0)) {
@@ -1885,7 +1885,7 @@ impl<'a> Cascade<'a> {
         }
         st.zoom
     }
-    /// Valeurs de départ à cette échelle.
+    /// Starting values at this scale.
     fn init_at(&self, z: f32) -> Rc<Style> {
         let mut c = self.inits.borrow_mut();
         if let Some(x) = c.iter().find(|x| x.zoom == z) {
@@ -1898,12 +1898,12 @@ impl<'a> Cascade<'a> {
         c.push(s.clone());
         s
     }
-    /// Calcule un style à partir des règles retenues.
+    /// Computes a style from the retained rules.
     fn compute(&self, m: &[M], parent: &Rc<Style>, el: Option<NodeId>, over: &[(Rc<str>, Toks)]) -> Style {
         let e = el.and_then(|e| self.dom.elem(e));
         let mx = |s: &Style| self.fonts.metrics(s);
         let svg = e.is_some_and(|e| e.ns == Ns::Svg);
-        // Un agrandissement propre change d'abord l'échelle de tout ce qui vient du parent
+        // A zoom of its own first changes the scale of everything that comes from the parent
         let (grown, init);
         let mut parent = parent;
         let z = self.zoom_of(m, parent, el, over, svg);
@@ -1927,7 +1927,7 @@ impl<'a> Cascade<'a> {
             st.vars = self.passed(&parent.vars)
         } else {
             st.vars = self.variables(m, parent, el, over);
-            // Les variables typées sont ramenées à leur valeur calculée une fois la police connue
+            // Typed variables are brought to their computed value once the font is known
         }
         if let Some(l) = e.and_then(|e| e.attr("xml:lang").or(e.attr("lang"))) {
             st.lang = if l.bytes().any(|b| b.is_ascii_uppercase()) { l.to_ascii_lowercase().into() } else { l.into() }
@@ -1935,7 +1935,7 @@ impl<'a> Cascade<'a> {
         let rv = list(m).any(|(_, d)| matches!(trim(&d.value), [t] if t.is("revert") || t.is("revert-layer")));
         let mono = |st: &mut Style| {
             if st.mono() != parent.mono() && !st.fabs {
-                // « monospace » seule : 13 px par défaut au lieu de 16
+                // "monospace" alone: 13 px by default instead of 16
                 let z = st.zoom;
                 st.font_size = if st.fkw > 0 {
                     let k = st.fkw as usize - 1;
@@ -1984,7 +1984,7 @@ impl<'a> Cascade<'a> {
                 if !over.iter().any(|o| matches!(&*o.0, "font-size" | "font-family" | "font")) {
                     mono(&mut st)
                 }
-                // Un interligne en em attend la taille de police définitive
+                // A line height in em waits for the final font size
                 if let Some((_, d)) = list(m).filter(|x| matches!(&*x.1.name, "font" | "line-height" | "all")).last() {
                     let slash = d.value.iter().position(|t| matches!(t, T::Delim('/')));
                     let late = match &*d.name {
@@ -1992,7 +1992,7 @@ impl<'a> Cascade<'a> {
                         "font" => slash.and_then(|i| {
                             let mut rest = d.value[i + 1..].iter().skip_while(|t| matches!(t, T::Ws)).cloned();
                             let value: Vec<T> = rest.next().into_iter().collect();
-                            // Un raccourci refusé ne laisse rien
+                            // A refused shorthand leaves nothing behind
                             crate::props::parse_family(&rest.collect::<Vec<_>>())?;
                             Some(Decl { name: "line-height".into(), has_var: false, value: value.into(), important: false })
                         }),
@@ -2013,7 +2013,7 @@ impl<'a> Cascade<'a> {
                 if over.iter().any(|o| matches!(&*o.0, "font-size" | "font-family" | "font")) {
                     mono(&mut st)
                 }
-                // Les valeurs reçues ont déjà leur type
+                // The received values already have their type
                 if named && !self.props.is_empty() {
                     let names = list(m).map(|x| &x.1.name).chain(over.iter().map(|o| &o.0)).filter(|n| n.starts_with("--"));
                     let mut seen = std::collections::HashSet::new();
@@ -2023,7 +2023,7 @@ impl<'a> Cascade<'a> {
         }
         st
     }
-    /// Variables déclarées avec @property : valeur calculée (longueurs en pixels, nombres) ou rejetée.
+    /// Variables declared with @property: computed value (lengths in pixels, numbers) or rejected.
     fn type_vars<'b>(&self, st: &mut Style, parent: &Rc<Style>, cx: &Cx, names: impl Iterator<Item = &'b Rc<str>>) {
         let mut v = st.vars.clone();
         for n in names {
@@ -2108,7 +2108,7 @@ impl<'a> Cascade<'a> {
                 return;
             }
             if k == "-internal-quirk-inherit" {
-                // Mode ancien : un tableau prend la couleur de body
+                // Quirks mode: a table takes the colour of body
                 let body = self.dom.root().and_then(|r| self.dom.nodes[r].children.iter().copied().find(|&c| self.dom.is_html(c, "body")));
                 if let Some(s) = body.and_then(|b| self.styles[b].as_ref()) {
                     st.color = s.color
@@ -2131,7 +2131,7 @@ impl<'a> Cascade<'a> {
             self.unset(st, name, parent, cx)
         }
     }
-    /// Reprend d'un parent `s` une valeur en currentcolor : elle suit la couleur de l'enfant.
+    /// Takes from a parent `s` a value in currentcolor: it follows the child's colour.
     fn own_color(&self, st: &mut Style, s: &Style, n: &str, cx: &Cx) {
         let Some(x) = s.cur_decls.iter().flat_map(|l| l.iter()).rev().find(|x| names_of(&x.0).iter().any(|k| **k == *n)) else { return };
         let mut t = s.clone();
@@ -2150,7 +2150,7 @@ impl<'a> Cascade<'a> {
         }
     }
 
-    // ------------------------------------------------------------ parcours
+    // ------------------------------------------------------------ walk
     pub fn run(&mut self) {
         let n = self.dom.nodes.len();
         self.styles = vec![None; n];
@@ -2168,8 +2168,8 @@ impl<'a> Cascade<'a> {
         }
         self.handed = RefCell::default()
     }
-    /// Reçoit la taille des conteneurs après une mise en page. Rend les éléments dont le style a changé,
-    /// ou rien si aucune taille n'a bougé.
+    /// Receives the size of the containers after a layout. Returns the elements whose style changed,
+    /// or nothing if no size moved.
     pub fn resized(&mut self, now: HashMap<NodeId, (f32, f32)>) -> Option<Vec<NodeId>> {
         let old = std::mem::replace(&mut self.containers, now);
         let new = &self.containers;
@@ -2220,7 +2220,7 @@ impl<'a> Cascade<'a> {
         let depth = self.above.borrow().len();
         for c in self.flat_children(n) {
             if self.dom.elem(c).is_some() {
-                // Les frères partagent les marques de leurs ancêtres
+                // Siblings share the marks of their ancestors
                 if self.above.borrow().len() == depth && self.dom.parent_elem(c) == Some(n) && (depth > 0 || self.dom.root() == Some(n)) && self.matched[c].is_none() {
                     self.mark(n, &mut self.above.borrow_mut())
                 }
@@ -2229,7 +2229,7 @@ impl<'a> Cascade<'a> {
         }
         self.above.borrow_mut().truncate(depth)
     }
-    /// Le groupe où va le repère d'un élément : celui du premier bloc défilant qui le fait bouger.
+    /// The group that receives the marker of an element: that of the first scrolling block that moves it.
     fn marker_home(&self, n: NodeId) -> Option<NodeId> {
         let pos = |s: &Style| match s.pos {
             Pos::Fixed => 2,
@@ -2253,10 +2253,10 @@ impl<'a> Cascade<'a> {
         }
         None
     }
-    /// Repères, groupes de repères et boutons de défilement d'un élément.
+    /// Markers, marker groups and scroll buttons of an element.
     fn scroll_parts(&mut self, n: NodeId, ms: &MatchMap, st: &Rc<Style>) {
         let grid = |s: &Style| s.display.is_flex() || s.display.is_grid();
-        // Le parent de mise en page, sans les éléments sans boîte
+        // The layout parent, skipping elements without a box
         let mut u = self.flat_parent(n);
         while let Some(s) = u.and_then(|u| self.styles[u].as_ref()).filter(|s| s.display == Disp::Contents) {
             let _ = s;
@@ -2270,7 +2270,7 @@ impl<'a> Cascade<'a> {
             v
         };
         let ua = |t: &str| M { key: (0, 0, Rc::new([]), (0, 0, 0), 0, 0), decls: Rc::new(decls(&tokenize(t))), origin: 0, important: false, tree: 0 };
-        // Le parent de style n'est pas celui de la mise en page
+        // The style parent is not the layout parent
         let mut free = (**st).clone();
         free.display = Disp::Block;
         let free = Rc::new(free);
@@ -2361,7 +2361,7 @@ impl<'a> Cascade<'a> {
         let dressed = |l: &[&str]| l.iter().any(|k| ms.get(&Some((*k).into())).is_some_and(|m| m.iter().any(|m| m.origin != 0)));
         for (k, m) in ms.iter() {
             if let Some(k) = k {
-                // Inutile là où ce pseudo-élément n'existe pas
+                // Useless where this pseudo-element does not exist
                 {
                     let tag = &*self.dom.elem(n).unwrap().name;
                     let idle = match &**k {
@@ -2375,10 +2375,10 @@ impl<'a> Cascade<'a> {
                         "before" | "after" => !m.iter().any(|m| m.decls.iter().any(|d| matches!(&*d.name, "content" | "all"))),
                         "-webkit-progress-bar" | "-webkit-progress-value" => tag != "progress",
                         "-webkit-meter-bar" | "-webkit-meter-optimum-value" | "-webkit-meter-suboptimum-value" | "-webkit-meter-even-less-good-value" => tag != "meter",
-                        // Rail, curseur et pastille : seulement si la page les habille
+                        // Track, thumb and swatch: only if the page styles them
                         "-webkit-slider-runnable-track" | "-webkit-slider-thumb" => tag != "input" || !dressed(&["-webkit-slider-runnable-track", "-webkit-slider-thumb"]),
                         "-webkit-color-swatch-wrapper" | "-webkit-color-swatch" => tag != "input" || st.appearance && !dressed(&["-webkit-color-swatch-wrapper", "-webkit-color-swatch"]),
-                        // Le moteur ne dessine pas les autres
+                        // The engine does not draw the others
                         _ => true,
                     };
                     if idle {
@@ -2398,7 +2398,7 @@ impl<'a> Cascade<'a> {
                 }
             }
         }
-        // La puce d'un ::before ou d'un ::after hérite de lui
+        // The marker of a ::before or ::after inherits from it
         if !ms.keys().flatten().any(|k| k.ends_with("::marker")) {
             return;
         }
@@ -2411,8 +2411,8 @@ impl<'a> Cascade<'a> {
         }
     }
 
-    // ------------------------------------------------------------ après une modification
-    /// Ce que les sélecteurs de la page regardent autour d'un élément.
+    // ------------------------------------------------------------ after an edit
+    /// What the page's selectors look at around an element.
     pub fn reach(&self) -> &Reach {
         self.reach.get_or_init(|| {
             let mut r = Reach::default();
@@ -2421,13 +2421,13 @@ impl<'a> Cascade<'a> {
                 r.selector(&x.sel);
                 r.kin |= x.decls.iter().any(|d| d.has_var && crate::css::has_place(&d.value))
             }
-            // Une place parmi les frères écrite dans un attribut
+            // A rank among siblings written in an attribute
             r.kin |= self.dom.nodes.iter().any(|n| matches!(&n.kind, Kind::Element(e) if e.attr("style").is_some_and(|s| s.contains("sibling-"))));
             r
         })
     }
-    /// Reprend les styles après une modification du document. `deep` : éléments dont les règles sont à revoir,
-    /// avec leurs descendants ; `own` : sans eux ; `moved` : ils ont changé de parent. Rend les éléments dont le style a changé, ou rien s'il faut tout refaire.
+    /// Takes the styles up again after an edit of the document. `deep`: elements whose rules must be reviewed,
+    /// with their descendants; `own`: without them; `moved`: they changed parent. Returns the elements whose style changed, or nothing if everything must be redone.
     pub fn revise(&mut self, dom: &'a Dom, deep: &[NodeId], own: &[NodeId], moved: &[NodeId]) -> Option<Vec<NodeId>> {
         self.dom = dom;
         props::ROOT_M.set(self.root_m);
@@ -2481,7 +2481,7 @@ impl<'a> Cascade<'a> {
         }
         (!out.contains(&root)).then_some(out)
     }
-    /// `moved` : 0 parent au même style, 1 même héritage, 2 héritage changé.
+    /// `moved`: 0 parent with the same style, 1 same inheritance, 2 changed inheritance.
     fn redo(&mut self, n: NodeId, parent: &Rc<Style>, moved: u8, stale: &mut [u8], out: &mut Vec<NodeId>) {
         let old = self.matched[n].clone();
         let again = std::mem::take(&mut stale[n]);
@@ -2524,7 +2524,7 @@ impl<'a> Cascade<'a> {
             }
         }
     }
-    /// `share_kind` d'une règle retenue, sachant les variables que reçoit l'élément.
+    /// `share_kind` of a retained rule, knowing the variables the element receives.
     fn kind_of(&self, m: &M, vars: &Vars) -> u8 {
         let mut s = self.shared.borrow_mut();
         let (_, k, r) = s.kinds.entry(Rc::as_ptr(&m.decls) as usize).or_insert_with(|| {
@@ -2536,14 +2536,14 @@ impl<'a> Cascade<'a> {
         });
         if vars.odd.iter().any(|o| r.binary_search(o).is_ok()) { 2 } else { *k }
     }
-    /// Une seule copie des règles retenues pour les éléments qui ont les mêmes.
+    /// A single copy of the retained rules for the elements that have the same ones.
     fn intern(&self, m: MatchMap) -> Rc<MatchMap> {
         let mut ks: Vec<_> = m.iter().collect();
         ks.sort_by(|a, b| a.0.cmp(b.0));
         let key: Vec<_> = ks.iter().flat_map(|(k, l)| l.iter().map(|x| ((*k).clone(), Rc::as_ptr(&x.decls) as usize, x.important))).collect();
         self.shared.borrow_mut().maps.entry(key).or_insert_with(|| Rc::new(m)).clone()
     }
-    /// Style d'un élément, repris d'un autre quand les règles et le parent donnent forcément le même.
+    /// Style of an element, taken from another one when the rules and the parent necessarily give the same.
     fn styled(&self, m: &[M], parent: &Rc<Style>, n: NodeId, pseudo: bool, is_root: bool) -> Rc<Style> {
         let make = || Rc::new(self.finish(m, parent, n, pseudo, is_root));
         let e = self.dom.elem(n).unwrap();
@@ -2578,7 +2578,7 @@ impl<'a> Cascade<'a> {
         }
         self.assigned.get(&n).unwrap_or(&self.dom.nodes[n].children).clone()
     }
-    /// Style d'un nœud (ou de son pseudo-élément) recalculé avec un autre parent, par exemple ::first-line.
+    /// Style of a node (or of its pseudo-element) computed again with another parent, for example ::first-line.
     pub fn with_parent(&self, n: NodeId, pseudo: Option<&str>, parent: &Rc<Style>) -> Rc<Style> {
         let k = pseudo.map(|p| p.into());
         if let Some(c) = self.cut.get() {
@@ -2601,7 +2601,7 @@ impl<'a> Cascade<'a> {
         let flat;
         let mut parent = parent;
         if parent.zoom != 1.0 && !pseudo && self.dom.name(n) != "svg" && self.dom.elem(n).is_some_and(|e| e.ns == Ns::Svg) {
-            // Seul le svg extérieur garde son agrandissement
+            // Only the outer svg keeps its zoom
             flat = Rc::new(parent.unzoomed());
             parent = &flat
         }
@@ -2617,27 +2617,27 @@ impl<'a> Cascade<'a> {
                 st.dir = if self.auto_dir(n).unwrap_or(false) { Dir::Rtl } else { Dir::Ltr }
             }
         }
-        // `math` ne vaut que pour les éléments de formule
+        // `math` only applies to formula elements
         if matches!(st.display, Disp::Math | Disp::BlockMath) && (pseudo || self.dom.elem(n).unwrap().ns != Ns::MathMl) {
             st.display = if st.display == Disp::Math { Disp::Inline } else { Disp::Block }
         }
-        // Une liste fermée au dessin d'origine ignore l'interligne de la page
+        // A closed list with its original look ignores the page's line height
         if !pseudo && st.appearance && !st.bare_sel && self.dom.is_html(n, "select") && !self.open_list(n) {
             st.line_height = Lh::Normal
         }
-        // Un tableau ne transmet pas le centrage de `center` ou de `align`
+        // A table does not pass on the centring of `center` or `align`
         if !pseudo && matches!(st.talign, TAlign::WLeft | TAlign::WRight | TAlign::WCenter) && self.dom.is_html(n, "table") {
             st.talign = TAlign::Start
         }
         adjust(&mut st, parent, is_root);
-        // Dans un espace 3D, une face cachée de dos se peint à part
+        // In a 3D space, a hidden back face is painted apart
         if st.backface_hidden && parent.preserve3d {
             st.will_sc = true;
             st.will_cb |= 1
         }
         st
     }
-    /// Applique une déclaration à un style déjà calculé.
+    /// Applies a declaration to an already computed style.
     pub fn set(&self, st: &mut Style, name: &str, v: &[T]) {
         let mx = |s: &Style| self.fonts.metrics(s);
         let cx = self.cx(&self.init, &mx, false);
@@ -2670,11 +2670,11 @@ impl<'a> Cascade<'a> {
         }
         props::apply(st, name, v, &cx);
     }
-    /// Déclarations d'une règle @position-try.
+    /// Declarations of an @position-try rule.
     pub fn fallback(&self, st: &mut Style, name: &str, el: Option<NodeId>) {
         let r = el.map(|e| self.root_of(e));
         let d = r.and_then(|r| self.trees.get(&r)).and_then(|t| t.tries.get(name)).or_else(|| self.trees.get(&0).and_then(|t| t.tries.get(name)));
-        // Nom écrit dans l'arbre caché de l'hôte, par ::slotted() ou ::part()
+        // Name written in the host's shadow tree, through ::slotted() or ::part()
         let d = d.or_else(|| self.trees.values().find_map(|t| t.tries.get(name)));
         for d in d.into_iter().flatten() {
             let v = if d.has_var { self.subst(&d.value, &st.vars, None, 0) } else { None };
@@ -2688,18 +2688,18 @@ impl<'a> Cascade<'a> {
         let mx = |s: &Style| self.fonts.metrics(s);
         let cx = self.cx(parent, &mx, false);
         let mut st: Option<Style> = None;
-        // Une déclaration !important l'emporte sur l'animation
+        // An !important declaration wins over the animation
         let firm: Vec<String> = list(m).filter(|(m, _)| m.important).flat_map(|(_, d)| {
             let p = props::physical(&d.name, base);
             names_of(p.as_deref().unwrap_or(&d.name)).into_iter().map(|k| k.to_string()).collect::<Vec<_>>()
         }).collect();
-        // Un nom écrit par une feuille extérieure (::part) se cherche d'abord dans son arbre
+        // A name written by an outer sheet (::part) is first looked up in its own tree
         let from = list(m).filter(|(_, d)| matches!(&*d.name, "animation" | "animation-name" | "-webkit-animation" | "-webkit-animation-name")).last().map(|x| x.0.tree);
         for a in base.anims.iter() {
             let r = from.unwrap_or(self.root_of(el));
             let fr = self.trees.get(&r).and_then(|t| t.frames.get(&a.name)).or_else(|| self.trees.get(&0).and_then(|t| t.frames.get(&a.name)));
             let Some(fr) = fr else { continue };
-            // Une animation finie est montrée à sa fin, une infinie ou en pause à son début
+            // A finished animation is shown at its end, an infinite or paused one at its start
             let total = a.dur * a.iter;
             let t = if a.iter.is_finite() && !a.paused && total + a.delay < 60.0 { total } else { -a.delay };
             let phase = if t < 0.0 {
@@ -2782,7 +2782,7 @@ impl<'a> Cascade<'a> {
                 for k in names_of(phys.as_deref().unwrap_or(&n)) {
                     if !firm.iter().any(|f| **f == *k) {
                         crate::anim::lerp(&mut out, &sa, &sb, &k, q);
-                        // « background » se copie en bloc : ses parties fixées restent
+                        // "background" is copied as a block: its fixed parts stay
                         for f in firm.iter().filter(|f| f.strip_prefix(&*k).is_some_and(|r| r.starts_with('-'))) {
                             crate::copy::copy(&mut out, &cur, f);
                         }
@@ -2824,11 +2824,11 @@ impl<'a> Cascade<'a> {
     }
 }
 
-/// Déclarations dans l'ordre de la cascade.
+/// Declarations in cascade order.
 fn list(m: &[M]) -> impl Iterator<Item = (&M, &Decl)> {
     m.iter().flat_map(|m| m.decls.iter().filter(move |d| d.important == m.important).map(move |d| (m, d)))
 }
-/// 0 : ce qui change le sens des autres ; 1 : polices et couleur ; 2 : le reste.
+/// 0: what changes the meaning of the others; 1: fonts and colour; 2: the rest.
 fn phase(n: &str) -> u8 {
     match n {
         "zoom" | "direction" | "writing-mode" | "-webkit-writing-mode" | "color-scheme" | "text-orientation" | "-webkit-text-orientation" | "math-depth" | "math-style" | "math-shift" => 0,
@@ -2848,7 +2848,7 @@ fn attr_op(op: char, v: &str, w: &str) -> bool {
         _ => true,
     }
 }
-/// Valeur calculée d'un type simple de @property ou d'attr(). `None` : type non vérifié ; `Some(None)` : valeur refusée.
+/// Computed value of a simple type from @property or attr(). `None`: unchecked type; `Some(None)`: refused value.
 fn typed(sy: &str, x: &[T], st: &Style, cx: &Cx) -> Option<Option<Vec<T>>> {
     let t = trim(x);
     let one = if let [t] = t { Some(t) } else { None };
@@ -2911,7 +2911,7 @@ pub fn input_type(e: &Elem) -> String {
     if KNOWN.contains(&t.as_str()) { t } else { "text".into() }
 }
 
-/// Les propriétés simples derrière un nom.
+/// The simple properties behind a name.
 fn names_of(n: &str) -> Vec<Rc<str>> {
     if n == "all" {
         return copy::INHERITED.iter().chain(copy::OWN).filter(|x| !matches!(**x, "direction" | "unicode-bidi")).map(|x| (*x).into()).collect();
@@ -2932,7 +2932,7 @@ pub fn strong(t: &str) -> Option<bool> {
     })
 }
 
-/// Corrections finales imposées par le CSS.
+/// Final corrections required by CSS.
 pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
     st.orig_inline = st.display.inline_level();
     let item = parent.display.is_flex() || parent.display.is_grid() || matches!(parent.display, Disp::Math | Disp::BlockMath) || parent.items;
@@ -2946,7 +2946,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
             if st.display == Disp::RubyText && !matches!(parent.display, Disp::Ruby | Disp::BlockRuby) {
                 st.display = Disp::Inline
             }
-            // Rien de ce qui est en ligne dans un ruby ne contient de bloc
+            // Nothing inline in a ruby contains a block
             st.in_ruby = matches!(parent.display, Disp::Ruby | Disp::BlockRuby | Disp::RubyText) || parent.in_ruby && matches!(parent.display, Disp::Inline | Disp::Contents);
             if st.in_ruby {
                 st.display = st.display.inlinify()
@@ -2955,7 +2955,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
         if st.is_abs() {
             st.float = FloatK::None
         }
-        // Un texte coupé à n lignes est un bloc ordinaire, pas une boîte flexible
+        // A text clamped to n lines is an ordinary block, not a flex box
         if st.line_clamp.is_some() && st.box_orient_v {
             match st.display {
                 Disp::WebkitBox => st.display = Disp::FlowRoot,
@@ -2967,7 +2967,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
     if is_root && st.display == Disp::Contents {
         st.display = Disp::Block
     }
-    // visible et clip deviennent auto et hidden à côté d'un défilement
+    // visible and clip become auto and hidden next to a scrolling axis
     let sc = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
     if sc(st.ovx) != sc(st.ovy) {
         for o in [&mut st.ovx, &mut st.ovy] {
@@ -2987,7 +2987,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
                 }
             } else if let LP::Px(v) = &mut st.padding[i] {
                 *v += g;
-                // La gouttière se prend sur la taille écrite
+                // The gutter is taken from the written size
                 let s = if i % 2 == 1 { &mut st.width } else { &mut st.height };
                 if let (Size::Len(LP::Px(w)), false) = (s, st.border_box) {
                     *w = (*w - g).max(0.0)
@@ -3004,7 +3004,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
         2 => 1 | 2 | 4 | 16,
         _ => 0,
     };
-    // Le confinement ne s'applique pas à toutes les boîtes
+    // Containment does not apply to every box
     st.contain &= match st.display {
         Disp::Ruby | Disp::BlockRuby | Disp::RubyText | Disp::RowGroup | Disp::HeaderGroup | Disp::FooterGroup | Disp::Row | Disp::Column | Disp::ColumnGroup => 16,
         Disp::Cell | Disp::Table | Disp::InlineTable => 2 | 4 | 16,
@@ -3013,7 +3013,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
     if st.ji.legacy && st.ji.k == Al::Normal && parent.ji.legacy && matches!(parent.ji.k, Al::Left | Al::Right | Al::Center) {
         st.ji = parent.ji
     }
-    // Un trait occupe un nombre entier de pixels
+    // A line takes a whole number of pixels
     let whole = |w: f32| if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() };
     for b in &mut st.border {
         b.w = whole(b.w)
@@ -3028,7 +3028,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
         st.hyphens = Hyphens::Manual
     }
 }
-/// Une longueur comptée sur le conteneur (10cqw…) paraît dans ce texte.
+/// A length relative to the container (10cqw…) appears in this text.
 pub fn cq_units(s: &str) -> bool {
     s.match_indices("cq").any(|(i, _)| {
         let b = s.as_bytes();
@@ -3036,7 +3036,7 @@ pub fn cq_units(s: &str) -> bool {
     })
 }
 
-/// La valeur dépend-elle de la couleur du texte ?
+/// Does the value depend on the text colour?
 fn uses_current(v: &[T]) -> bool {
     v.iter().any(|t| match t {
         T::Ident(n) => n.eq_ignore_ascii_case("currentcolor"),

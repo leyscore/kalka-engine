@@ -1,4 +1,4 @@
-//! Tableaux.
+//! Tables.
 use crate::boxes::*;
 use crate::geom::Rect;
 use crate::layout::*;
@@ -17,18 +17,18 @@ pub struct TCell {
     pub cs: usize,
     pub bor: [f32; 4],
 }
-/// Épaisseur, style, couleur, priorité (rang de l'élément, puis ordre dans la page)
+/// Thickness, style, colour, priority (rank of the element, then order in the page)
 type Edge = (f32, BStyle, crate::color::Color, u32);
 pub struct Info {
     pub secs: Vec<B>,
     pub rows: Vec<Row>,
     pub cells: Vec<TCell>,
     pub n: usize,
-    /// Pour chaque colonne : boîte de colonne et de groupe
+    /// For each column: column box and group box
     pub cols: Vec<(Option<B>, Option<B>)>,
     pub caps: Vec<B>,
     pub edge: Option<[f32; 4]>,
-    /// Bordures fusionnées : verticales [rangée][colonne 0..=n], horizontales [rangée 0..=r][colonne]
+    /// Collapsed borders: vertical [row][column 0..=n], horizontal [row 0..=r][column]
     vb: Vec<Vec<Edge>>,
     hb: Vec<Vec<Edge>>,
 }
@@ -38,7 +38,7 @@ fn rank(level: u32, k: usize) -> u32 {
     level << 24 | (0xff_ffff - k.min(0xff_ffff) as u32)
 }
 fn better(a: &Edge, b: &Edge) -> bool {
-    // b l'emporte-t-il sur a ?
+    // does b win over a?
     if a.1 == BStyle::Hidden {
         return false;
     }
@@ -59,7 +59,7 @@ fn better(a: &Edge, b: &Edge) -> bool {
         BStyle::Solid => 7,
         BStyle::Dashed => 6,
         BStyle::Dotted => 5,
-        // « inset » se dessine comme « ridge », « outset » comme « groove »
+        // "inset" is drawn like "ridge", "outset" like "groove"
         BStyle::Ridge | BStyle::Inset => 4,
         BStyle::Groove | BStyle::Outset => 2,
         _ => 0,
@@ -75,7 +75,7 @@ struct Col {
     max: f32,
     pct: Option<f32>,
     fix: bool,
-    /// Bordures et marges intérieures ajoutées au pourcentage (tableau fixe)
+    /// Borders and padding added to the percentage (fixed table)
     bp: f32,
 }
 
@@ -139,7 +139,7 @@ impl L<'_> {
             let rw: Vec<B> = s.kids.iter().filter(|r| !r.oof() && r.st.display == Disp::Row).cloned().collect();
             let r0 = rows.len();
             let nr = rw.len();
-            // Colonnes prises par les rowspan : rangées restantes
+            // Columns taken by rowspans: remaining rows
             let mut busy: Vec<usize> = vec![];
             for (ri, r) in rw.into_iter().enumerate() {
                 let mut c = 0;
@@ -169,12 +169,12 @@ impl L<'_> {
                 rows.push(Row { b: r, sec: si })
             }
         }
-        // Colonnes qui ne servent qu'à des colspan : fusionnées par Chromium si aucune cellule n'y commence
+        // Columns only used by colspans: merged by Chromium if no cell starts there
         if cols.is_empty() && !self.is_fixed(t) {
             let mut on = vec![0usize; n + 1];
             cells.iter().for_each(|x| on[x.c] = 1);
             let mut at = 0;
-            // Rang de chaque colonne parmi celles qui restent
+            // Rank of each column among those that remain
             on.iter_mut().for_each(|x| at += std::mem::replace(x, at));
             for x in cells.iter_mut().filter(|_| at < n) {
                 (x.c, x.cs) = (on[x.c], on[x.c + x.cs] - on[x.c])
@@ -225,7 +225,7 @@ impl L<'_> {
                 put(&mut hb[c.r + c.rs][x], e(s, a.be, p))
             }
         }
-        // Une rangée ou une colonne ne trace pas à l'intérieur d'une cellule étendue
+        // A row or a column does not draw inside a spanning cell
         let cut_h = |r: usize, x: usize| r > 0 && r < nr && taken[r - 1][x] != usize::MAX && taken[r - 1][x] == taken[r][x];
         let cut_v = |r: usize, x: usize| x > 0 && x < n && taken[r][x - 1] != usize::MAX && taken[r][x - 1] == taken[r][x];
         for (r, w) in i.rows.iter().enumerate() {
@@ -321,14 +321,14 @@ impl L<'_> {
     fn spacing(&self, t: &Bx) -> (f32, f32) {
         if t.st.bcollapse == BorderCollapse::Collapse { (0.0, 0.0) } else if t.st.wm.vertical() { (t.st.bspacing.0, t.st.bspacing.1) } else { t.st.bspacing }
     }
-    /// Colonnes : minimum, maximum, pourcentage, taille fixe.
+    /// Columns: minimum, maximum, percentage, fixed size.
     fn cols(&self, t: &Bx, i: &Info, fixed: bool) -> Vec<Col> {
         let v = t.st.wm.vertical();
         let sp = self.spacing(t).0;
         let mut c: Vec<Col> = (0..i.n).map(|_| Col { min: 0.0, max: 0.0, pct: None, fix: false, bp: 0.0 }).collect();
         for (k, (cb, gb)) in i.cols.iter().enumerate() {
             if let Some(b) = cb.as_ref().or(gb.as_ref()) {
-                // Une colonne sans largeur prend celle de son groupe, sauf en disposition fixe
+                // A column without a width takes that of its group, except in fixed layout
                 let own = match (sz(&b.st, v), gb) {
                     (Size::Auto, Some(g)) if !fixed => sz(&g.st, v),
                     (s, _) => s,
@@ -351,7 +351,7 @@ impl L<'_> {
             }
         }
         if fixed && i.cols.iter().any(|_| true) {
-            // Première rangée seulement
+            // First row only
             for x in i.cells.iter().filter(|x| x.r == 0) {
                 let s = sz(&x.b.st, v);
                 if (x.c..x.c + x.cs).any(|k| c[k].fix || c[k].pct.is_some()) {
@@ -397,7 +397,7 @@ impl L<'_> {
                 self.mm_border(&x.b, &t.st)
             };
             let g = |s: &Size| if let Size::Len(l) = s { if l.has_pct() { None } else { Some(if x.b.st.border_box { l.get(0.0).max(pb) } else { l.get(0.0) + pb }) } } else { None };
-            // Une largeur maximale coupe aussi le contenu qui ne peut pas rétrécir
+            // A maximum width also cuts the content that cannot shrink
             let top = g(sz_max(&x.b.st, v)).unwrap_or(f32::MAX);
             let mut mn = m.0.min(top);
             if let Some(w) = g(sz_min(&x.b.st, v)) {
@@ -450,7 +450,7 @@ impl L<'_> {
                     }
                 }
             }
-            // Les colonnes couvertes se partagent la cellule comme un petit tableau
+            // The covered columns share the cell like a small table
             for min in [true, false] {
                 let want = (if min { mn } else { mx }) - gaps;
                 let w = self.share(&c[r.clone()], want.max(0.0), false);
@@ -460,7 +460,7 @@ impl L<'_> {
                 }
             }
         }
-        // Le total des pourcentages ne dépasse pas 100
+        // The total of the percentages does not go past 100
         let mut left = 100.0;
         for k in c.iter_mut() {
             if let Some(p) = k.pct.as_mut() {
@@ -473,7 +473,7 @@ impl L<'_> {
     fn is_fixed(&self, t: &Bx) -> bool {
         t.st.tfixed && !matches!(sz(&t.st, t.st.wm.vertical()), Size::Auto | Size::Max | Size::Fit | Size::Content)
     }
-    /// Les pourcentages des colonnes n'élargissent pas un tableau posé dans une cellule, un flex ou une grille.
+    /// The column percentages do not widen a table placed in a cell, a flex or a grid container.
     fn sizes_by_pct(&self, t: &Bx) -> bool {
         let mut n = t.node;
         while let Some(p) = n.and_then(|n| self.c.dom.parent_elem(n)) {
@@ -495,7 +495,7 @@ impl L<'_> {
         let gaps = if i.n > 0 { sp * (i.n as f32 + 1.0) } else { 0.0 };
         let min: f32 = c.iter().map(|c| c.min).sum::<f32>() + gaps;
         let mut max: f32 = c.iter().map(|c| c.max).sum::<f32>();
-        // Pourcentages : la table s'élargit pour les respecter
+        // Percentages: the table widens to respect them
         let free = c.iter().any(|c| c.pct.is_some()) && self.sizes_by_pct(t);
         let p: f32 = if free { c.iter().filter_map(|c| c.pct).sum() } else { 0.0 };
         for c in c.iter().filter(|_| free) {
@@ -522,7 +522,7 @@ impl L<'_> {
         let cap = cap - sum(&bo, a.is, a.ie) - sum(&pa, a.is, a.ie);
         (min.max(cap), max.max(min).max(cap))
     }
-    /// Répartit la largeur entre les colonnes.
+    /// Distributes the width between the columns.
     fn share(&self, c: &[Col], w: f32, fixed: bool) -> Vec<f32> {
         let n = c.len();
         if n == 0 {
@@ -539,7 +539,7 @@ impl L<'_> {
                     o[*k] = (left / auto.len() as f32).max(0.0)
                 }
             } else if left > 0.0 {
-                // Les colonnes fixes s'étirent, puis les pourcentages
+                // Fixed columns stretch, then percentages
                 let f: Vec<usize> = (0..n).filter(|k| c[*k].fix && c[*k].pct.is_none()).collect();
                 let g = if f.is_empty() { (0..n).collect() } else { f };
                 let t: f32 = g.iter().map(|k| o[*k]).sum();
@@ -596,7 +596,7 @@ impl L<'_> {
             let inner = w - pbi - if n > 0 { six * (n as f32 + 1.0) } else { 0.0 };
             self.share(&c, inner, fixed)
         };
-        // Chaque colonne s'arrondit en dessous ; la dernière colonne souple reçoit ce qui reste
+        // Each column is rounded down; the last flexible column receives what remains
         if !cw.is_empty() {
             let all = q(cw.iter().sum::<f32>() + 0.002);
             cw.iter_mut().for_each(|x| *x = q(*x + 0.002));
@@ -617,7 +617,7 @@ impl L<'_> {
         }
         let span_w = |c: usize, s: usize| cx[(c + s).min(n)] - six - cx[c.min(n)];
         let nr = i.rows.len();
-        // Hauteurs naturelles
+        // Natural heights
         let tab_h = self.bsize_def(b, cs);
         let mut rh = vec![0f32; nr];
         let mut ra = vec![0f32; nr];
@@ -648,10 +648,10 @@ impl L<'_> {
             kc.mp = w;
             let f = self.layout_new(k, &kc);
             let h = f.bs(wm);
-            // Une cellule vide n'a pas de ligne de base
+            // An empty cell has no baseline
             let base = !f.kids.is_empty() && matches!(k.st.valign, VAlign::Baseline | VAlign::Sub | VAlign::Super | VAlign::TextTop | VAlign::TextBottom | VAlign::Len(_)) && k.st.wm.vertical() == v;
             let (kb, kp) = (self.border(k), self.padding(k, w));
-            // Bas du contenu, sans la hauteur demandée
+            // Bottom of the content, without the requested height
             let foot = |from: f32| f.kids.iter().filter(|k| !k.f.st.is_abs()).map(|k| if v { if wm.flipped() { f.w - k.x } else { k.x + k.f.w } } else { k.y + k.f.h }).fold(from, f32::max);
             let end = h - kb[a.be] - kp[a.be];
             let asc = f.base.map(|b| b.0).unwrap_or_else(|| if sz(&k.st, !v).is_auto() { end } else { foot(kb[a.bs] + kp[a.bs]).min(end) });
@@ -666,7 +666,7 @@ impl L<'_> {
             if c.rs == 1 && matches!(sz(&k.st, !v), Size::Len(l) if !l.has_pct() && l.get(0.0) > 0.0) {
                 hard[c.r] = true
             }
-            // Sous la ligne de base ne compte que le contenu, pas la hauteur demandée
+            // Below the baseline only the content counts, not the requested height
             let low = if base && !sz(&k.st, !v).is_auto() {
                 foot(asc).max(kb[a.bs] + kp[a.bs]) + kb[a.be] + kp[a.be]
             } else {
@@ -700,7 +700,7 @@ impl L<'_> {
                         rh[*x] += extra * rh[*x] / t
                     }
                 } else {
-                    // Rangées toutes vides : la dernière prend tout
+                    // All rows empty: the last one takes everything
                     let e: Vec<usize> = r.clone().filter(|x| empty_row(*x)).collect();
                     let l = e.last().copied().unwrap_or(c.r + c.rs - 1);
                     rh[l] += extra
@@ -712,9 +712,9 @@ impl L<'_> {
                 *h = 0.0
             }
         }
-        // Hauteur du tableau
+        // Height of the table
         let gaps = if nr > 0 { sbl * ((0..nr).filter(|r| !gone(*r)).count() as f32 + 1.0) } else { 0.0 };
-        // Légendes
+        // Captions
         let mut caps = vec![];
         let mut cap_h = [0f32; 2];
         for k in &i.caps {
@@ -736,7 +736,7 @@ impl L<'_> {
         let sumh: f32 = rh.iter().sum();
         let want = tab_h.map(|h| if cs.fh.is_some() { h - caph } else { h }).unwrap_or_else(|| self.clamp_bs(b, 0.0, cs, None));
         let mut extra = want - top - bot - gaps - sumh;
-        // Pourcentages de rangée sur une hauteur connue
+        // Row percentages on a known height
         if tab_h.is_some() && extra > 0.0 {
             let inner = want - top - bot - gaps;
             for r in 0..nr {
@@ -750,7 +750,7 @@ impl L<'_> {
         }
         if extra > 0.0 && nr > 0 {
             let live: Vec<usize> = (0..nr).filter(|r| i.rows[*r].b.st.vis != Vis::Collapse).collect();
-            // Sections du corps d'abord
+            // Body sections first
             let body: Vec<usize> = live.iter().copied().filter(|r| i.secs[i.rows[*r].sec].st.display == Disp::RowGroup).collect();
             let live = if body.is_empty() { live } else { body };
             let auto: Vec<usize> = live.iter().copied().filter(|r| !hard[*r] && pcts[*r].is_none() && rh[*r] > 0.0).collect();
@@ -764,7 +764,7 @@ impl L<'_> {
             }
         }
         let mut ry = vec![top + sbl];
-        // Une rangée repliée ne prend ni hauteur ni espace
+        // A collapsed row takes neither height nor space
         let mut re: Vec<f32> = vec![];
         for (r, h) in rh.iter().enumerate() {
             let l = *ry.last().unwrap();
@@ -776,10 +776,10 @@ impl L<'_> {
                 re.push(ry[r + 1] - sbl)
             }
         }
-        // Bas d'une cellule : celui de sa dernière rangée visible
+        // Bottom of a cell: that of its last visible row
         let foot = |c: &TCell, re: &[f32], ry: &[f32]| (c.r..c.r + c.rs).rev().find(|r| !gone(*r)).map_or(ry[c.r], |r| re[r]);
         let cell_def = tab_h.is_some();
-        // Mise en page d'une cellule à une hauteur et une place données
+        // Layout of a cell at a given height and place
         let cell = |k: usize, ch: Option<f32>, at: Option<(f32, f32)>| -> Rc<Frag> {
             let c = &i.cells[k];
             let cb = &c.b;
@@ -800,9 +800,9 @@ impl L<'_> {
             self.cell_asc.set(None);
             f
         };
-        // Dans des colonnes : rangées poussées ou agrandies
+        // In columns: rows pushed or enlarged
         let capfr = cs.frag.filter(|_| !st.scrolls() && st.contain & 1 == 0);
-        // Légende posée après `from` : poussée ou coupée comme un bloc
+        // Caption placed after `from`: pushed or broken like a block
         let set_cap = |k: &B, old: &Rc<Frag>, from: f32, fr: (f32, f32), first: bool| -> (f32, Rc<Frag>, f32) {
             let ma = self.margin(&k.st, w);
             let mut y = from + ma[a.bs];
@@ -879,7 +879,7 @@ impl L<'_> {
                     l = lay(y)
                 }
                 if x == 0 && !moved && y > ry0[0] + 0.01 && crate::brk::within(fr, 0.0) > 0.0 {
-                    // Le bord haut suit la première rangée, on coupe après la légende
+                    // The top edge follows the first row, we break after the caption
                     moved = true;
                     let d = Self::next_col(fr, 0.0);
                     cap_h[0] += d;
@@ -908,7 +908,7 @@ impl L<'_> {
                     (dl, x, prev) = (0.0, 0, (false, false));
                     continue;
                 }
-                // Le bord bas ne tient plus : la dernière rangée le suit
+                // The bottom edge no longer fits: the last row follows it
                 if x + 1 == nr && x > 0 && bot > 0.0 && solid && !early.contains(&x) && crate::brk::within(fr, y) > 0.0 && re[x] + sbl + bot > Self::next_col(fr, y) + 0.02 {
                     early.push(x);
                     seq.clear();
@@ -922,7 +922,7 @@ impl L<'_> {
         }
         let grid_h = if nr > 0 { ry[nr] - sbl + sbl + bot } else { top + bot };
         let grid_h = grid_h.max(want.max(top + bot));
-        // Fragments : sections, rangées, cellules
+        // Fragments: sections, rows, cells
         let rows_w = if n > 0 { cx[n] - six - cx[0] } else { (w - pbi).max(0.0) };
         let mut asm = Asm::new(st);
         let mut base: Option<(f32, f32)> = None;
@@ -967,7 +967,7 @@ impl L<'_> {
                 let mut rasm = Asm::new(st);
                 let mut rbg = vec![];
                 let mut rbase: Option<f32> = None;
-                // Sans texte, la rangée se pose sur le bas du contenu de ses cellules
+                // Without text, the row sits on the bottom of the content of its cells
                 let mut low: Option<f32> = None;
                 for (k, c) in i.cells.iter().enumerate().filter(|c| c.1.r == x) {
                     let cb = &c.b;
@@ -1018,7 +1018,7 @@ impl L<'_> {
                 sa.v.push((0.0, ry[x] - sy, Rc::new(rf)))
             }
             for (z, o) in s.kids.iter().enumerate().filter(|k| k.1.oof()) {
-                // Place statique : sous la rangée d'avant
+                // Static position: under the previous row
                 let at = s.kids[..z].iter().rev().find_map(|k| (r0..r1).find(|r| i.rows[*r].b.id == k.id)).map_or(0.0, |r| re[r] - sy);
                 sa.oof.push((0.0, at, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
             }
@@ -1030,7 +1030,7 @@ impl L<'_> {
             let at = b.kids[..z].iter().rev().find_map(|k| i.secs.iter().position(|s| s.id == k.id)).and_then(|s| (0..nr).rev().find(|r| i.rows[*r].sec == s)).map_or(top, |r| re[r]);
             asm.oof.push((start, at, Oof { bx: o.clone(), x: 0.0, y: 0.0, ax: 0, ay: 0, inl: vec![], wm, dir: st.dir, area: None, safe: Default::default() }))
         }
-        // Le milieu d'un tableau de formule est sur l'axe
+        // The middle of a formula table is on the axis
         if b.node.is_some_and(|x| self.c.dom.elem(x).is_some_and(|e| e.ns == crate::dom::Ns::MathMl && e.name == "mtable")) {
             let y = q(grid_h / 2.0 + self.math_axis(st));
             base = Some((y, y))
@@ -1061,7 +1061,7 @@ impl L<'_> {
         f.bor = [0.0; 4];
         f.pad = [0.0; 4];
         if Self::abs_cb(st, &FK::Box, false) {
-            // Le tableau sert aussi de repère à ce que contiennent ses légendes
+            // The table is also the reference for what its captions contain
             let (mine, rest): (Vec<_>, Vec<_>) = f.oof.take().into_vec().into_iter().partition(|o| o.bx.st.pos != Pos::Fixed || Self::fixed_cb(st));
             f.oof.borrow_mut().extend(rest);
             if !mine.is_empty() {
@@ -1071,17 +1071,17 @@ impl L<'_> {
         }
         f
     }
-    /// Bordures fusionnées, segment par segment.
+    /// Collapsed borders, segment by segment.
     #[allow(clippy::too_many_arguments)]
     fn edges(&self, i: &Info, cx: &[f32], ry: &[f32], w: f32, h: f32, st: &Style, g: &mut Frag) {
         let wm = st.wm;
         let (nr, n) = (i.rows.len(), i.n);
         let mut out: Vec<((usize, usize, u8), (f32, f32, f32, f32), Edge, bool)> = vec![];
         let ok = |e: &Edge| e.0 > 0.0 && !matches!(e.1, BStyle::None | BStyle::Hidden);
-        // À un croisement, une seule bordure passe : la plus large, puis la plus marquée, puis celle du premier élément
+        // At a crossing, a single border passes: the widest, then the most marked, then that of the first element
         let vert = |r: isize, x: usize| if r < 0 || r as usize >= nr { NONE } else { i.vb[r as usize][x] };
         let hori = |r: usize, x: isize| if x < 0 || x as usize >= n { NONE } else { i.hb[r][x as usize] };
-        // Gagnante : 0 à droite, 1 en dessous, 2 à gauche, 3 au-dessus
+        // Winner: 0 on the right, 1 below, 2 on the left, 3 above
         let win = |r: usize, x: usize| -> usize {
             let v = [hori(r, x as isize), vert(r as isize, x), hori(r, x as isize - 1), vert(r as isize - 1, x)];
             let mut w = 0;
@@ -1092,7 +1092,7 @@ impl L<'_> {
             }
             w
         };
-        // À égalité (deux côtés d'une même cellule), les deux traits couvrent le croisement
+        // On a tie (two sides of the same cell), both lines cover the crossing
         let top = |e: &Edge, r: usize, x: usize| {
             let v = [hori(r, x as isize), vert(r as isize, x), hori(r, x as isize - 1), vert(r as isize - 1, x)];
             !better(e, &v[win(r, x)])
@@ -1130,7 +1130,7 @@ impl L<'_> {
                 out.push(((s, x, 0), (cx[x] - e.0 / 2.0, ry[s] - a, e.0, ry[r] - ry[s] + a + b), e, false))
             }
         }
-// Ligne par ligne, colonne par colonne : le trait vertical puis l'horizontal
+// Row by row, column by column: the vertical line then the horizontal one
         out.sort_by_key(|x| x.0);
         for (_, r, e, hz) in out {
             let (px, py) = Asm::phys(wm, st.dir, r.0, r.1, r.2, r.3, w, h);
