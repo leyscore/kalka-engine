@@ -1989,9 +1989,12 @@ impl<'a> Cascade<'a> {
                     let slash = d.value.iter().position(|t| matches!(t, T::Delim('/')));
                     let late = match &*d.name {
                         "line-height" => Some(d.clone()),
-                        "font" => slash.map(|i| {
-                            let value: Vec<T> = d.value[i + 1..].iter().skip_while(|t| matches!(t, T::Ws)).take(1).cloned().collect();
-                            Decl { name: "line-height".into(), has_var: false, value: value.into(), important: false }
+                        "font" => slash.and_then(|i| {
+                            let mut rest = d.value[i + 1..].iter().skip_while(|t| matches!(t, T::Ws)).cloned();
+                            let value: Vec<T> = rest.next().into_iter().collect();
+                            // Un raccourci refusé ne laisse rien
+                            crate::props::parse_family(&rest.collect::<Vec<_>>())?;
+                            Some(Decl { name: "line-height".into(), has_var: false, value: value.into(), important: false })
                         }),
                         _ => None,
                     };
@@ -2617,6 +2620,10 @@ impl<'a> Cascade<'a> {
         // `math` ne vaut que pour les éléments de formule
         if matches!(st.display, Disp::Math | Disp::BlockMath) && (pseudo || self.dom.elem(n).unwrap().ns != Ns::MathMl) {
             st.display = if st.display == Disp::Math { Disp::Inline } else { Disp::Block }
+        }
+        // Une liste fermée au dessin d'origine ignore l'interligne de la page
+        if !pseudo && st.appearance && !st.bare_sel && self.dom.is_html(n, "select") && !self.open_list(n) {
+            st.line_height = Lh::Normal
         }
         adjust(&mut st, parent, is_root);
         // Dans un espace 3D, une face cachée de dos se peint à part

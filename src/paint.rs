@@ -215,6 +215,8 @@ struct Ctx {
     f: Rc<Frag>,
     x: f32,
     y: f32,
+    /// Arrondi de la place, que les mesures ne doivent pas voir
+    slip: (f32, f32),
     env: Env,
     /// Les autres lignes du même élément, peintes avec la première
     more: Vec<Ctx>,
@@ -1259,6 +1261,13 @@ impl<'a> Painter<'a> {
         }
     }
     fn item(&self, f: &Rc<Frag>, x: f32, y: f32, env: Env, ctx: Option<bool>, zs: &mut Vec<ZItem>) {
+        // Une transformation autre qu'un déplacement part d'un pixel entier : la fraction de la place se perd
+        let (x, y, slip) = if f.st.has_transform() && !matches!(f.k, FK::Inline(..)) && !self.slides(f) {
+            let (a, b) = ((x + 0.5).floor(), (y + 0.5).floor());
+            (a, b, (a - x, b - y))
+        } else {
+            (x, y, (0.0, 0.0))
+        };
         // z-index ne vaut que pour les positionnés et les enfants de flex ou de grille
         let z = match f.st.z {
             ZIndex::N(n) if f.st.pos != Pos::Static || f.bx.as_ref().and_then(|b| self.up(b.id)).is_some_and(|u| u.2) => n,
@@ -1266,7 +1275,7 @@ impl<'a> Painter<'a> {
         };
         let o = self.rank(f).0 as usize;
         if ctx.unwrap_or(true) {
-            zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, env, more: vec![] })) });
+            zs.push(ZItem { z, o, w: Z::Ctx(Box::new(Ctx { f: f.clone(), x, y, slip, env, more: vec![] })) });
             return;
         }
         if let Some(v) = self.sizes.borrow_mut().as_mut() {
@@ -2032,6 +2041,13 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// La transformation d'un fragment n'est-elle qu'un déplacement ?
+    fn slides(&self, f: &Frag) -> bool {
+        f.st.offset_path.is_none() && {
+            let m = self.tf(f, &Rect::new(0.0, 0.0, f.w, f.h), &None).0;
+            (0..12).all(|i| (m[i] - if i % 5 == 0 { 1.0 } else { 0.0 }).abs() < 1e-6)
+        }
+    }
     /// Matrice de transformation d'un fragment, dans le repère de son parent.
     fn tf(&self, f: &Frag, r: &Rect, cb: &Option<(Rect, Rc<Frag>)>) -> M4 {
         let st = &f.st;
@@ -2082,7 +2098,7 @@ impl<'a> Painter<'a> {
         place(&f.st, (r.w, r.h), o, &room, false, |u| crate::svg::outline(self, u, f.st.zoom))
     }
     fn ctx(&self, out: &mut Layer, c: Ctx, pm: &M4) {
-        let Ctx { f, x, y, mut env, more } = c;
+        let Ctx { f, x, y, slip, mut env, more } = c;
         let st = f.st.clone();
         if let Some(s) = self.solo.as_ref().filter(|_| !env.inside) {
             env.clip = s.clip.clone();
@@ -2096,6 +2112,9 @@ impl<'a> Painter<'a> {
         if !inline {
             if let Some(p) = &env.persp {
                 m = m.mul(p)
+            }
+            if self.probe.is_some() && slip != (0.0, 0.0) {
+                m = m.mul(&M4::translate(-slip.0, -slip.1, 0.0))
             }
             m = m.mul(&self.tf(&f, &env.piece(Rect::new(x, y, f.w, f.h)), &env.room))
         }

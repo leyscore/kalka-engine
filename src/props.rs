@@ -4896,6 +4896,8 @@ pub fn parse_family(v: &[T]) -> Option<Vec<Family>> {
                     "ui-serif" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "serif",
                     "ui-monospace" if cfg!(all(target_os = "macos", not(feature = "linux-fonts"))) => "monospace",
                     "math" => "math",
+                    // Ces mots ne nomment pas une police : la déclaration entière tombe
+                    "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "revert-rule" | "default" => return None,
                     _ => {
                         l.push(Family::Name(i.clone()));
                         continue;
