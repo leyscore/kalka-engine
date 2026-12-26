@@ -99,7 +99,6 @@ impl View {
                 // Sûreté : `View` garde chaque `Rc`, déclaré après ceux qui l'empruntent
                 let mut c = Cascade::new(unsafe { long(dom) }, unsafe { long(&fonts) }, &k.res, url, w, h);
                 crate::page::build(&mut c, &k.res, 0)?;
-                c.run();
                 (fonts, c, Kept::default(), Carry::default(), vec![true; dom.nodes.len()])
             }
         };
@@ -231,7 +230,7 @@ impl Page {
         self.kit.res.missing.borrow_mut().clear();
         self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, self.keep, None);
         // Un ancrage ou une taille de conteneur relie des éléments éloignés
-        self.tangled = self.view.as_ref().is_some_and(|v| v._c.has_container || v._c.styles.iter().flatten().any(|s| !s.anchor_name.is_empty()));
+        self.tangled = self.view.as_ref().is_some_and(|v| v._c.style_queries || v._c.styles.iter().flatten().any(|s| !s.anchor_name.is_empty()));
         self.measure(None);
         self.missing = std::mem::take(&mut *self.kit.res.missing.borrow_mut())
     }
@@ -302,21 +301,41 @@ impl Page {
         if p.boxes.next > n * 8 + 4096 || self.edits.deep.iter().chain(&self.edits.own).any(|x| Some(*x) == root && self.edits.own.contains(x)) {
             return false;
         }
-        let Some(changed) = p.c.revise(unsafe { long(&self.dom) }, &self.edits.deep, &self.edits.own, &self.edits.moved) else { return false };
+        let Some(mut changed) = p.c.revise(unsafe { long(&self.dom) }, &self.edits.deep, &self.edits.own, &self.edits.moved) else { return false };
         if changed.iter().any(|&n| p.c.styles[n].as_ref().is_some_and(|s| !s.anchor_name.is_empty())) {
             return false;
         }
-        p.dirty = vec![false; n];
-        for &x in changed.iter().chain(&self.edits.boxes) {
-            for u in self.dom.ups(x) {
-                if std::mem::replace(&mut p.dirty[u], true) {
-                    break;
+        let dirty = |l: &[Node]| {
+            let mut d = vec![false; n];
+            for &x in l {
+                for u in self.dom.ups(x) {
+                    if std::mem::replace(&mut d[u], true) {
+                        break;
+                    }
                 }
             }
-        }
+            d
+        };
+        p.dirty = dirty(&[&changed[..], &self.edits.boxes].concat());
         self.kit.res.missing.borrow_mut().clear();
+        let next = |p| View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, true, Some(p));
+        self.view = next(p);
+        // Un conteneur a changé de taille : ses règles et ses unités aussi
+        let mut old = vec![old];
+        for _ in 0..4 {
+            let Some(v) = self.view.take_if(|v| v._c.has_container && crate::page::containers(&v.frag) != v._c.containers) else { break };
+            let now = crate::page::containers(&v.frag);
+            let Some((mut p, f)) = v.past() else { return false };
+            old.push(f);
+            let more = p.c.resized(now).unwrap_or_default();
+            if more.iter().any(|x| Some(*x) == root) {
+                return false;
+            }
+            p.dirty = dirty(&more);
+            changed.extend(more);
+            self.view = next(p)
+        }
         let e = std::mem::take(&mut self.edits);
-        self.view = View::new(&self.dom, &self.kit, &self.url, self.size.0, self.size.1, true, Some(p));
         let take = |r: &mut Vec<Rec>| std::mem::take(r);
         let (looks, recs) = (std::mem::take(&mut self.looks), take(&mut self.recs));
         self.looks_before = looks;
@@ -802,6 +821,10 @@ impl Page {
         let Some(e) = self.dom.elem(n) else { return };
         if e.attr(name) == value {
             return;
+        }
+        // Première unité de conteneur de la page
+        if name == "style" && value.is_some_and(crate::cascade::cq_units) && self.view.as_ref().is_some_and(|v| !v._c.has_container) {
+            self.edits.all = true
         }
         // Avant et après : un sélecteur peut dépendre de l'ancienne valeur
         self.touch(n, Some(name));

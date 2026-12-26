@@ -1254,8 +1254,7 @@ impl Style {
     pub fn same_for_kids(&self, o: &Style) -> bool {
         macro_rules! r { ($($f:ident),*) => { $( (Rc::ptr_eq(&self.$f, &o.$f) || self.$f == o.$f) )&&* } }
         macro_rules! v { ($($f:ident),*) => { $( self.$f == o.$f )&&* } }
-        self.vars.same(&o.vars)
-            && self.display == o.display
+        self.display == o.display
             && self.ji == o.ji
             && v!(
             color, font_size, fkw, fabs, weight, fstyle, stretch, caps, font_pos, emoji_variant, kerning, optical, synth_weight, synth_style,
@@ -1269,6 +1268,7 @@ impl Style {
             && r!(
             family, features, feat_low, variations, ligatures, numeric, east_asian, alternates, alt_names, lang_ov, palette, tshadow, lang, dash
             )
+            && self.vars.same(&o.vars)
     }
     /// Remet les propriétés non héritées à leur valeur initiale.
     pub fn reset_own(&mut self, i: &Style) {

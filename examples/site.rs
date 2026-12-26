@@ -27,7 +27,8 @@ fn main() {
             let m = b.matrix;
             let [x, y, w, h] = b.rect;
             for (x, y) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-                let q = [m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]];
+                let k = m[6] * x + m[7] * y + m[8];
+                let q = [(m[0] * x + m[1] * y + m[2]) / k, (m[3] * x + m[4] * y + m[5]) / k];
                 let r = o.entry(b.node).or_insert([f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
                 *r = [r[0].min(q[0]), r[1].min(q[1]), r[2].max(q[0]), r[3].max(q[1])]
             }

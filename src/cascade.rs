@@ -7,6 +7,7 @@ use crate::props::{self, Cx};
 use crate::style::*;
 use std::cell::{Cell, RefCell};
 use crate::hash::HashMap;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::vars::{own, Toks};
@@ -59,9 +60,27 @@ type ShareKey = (Vec<(usize, bool)>, u8);
 #[derive(Default)]
 struct Shared {
     /// Nature d'une liste de déclarations : 0 partageable, 1 avec le même parent seulement, 2 jamais
-    kinds: HashMap<usize, (Rc<Vec<Decl>>, u8)>,
+    /// Par bloc de déclarations : lui-même, `share_kind`, variables lues
+    kinds: HashMap<usize, (Rc<Vec<Decl>>, u8, Rc<Vec<Rc<str>>>)>,
     styles: HashMap<ShareKey, Vec<(Rc<Style>, Rc<Style>)>>,
     maps: HashMap<Vec<(Option<Rc<str>>, usize, bool)>, Rc<MatchMap>>,
+}
+/// Variables lues par une valeur, replis compris.
+fn refs(t: &[T], r: &mut Vec<Rc<str>>) {
+    for x in t {
+        match x {
+            T::Func(f, a) => {
+                if &**f == "var" {
+                    if let Some(T::Ident(i)) = trim(a).first() {
+                        r.push(i.clone())
+                    }
+                }
+                refs(a, r)
+            }
+            T::Block(_, a) => refs(a, r),
+            _ => {}
+        }
+    }
 }
 fn share_kind(d: &[Decl]) -> u8 {
     fn wide(t: &[T]) -> bool {
@@ -134,6 +153,10 @@ pub struct Cascade<'a> {
     matched: Vec<Option<Rc<MatchMap>>>,
     pub containers: HashMap<NodeId, (f32, f32)>,
     pub has_container: bool,
+    /// Une règle @container regarde des styles, pas seulement des tailles
+    pub style_queries: bool,
+    /// Éléments dont une règle retenue dépend d'un conteneur
+    fluid: RefCell<HashSet<NodeId>>,
     pub root_fs: f32,
     root_lh: f32,
     /// Mesures de la police de la racine, que lisent les unités rex, rch, rcap et ric
@@ -391,6 +414,8 @@ impl<'a> Cascade<'a> {
             matched: vec![],
             containers: HashMap::default(),
             has_container: false,
+            style_queries: false,
+            fluid: RefCell::default(),
             root_fs: 16.0,
             root_lh: 18.0,
             root_m: [8.0, 8.0, 12.0, 16.0],
@@ -592,7 +617,10 @@ impl<'a> Cascade<'a> {
                         }
                         self.props.insert(name.clone(), Prop { inherits: inh.is("true"), initial: ini, syntax: sy.to_string() });
                     }
-                    Item::Style { cond, .. } if !cond.is_empty() => self.has_container = true,
+                    Item::Style { cond, .. } if !cond.is_empty() => {
+                        self.has_container = true;
+                        self.style_queries |= cond.iter().any(|Cond::Container(_, q)| to_text(q).contains("style("))
+                    }
                     _ => {}
                 }
             }
@@ -1153,6 +1181,9 @@ impl<'a> Cascade<'a> {
         let mut out: HashMap<Option<Rc<str>>, Vec<M>> = HashMap::default();
         let e = self.dom.elem(n).unwrap();
         let root = self.root_of(n);
+        if self.has_container {
+            self.fluid.borrow_mut().remove(&n);
+        }
         self.climb(n);
         self.gather(&self.ua, n, root, 0, 0, &mut out);
         if let Some(t) = self.trees.get(&root) {
@@ -1286,6 +1317,9 @@ impl<'a> Cascade<'a> {
             } else {
                 test()
             };
+            if hit && !r.cond.is_empty() {
+                self.fluid.borrow_mut().insert(n);
+            }
             if !hit || !r.cond.iter().all(|c| self.container(c, n, r.sel.pseudo.is_some())) {
                 continue;
             }
@@ -1547,22 +1581,6 @@ impl<'a> Cascade<'a> {
             }
         }
         // Une variable prise dans un cycle devient invalide
-        fn refs(t: &[T], r: &mut Vec<Rc<str>>) {
-            for x in t {
-                match x {
-                    T::Func(f, a) => {
-                        if &**f == "var" {
-                            if let Some(T::Ident(i)) = trim(a).first() {
-                                r.push(i.clone())
-                            }
-                        }
-                        refs(a, r)
-                    }
-                    T::Block(_, a) => refs(a, r),
-                    _ => {}
-                }
-            }
-        }
         let deps: HashMap<Rc<str>, Vec<Rc<str>>> = raw
             .iter()
             .filter(|(_, t)| has_var(t))
@@ -1827,6 +1845,33 @@ impl<'a> Cascade<'a> {
         }
         self.handed = RefCell::default()
     }
+    /// Reçoit la taille des conteneurs après une mise en page. Rend les éléments dont le style a changé,
+    /// ou rien si aucune taille n'a bougé.
+    pub fn resized(&mut self, now: HashMap<NodeId, (f32, f32)>) -> Option<Vec<NodeId>> {
+        let old = std::mem::replace(&mut self.containers, now);
+        let new = &self.containers;
+        let moved: HashSet<NodeId> = new.keys().chain(old.keys()).copied().filter(|k| new.get(k) != old.get(k)).collect();
+        if moved.is_empty() {
+            return None;
+        }
+        let root = self.dom.root();
+        let fluid = self.fluid.borrow().clone();
+        let own: Vec<NodeId> = (0..self.styles.len())
+            .filter(|&n| Some(n) != root && self.styles[n].is_some() && self.dom.held(n))
+            .filter(|n| {
+                fluid.contains(n)
+                    || self.matched[*n].as_ref().is_some_and(|m| {
+                        let p = self.flat_parent(*n).and_then(|p| self.styles[p].as_ref());
+                        m.values().flat_map(|l| l.iter()).any(|m| p.map_or(0, |p| self.kind_of(m, &p.vars)) == 2)
+                    })
+            })
+            .filter(|&n| std::iter::successors(Some(n), |&n| self.flat_parent(n)).any(|n| moved.contains(&n)))
+            .collect();
+        Some(self.revise(self.dom, &[], &own, &[]).unwrap_or_else(|| {
+            self.run();
+            (0..self.styles.len()).filter(|&n| self.styles[n].is_some()).collect()
+        }))
+    }
     fn visit(&mut self, n: NodeId, parent: &Rc<Style>) {
         if self.matched[n].is_none() {
             let m = self.intern(self.collect(n));
@@ -1871,9 +1916,10 @@ impl<'a> Cascade<'a> {
                         "marker" => !matches!(st.display, Disp::ListItem | Disp::InlineListItem) && tag != "summary",
                         "placeholder" => !matches!(tag, "input" | "textarea"),
                         "details-content" => tag != "details",
-                        "backdrop" => true,
+                        "first-line" | "first-letter" => false,
                         "before" | "after" => !m.iter().any(|m| m.decls.iter().any(|d| matches!(&*d.name, "content" | "all"))),
-                        _ => false,
+                        // Le moteur ne dessine pas les autres
+                        _ => true,
                     };
                     if idle {
                         continue;
@@ -1955,7 +2001,7 @@ impl<'a> Cascade<'a> {
         let old = self.matched[n].clone();
         let again = std::mem::take(&mut stale[n]);
         let moved = if again == 3 { 2 } else { moved };
-        if again > 0 || old.is_none() {
+        if again > 0 || old.is_none() || (moved > 0 && self.fluid.borrow().contains(&n)) {
             let m = self.intern(self.collect(n));
             self.matched[n] = Some(m)
         }
@@ -1963,7 +2009,7 @@ impl<'a> Cascade<'a> {
         let e = self.dom.elem(n).unwrap();
         let root = self.dom.root() == Some(n);
         let alone = !root && (e.name == "bdi" || ["lang", "xml:lang", "dir"].iter().any(|a| e.attr(a).is_some()));
-        let kind = ms.values().flat_map(|l| l.iter()).map(|m| self.kind_of(m)).max().unwrap_or(0);
+        let kind = ms.values().flat_map(|l| l.iter()).map(|m| self.kind_of(m, &parent.vars)).max().unwrap_or(0);
         let was = self.styles[n].clone();
         let keep = was.is_some() && old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &ms)) && moved < 2 && !(moved == 1 && (kind > 0 || alone)) && !(again > 0 && (kind == 2 || alone));
         let mut next = 0;
@@ -1993,8 +2039,17 @@ impl<'a> Cascade<'a> {
             }
         }
     }
-    fn kind_of(&self, m: &M) -> u8 {
-        self.shared.borrow_mut().kinds.entry(Rc::as_ptr(&m.decls) as usize).or_insert_with(|| (m.decls.clone(), share_kind(&m.decls))).1
+    /// `share_kind` d'une règle retenue, sachant les variables que reçoit l'élément.
+    fn kind_of(&self, m: &M, vars: &Vars) -> u8 {
+        let mut s = self.shared.borrow_mut();
+        let (_, k, r) = s.kinds.entry(Rc::as_ptr(&m.decls) as usize).or_insert_with(|| {
+            let mut r = vec![];
+            m.decls.iter().filter(|d| d.has_var).for_each(|d| refs(&d.value, &mut r));
+            r.sort();
+            r.dedup();
+            (m.decls.clone(), share_kind(&m.decls), Rc::new(r))
+        });
+        if vars.odd.iter().any(|o| r.binary_search(o).is_ok()) { 2 } else { *k }
     }
     /// Une seule copie des règles retenues pour les éléments qui ont les mêmes.
     fn intern(&self, m: MatchMap) -> Rc<MatchMap> {
@@ -2007,21 +2062,16 @@ impl<'a> Cascade<'a> {
     fn styled(&self, m: &[M], parent: &Rc<Style>, n: NodeId, pseudo: bool, is_root: bool) -> Rc<Style> {
         let make = || Rc::new(self.finish(m, parent, n, pseudo, is_root));
         let e = self.dom.elem(n).unwrap();
-        if is_root || !self.containers.is_empty() || e.name == "bdi" || ["lang", "xml:lang", "dir"].iter().any(|a| e.attr(a).is_some()) {
+        if is_root || e.name == "bdi" || ["lang", "xml:lang", "dir"].iter().any(|a| e.attr(a).is_some()) {
             return make();
         }
         let key: ShareKey = (m.iter().map(|m| (Rc::as_ptr(&m.decls) as usize, m.important)).collect(), (e.ns == Ns::Svg) as u8 | (pseudo as u8) << 1);
-        let mut kind = 0;
+        let kind = m.iter().map(|m| self.kind_of(m, &parent.vars)).max().unwrap_or(0);
+        if kind == 2 {
+            return make();
+        }
         {
-            let mut s = self.shared.borrow_mut();
-            for m in m {
-                let k = s.kinds.entry(Rc::as_ptr(&m.decls) as usize).or_insert_with(|| (m.decls.clone(), share_kind(&m.decls))).1;
-                kind = kind.max(k)
-            }
-            if kind == 2 || parent.vars.odd {
-                drop(s);
-                return make();
-            }
+            let s = self.shared.borrow();
             if let Some(l) = s.styles.get(&key) {
                 if let Some(x) = l.iter().find(|x| Rc::ptr_eq(&x.0, parent) || (kind == 0 && x.0.same_for_kids(parent))) {
                     return x.1.clone();
@@ -2386,7 +2436,7 @@ pub fn adjust(st: &mut Style, parent: &Style, is_root: bool) {
     }
 }
 /// Une longueur comptée sur le conteneur (10cqw…) paraît dans ce texte.
-fn cq_units(s: &str) -> bool {
+pub fn cq_units(s: &str) -> bool {
     s.match_indices("cq").any(|(i, _)| {
         let b = s.as_bytes();
         i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.') && matches!(b.get(i + 2), Some(b'w' | b'h' | b'i' | b'b' | b'm')) && !b.get(i + 3).is_some_and(|c| c.is_ascii_alphanumeric() && !matches!(b.get(i + 3..i + 5), Some(b"in" | b"ax")))

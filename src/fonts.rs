@@ -797,6 +797,10 @@ impl Fonts {
             let (a, b) = e.weight;
             let d_w = if a <= w && w <= b {
                 0.0
+            } else if !e.web {
+                // Police du système : la graisse la plus proche, sur l'échelle de fontconfig
+                let c = if w < a { a } else { b };
+                (heft(c) - heft(w).floor()).abs() + if [200.0, 500.0, 700.0].contains(&c) { 0.0 } else { 1e-3 }
             } else {
                 let c = if w < a { a } else { b };
                 if (400.0..=500.0).contains(&w) {
@@ -1206,4 +1210,13 @@ fn ranges(s: &str) -> Vec<(u32, u32)> {
             }
         })
         .collect()
+}
+/// Graisse CSS sur l'échelle de fontconfig, où l'écart entre deux graisses n'est pas régulier.
+fn heft(w: f32) -> f32 {
+    const T: [(f32, f32); 11] = [(0.0, 0.0), (100.0, 0.0), (200.0, 40.0), (300.0, 50.0), (350.0, 55.0), (380.0, 75.0), (400.0, 80.0), (500.0, 100.0), (600.0, 180.0), (700.0, 200.0), (800.0, 205.0)];
+    let last = [(900.0, 210.0), (1000.0, 215.0)];
+    let v: Vec<_> = T.iter().chain(&last).collect();
+    let i = v.iter().position(|x| w <= x.0).unwrap_or(v.len() - 1).max(1);
+    let (p, q) = (v[i - 1], v[i]);
+    p.1 + (q.1 - p.1) * ((w - p.0) / (q.0 - p.0)).clamp(0.0, 1.0)
 }

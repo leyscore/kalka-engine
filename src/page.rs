@@ -53,28 +53,36 @@ impl Inner {
 
 /// Styles, boîtes puis fragments ; recommence tant que les conteneurs changent.
 pub fn build<'a>(c: &mut Cascade<'a>, res: &Res, depth: u32) -> Option<()> {
+    c.run();
     if !c.has_container {
         return Some(());
     }
     for _ in 0..4 {
-        c.run();
-        let s = {
+        let now = {
             let mut l = L::new(c, c.vw, c.vh);
             l.res = Some(res);
             let root = Builder::new(c, res, depth).build()?;
-            root_frag(&l, &root);
-            l.sizes.borrow().clone()
+            containers(&root_frag(&l, &root).2)
         };
-        let mut n = crate::hash::HashMap::default();
-        for (i, w, h) in s {
-            n.insert(i, (w, h));
-        }
-        if n == c.containers {
+        if c.resized(now).is_none() {
             break;
         }
-        c.containers = n
     }
     Some(())
+}
+/// Taille intérieure de chaque conteneur de la page.
+pub fn containers(f: &Frag) -> crate::hash::HashMap<usize, (f32, f32)> {
+    fn walk(f: &Frag, o: &mut crate::hash::HashMap<usize, (f32, f32)>) {
+        if f.st.ctype > 0 && !matches!(f.k, FK::Inline(..)) {
+            if let Some(n) = f.bx.as_ref().and_then(|b| b.node) {
+                o.insert(n, (f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3], f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]));
+            }
+        }
+        f.kids.iter().for_each(|k| walk(&k.f, o))
+    }
+    let mut o = Default::default();
+    walk(f, &mut o);
+    o
 }
 pub fn root_frag(l: &L, root: &B) -> (f32, f32, Rc<Frag>) {
     let v = root.st.wm.vertical();
@@ -95,8 +103,6 @@ fn paint((fonts, res, glyphs): (&Fonts, &Res, &Glyphs), dom: &Dom, url: &str, w:
     if build(&mut c, res, depth).is_none() {
         return;
     }
-    lap("feuilles de style");
-    c.run();
     lap("styles");
     let _ = frame;
     let mut l = L::new(&c, w, h);

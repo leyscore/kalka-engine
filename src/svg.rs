@@ -1816,7 +1816,7 @@ impl S<'_> {
                 off.0 += c0.dx;
                 off.1 += c0.dy;
                 let mut gl = self.f.shape(&tx, s0, s1, cs, l % 2 == 1);
-                let (ls, ws) = (cs.letter.get(cs.font_size), cs.word.get(cs.font_size));
+                let (ls, ws) = (cs.letter.raw(cs.font_size), cs.word.raw(cs.font_size));
                 let m = gl.len();
                 for i in 0..m {
                     if i + 1 == m || gl[i + 1].cl != gl[i].cl {

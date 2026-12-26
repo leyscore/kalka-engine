@@ -370,6 +370,30 @@ unsafe fn planes(pic: &Dav1dPicture) -> Option<Planes> {
     Some(o)
 }
 
+/// Partie gardée (x, y, largeur, hauteur) d'une image recadrée.
+fn clap(c: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    let mut r = In { d: c, i: 0 };
+    let mut q = || {
+        let (n, d) = (r.int(4) as u32 as i32, r.int(4) as u32 as i32);
+        n as f64 / d.max(1) as f64
+    };
+    let (cw, ch, ox, oy) = (q(), q(), q(), q());
+    let (x, y) = ((w as f64 - cw) / 2.0 + ox, (h as f64 - ch) / 2.0 + oy);
+    (cw >= 1.0 && ch >= 1.0 && x >= 0.0 && y >= 0.0 && x + cw <= w as f64 && y + ch <= h as f64).then_some((x as usize, y as usize, cw as usize, ch as usize))
+}
+/// Taille d'une image, sans la décoder.
+pub fn size(d: &[u8]) -> Option<(u32, u32)> {
+    let f = File::read(d)?;
+    let it = f.items.iter().find(|i| i.id == f.main)?;
+    let (mut w, mut h) = f.size(it)?;
+    if let Some(c) = f.prop(it, b"clap").and_then(|c| clap(c, w, h)) {
+        (w, h) = (c.2, c.3)
+    }
+    if f.prop(it, b"irot").and_then(|r| r.first()).is_some_and(|r| r & 1 == 1) {
+        (w, h) = (h, w)
+    }
+    Some((w as u32, h as u32))
+}
 pub fn decode(d: &[u8]) -> Option<Bitmap> {
     let f = File::read(d)?;
     let it = f.items.iter().find(|i| i.id == f.main)?;
@@ -395,19 +419,9 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
         }
     }
     // Recadrage, puis rotation, puis miroir
-    if let Some(c) = f.prop(it, b"clap") {
-        let mut r = In { d: c, i: 0 };
-        let mut q = || {
-            let (n, d) = (r.int(4) as u32 as i32, r.int(4) as u32 as i32);
-            n as f64 / d.max(1) as f64
-        };
-        let (cw, ch, ox, oy) = (q(), q(), q(), q());
-        let (x, y) = ((w as f64 - cw) / 2.0 + ox, (h as f64 - ch) / 2.0 + oy);
-        if cw >= 1.0 && ch >= 1.0 && x >= 0.0 && y >= 0.0 && x + cw <= w as f64 && y + ch <= h as f64 {
-            let (x, y, cw, ch) = (x as usize, y as usize, cw as usize, ch as usize);
-            px = remap(&px, w, cw, ch, |i, j| (i + x, j + y));
-            (w, h) = (cw, ch)
-        }
+    if let Some((x, y, cw, ch)) = f.prop(it, b"clap").and_then(|c| clap(c, w, h)) {
+        px = remap(&px, w, cw, ch, |i, j| (i + x, j + y));
+        (w, h) = (cw, ch)
     }
     if let Some(r) = f.prop(it, b"irot").and_then(|r| r.first()) {
         let (a, b) = (w, h);

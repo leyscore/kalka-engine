@@ -2764,14 +2764,14 @@ impl Shader for Slice {
             Src::Color(c) => *c,
             Src::Grad(g) => tile::to8(g.at(u, v)),
             Src::Bmp(b, kx, ky, _) => {
-                let (w, h) = (b.w as f32, b.h as f32);
+                let (w, h, d) = (b.w as f32, b.h as f32, b.px());
                 // On ne lit pas les pixels des morceaux voisins
                 let (x0, x1, y0, y1) = (self.s.x * kx, (self.s.r() * kx).min(w), self.s.y * ky, (self.s.b() * ky).min(h));
                 let px = |i: f32, j: f32| -> [f32; 4] {
                     let i = i.clamp(x0.floor(), (x1.ceil() - 1.0).max(x0.floor())) as usize;
                     let j = j.clamp(y0.floor(), (y1.ceil() - 1.0).max(y0.floor())) as usize;
                     let k = (j.min(b.h as usize - 1) * b.w as usize + i.min(b.w as usize - 1)) * 4;
-                    [b.px[k] as f32, b.px[k + 1] as f32, b.px[k + 2] as f32, b.px[k + 3] as f32]
+                    [d[k] as f32, d[k + 1] as f32, d[k + 2] as f32, d[k + 3] as f32]
                 };
                 let (s, t) = (u * kx, v * ky);
                 if self.near {

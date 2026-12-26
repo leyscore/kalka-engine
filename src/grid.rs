@@ -943,7 +943,7 @@ impl L<'_> {
                 let (px, py) = Asm::phys(wm, st.dir, x, y, aw, ah, w, h);
                 if v { Rect::new(px, py, ah, aw) } else { Rect::new(px, py, aw, ah) }
             });
-            let (sx, sw, sy, sh) = if any && Self::abs_cb(st, &FK::Box, false) { (x, aw, y, ah) } else { (start, cw, top, ih) };
+            let (sx, sw, sy, sh) = if Self::abs_cb(st, &FK::Box, false) { (x, aw, y, ah) } else { (start, cw, top, ih) };
             let at = |al: Align| match al.k {
                 Al::Center | Al::AnchorCenter => 1u8,
                 Al::End | Al::FlexEnd | Al::SelfEnd | Al::LastBaseline => 2,

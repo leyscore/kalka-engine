@@ -408,7 +408,6 @@ pub struct L<'a> {
     pub cache: RefCell<Laid>,
     pub grid_sub: RefCell<HashMap<usize, crate::grid::Sub>>,
     pub anchors: RefCell<Vec<(Rc<str>, Rect)>>,
-    pub sizes: RefCell<Vec<(usize, f32, f32)>>,
     /// Lignes encore visibles (line-clamp)
     pub clamp: std::cell::Cell<Option<u32>>,
     /// Du contenu suit la dernière ligne permise ; dessiner les points de suspension
@@ -481,7 +480,6 @@ impl<'a> L<'a> {
             cache: RefCell::default(),
             grid_sub: RefCell::default(),
             anchors: RefCell::default(),
-            sizes: RefCell::default(),
             clamp: Default::default(),
             clamp_more: Default::default(),
             clamp_dots: Default::default(),
@@ -633,7 +631,6 @@ impl<'a> L<'a> {
         *self.tmc.borrow_mut() = HashMap::default();
         *self.tables.borrow_mut() = HashMap::default();
         *self.grid_sub.borrow_mut() = HashMap::default();
-        *self.sizes.borrow_mut() = vec![]
     }
     fn rc(&self, b: &Bx) -> B {
         match self.known.borrow().get(b.id) {
@@ -1390,16 +1387,8 @@ impl<'a> L<'a> {
             ink: Cell::new(Rect::ALL), up: Cell::new((0, std::ptr::null())), memo: Cell::new(u32::MAX),
         void: None,
         };
-        self.sizes_note(b, &f);
         self.place_oof(&mut f, cs.frag);
         f
-    }
-    fn sizes_note(&self, b: &Bx, f: &Frag) {
-        if b.st.ctype > 0 {
-            if let Some(n) = b.node {
-                self.sizes.borrow_mut().push((n, f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3], f.h - f.bor[0] - f.bor[2] - f.pad[0] - f.pad[2]))
-            }
-        }
     }
 
     // ------------------------------------------------------------ blocs

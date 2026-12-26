@@ -275,13 +275,13 @@ impl Shader for Tile {
             Src::Color(c) => *c,
             Src::Grad(g) => to8(g.at(u, v)),
             Src::Bmp(b, kx, ky, near) => {
-                let (w, h) = (b.w as i64, b.h as i64);
+                let (w, h, d) = (b.w as i64, b.h as i64, b.px());
                 let (wx, wy) = (self.sx == Some(self.w), self.sy == Some(self.h));
                 let px = |i: i64, j: i64| -> [u8; 4] {
                     let i = if wx { i.rem_euclid(w) } else { i.clamp(0, w - 1) };
                     let j = if wy { j.rem_euclid(h) } else { j.clamp(0, h - 1) };
                     let k = ((j * w + i) * 4) as usize;
-                    [b.px[k], b.px[k + 1], b.px[k + 2], b.px[k + 3]]
+                    [d[k], d[k + 1], d[k + 2], d[k + 3]]
                 };
                 let (s, t) = (u * kx, v * ky);
                 if *near {

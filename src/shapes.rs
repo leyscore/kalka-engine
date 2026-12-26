@@ -142,7 +142,7 @@ pub fn outside(l: &L, k: &Bx, f: &Frag, ma: &[f32; 4], wm: Wm, cbw: f32) -> Opti
                         for y in 0..h {
                             for x in 0..w {
                                 let (sx, sy) = (((x as f32 + 0.5) / r.w * b.w as f32) as u32, ((y as f32 + 0.5) / r.h * b.h as f32) as u32);
-                                a[(y * w + x) as usize] = b.px[((sy.min(b.h - 1) * b.w + sx.min(b.w - 1)) * 4 + 3) as usize] as f32 / 255.0
+                                a[(y * w + x) as usize] = b.px()[((sy.min(b.h - 1) * b.w + sx.min(b.w - 1)) * 4 + 3) as usize] as f32 / 255.0
                             }
                         }
                     }

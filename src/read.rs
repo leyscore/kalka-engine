@@ -820,7 +820,7 @@ pub(crate) fn run(w: &Written, l: &L, fonts: &mut Vec<Rc<SFont>>) -> Option<Lign
         weight: st.weight,
         italic: st.fstyle != FontStyle::Normal,
         color: st.fill_color.unwrap_or(st.color).srgb(),
-        letter_spacing: st.letter.get(st.font_size),
+        letter_spacing: st.letter.raw(st.font_size),
         underline: under,
         overline: over,
         strike: through,

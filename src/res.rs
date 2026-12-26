@@ -1,5 +1,5 @@
 //! Ressources : adresses, lecture de fichiers, images décodées.
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use crate::hash::HashMap;
 use std::rc::Rc;
 
@@ -120,15 +120,28 @@ fn mime_of(url: &str) -> &'static str {
 pub struct Bitmap {
     pub w: u32,
     pub h: u32,
-    /// RGBA prémultiplié
-    pub px: Vec<u8>,
-    pub opaque: bool,
+    /// RGBA prémultiplié, et si tout est opaque
+    raw: OnceCell<(Vec<u8>, bool)>,
+    /// Fichier à décoder au premier dessin
+    file: Option<Vec<u8>>,
     mips: RefCell<Vec<Rc<Bitmap>>>,
 }
 impl Bitmap {
     pub fn new(w: u32, h: u32, px: Vec<u8>) -> Bitmap {
         let opaque = px.chunks_exact(4).all(|p| p[3] == 255);
-        Bitmap { w, h, px, opaque, mips: RefCell::default() }
+        Bitmap { w, h, raw: OnceCell::from((px, opaque)), file: None, mips: RefCell::default() }
+    }
+    fn all(&self) -> &(Vec<u8>, bool) {
+        self.raw.get_or_init(|| {
+            let b = self.file.as_ref().and_then(|d| decode(d)).filter(|b| b.w == self.w && b.h == self.h);
+            b.and_then(|b| b.raw.into_inner()).unwrap_or_else(|| (vec![0; self.w as usize * self.h as usize * 4], false))
+        })
+    }
+    pub fn px(&self) -> &[u8] {
+        &self.all().0
+    }
+    pub fn opaque(&self) -> bool {
+        self.all().1
     }
     /// Niveau réduit n (moitié à chaque fois).
     pub fn mip(self: &Rc<Self>, n: usize) -> Rc<Bitmap> {
@@ -159,7 +172,7 @@ impl Bitmap {
                             tw += k;
                             let i = ((yy * src.w + xx) * 4) as usize;
                             for c in 0..4 {
-                                s[c] += src.px[i + c] as u32 * k
+                                s[c] += src.px()[i + c] as u32 * k
                             }
                         }
                     }
@@ -169,7 +182,7 @@ impl Bitmap {
                     }
                 }
             }
-            m.push(Rc::new(Bitmap { w, h, px, opaque: src.opaque, mips: RefCell::default() }))
+            m.push(Rc::new(Bitmap { w, h, raw: OnceCell::from((px, src.opaque())), file: None, mips: RefCell::default() }))
         }
         m[n - 1].clone()
     }
@@ -246,6 +259,22 @@ pub fn decode(d: &[u8]) -> Option<Bitmap> {
     premul(&mut px);
     Some(Bitmap::new(w, h, px))
 }
+/// Image dont seule la taille est lue ; les pixels attendent le premier dessin.
+fn later(d: Vec<u8>) -> Option<Bitmap> {
+    // Petite, elle coûte moins à décoder qu'à garder
+    if d.len() < 8192 {
+        return decode(&d);
+    }
+    let (w, h) = if crate::avif::is_avif(&d) {
+        crate::avif::size(&d)?
+    } else {
+        let r = image::ImageReader::new(std::io::Cursor::new(&d)).with_guessed_format().ok()?;
+        let turned = r.format() == Some(image::ImageFormat::Jpeg) && exif(&d) >= 5;
+        let (w, h) = r.into_dimensions().ok()?;
+        if turned { (h, w) } else { (w, h) }
+    };
+    Some(Bitmap { w, h, raw: OnceCell::new(), file: Some(d), mips: RefCell::default() })
+}
 
 /// Donne le contenu d'une adresse. Le moteur ne lit rien par lui-même.
 pub type Loader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
@@ -312,7 +341,7 @@ impl Res {
             if mime == "image/svg+xml" || (mime.is_empty() && txt.contains("<svg")) {
                 crate::svg::Doc::load(&String::from_utf8_lossy(&d), url).map(|s| Rc::new(Image::Svg(Rc::new(s))))
             } else {
-                decode(&d).map(|b| Rc::new(Image::Bitmap(Rc::new(b))))
+                later(d).map(|b| Rc::new(Image::Bitmap(Rc::new(b))))
             }
         });
         self.images.borrow_mut().insert(url.into(), r.clone());

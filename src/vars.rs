@@ -11,8 +11,8 @@ pub struct Vars {
     base: Names<Toks>,
     /// Ce qui change par rapport à `base` ; `None` : retirée
     over: Names<Option<Toks>>,
-    /// Une valeur dépend de l'élément qui s'en sert (attr, sibling-index…)
-    pub odd: bool,
+    /// Celles dont la valeur dépend de l'élément qui s'en sert (attr, sibling-index…)
+    pub odd: Rc<Vec<Rc<str>>>,
 }
 impl Vars {
     pub fn get(&self, n: &str) -> Option<&Toks> {
@@ -23,7 +23,14 @@ impl Vars {
     }
     pub fn set(&mut self, n: &Rc<str>, v: Toks) {
         if !self.get(n).is_some_and(|o| Rc::ptr_eq(o, &v) || *o == v) {
-            self.odd |= own(&v);
+            let had = self.odd.contains(n);
+            if own(&v) {
+                if !had {
+                    Rc::make_mut(&mut self.odd).push(n.clone())
+                }
+            } else if had {
+                Rc::make_mut(&mut self.odd).retain(|x| x != n)
+            }
             self.put(n, Some(v))
         }
     }
@@ -64,6 +71,8 @@ pub fn own(t: &[T]) -> bool {
     t.iter().any(|t| match t {
         T::Func(n, a) => matches!(&**n, "attr" | "sibling-index" | "sibling-count" | "random" | "random-item") || own(a),
         T::Block(_, a) => own(a),
+        // cqw, cqi… : la taille du conteneur
+        T::Dim(_, u) => u.get(..2).is_some_and(|u| u.eq_ignore_ascii_case("cq")),
         _ => false,
     })
 }

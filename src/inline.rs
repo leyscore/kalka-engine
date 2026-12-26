@@ -792,7 +792,7 @@ impl L<'_> {
     /// Glyphes d'un morceau, avec l'espacement des lettres et des mots.
     pub fn glyphs(&self, tx: &[char], a: usize, b: usize, st: &Style, rtl: bool) -> Vec<Glyph> {
         let mut g = self.f.shape(tx, a, b, st, rtl);
-        let (ls, ws) = (st.letter.get(st.font_size), st.word.get(st.font_size));
+        let (ls, ws) = (st.letter.raw(st.font_size), st.word.raw(st.font_size));
         if ls != 0.0 || ws != 0.0 {
             let n = g.len();
             for i in 0..n {
@@ -1031,7 +1031,7 @@ impl L<'_> {
     /// Taille prise à l'élément, largeur d'une espace prise au bloc.
     fn tab(&self, own: &Style, st: &Style, x: f32) -> f32 {
         let f = self.f.primary(st);
-        let sp = f.face.gid(32).map(|g| f.face.adv(g) * f.size).unwrap_or_else(|| self.f.shape(&[' '], 0, 1, st, false).iter().map(|g| g.adv).sum()) + st.letter.get(st.font_size) + st.word.get(st.font_size);
+        let sp = f.face.gid(32).map(|g| f.face.adv(g) * f.size).unwrap_or_else(|| self.f.shape(&[' '], 0, 1, st, false).iter().map(|g| g.adv).sum()) + st.letter.raw(st.font_size) + st.word.raw(st.font_size);
         let t = match own.tab_size {
             Ok(n) => n * sp,
             Err(p) => p,

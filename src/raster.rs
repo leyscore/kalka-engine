@@ -899,7 +899,7 @@ impl ImgSh {
         let x = if self.tile.0 { x.rem_euclid(w) } else { x.clamp(0, w - 1) };
         let y = if self.tile.1 { y.rem_euclid(h) } else { y.clamp(0, h - 1) };
         let i = ((y * w + x) * 4) as usize;
-        let p = &self.b.px;
+        let p = self.b.px();
         [p[i], p[i + 1], p[i + 2], p[i + 3]]
     }
 }
