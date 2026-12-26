@@ -232,6 +232,11 @@ fn around(b: &RRect) -> f32 {
 /// Bordure complète autour d'une boîte.
 #[allow(clippy::too_many_arguments)]
 pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [Color; 4], clip: &Clip, blend: Blend) {
+    lined(l, m, o, w, st, c, clip, blend, false)
+}
+/// `spill` : le contour extérieur est déjà découpé, la bordure le dépasse pour ne pas être lissée deux fois.
+#[allow(clippy::too_many_arguments)]
+pub fn lined(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: [Color; 4], clip: &Clip, blend: Blend, spill: bool) {
     // Trop fins pour leur dessin, ces styles deviennent un trait plein
     let st: [BStyle; 4] = std::array::from_fn(|i| match st[i] {
         BStyle::Double if w[i] < 3.0 => BStyle::Solid,
@@ -246,6 +251,18 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
     let i = o.inset(w);
     let same = vis.len() == 4 && st.iter().all(|s| *s == st[0]) && c.iter().all(|x| x.srgb() == c[0].srgb());
     let sq = o.square();
+    // Il ne la dépasse que là où elle existe : un coin entre deux côtés absents garde son arrondi
+    let far = &if spill && !sq {
+        let mut q = RRect { r: o.r.inset(w.map(|x| if x > 0.0 { -2.0 } else { 0.0 })), ..o.clone() };
+        for k in 0..4 {
+            if w[k] > 0.0 || w[(k + 3) % 4] > 0.0 {
+                q.rad[k] = (0.0, 0.0)
+            }
+        }
+        q
+    } else {
+        o.clone()
+    };
     if same && (st[0] == BStyle::Solid || (st[0] == BStyle::Double)) {
         let p = solid(&c[0]);
         if st[0] == BStyle::Solid {
@@ -263,20 +280,20 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
                     return;
                 }
             }
-            band(l, m, o, &i, clip, &p, blend);
+            band(l, m, far, &i, clip, &p, blend);
             return;
         }
         let t = w.map(|x| third(x));
         let a = o.inset(t);
         let b = o.inset(std::array::from_fn(|k| w[k] - t[k]));
-        band(l, m, o, &a, clip, &p, blend);
+        band(l, m, far, &a, clip, &p, blend);
         band(l, m, &b, &i, clip, &p, blend);
         return;
     }
     // Les côtés absents n'ont pas de largeur : les autres, tous pareils, forment un seul contour
     let k = vis[0];
     if !sq && (0..4).all(|j| if vis.contains(&j) { st[j] == BStyle::Solid && c[j].srgb() == c[k].srgb() } else { w[j] <= 0.0 }) {
-        return band(l, m, o, &i, clip, &solid(&c[k]), blend);
+        return band(l, m, far, &i, clip, &solid(&c[k]), blend);
     }
     // Côté par côté
     let mut order = vis.clone();
@@ -298,7 +315,7 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
     };
     // Un côté dont les coins intérieurs sont droits se peint comme un rectangle, coupé par le contour extérieur
     let flat = |k: usize| sq || !matches!(st[k], BStyle::Double | BStyle::Groove | BStyle::Ridge) && [k, (k + 1) % 4].iter().all(|j| i.rad[*j].0 <= 0.0 && i.rad[*j].1 <= 0.0);
-    let round = (!sq && (0..4).any(flat)).then(|| clip.path(m, &o.path(), false));
+    let round = (!sq && !spill && (0..4).any(flat)).then(|| clip.path(m, &o.path(), false));
     let mut done = [false; 4];
     for k in order {
         done[k] = true;
@@ -374,7 +391,7 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
         // Coins arrondis
         match st[k] {
             BStyle::Dotted | BStyle::Dashed => {
-                let cl = cl.path(m, &ring(o, &i), true);
+                let cl = cl.path(m, &ring(far, &i), true);
                 // Tirets et petits points carrés suivent le bord extérieur, d'un trait assez large pour remplir la
                 // bordure ; les points ronds suivent son milieu
                 let flat = st[k] == BStyle::Dashed || w[k] <= 3.0;
@@ -395,20 +412,20 @@ pub fn border(l: &mut Layer, m: &H, o: &RRect, w: [f32; 4], st: [BStyle; 4], c: 
                 let t = w.map(third);
                 let a = o.inset(t);
                 let b = o.inset(std::array::from_fn(|k| w[k] - t[k]));
-                l.fill(m, &ring(o, &a), true, &cl, &solid(&c[k]), blend);
+                l.fill(m, &ring(far, &a), true, &cl, &solid(&c[k]), blend);
                 l.fill(m, &ring(&b, &i), true, &cl, &solid(&c[k]), blend)
             }
             BStyle::Groove | BStyle::Ridge => {
                 let (x, y) = if st[k] == BStyle::Groove { (BStyle::Inset, BStyle::Outset) } else { (BStyle::Outset, BStyle::Inset) };
                 let h = o.inset(w.map(|x| (x / 2.0).floor()));
                 // Le second ton se pose sur le premier, sans couture entre eux
-                let base = if p_opaque(&c[k]) { ring(o, &i) } else { ring(o, &h) };
+                let base = if p_opaque(&c[k]) { ring(far, &i) } else { ring(far, &h) };
                 l.fill(m, &base, true, &cl, &solid(&relief(x, k, &c[k])), blend);
                 l.fill(m, &ring(&h, &i), true, &cl, &solid(&relief(y, k, &c[k])), blend)
             }
             s => {
                 let q = if matches!(s, BStyle::Inset | BStyle::Outset) { relief(s, k, &c[k]) } else { c[k] };
-                l.fill(m, &ring(o, &i), true, &cl, &solid(&q), blend)
+                l.fill(m, &ring(far, &i), true, &cl, &solid(&q), blend)
             }
         }
     }

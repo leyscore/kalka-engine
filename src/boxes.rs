@@ -1523,27 +1523,42 @@ impl<'a> Builder<'a> {
             Rc::new(self.bx(None, Rc::new(s), k, vec![]))
         };
         let text = |p: &Rc<Style>| (!alt.is_empty()).then(|| self.text(&self.anon_style(p, Disp::Inline), alt));
-        let whole = !st.width.is_auto() && !st.height.is_auto();
+        let whole = !(st.width.is_auto() && st.height.is_auto()) && (st.aspect.is_some() || !st.width.is_auto() && !st.height.is_auto());
         if whole && (quirks || alt.is_empty()) {
             // Taille connue : un cadre, avec la vignette si elle y tient
             let small = |s: &Size| matches!(s, Size::Len(l) if !l.has_pct() && l.get(0.0) < 18.0 * z);
-            if small(&st.width) || small(&st.height) {
+            // Un `src` ou un `srcset` vide compte comme une image perdue
+            let e = self.c.dom.elem(n);
+            let src = src || ["src", "srcset"].iter().any(|a| e.is_some_and(|e| e.attr(a).is_some_and(|v| v.is_empty() || !v.trim().is_empty())));
+            let bare = (src || !alt.is_empty()) && (small(&st.width) || small(&st.height));
+            if bare && alt.is_empty() {
                 return nothing();
             }
             let mut s = (*self.control_style(st)).clone();
-            (s.ovx, s.ovy) = (Overflow::Hidden, Overflow::Hidden);
+            // Un côté libre, tenu par `aspect-ratio` : la vignette compte alors dans la hauteur
+            let free = st.width.is_auto() || st.height.is_auto();
+            if !free {
+                (s.ovx, s.ovy) = (Overflow::Hidden, Overflow::Hidden)
+            }
             let s = Rc::new(s);
             let mut bs = Style::child_of(&s, &self.c.init);
             bs.display = Disp::Block;
-            for b in bs.border.iter_mut() {
-                *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
+            if !bare {
+                for b in bs.border.iter_mut() {
+                    *b = Border { w: 1.0, s: BStyle::Solid, c: Some(crate::color::Color::rgb8(0xc0, 0xc0, 0xc0)) }
+                }
+                bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
             }
-            bs.padding = [LP::Px(1.0), LP::Px(1.0), LP::Px(1.0), LP::Px(1.0)];
             bs.border_box = true;
+            (bs.ovx, bs.ovy) = (Overflow::Hidden, Overflow::Hidden);
             (bs.width, bs.height) = (Size::Len(LP::Pct(100.0)), Size::Len(LP::Pct(100.0)));
+            if free {
+                // Le cadre reprend les tailles écrites
+                (bs.width, bs.height, bs.min_w, bs.max_w, bs.min_h, bs.max_h) = (st.width.clone(), st.height.clone(), st.min_w.clone(), st.max_w.clone(), st.min_h.clone(), st.max_h.clone())
+            }
             let bs = Rc::new(bs);
             let mut kids = vec![];
-            if src || !alt.is_empty() {
+            if !bare && (src || !alt.is_empty()) {
                 kids.push(icon(&bs))
             }
             kids.extend(text(&bs));
@@ -1552,7 +1567,11 @@ impl<'a> Builder<'a> {
         }
         let told = self.c.dom.elem(n).is_some_and(|e| e.attr("alt").is_some());
         if alt.is_empty() && (told || !src) {
-            return nothing();
+            let mut s = (**st).clone();
+            if st.display == Disp::Inline {
+                (s.width, s.height) = (Size::Auto, Size::Auto)
+            }
+            return Some(vec![Rc::new(self.bx(Some(n), Rc::new(s), hollow(0.0, 0.0), vec![]))]);
         }
         // Sinon un simple bout de texte précédé de la vignette
         let input = self.c.dom.elem(n).is_some_and(|e| e.name == "input");
@@ -1673,8 +1692,17 @@ impl<'a> Builder<'a> {
                     kids.push(Rc::new(self.bx(None, s, K::Box, k)))
                 }
                 let own = self.c.pseudo.get(&(n, "details-content".into())).cloned();
-                // Fermé, le contenu ne se voit que si la page le demande
-                if open || own.as_ref().is_some_and(|s| s.content_vis != 2) {
+                // Fermé, le contenu ne se voit que si la page le demande : reste une boîte vide, à part
+                if !open && own.as_ref().is_none_or(|s| s.content_vis == 2) {
+                    let mut s = (*own.unwrap_or(self.anon_style(st, Disp::Block))).clone();
+                    s.contain |= 23;
+                    if s.display == Disp::Contents {
+                        s.display = Disp::None
+                    }
+                    if s.display != Disp::None {
+                        kids.extend(self.wrap(None, n, Rc::new(s), vec![], None))
+                    }
+                } else {
                     let cst = own.unwrap_or(self.anon_style(st, Disp::Block));
                     let ist = self.anon_style(&cst, Disp::Inline);
                     let line = Some("details-content::first-line").filter(|k| self.c.pseudo.contains_key(&(n, (*k).into())));
@@ -2145,7 +2173,8 @@ impl<'a> Builder<'a> {
                         let row = Rc::new(row);
                         let mut s = (*block(&row, true, false)).clone();
                         s.width = Size::Len(LP::Px(w.ceil()));
-                        s.shrink = 0.0;
+                        // L'icône reste au bout du champ
+                        (s.grow, s.shrink) = (1.0, 0.0);
                         s.padding = [LP::Px(z), LP::ZERO, LP::Px(z), LP::ZERO];
                         let s = Rc::new(s);
                         let mut k = vec![];

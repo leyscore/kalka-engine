@@ -38,6 +38,10 @@ fn icon(d: &str, x: f32, y: f32, k: f32) -> Vec<Seg> {
                 let (p, q, r) = (f(a, b), f(c, d), f(e, g));
                 Seg::C(p.0, p.1, q.0, q.1, r.0, r.1)
             }
+            Seg::K(a, b, w, c, d) => {
+                let (p, q) = (f(a, b), f(c, d));
+                Seg::K(p.0, p.1, w, q.0, q.1)
+            }
             s => s,
         })
         .collect()
@@ -270,10 +274,20 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
             let h = q.h;
             let (t, zone) = b.node.and_then(|n| dom.elem(n)).map_or((None, 0), |e| gauge(e, k == Ctl::Progress));
             rr(&q, 40.0, &if k == Ctl::Progress { rail } else if st.dark { ash } else { grey(239) });
+            // Le bord de la jauge passe sous sa valeur
+            let ring = if k == Ctl::Progress { half } else if st.dark { grey(133) } else { grey(203) };
+            if k == Ctl::Meter {
+                let round = |q: Rect, rad: f32| RRect { r: q, rad: [(rad, rad); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path();
+                let mut v = round(q, h / 2.0);
+                v.extend(round(q.inset([1.0; 4]), h / 2.0 - 1.0));
+                sink.borrow_mut().fill(m, &v, true, clip, &solid(&ring), n)
+            }
+            let (q0, q) = (q, if k == Ctl::Progress { q } else { q.inset([1.0; 4]) });
+            let h = q.h;
             if let Some(t) = t {
                 let c = if k == Ctl::Progress { accent } else if st.dark { [rgb(116, 179, 116), rgb(242, 200, 18), rgb(233, 143, 109)][zone] } else { [rgb(16, 124, 16), rgb(255, 185, 0), rgb(216, 59, 1)][zone] };
-                let w = if k == Ctl::Progress { (r.w * t).floor() } else { ((f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3]) * t).round() };
-                let e = if st.rtl() { Rect { x: r.r() - w, w, ..q } } else { Rect { w, ..q } };
+                let w = if k == Ctl::Progress { (r.w * t).floor() } else { ((f.w - f.bor[1] - f.bor[3] - f.pad[1] - f.pad[3] - 2.0) * t).round() };
+                let e = if st.rtl() { Rect { x: q.r() - w, w, ..q } } else { Rect { w, ..q } };
                 let cl = clip.path(m, &RRect { r: q, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);
                 sink.borrow_mut().frect(m, &e, &cl, &solid(&c), n)
             }
@@ -282,7 +296,11 @@ pub fn draw(p: &Painter, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, c
                 let w = (r.w * 0.2).floor();
                 rr(&Rect { x: if st.rtl() { r.r() - w } else { r.x }, w, ..q }, 40.0, &accent)
             }
-            edge(&q, h / 2.0, &if k == Ctl::Progress { half } else if st.dark { grey(133) } else { grey(203) })
+            if k == Ctl::Progress {
+                // Le bord ne sort pas de la barre : ses pixels partagés pâlissent deux fois
+                let cl = clip.path(m, &RRect { r: q0, rad: [(h / 2.0, h / 2.0); 4], shape: [2.0; 4], cut: [(0.0, 0.0); 4] }.fit().path(), false);
+                self::rim(&mut sink.borrow_mut(), m, &q0, h / 2.0, 1.0, &cl, &ring)
+            }
         }
         Ctl::Select => {
             // Flèche

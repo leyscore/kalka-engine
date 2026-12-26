@@ -117,7 +117,8 @@ enum Op {
     Collapsed(Rc<Frag>, f32, f32, Clip),
     /// Filets ; découpe de chacun quand certains débordent de leur colonne
     Rules(Rc<Frag>, f32, f32, Clip, Option<Box<Vec<Option<Clip>>>>),
-    Text(Rc<Frag>, f32, f32, Clip, Rc<Vec<Deco1>>, f32, usize),
+    /// …, base de la ligne et écart entre la place exacte du texte et le pixel où il est posé, numéro de ligne
+    Text(Rc<Frag>, f32, f32, Clip, Rc<Vec<Deco1>>, (f32, f32), usize),
     Repl(Rc<Frag>, f32, f32, Clip),
     Ctl(Rc<Frag>, f32, f32, Clip),
     Outline(Rc<Frag>, f32, f32, Clip),
@@ -463,7 +464,7 @@ impl Probe {
         let st = &f.st;
         std::mem::discriminant(o).hash(&mut h);
         if let Op::Text(.., d, base, line) = o {
-            (base.to_bits(), *line).hash(&mut h);
+            (base.0.to_bits(), base.1.to_bits(), *line).hash(&mut h);
             for d in d.iter() {
                 (Rc::as_ptr(&d.st), d.base.map(|b| b.to_bits())).hash(&mut h);
                 for r in d.run.iter().map(|r| r.borrow()) {
@@ -1412,14 +1413,14 @@ impl<'a> Painter<'a> {
                         }
                     }
                     self.beyond(f, x, y, &env);
-                    sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), env.decos.clone(), env.lbase, env.line))
+                    sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), env.decos.clone(), (env.lbase, env.itop - (env.itop + 0.5).floor()), env.line))
                 }
                 return;
             }
             FK::Line => {
                 if vis && f.void.is_some() && self.probe.is_some() {
                     self.beyond(f, x, y, &env);
-                    sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), Rc::default(), 0.0, 0))
+                    sub.inl.push(Op::Text(f.clone(), x, y, env.clip.clone(), Rc::default(), (0.0, 0.0), 0))
                 }
                 env.line = Rc::as_ptr(f) as usize;
                 env.itop = y;
@@ -1552,7 +1553,7 @@ impl<'a> Painter<'a> {
                 // Une marge plus petite que le retrait le réduit, et l'arrondi suit
                 let e = inset_of(f, rf);
                 let (e, mg) = if e.iter().all(|v| *v >= mg) { (e.map(|v| v - mg), 0.0) } else { (e, mg) };
-                let rr = rrect(st, &snap(&r)).inset(e);
+                let rr = perched(st, &r).inset(e);
                 let mut pr = rr.r.grow(mg);
                 if !paint_c && !cx && cy {
                     pr.x = -1e6;
@@ -2593,7 +2594,7 @@ impl<'a> Painter<'a> {
                     if q.m.0[1] != 0.0 || q.m.0[3] != 0.0 || !q.m.affine() {
                         return None;
                     }
-                    let rr = rrect(s, &snap(&q.rect)).inset(std::array::from_fn(|i| s.border[i].width()));
+                    let rr = perched(s, &q.rect).inset(std::array::from_fn(|i| s.border[i].width()));
                     if !rr.square() && (s.ovx == s.ovy || s.contain & 4 != 0) {
                         if round.is_some() || !plain(s) || s.ovx == Overflow::Clip && s.ov_clip_margin != (BoxRef::Padding, 0.0) {
                             return None;
@@ -2603,7 +2604,7 @@ impl<'a> Painter<'a> {
                 }
                 pos = s.pos
             }
-            let rr = rrect(st, &snap(&p.rect));
+            let rr = perched(st, &p.rect);
             Some(Trou { node: n, rect: rr.r.arr(), matrix: p.m.0, radii: rr.rad.map(|r| [r.0, r.1]), clip: p.clip.arr(), round })
         };
         asked.into_iter().filter_map(hole).collect()
@@ -2612,7 +2613,7 @@ impl<'a> Painter<'a> {
     // ------------------------------------------------------------ effets
     /// Le fond déjà peint sous une boîte, filtré, et la forme où le poser.
     pub fn backdrop(&self, out: &Layer, form: Option<crate::bshape::Shaped>, st: &Style, r: &Rect, h: &H, clip: &Clip) -> Option<(Layer, Clip)> {
-        let rr = rrect(st, &snap(r));
+        let rr = perched(st, r);
         let c = if let Some(s) = &form { self.shaped_outer(s, h, &clip.cut(out.bounds())) } else if rr.square() { clip.rect(h, &rr.r) } else { clip.path(h, &rr.path(), false) }.cut(out.bounds());
         if c.empty() {
             return None;
@@ -2656,15 +2657,25 @@ impl<'a> Painter<'a> {
                 }
             } else {
                 let s = strip(f, r);
-                let cut = s.map(|_| RRect::rect(match m.clip {
-                    BoxRef::Padding => r.inset(f.bor),
-                    BoxRef::Content => r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])),
-                    _ => *r,
-                }));
+                let cut = if s.is_some() {
+                    Some(RRect::rect(match m.clip {
+                        BoxRef::Padding => r.inset(f.bor),
+                        BoxRef::Content => r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])),
+                        _ => *r,
+                    }))
+                } else {
+                    // Rogné sur des pixels entiers, coins arrondis compris
+                    match m.clip {
+                        BoxRef::Padding => Some(perched(st, r).inset(f.bor)),
+                        BoxRef::Content => Some(RRect { r: snap(&r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]))), ..perched(st, r).inset(std::array::from_fn(|i| f.bor[i] + f.pad[i])) }),
+                        BoxRef::Border => Some(perched(st, r)),
+                        _ => None,
+                    }
+                };
                 let s = s.unwrap_or(*r);
                 match everywhere(h, l).filter(|_| m.clip == BoxRef::NoClip) {
                     Some(a) => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, None, &a, Blend::Normal),
-                    None => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, cut, &cut.map_or(*r, |c| c.r), Blend::Normal),
+                    None => self.layer(&mut k, h, &c, st, m, &s, f.bor, f.pad, cut, &cut.map_or(snap(r), |c| c.r), Blend::Normal),
                 }
             }
             mask_with(&mut acc, k, m.comp, lum)
@@ -2770,7 +2781,7 @@ impl<'a> Painter<'a> {
             }
         }
         let collapsed = st.bcollapse == BorderCollapse::Collapse && matches!(st.display, Disp::Table | Disp::InlineTable | Disp::Cell);
-        let mut rr = rrect(st, &s);
+        let mut rr = perched(st, &r);
         if collapsed {
             rr = RRect::rect(s)
         }
@@ -2779,7 +2790,7 @@ impl<'a> Painter<'a> {
             let (s, e) = if st.rtl() { (z, a) } else { (a, z) };
             let keep = if st.wm.vertical() { [s, s, e, e] } else { [s, e, e, s] };
             if !(a && z) {
-                rr = corners(st, &snap(&r), keep)
+                rr = RRect { r: snap(&r), ..corners(st, &r, keep) }.fit()
             }
         }
         let is_canvas = self.canvas == Some(b.id);
@@ -2849,10 +2860,7 @@ impl<'a> Painter<'a> {
                     let k = Clip { r: c.r, m: None };
                     self.background(&mut l, m, &k, st, &r, bor, f.pad, Some(RRect::rect(rr.r)), false);
                     self.inset_shadows(&mut l, m, &k, st, &rr, bor);
-                    let e = RRect { r: rr.r, ..rr };
-                    if !collapsed {
-                        self.borders(&mut l, m, &k, st, &e, bor, None)
-                    }
+                    self.lines(&mut l, m, &k, st, &rr, bor, true);
                     out.compose(&l, &c, 1.0, Blend::Normal)
                 }
                 self.inside.set(None);
@@ -3092,7 +3100,11 @@ impl<'a> Painter<'a> {
         if bor.iter().all(|b| *b <= 0.0) {
             return;
         }
-        border::border(out, m, rr, bor, std::array::from_fn(|i| if bor[i] > 0.0 { st.border[i].s } else { BStyle::None }), std::array::from_fn(|i| self.bc(st, i)), clip, Blend::Normal)
+        self.lines(out, m, clip, st, rr, bor, false)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn lines(&self, out: &mut Layer, m: &H, clip: &Clip, st: &Style, rr: &RRect, bor: [f32; 4], spill: bool) {
+        border::lined(out, m, rr, bor, std::array::from_fn(|i| if bor[i] > 0.0 { st.border[i].s } else { BStyle::None }), std::array::from_fn(|i| self.bc(st, i)), clip, Blend::Normal, spill)
     }
     fn outline(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip) {
         let st = &f.st;
@@ -3181,7 +3193,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let rr = shape.unwrap_or(RRect::rect(s));
-        let full_rr = if cell { RRect::rect(s) } else { rrect(st, &s) };
+        let full_rr = if cell { RRect::rect(s) } else { perched(st, r) };
         let clipped = |b: BoxRef| -> RRect {
             match b {
                 // Le fond qui défile s'arrête à la bordure
@@ -3207,6 +3219,21 @@ impl<'a> Painter<'a> {
             self.bg_layers(&mut l, m, &k, st, r, bor, pad, &clipped);
             out.compose(&l, &c2, 1.0, Blend::Normal);
             return;
+        }
+        // Plusieurs couches aux coins ronds : peintes ensemble, découpées une seule fois
+        let k = st.bg.last().map_or(BoxRef::Border, |l| l.clip);
+        let n = st.bg.iter().filter(|l| l.image != Img::None).count() + !st.bgc.is_clear() as usize;
+        if n > 1 && matches!(k, BoxRef::Border | BoxRef::Padding | BoxRef::Content) && self.inside.get().is_none() && self.strip.get().is_none() && st.bg.iter().all(|l| l.clip == k) {
+            let q = clipped(k);
+            let c = if q.square() { Clip { r: [0; 4], m: None } } else { clip.path(m, &q.path(), false).cut(out.bounds()) };
+            if !q.square() {
+                if !c.empty() {
+                    let mut l = Layer::new(c.r);
+                    self.bg_layers(&mut l, m, &Clip { r: c.r, m: None }, st, r, bor, pad, &|_| RRect::rect(q.r));
+                    out.compose(&l, &c, 1.0, Blend::Normal)
+                }
+                return;
+            }
         }
         self.bg_layers(out, m, clip, st, r, bor, pad, &clipped)
     }
@@ -3632,7 +3659,7 @@ impl<'a> Painter<'a> {
         let K::Repl(rp) = &b.k else { return };
         let r = Rect::new(x, y, f.w, f.h);
         let c = r.inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]));
-        let rr = rrect(st, &snap(&r)).inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]));
+        let rr = perched(st, &r).inset(std::array::from_fn(|i| f.bor[i] + f.pad[i]));
         // Un cadre et une image peinte par le moteur restent dans leur boîte ; une image ou un dessin suivent « overflow »
         let paint_c = st.contain & 4 != 0;
         let (cx, cy) = (st.ovx != Overflow::Visible, st.ovy != Overflow::Visible);
@@ -3655,7 +3682,7 @@ impl<'a> Painter<'a> {
             }
         } else if (matches!(rp.k, RK::Svg(_)) || (st.ovx == Overflow::Clip || !cx) && (st.ovy == Overflow::Clip || !cy)) && st.ov_clip_margin != (BoxRef::Content, 0.0) && matches!(rp.k, RK::Svg(_) | RK::Img(_)) {
             let (b, g) = st.ov_clip_margin;
-            let rr = rrect(st, &snap(&r)).inset(inset_of(f, b));
+            let rr = perched(st, &r).inset(inset_of(f, b));
             clip = if rr.square() { clip.rect(m, &rr.r.grow(g)) } else { clip.path(m, &rr.outset(g).path(), false) }
         } else {
             clip = if rr.square() { clip.rect(m, &snap(&c)) } else { clip.path(m, &rr.path(), false) }
@@ -3741,7 +3768,7 @@ impl<'a> Painter<'a> {
 
     // ------------------------------------------------------------ texte
     #[allow(clippy::too_many_arguments)]
-    fn text(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip, decos: &Rc<Vec<Deco1>>, lb: f32, line: usize) {
+    fn text(&self, out: &mut Layer, f: &Rc<Frag>, x: f32, y: f32, m: &H, clip: &Clip, decos: &Rc<Vec<Deco1>>, (lb, off): (f32, f32), line: usize) {
         let FK::Text(t) = &f.k else { return };
         let st = &f.st;
         let r = Rect::new(x, y, f.w, f.h);
@@ -3777,7 +3804,10 @@ impl<'a> Painter<'a> {
             }
         };
         let wdt = *t.pos.last().unwrap_or(&0.0);
-        let lines = self.lines_of(f, t, decos, lb, x, y, wdt, line);
+        let mut lines = self.lines_of(f, t, decos, lb, x, y, wdt, line);
+        if !st.wm.vertical() {
+            lines.iter_mut().for_each(|d| d.free = off)
+        }
         // Ombres : du dernier au premier, sous tout le texte
         for s in st.tshadow.iter().rev() {
             let ink = s.ink(st);
@@ -4026,16 +4056,16 @@ impl<'a> Painter<'a> {
                         None => base_a + (raw / 2.0).ceil().max(1.0),
                     }
                 };
-                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink != 0, x0, raw })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 0, down: !right, ink: ds.skip_ink != 0, x0, raw, free: 0.0 })
             }
             if ds.deco.over {
                 let yy = if right { bl + d2 } else if vert_c { d2 - a2 - th } else { -th };
-                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink != 0, x0, raw })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 1, down: right, ink: ds.skip_ink != 0, x0, raw, free: 0.0 })
             }
             if ds.deco.through {
                 // Mesuré depuis le haut du texte, comme Chromium
                 let yy = 2.0 * asc / 3.0 - raw / 2.0;
-                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false, x0, raw })
+                o.push(DLine { a, y: yy.round(), th, st: ds.deco.style, c, w, kind: 2, down: true, ink: false, x0, raw, free: 0.0 })
             }
         }
         o
@@ -4052,9 +4082,12 @@ impl<'a> Painter<'a> {
             let mut d = d.clone();
             let (o, u) = (h.at(0.0, d.y), h.at(0.0, d.y + 1.0));
             let e = (u.0 - o.0, u.1 - o.1);
+            // Le trait se pose sur un pixel entier, ses trous se mesurent avant
+            let mut free = d.free + d.y;
             if e.0.abs() < 1e-4 && (e.1.abs() - 1.0).abs() < 1e-4 {
                 d.y += ((o.1 + 0.001).round() - o.1) * e.1
             }
+            free -= d.y;
             let d = &d;
             let (tot, y0) = match d.st {
                 DecoStyle::Double => (d.th * 3.0, if d.down { d.y } else { d.y - 2.0 * d.th }),
@@ -4070,7 +4103,7 @@ impl<'a> Painter<'a> {
                 } else {
                     // Bande mesurée par Chromium : un demi-pixel de moins à chaque bout
                     let e = if matches!(d.st, DecoStyle::Dashed | DecoStyle::Dotted) { 0.5 } else { 0.0 };
-                    (y0 + 0.5 - e, y0 + tot - d.th + d.raw - 0.5 - e)
+                    (free + y0 + 0.5 - e, free + y0 + tot - d.th + d.raw.max(1.0) - 0.5 - e)
                 };
                 for (g, u) in t.gl.iter().zip(t.pos.iter()) {
                     if g.up || g.font.face.bitmap {
@@ -4204,6 +4237,8 @@ struct DLine {
     x0: f32,
     /// Épaisseur exacte
     raw: f32,
+    /// Décalage du texte avant qu'il ne soit posé sur un pixel entier
+    free: f32,
 }
 /// Morceau d'image répété (border-image).
 struct Slice {
@@ -4348,11 +4383,15 @@ fn edges(r: &Rect) -> Rect {
 }
 /// Rectangle arrondi d'une boîte.
 pub fn rrect(st: &Style, r: &Rect) -> RRect {
-    corners(st, r, [true; 4])
+    corners(st, r, [true; 4]).fit()
+}
+/// Boîte posée sur des pixels entiers, aux arrondis mesurés avant.
+pub fn perched(st: &Style, r: &Rect) -> RRect {
+    RRect { r: snap(r), ..corners(st, r, [true; 4]) }.fit()
 }
 /// Arrondis d'une boîte ; `keep` : les coins qui en gardent un, depuis celui en haut à gauche.
 fn corners(st: &Style, r: &Rect, keep: [bool; 4]) -> RRect {
-    RRect { r: *r, rad: std::array::from_fn(|i| if !keep[i] { (0.0, 0.0) } else { (st.radius[i].0.raw(r.w).max(0.0), st.radius[i].1.raw(r.h).max(0.0)) }), shape: st.corner, cut: [(0.0, 0.0); 4] }.fit()
+    RRect { r: *r, rad: std::array::from_fn(|i| if !keep[i] { (0.0, 0.0) } else { (st.radius[i].0.raw(r.w).max(0.0), st.radius[i].1.raw(r.h).max(0.0)) }), shape: st.corner, cut: [(0.0, 0.0); 4] }
 }
 fn sticky(st: &Style, r: &Rect, e: &Env) -> (f32, f32) {
     let g = |s: &Size, b: f32| if let Size::Len(l) = s { Some(l.get(b)) } else { None };
@@ -4492,6 +4531,7 @@ fn grown(s: Seg, k: f32) -> Seg {
         Seg::L(a, b) => Seg::L(a * k, b * k),
         Seg::Q(a, b, c, d) => Seg::Q(a * k, b * k, c * k, d * k),
         Seg::C(a, b, c, d, e, f) => Seg::C(a * k, b * k, c * k, d * k, e * k, f * k),
+        Seg::K(a, b, w, c, d) => Seg::K(a * k, b * k, w, c * k, d * k),
         Seg::Z => Seg::Z,
     }
 }
@@ -4523,6 +4563,7 @@ pub fn shift(s: Seg, x: f32, y: f32) -> Seg {
         Seg::L(a, b) => Seg::L(a + x, b + y),
         Seg::Q(a, b, c, d) => Seg::Q(a + x, b + y, c + x, d + y),
         Seg::C(a, b, c, d, e, f) => Seg::C(a + x, b + y, c + x, d + y, e + x, f + y),
+        Seg::K(a, b, w, c, d) => Seg::K(a + x, b + y, w, c + x, d + y),
         Seg::Z => Seg::Z,
     }
 }

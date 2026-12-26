@@ -9,6 +9,8 @@ fn path(p: &[Seg]) -> String {
             Seg::L(x, y) => write!(o, "L{x} {y}"),
             Seg::Q(a, b, x, y) => write!(o, "Q{a} {b} {x} {y}"),
             Seg::C(a, b, c, d, x, y) => write!(o, "C{a} {b} {c} {d} {x} {y}"),
+            // Les lettres ne contiennent jamais d'arc
+            Seg::K(a, b, _, x, y) => write!(o, "Q{a} {b} {x} {y}"),
             Seg::Z => write!(o, "Z"),
         };
     }

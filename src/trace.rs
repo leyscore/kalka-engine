@@ -32,16 +32,25 @@ fn mix(a: P, b: P, t: f32) -> P {
 }
 
 const K: f32 = 0.552_284_8;
-const W: f32 = std::f32::consts::FRAC_1_SQRT_2;
+pub const W: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// Coin d'un quart d'ellipse écrit comme une cubique.
 pub fn corner(c: P, q: P, r: P, e: P) -> Option<P> {
     let (u, v) = (add(c, sub(q, c), 1.0 / K), add(e, sub(r, e), 1.0 / K));
     let tol = 1e-4 * (1.0 + (e.0 - c.0).abs() + (e.1 - c.1).abs() + 0.01 * (c.0.abs() + c.1.abs()));
     ((u.0 - v.0).abs() + (u.1 - v.1).abs() < tol).then_some(u)
 }
-/// Quart d'ellipse en courbes simples, à un quart de pixel près.
-pub fn arc(a: P, p: P, e: P, mut f: impl FnMut(P, P, P)) {
-    let d = ((a.0 - 2.0 * p.0 + e.0).hypot_(a.1 - 2.0 * p.1 + e.1)) * 0.042_893_22;
+/// Arc d'ellipse en courbes simples, à un quart de pixel près.
+pub fn arc(a: P, p: P, w: f32, e: P, mut f: impl FnMut(P, P, P)) {
+    let d = ((a.0 - 2.0 * p.0 + e.0).hypot_(a.1 - 2.0 * p.1 + e.1)) * if w == W { 0.042_893_22 } else { (w - 1.0).abs() / (4.0 * (w + 1.0)) };
+    if w != W {
+        let mut n = 0;
+        let mut err = d;
+        while err > 0.25 && n < 5 {
+            err /= 4.0;
+            n += 1
+        }
+        return halve(a, p, w, e, n, &mut f);
+    }
     let (mut n, mut err) = (1, d);
     while err > 0.25 && n < 32 {
         err /= 4.0;
@@ -62,13 +71,34 @@ pub fn arc(a: P, p: P, e: P, mut f: impl FnMut(P, P, P)) {
     }
 }
 
+/// Coupe un arc en deux autant de fois que demandé.
+fn halve(a: P, p: P, w: f32, e: P, n: u32, f: &mut impl FnMut(P, P, P)) {
+    if n == 0 {
+        return f(a, p, e);
+    }
+    let k = 1.0 / (1.0 + w);
+    let (u, v) = (((a.0 + p.0 * w) * k, (a.1 + p.1 * w) * k), ((e.0 + p.0 * w) * k, (e.1 + p.1 * w) * k));
+    let (m, w) = (mix(u, v, 0.5), (0.5 + w * 0.5).sqrt());
+    halve(a, u, w, m, n - 1, f);
+    halve(m, v, w, e, n - 1, f)
+}
+/// Points le long d'un arc, à `tol` près.
+pub fn bow(a: P, p: P, w: f32, e: P, tol: f32, mut f: impl FnMut(P)) {
+    let d = (a.0 - 2.0 * p.0 + e.0).abs().max((a.1 - 2.0 * p.1 + e.1).abs());
+    let n = ((d / tol.max(1e-6) * 0.25).sqrt().ceil() as i32).clamp(1, 200);
+    let c = Cv::A([a, p, e], w);
+    for i in 1..=n {
+        f(if i == n { e } else { c.at(i as f32 / n as f32).0 })
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Cv {
     L(P, P),
     Q([P; 3]),
     C([P; 4]),
-    /// Quart d'ellipse : départ, coin, arrivée
-    A([P; 3]),
+    /// Arc d'ellipse : départ, coin, arrivée, et son poids
+    A([P; 3], f32),
 }
 impl Cv {
     /// Point et direction, non normée.
@@ -92,13 +122,14 @@ impl Cv {
                 }
                 (mix(v, w, t), d)
             }
-            Cv::A([a, p, e]) => {
-                let (i, j, k) = (u * u, 2.0 * W * t * u, t * t);
+            Cv::A([a, p, e], w) => {
+                let w = *w;
+                let (i, j, k) = (u * u, 2.0 * w * t * u, t * t);
                 let s = i + j + k;
                 let v = ((a.0 * i + p.0 * j + e.0 * k) / s, (a.1 * i + p.1 * j + e.1 * k) / s);
                 let (g, h) = (sub(*e, *a), sub(*p, *a));
-                let c = (h.0 * W, h.1 * W);
-                let d = |g: f32, c: f32| (g * (W - 1.0) * t + (g - 2.0 * c)) * t + c;
+                let c = (h.0 * w, h.1 * w);
+                let d = |g: f32, c: f32| (g * (w - 1.0) * t + (g - 2.0 * c)) * t + c;
                 (v, (d(g.0, c.0), d(g.1, c.1)))
             }
         }
@@ -107,7 +138,7 @@ impl Cv {
     fn flat(&self) -> Option<Vec<P>> {
         let (v, slop): (&[P], f32) = match self {
             Cv::L(..) => return Some(vec![]),
-            Cv::Q(v) | Cv::A(v) => (v, 5e-6),
+            Cv::Q(v) | Cv::A(v, _) => (v, 5e-6),
             Cv::C(v) => (v, 1e-5),
         };
         let (mut a, mut b, mut m) = (0, 0, -1.0);
@@ -192,9 +223,10 @@ fn runs(p: &Path) -> Vec<Run> {
             }
             Seg::L(x, y) => put(Cv::L(from, (x, y)), (x, y)),
             Seg::Q(a, b, x, y) => put(Cv::Q([from, (a, b), (x, y)]), (x, y)),
+            Seg::K(a, b, w, x, y) => put(Cv::A([from, (a, b), (x, y)], w), (x, y)),
             Seg::C(a, b, d, f, x, y) => {
                 let (q, r, e) = ((a, b), (d, f), (x, y));
-                put(corner(from, q, r, e).map_or(Cv::C([from, q, r, e]), |k| Cv::A([from, k, e])), e)
+                put(corner(from, q, r, e).map_or(Cv::C([from, q, r, e]), |k| Cv::A([from, k, e], W)), e)
             }
             Seg::Z => {
                 if fresh {
@@ -335,7 +367,7 @@ struct Pen {
 }
 fn end(p: &[Seg]) -> P {
     match p.last() {
-        Some(Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y)) => (*x, *y),
+        Some(Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) | Seg::K(_, _, _, x, y)) => (*x, *y),
         _ => (0.0, 0.0),
     }
 }
@@ -343,7 +375,7 @@ fn l_to(p: &mut Path, v: P) {
     p.push(Seg::L(v.0, v.1))
 }
 fn set_end(p: &mut Path, v: P) {
-    if let Some(Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y)) = p.last_mut() {
+    if let Some(Seg::M(x, y) | Seg::L(x, y) | Seg::Q(_, _, x, y) | Seg::C(_, _, _, _, x, y) | Seg::K(_, _, _, x, y)) = p.last_mut() {
         (*x, *y) = v
     }
 }
@@ -750,10 +782,10 @@ pub fn hair(m: &H, p: &Path, s: &Stroke, cov: f32, r: [i32; 4]) -> Mask {
                     v.extend([to(b.from()), to(b.to())]);
                     long(&mut v)
                 }
-                Cv::A(c) if whole => {
+                Cv::A(c, w) if whole => {
                     let mut c = c.map(to);
                     long(&mut c);
-                    arc(c[0], c[1], c[2], |a, q, e| quad(a, q, e, &mut v))
+                    arc(c[0], c[1], w, c[2], |a, q, e| quad(a, q, e, &mut v))
                 }
                 Cv::Q(c) if whole => {
                     let mut c = c.map(to);
