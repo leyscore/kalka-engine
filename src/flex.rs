@@ -25,6 +25,8 @@ struct It {
     f: Option<Rc<Frag>>,
     frozen: bool,
     asc: f32,
+    /// Le groupe de lignes de base se cale sur le bord de fin
+    far: bool,
 }
 struct Dirs {
     row: bool,
@@ -443,7 +445,7 @@ impl L<'_> {
             }
             max = max.max(min);
             let (grow, shrink) = if old { (ks.box_flex, if ks.box_flex > 0.0 { 1.0 } else { 0.0 }) } else { (ks.grow, ks.shrink) };
-            items.push(It { b: k.clone(), m, auto, base: base.max(pb), hypo: base.max(min).min(max).max(min), min, max, main: 0.0, cross: 0.0, pb, known, grow, shrink, al: alg, f: None, frozen: false, asc: 0.0 })
+            items.push(It { b: k.clone(), m, auto, base: base.max(pb), hypo: base.max(min).min(max).max(min), min, max, main: 0.0, cross: 0.0, pb, known, grow, shrink, al: alg, f: None, frozen: false, asc: 0.0, far: false })
         }
         // Lignes
         let limit = if d.row { cw } else { hd.or(hmax).unwrap_or(f32::MAX) };
@@ -505,25 +507,24 @@ impl L<'_> {
                 self.lay_item(st, k, if cz.is_auto() { cw1 } else { cw }, hd, None, Some(t.main), col_def || t.known, str_)
             };
             t.cross = if d.row { f.bs(wm) } else { f.is(wm) };
-            t.asc = if d.row { self.item_base(&f, k, st, true, false) } else { left_base(st, &k.st, t.cross) };
+            (t.asc, t.far) = self.joint(&f, k, st, !d.row, t.al.k == Al::LastBaseline);
             t.f = Some(f)
         }
         // Hauteur de chaque ligne
         let mut lc: Vec<f32> = vec![];
         for l in &lines {
-            let (mut c, mut up, mut dn) = (0f32, f32::MIN, f32::MIN);
+            let (mut c, mut up, mut dn) = (0f32, [f32::MIN; 2], [f32::MIN; 2]);
             for t in &items[l.clone()] {
                 let o = t.cross + t.m[2] + t.m[3];
-                if t.al.k == Al::Baseline && d.row && !t.auto[2] && !t.auto[3] {
-                    up = up.max(t.asc + t.m[2]);
-                    dn = dn.max(o - t.asc - t.m[2])
-                } else if t.al.k == Al::LastBaseline && d.row && !t.auto[2] && !t.auto[3] {
-                    c = c.max(o)
+                if matches!(t.al.k, Al::Baseline | Al::LastBaseline) && !t.auto[2] && !t.auto[3] {
+                    let i = t.far as usize;
+                    up[i] = up[i].max(t.asc + t.m[2]);
+                    dn[i] = dn[i].max(o - t.asc - t.m[2])
                 } else {
                     c = c.max(o)
                 }
             }
-            lc.push(if up > f32::MIN { c.max(up + dn) } else { c }.max(0.0))
+            lc.push(c.max(up[0] + dn[0]).max(up[1] + dn[1]))
         }
         let single = d.wrap == FlexWrap::No;
         if single && lines.len() == 1 {
@@ -624,14 +625,12 @@ impl L<'_> {
             let mut jc = d.jc;
             jc.k = side(st, d.row, jc.k);
             let (mut x, gx) = spread(jc, free, its.len(), d.rev, true);
-            // Dans une colonne, les enfants dont les lignes avancent à contresens forment un second groupe, calé sur l'autre bord
-            let other = |k: &Style| !d.row && against(st, k);
+            // Les enfants dont les lignes avancent à contresens forment un second groupe, calé sur l'autre bord
             let group = |o: bool| {
-                let g = || its.iter().filter(|t| t.al.k == Al::Baseline && other(&t.b.st) == o);
+                let g = || its.iter().filter(|t| matches!(t.al.k, Al::Baseline | Al::LastBaseline) && !t.auto[2] && !t.auto[3] && t.far == o);
                 (g().map(|t| t.asc + t.m[2]).fold(f32::MIN, f32::max), g().map(|t| t.cross + t.m[3] - t.asc).fold(f32::MIN, f32::max))
             };
             let groups = [group(false), group(true)];
-            let dnl = its.iter().filter(|t| t.al.k == Al::LastBaseline).map(|t| t.cross + t.m[3] - self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true)).fold(0f32, f32::max);
             let mut first_b: Option<f32> = None;
             let mut any_b: Option<f32> = None;
             let mut last_b: Option<f32> = None;
@@ -662,17 +661,11 @@ impl L<'_> {
                             let s0 = if ka.is == e[2] || ka.bs == e[2] { 0.0 } else { room };
                             if k == Al::SelfStart { s0 } else { room - s0 }
                         }
-                        Al::Baseline => {
+                        Al::Baseline | Al::LastBaseline => {
                             // Début et fin échangés : le groupe se cale sur l'autre bord
-                            let o = other(ks);
-                            let (up, dn) = groups[o as usize];
-                            up - t.asc - t.m[2] + if rev_c != o { c - up - dn } else { 0.0 }
+                            let (up, dn) = groups[t.far as usize];
+                            up - t.asc - t.m[2] + if rev_c != t.far { c - up - dn } else { 0.0 }
                         }
-                        Al::LastBaseline if d.row => {
-                            let bl = self.item_base(t.f.as_ref().unwrap(), &t.b, st, d.row, true);
-                            c - dnl - bl - t.m[2]
-                        }
-                        Al::LastBaseline => room,
                         _ => 0.0,
                     }
                 };
@@ -901,32 +894,54 @@ impl L<'_> {
     pub fn item_base(&self, f: &Frag, k: &Bx, p: &Style, _row: bool, last: bool) -> f32 {
         let h = f.bs(p.wm);
         // Sans ligne de base, le bord d'en dessous, ou le milieu quand les lettres sont centrées
-        let h = if crate::inline::central(p) { h / 2.0 } else if p.wm == Wm::Vlr { 0.0 } else { h };
+        let none = if crate::inline::central(p) { q(h / 2.0) } else if p.wm == Wm::Vlr { 0.0 } else { h };
         if k.st.wm.vertical() != p.wm.vertical() || k.is_repl() {
-            return h;
+            return none;
         }
         match f.base {
-            Some(b) => if last { b.1 } else { b.0 },
-            None => h,
+            Some(b) => {
+                let b = if last { b.1 } else { b.0 };
+                if k.st.wm.flipped() != p.wm.flipped() { h - b } else { b }
+            }
+            None => none,
         }
     }
-}
-/// Place de la ligne de base partagée d'une colonne, depuis le bord de début de l'axe en ligne.
-fn left_base(p: &Style, k: &Style, cross: f32) -> f32 {
-    let far = match p.wm {
-        Wm::Vlr | Wm::Vrl => return cross / 2.0,
-        Wm::Slr | Wm::Srl => !p.rtl(),
-        Wm::Htb => p.rtl() != (k.wm == Wm::Slr),
-    };
-    if far { cross } else { 0.0 }
-}
-/// Vrai si un enfant de colonne se cale sur le bord de fin.
-fn against(p: &Style, k: &Style) -> bool {
-    match p.wm {
-        Wm::Htb if p.rtl() => matches!(k.wm, Wm::Vlr | Wm::Slr),
-        Wm::Htb => matches!(k.wm, Wm::Vrl | Wm::Srl),
-        _ => p.rtl(),
+    /// Place de la ligne de base partagée d'un enfant sur un axe du conteneur, depuis son bord de début, et le côté où son groupe se cale (vrai : la fin).
+    pub fn joint(&self, f: &Frag, k: &Bx, p: &Style, inline: bool, last: bool) -> (f32, bool) {
+        let ks = &k.st;
+        let cross = ks.wm.vertical() != p.wm.vertical();
+        if !inline {
+            return (self.item_base(f, k, p, true, last), last != (!cross && ks.wm != p.wm));
+        }
+        let far = match p.wm {
+            Wm::Htb if p.rtl() => matches!(ks.wm, Wm::Vlr | Wm::Slr),
+            Wm::Htb => matches!(ks.wm, Wm::Vrl | Wm::Srl),
+            _ => p.rtl(),
+        };
+        let w = f.is(p.wm);
+        let d = match f.base.filter(|_| cross && !k.is_repl()) {
+            Some(b) => {
+                let b = if last { b.1 } else { b.0 };
+                let same = match p.wm {
+                    Wm::Htb => ks.wm.flipped() == p.rtl(),
+                    _ => !p.rtl(),
+                };
+                if same { b } else { w - b }
+            }
+            // Bord gauche, milieu ou bord du dessus des lettres
+            None => match p.wm {
+                Wm::Vlr | Wm::Vrl => q(w / 2.0),
+                Wm::Htb => if p.rtl() != (ks.wm == Wm::Slr) { w } else { 0.0 },
+                _ => if p.rtl() { 0.0 } else { w },
+            },
+        };
+        (d, last != far)
     }
+}
+/// Décalages qui alignent les lignes de base d'un même groupe : (piste, côté, distance au bord du côté).
+pub fn shims(v: &[Option<(i32, bool, f32)>]) -> Vec<f32> {
+    let top = |a: &(i32, bool, f32)| v.iter().flatten().filter(|b| (b.0, b.1) == (a.0, a.1)).map(|b| b.2).fold(f32::MIN, f32::max);
+    v.iter().map(|x| x.as_ref().map_or(0.0, |a| top(a) - a.2)).collect()
 }
 /// « left » et « right » valent un bord physique, ou le début quand l'axe est vertical.
 fn side(st: &Style, row: bool, k: Al) -> Al {

@@ -444,6 +444,7 @@ impl L<'_> {
     /// `gap` : écart entre colonnes, et ce que chaque côté intérieur prend déjà sur l'écart de la grille de départ.
     #[allow(clippy::too_many_arguments)]
     fn col_contrib(&self, p: &Style, pl: &Placed, w: f32, out: &mut Vec<C>, base: usize, edge: (f32, f32), cnt: usize, gap: (f32, f32), rg: f32) {
+        let mut joints = vec![];
         for g in &pl.items {
             let k = &g.b;
             let (s, n) = (g.s[1] as usize, g.n[1] as usize);
@@ -475,8 +476,44 @@ impl L<'_> {
             } else {
                 c.0
             };
+            joints.push((out.len(), self.grid_joint(g, p, true, None, w)));
             out.push(C { s: base + s, n, min: min + e, minc: c.0 + e, maxc: c.1 + e })
         }
+        if joints.iter().any(|j| j.1.is_some()) {
+            let v: Vec<_> = joints.iter().map(|j| j.1).collect();
+            for (j, x) in joints.iter().zip(crate::flex::shims(&v)) {
+                let c = &mut out[j.0];
+                c.min += x;
+                c.minc += x;
+                c.maxc += x
+            }
+        }
+    }
+    /// Ligne de base partagée d'un enfant sur l'un des axes : (piste, côté, distance au bord de ce côté).
+    fn grid_joint(&self, g: &Gi, p: &Style, inline: bool, f: Option<&Frag>, aw: f32) -> Option<(i32, bool, f32)> {
+        let (k, a, i) = (&g.b, Ax::of(p), inline as usize);
+        let ks = &k.st;
+        let al = match (if inline { ks.js.k } else { ks.as_.k }, inline) {
+            (Al::Auto, true) => p.ji.k,
+            (Al::Auto, false) => p.ai.k,
+            (x, _) => x,
+        };
+        let (b0, b1) = if inline { (a.is, a.ie) } else { (a.bs, a.be) };
+        if !matches!(al, Al::Baseline | Al::LastBaseline) || ks.margin[b0].is_auto() || ks.margin[b1].is_auto() {
+            return None;
+        }
+        let own;
+        let f = match f {
+            Some(f) => f,
+            None => {
+                own = self.lay_item(p, k, aw, None, None, None, false, false);
+                &own
+            }
+        };
+        let ma = self.margin(ks, aw);
+        let (d, far) = self.joint(f, k, p, inline, al == Al::LastBaseline);
+        let len = if inline { f.is(p.wm) } else { f.bs(p.wm) };
+        Some(if far { (g.s[i] + g.n[i] - 1, true, ma[b1] + len - d) } else { (g.s[i], false, ma[b0] + d) })
     }
     pub fn mm_grid(&self, b: &Bx) -> (f32, f32) {
         let st = &b.st;
@@ -656,8 +693,7 @@ impl L<'_> {
             };
         };
         let mut rows: Vec<f32>;
-        let mut shims: Vec<f32> = vec![0.0; pl.items.len()];
-        let mut ih;
+                let mut ih;
         match &sub.ax[0] {
             Some(x) => {
                 gr = vec![x.1; nr];
@@ -670,7 +706,7 @@ impl L<'_> {
             None => {
                 // Hauteurs des enfants à la largeur de leur zone
                 let mut c: Vec<C> = vec![];
-                let mut bases: Vec<Option<(f32, f32)>> = vec![];
+                let mut bases = vec![];
                 let fit = collapse(&pl, 0, &mut gr);
                 for g in &pl.items {
                     set_sub(g, None);
@@ -710,20 +746,12 @@ impl L<'_> {
                     } else {
                         h
                     };
-                    let al_ = self_al(k, false);
-                    let bl = if al_.k == Al::Baseline && !ks.margin[a.bs].is_auto() && !ks.margin[a.be].is_auto() { Some((self.item_base(&f, k, st, true, false) + ma[a.bs], h)) } else { None };
-                    bases.push(bl);
+                    bases.push(self.grid_joint(g, st, false, Some(&f), aw));
                     c.push(C { s, n, min, minc: h, maxc: h })
                 }
                 // Lignes de base partagées
-                for (i, g) in pl.items.iter().enumerate() {
-                    if let Some(x) = bases[i] {
-                        let m = pl.items.iter().enumerate().filter(|(_, o)| o.s[0] == g.s[0]).filter_map(|(j, _)| bases[j]).map(|z| z.0).fold(0f32, f32::max);
-                        shims[i] = m - x.0
-                    }
-                }
-                if c.len() == shims.len() {
-                    for (x, s) in c.iter_mut().zip(&shims) {
+                if c.len() == bases.len() && bases.iter().any(|b| b.is_some()) {
+                    for (x, s) in c.iter_mut().zip(crate::flex::shims(&bases)) {
                         x.min += s;
                         x.minc += s;
                         x.maxc += s
@@ -774,7 +802,9 @@ impl L<'_> {
         let rp0 = rp.clone();
         let mut asm = Asm::new(st);
         let mut fb: Vec<(i32, i32, f32, bool)> = vec![];
-        for (i, g) in pl.items.iter().enumerate() {
+        let mut joints = [vec![], vec![]];
+        let mut raw = vec![];
+        for g in &pl.items {
             let k = &g.b;
             let ks = &k.st;
             let (ax, aw) = area(&cp, g.s[1] as usize, g.n[1] as usize);
@@ -815,7 +845,7 @@ impl L<'_> {
                 ma[i0]
                     + match k {
                         Al::Center | Al::AnchorCenter => room / 2.0,
-                        Al::End | Al::FlexEnd | Al::LastBaseline => room,
+                        Al::End | Al::FlexEnd => room,
                         Al::SelfStart => if own { 0.0 } else { room },
                         Al::SelfEnd => if own { room } else { 0.0 },
                         Al::Left if inline && st.rtl() => room,
@@ -824,9 +854,25 @@ impl L<'_> {
                     }
             };
             let x = place(aw - fw - sum(&ma, a.is, a.ie), ja, a.is, a.ie, &mut ma, true);
-            let y = place(ah - fh - sum(&ma, a.bs, a.be), aa, a.bs, a.be, &mut ma, false) + shims[i];
-            let (x, y) = (q(start + ax + x), q(top + ay + y));
-            fb.push((g.s[0], g.s[1], y + self.item_base(&f, k, st, true, false), aa.k == Al::Baseline));
+            let y = place(ah - fh - sum(&ma, a.bs, a.be), aa, a.bs, a.be, &mut ma, false);
+            for (i, v) in joints.iter_mut().enumerate() {
+                v.push(self.grid_joint(g, st, i == 1, Some(&f), aw).map(|j| (j, if i == 1 { aw - fw - sum(&ma, a.is, a.ie) } else { ah - fh - sum(&ma, a.bs, a.be) })))
+            }
+            raw.push((ax + x, ay + y, f))
+        }
+        // Lignes de base partagées
+        for (i, v) in joints.iter().enumerate().filter(|(_, v)| v.iter().any(|j| j.is_some())) {
+            let s = crate::flex::shims(&v.iter().map(|j| j.map(|j| j.0)).collect::<Vec<_>>());
+            for ((r, j), s) in raw.iter_mut().zip(v).zip(s) {
+                if let Some((j, room)) = j {
+                    let e = if j.1 { room - s } else { s };
+                    if i == 1 { r.0 += e } else { r.1 += e }
+                }
+            }
+        }
+        for (g, (x, y, f)) in pl.items.iter().zip(raw) {
+            let (x, y) = (q(start + x), q(top + y));
+            fb.push((g.s[0], g.s[1], y + self.item_base(&f, &g.b, st, true, false), self_al(&g.b, false).k == Al::Baseline));
             asm.v.push((x, y, crate::layout::reuse(&f)))
         }
         // Dans des colonnes : rangées poussées ou agrandies
